@@ -106,7 +106,7 @@ test('a wake event starts the next look early, but not under the 15-minute floor
   assert.equal(watchHold(db, 'G', lines, held.until), null, 'it wakes once a look leaves the day');
 });
 
-test('a wrong answer shape is sent back once, and the second miss asks the owner', async () => {
+test('a wrong answer shape is sent back once, and the second miss holds the step and asks no one', async () => {
   const bad = { status: 'done', result: 'r', verdict: 'wait', lines: [{ line: 1, result: 'maybe' }] };
   const { db, seen, tracker, pass } = install([bad]);
   await pass(6);
@@ -114,7 +114,8 @@ test('a wrong answer shape is sent back once, and the second miss asks the owner
   assert.equal(sent.length, 1, 'sent back once');
   assert.match(sent[0].body.text, /"result" "maybe": give met, wait or not met/);
   assert.equal(seen.length, 2, 'the review ran twice');
-  assert.ok(db.openQuestion('G'), 'the second miss asks the owner');
+  assert.equal(db.openQuestion('G'), null, 'the second miss asks no one');
+  assert.equal(db.alarms().filter(a => a.key.startsWith('engine:stuck:G:')).length, 1, 'one alarm holds it');
   assert.deepEqual(tracker.made, []);
 });
 

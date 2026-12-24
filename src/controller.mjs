@@ -9,7 +9,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { statfsSync, existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { slotOrder, markSlotWait, SLOT_WAIT, schedule, hereFirst, workingRuns, inMode as modeLayout, ideal, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
@@ -33,6 +33,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks } from './questions.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
+import { recordFail, clearStuckAlarms } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -41,7 +42,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isRepoFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { VERSION } from './update.mjs';
@@ -323,6 +324,7 @@ export function createController(db, cfg) {
     let rb; try { rb = db.runbookOf(run.id) ?? runbooks[run.job]; } catch {} // a runbook that cannot load names no step
     const sid = db.runSteps(run.id).filter(s => ['failed', 'running', 'waiting'].includes(s.state)).at(-1)?.id ?? (rb?.steps?.[0] ? `${rb.id}/${rb.steps[0].id}` : `${run.job}/runbook`);
     const at = { ticket: run.ticket, run: run.id, sid, error };
+    recordFail(db, at);
     const word = heldFailure(db, at);
     db.clearAlarm(`start:${run.id}`); // a "Try again" counts its starts again
     if (word === 'drop') { db.moveRun(run.id, ['running'], 'failed'); return; }
@@ -352,6 +354,25 @@ export function createController(db, cfg) {
     db.wake();
   }
 
+  // One entry for each stop of a run, on its ticket (key saved:<run>:<n>): what the save of a stopped run did (adapters/agent/save-work.mjs).
+  // A save that was not whole writes none (the folder is kept and the sweep saves again); a second save of the same stop writes none.
+  function recordSaved(r, saved, cause) {
+    if (!saved?.whole) return;
+    const sig = JSON.stringify([saved.head, saved.files, saved.leftOut]);
+    if (db.kv(`savedSig:${r.id}`) === sig) return;
+    const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
+    const end = r.ended ?? db.now(), by = r.withdrawn_by;
+    db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
+      machine: hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: true } });
+    db.kv(`savedSig:${r.id}`, sig);
+  }
+  // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
+  async function saveKept(r, cause) {
+    if (!adapters.agent?.save) return;
+    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
+    catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
+  }
+
   async function sweep() {
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
@@ -360,8 +381,11 @@ export function createController(db, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } })); unswept.delete(r.id); }
-      catch (e) { unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`); }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      catch (e) {
+        unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
+        if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
+      }
     }
     keepUnswept();
     db.meta('swept_at', mark); // after the runs are handled and the failed ones kept: a crash before this repeats the sweep, it never forgets a run
@@ -809,6 +833,7 @@ export function createController(db, cfg) {
         if (h.child && r.state === 'running' && r.claim_until < db.now() - ttl) { log(`${r.id} job wedged: killed`); signal(h.child, 'SIGKILL', true); }
         continue;
       }
+      await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
       let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
       if (again === 'kept' && r.state === 'interrupted') again = await placedAway(r, cut);
@@ -885,7 +910,7 @@ export function createController(db, cfg) {
       // no lock in this machine's clone and no outage here.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!onTracker(held.output) && !onGithub(held.output)) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -919,6 +944,7 @@ export function createController(db, cfg) {
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
+    clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
     for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!['waiting', 'running', 'interrupted', 'cancelling'].includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
@@ -1297,7 +1323,7 @@ export function createController(db, cfg) {
     clearTimeout(timer);
     for (const [id, h] of live) {
       if (h.child) signal(h.child, 'SIGKILL', true);
-      db.moveRun(id, ['running'], 'interrupted');
+      if (db.moveRun(id, ['running'], 'interrupted')) { const r = db.run(id); if (r) await saveKept(r, 'engine-shutdown'); }
     }
     await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
     return { left: live.size };

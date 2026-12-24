@@ -1,0 +1,57 @@
+// The code readers of the typed proof sources (src/proof-select.mjs holds the selector grammar): the text each source type gives, then
+// the number its selector takes from it. No agent session is started for a typed source (owner, 2026-12-23).
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { runTree } from '../adapters/exec.mjs';
+import { selectFault, selectValue } from './proof-select.mjs';
+
+// The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
+// adapters.boardQuery and adapters.metric (the providers the engine has). A reader throws with the reason it cannot read the source.
+const gh = (ctx, path) => ctx.gh(path);
+function repoOf(ctx, s) {
+  const slug = s.repo.includes('/') ? s.repo : ctx.slug?.(s.repo);
+  if (!slug) throw new Error(`the repository "${s.repo}" is not one this engine can name as owner/name`);
+  return slug;
+}
+export const READERS = {
+  'pull-request': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/pulls/${s.number}`),
+  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(s.workflow)}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
+  'github-query': (s, ctx) => gh(ctx, s.repo ? `repos/${repoOf(ctx, s)}/${s.query.replace(/^\//, '')}` : `users/${s.owner}/${s.query.replace(/^\//, '')}`),
+  'web-page': async (s, ctx) => {
+    const r = await ctx.fetch(s.url);
+    if (!r.ok) throw new Error(`the page answered ${r.status}`);
+    return r.text();
+  },
+  file: (s, ctx) => ctx.read(s.path),
+  command: (s, ctx) => ctx.shell(s.command),
+  'board-query': async (s, ctx) => {
+    if (!ctx.boardQuery) throw new Error('this engine has no board reader for a board-query');
+    return ctx.boardQuery(s.query);
+  },
+  metric: async (s, ctx) => {
+    if (!ctx.metric) throw new Error(`this engine has no reader for the metric provider "${s.provider}"`);
+    return ctx.metric(s.provider, s.name);
+  },
+};
+
+export const CODE_TIMEOUT = 60_000;
+export const defaultContext = (extra = {}) => ({
+  gh: path => runTree('gh', ['api', path], { timeout: CODE_TIMEOUT }),
+  fetch: url => fetch(url, { signal: AbortSignal.timeout(CODE_TIMEOUT) }),
+  read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
+  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT }),
+  ...extra,
+});
+
+// The check-in of one due proof by code: { value } when its source gave the number, else { unread: reason }. Never starts an agent.
+export async function readByCode(p, ctx) {
+  const s = p.source, reader = READERS[s?.type];
+  if (!reader) return { unread: true, reason: `no code reader for a ${s?.type} source` };
+  const select = s.select ?? (s.type === 'command' ? 'number' : null);
+  const why = selectFault(s.type, select);
+  if (why) return { unread: true, reason: `the proof has no selector code can run: ${why}` };
+  if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
+  let text;
+  try { text = await reader(s, ctx); } catch (e) { return { unread: true, reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
+}

@@ -204,7 +204,8 @@ export function builtins(adapters, rules = {}) {
       if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
       if (gap) throw Object.assign(new Error(gap), { sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
-      const limited = prLimitHold(db, run);
+      // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
+      const limited = prLimitHold(db, run, { paced: !db.pr(run) });
       if (limited) throw limited;
       let url;
       try { url = await hub(ticket).openPr({ ...pr, ticket: ticket.id }); }
@@ -269,7 +270,7 @@ export function builtins(adapters, rules = {}) {
     'report.data': reads(({ db, ticket }) => reportData(db, ticket)),
     'report.save': data(ctx => saveAgentReport(ctx.db, ctx)),
     // The proof check of an outcome's due proofs (src/proof-read.mjs): the due proofs, whether one is left to read, then the count.
-    'proofs.due': ({ db, ticket }) => readDue(db, ticket),
+    'proofs.due': ({ db, ticket }) => readDue(db, ticket, { ctx: { slug: n => adapters.repoInfo?.[n]?.github, ...adapters.proofRead } }),
     'proofs.any': data(({ outputs }) => (outputs.due?.proofs?.length ?? 0) > 0),
     'proofs.count': data(({ db, run, ticket, outputs }) => countProofs(db, run, ticket, outputs, adapters, rules)),
     // The why step runs only when the count left a proof red; explain acts on its picks (src/proof-why.mjs).

@@ -7,7 +7,7 @@ import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate } from './board-facts.mjs';
-import { isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
+import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
@@ -203,7 +203,9 @@ function staleLeft(db, t, kids) {
 export const billingKey = repo => `billing:${repo ?? ''}:`;
 export function billingHold(db, repo) {
   const a = db.keyed(billingKey(repo)).at(-1);
-  return a && !db.entries(a.ticket, 'answer').some(x => x.round === a.body.round) ? a : null;
+  // A repository that joined another ticket's question names the carrying ticket and round in `on`: that answer lifts its hold.
+  const at = a?.body.on?.ticket ?? a?.ticket;
+  return a && !db.entries(at, 'answer').some(x => x.round === a.body.round) ? a : null;
 }
 
 // The shortest loop of open blockers that leads from a ticket back to itself, or null.
@@ -591,6 +593,7 @@ function waitWhy(db, t) {
     if (u?.kind === 'time') {
       if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
       // A fault that sends the step on at once (its retry time has come) waits for a cell, not for the fault (live, 2026-12-22).
+      if (o.kind === 'transient' && isPrPace({ message: o.error })) return `waits its turn: ${words}`;
       if (o.kind === 'transient') return u.at <= db.now() ? `tries again when a cell is free: ${words}` : `waits out a fault, then tries again: ${words}`;
       if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
       if (o.look) return `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`;

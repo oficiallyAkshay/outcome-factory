@@ -1,7 +1,7 @@
 // A public repository of the engine's list must count its clones and show the count: one alarm line per repository, keyed
 // clonometer:<owner/name>, up while the counter or its badge is missing or the counter's last finished run failed. The next read
 // that finds the counter, the badge and a good run clears it. Forks, archived and private repositories are not asked.
-// The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
+// The repositories come from GitHub's list of the owner's public ones. The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
 
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
 export const BADGE_FILE = 'badges/clones.json';
@@ -20,16 +20,37 @@ export function judge(f) {
   return faults.length ? `${faults.join('; ')}` : null;
 }
 
-// Reads each hub once and raises or clears its alarm. A read that fails leaves the repository's alarm as it was.
-export async function watchClonometer(db, hubs) {
-  const raised = [];
-  for (const hub of hubs ?? []) {
-    if (!hub?.slug || !hub.counterFacts) continue;
+// The owner's public, non-fork, non-archived repositories, read from GitHub in one call: slugs. A failed read throws.
+export async function listPublic(owner, run) {
+  const out = await run('gh', ['repo', 'list', owner, '--visibility', 'public', '--source', '--no-archived', '--json', 'nameWithOwner', '--limit', '1000'], { timeout: 120_000 });
+  const rows = JSON.parse(out);
+  if (!Array.isArray(rows)) throw new Error('GitHub gave no repository list');
+  return rows.map(r => String(r?.nameWithOwner ?? '')).filter(Boolean);
+}
+
+// Reads every public repository of the owners of the configured hubs once and raises or clears its alarm. The slugs come from
+// GitHub, not from the settings: a repository the engine does not list gets a reader from make(slug), a listed one keeps its hub.
+// A list that fails leaves every alarm as it was; a facts read that fails leaves that repository's alarm as it was. An alarm
+// of a repository that is no longer in the list (private, archived, gone) is cleared.
+export async function watchClonometer(db, hubs, { run, make } = {}) {
+  const known = new Map((hubs ?? []).filter(h => h?.slug).map(h => [String(h.slug).toLowerCase(), h]));
+  const owners = [...new Set([...known.values()].map(h => String(h.slug).split('/')[0]))];
+  const slugs = [];
+  for (const o of owners) {
+    try { slugs.push(...await listPublic(o, run)); } catch { return []; }
+  }
+  const raised = [], seen = new Set();
+  for (const slug of slugs) {
+    if (seen.has(slug.toLowerCase())) continue;
+    seen.add(slug.toLowerCase());
+    const hub = known.get(slug.toLowerCase()) ?? make?.(slug);
+    if (!hub?.counterFacts) continue;
     let facts;
     try { facts = await hub.counterFacts(); } catch { continue; }
     const why = judge(facts);
-    if (why) { db.alarm({ key: alarmKey(hub.slug), text: `${hub.slug}: ${why}` }); raised.push(String(hub.slug)); }
-    else db.clearAlarm(alarmKey(hub.slug));
+    if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
+    else db.clearAlarm(alarmKey(slug));
   }
+  for (const a of db.alarms()) if (a.key.startsWith('clonometer:') && !seen.has(a.key.slice(11))) db.clearAlarm(a.key);
   return raised;
 }

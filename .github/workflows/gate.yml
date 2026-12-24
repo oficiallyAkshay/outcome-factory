@@ -44,14 +44,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      # Full history: Spillproof tells the commits a pull request adds from the base's by walking back to it, and a shallow
+      # checkout makes the head look like a root commit, so it would screen every file in the tree as new.
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      # The private word list is the repository secret OF_LEAK_WORDS (comma-separated), so the scan names nothing private.
+      # CI runs the general rules only (key shapes, addresses). The private words are checked before the push, by the guard on each machine.
       - run: node scripts/leak-scan.mjs
-        env:
-          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - run: npm pack --dry-run
+      # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
+      # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
+      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:

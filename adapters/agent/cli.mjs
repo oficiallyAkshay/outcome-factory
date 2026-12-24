@@ -10,6 +10,8 @@ import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { keepFolder, dropKept } from './save-work.mjs';
+import { privateWords } from '../../src/screen.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS } from './cells.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
@@ -112,6 +114,7 @@ export const FOLLOW_MODEL = 'default';
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
+  const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
@@ -125,7 +128,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, words: () => privateWords(pushRules?.screen), ...(cfg.copy && { copy: cfg.copy }), ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
@@ -581,10 +584,32 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       await farSync(wt.path(runId), wt.branch(runId, ticket?.id));
       return true;
     },
+    // The end of a run: a run short of done is saved whole first (worktree.mjs close, save-work.mjs), and the result goes back for the
+    // controller's entry. A run with no repository has its whole folder copied to the kept folder. The kept folder goes when the ticket is over.
     async finish({ run: runId, done = false, ticket }) {
-      if (wt) return wt.close(runId, { done, ticket: ticket?.id });
-      const own = folderOf(runId);
-      if (own) rmSync(own, { recursive: true, force: true });
+      const over = ticket?.intent === 'closed' || ticket?.intent === 'cancelled';
+      if (wt) {
+        const saved = await wt.close(runId, { done, ticket: ticket?.id });
+        if (over && ticket?.id) wt.dropKept(ticket.id);
+        return saved;
+      }
+      const own = folderOf(runId), kept = keptOf(ticket?.id, runId);
+      if (!own || !existsSync(own)) { if (over && kept) dropKept(dirname(kept)); return null; }
+      let saved = null;
+      if (!done && kept) {
+        saved = keepFolder(own, kept, cfg.copy ? { copy: cfg.copy } : {});
+        if (!saved.whole) throw Object.assign(new Error(`the folder ${own} was kept: ${saved.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved });
+      }
+      rmSync(own, { recursive: true, force: true });
+      if (over && kept) dropKept(dirname(kept));
+      return saved;
+    },
+    // A run that goes on under the same id (a shutdown, a restart or a crash marks it interrupted) keeps its worktree: the same save,
+    // with no removal. Returns the save's result, or null when it has no worktree or folder.
+    async save({ run: runId, ticket }) {
+      if (wt) return wt.save(runId, ticket?.id);
+      const own = folderOf(runId), kept = keptOf(ticket?.id, runId);
+      return own && kept && existsSync(own) ? keepFolder(own, kept, cfg.copy ? { copy: cfg.copy } : {}) : null;
     },
     async reply({ ticket, text, question }) {
       const prompt = `A person asked a question on ticket ${ticket.id}: ${ticket.title ?? ''}.\n` +

@@ -47,8 +47,8 @@ test('a shape fault asks on its own ticket and never waits on the same fault of 
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
   const error = 'invalid result: $.result: expected string, got object';
-  const one = await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
-  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  const one = await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
   assert.equal(one.asked, 1);
   assert.equal(two.asked, 1, 'its own question');
   assert.equal(two.joins, undefined);
@@ -59,8 +59,8 @@ test('other faults still share one question', async () => {
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
   const error = 'spawn git ENOENT';
-  await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
-  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
   assert.deepEqual(two.joins, { ticket: 'T-1', round: 1 });
 });
 

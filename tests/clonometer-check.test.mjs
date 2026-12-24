@@ -18,21 +18,43 @@ test('private, fork and archived repositories are not asked', () => {
   for (const o of [{ visibility: 'private' }, { fork: true }, { archived: true }]) assert.equal(judge(pub({ ...o, workflows: [], readme: '' })), null);
 });
 
-test('one alarm line for each faulty repository, cleared once it is fixed, unread repositories left as they were', async () => {
+test('the repositories come from the GitHub list: an unconfigured one is read, a failed list leaves the alarms, a left one is cleared', async () => {
   const db = open(':memory:');
-  let facts = pub({ workflows: [] }), fail = false;
-  const hub = { slug: 'o/R', counterFacts: async () => { if (fail) throw new Error('boom'); return facts; } };
-  assert.deepEqual(await watchClonometer(db, [hub]), ['o/R']);
-  assert.equal(db.alarmed(alarmKey('o/R')).count, 1);
-  assert.equal(db.alarms().length, 1);
-  await watchClonometer(db, [hub]);
+  let listed = ['o/Conf', 'o/Extra'], listFails = false;
+  const calls = [];
+  const run = async (cmd, args) => { calls.push([cmd, ...args]); if (listFails) throw new Error('no'); return JSON.stringify(listed.map(nameWithOwner => ({ nameWithOwner }))); };
+  const facts = { 'o/Conf': pub(), 'o/Extra': pub({ workflows: [] }) };
+  const hubs = [{ slug: 'o/Conf', counterFacts: async () => facts['o/Conf'] }];
+  const made = [];
+  const make = slug => { made.push(slug); return { slug, counterFacts: async () => facts[slug] }; };
+  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), ['o/Extra']);
+  assert.deepEqual(made, ['o/Extra']);
+  assert.deepEqual(calls[0].slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
+  assert.equal(db.alarmed(alarmKey('o/Extra')).count, 1);
+  await watchClonometer(db, hubs, { run, make });
   assert.equal(db.alarms().length, 1, 'still one line');
-  fail = true;
-  await watchClonometer(db, [hub]);
-  assert.equal(db.alarmed(alarmKey('o/R')).count > 0, true, 'a failed read keeps the line');
-  fail = false; facts = pub();
-  assert.deepEqual(await watchClonometer(db, [hub]), []);
+  listFails = true;
+  await watchClonometer(db, hubs, { run, make });
+  assert.equal(db.alarms().length, 1, 'a failed list keeps the line');
+  listFails = false; facts['o/Extra'] = pub();
+  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), []);
   assert.equal(db.alarms().length, 0);
+  facts['o/Extra'] = pub({ workflows: [] });
+  await watchClonometer(db, hubs, { run, make });
+  listed = ['o/Conf'];
+  await watchClonometer(db, hubs, { run, make });
+  assert.equal(db.alarms().length, 0, 'a repository no longer public is cleared');
+});
+
+test('a failed facts read leaves that repository alarm as it was', async () => {
+  const db = open(':memory:');
+  let fail = false;
+  const run = async () => JSON.stringify([{ nameWithOwner: 'o/R' }]);
+  const hubs = [{ slug: 'o/R', counterFacts: async () => { if (fail) throw new Error('boom'); return pub({ workflows: [] }); } }];
+  await watchClonometer(db, hubs, { run });
+  fail = true;
+  await watchClonometer(db, hubs, { run });
+  assert.equal(db.alarmed(alarmKey('o/R')).count > 0, true);
 });
 
 // The adapter read, on a replayed GitHub: the shape the contents, runs and readme endpoints answer.
