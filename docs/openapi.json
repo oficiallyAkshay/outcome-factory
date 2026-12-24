@@ -20,8 +20,8 @@
     },
     "schemas": {
       "WaitForTurn": {
-        "type": ["object", "null"],
-        "description": "A wait for a turn to open a pull request, as fields, beside the words of `explain`. A wait, never a fault or blocked work. `null` when the ticket waits for no turn.",
+        "type": "object",
+        "description": "A wait for a turn to open a pull request, as fields, beside the words of `explain`. A wait, never a fault or blocked work. Left out when the ticket waits for no turn.",
         "required": ["turn", "service", "kind", "since", "until", "ms", "problem", "cause"],
         "properties": {
           "turn": { "type": "boolean", "description": "Always true: the wait is for a turn." },
