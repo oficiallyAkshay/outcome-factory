@@ -176,7 +176,7 @@ test('failed checks send the run back to its build step with the failing checks 
   assert.match(seen.join(' '), /checks failed on pull request 7: gate/);
 });
 
-test('a conflict with no onConflict asks Try again or Drop it and does not stop the ticket', async () => {
+test('a conflict with no onConflict and no place to file a fix asks no one, holds the step with an alarm and does not stop the ticket', async () => {
   const { createController } = await import('../src/controller.mjs');
   const db = open(':memory:');
   const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
@@ -185,9 +185,10 @@ test('a conflict with no onConflict asks Try again or Drop it and does not stop 
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'waiting');
-  assert.match(db.openQuestion('C-2').body.text, /keeps failing: what next\?$/);
-  assert.match(db.openQuestion('C-2').body.evidence.join('\n'), /merge conflict on pull request 7/);
-  assert.deepEqual(db.openQuestion('C-2').body.choices.map(c => c.label), ['Try again', 'Drop it']);
+  assert.equal(db.openQuestion('C-2'), null, 'a failure of no owner class is never asked');
+  const alarms = db.alarms().filter(x => x.key.startsWith('engine:stuck:C-2:'));
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /merge conflict on pull request 7/);
 });
 
 test('a repo: label routes the ticket, and steps reach that repository', async () => {
