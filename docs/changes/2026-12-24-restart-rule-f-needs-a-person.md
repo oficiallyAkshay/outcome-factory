@@ -1,0 +1,1 @@
+A review run that follows a keep-open or withdrawn end now starts under rule f only when a person answered, or reopened the ticket, after that run ended: a line the engine or the run wrote never gives rule f, and a cleared cause the rule no longer bears out is dropped with its reason recorded.
