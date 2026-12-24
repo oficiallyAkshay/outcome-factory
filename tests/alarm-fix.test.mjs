@@ -1,50 +1,44 @@
-// A fix-class alarm raised again and again files one fix ticket through the fix index and is marked acted (src/alarm-fix.mjs).
+// A repeating fix-class alarm gets one fix ticket and is marked acted; `alarms check unacted` counts what is left (src/alarm-fix.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { unacted, fixRepeatingAlarms } from '../src/alarm-fix.mjs';
+import { fixRepeating, unactedCount, REPEATS } from '../src/alarm-fix.mjs';
 
-const BODY = 'Goal\n\n## Done when\n- Nothing repeats';
 function board() {
   const db = open(':memory:');
-  db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the alarms', body: BODY });
-  return { db, adapters: { tracker: local({ db }) }, into: { under: 'F' } };
+  db.upsertTicket({ id: 'F', source: 's', job: 'review', intent: 'open', title: 'Fix the engine', body: 'Goal\n\n## Done when\n- It holds' });
+  return { db, adapters: { tracker: local({ db }) }, rules: { filing: { alarms: { under: 'F' } } } };
 }
-const raise = (db, n, key = 'engine:tick') => { for (let i = 0; i < n; i++) db.alarm({ key, text: 'tick: it broke', cause: 'broke' }); };
+const raise = (db, key, n, extra = {}) => { for (let i = 0; i < n; i++) db.alarm({ key, text: 'it failed', cause: 'it-failed', ...extra }); };
 
-test('a fix alarm raised three times is unacted, files one ticket, and is then acted', async () => {
-  const { db, adapters, into } = board();
-  raise(db, 2);
-  assert.equal(unacted(db).length, 0, 'two raises do not repeat enough');
-  raise(db, 1);
-  assert.equal(unacted(db).length, 1);
-  const [id] = await fixRepeatingAlarms(db, adapters, { into });
-  assert.match(db.ticket(id).title, /^Fix the repeating alarm engine:tick/);
-  assert.equal(db.ticket(id).parent, 'F');
-  assert.equal(unacted(db).length, 0);
-  assert.equal(db.alarms()[0].acted, 1);
-  raise(db, 1);
-  assert.deepEqual(await fixRepeatingAlarms(db, adapters, { into }), [], 'an acted alarm files nothing more');
-  assert.equal(db.children('F').filter(t => t.kind !== 'gate').length, 1);
+test('a fix alarm raised 3 times is filed once, marked acted and no longer counted; owner and short ones are never counted', async () => {
+  const { db, adapters, rules } = board();
+  raise(db, 'engine:tick', REPEATS - 1);
+  raise(db, 'engine:restart', REPEATS + 2);
+  raise(db, 'engine:load', REPEATS + 2, { until: db.now() + 60_000 });
+  assert.equal(unactedCount(db), 0, 'two raises of a fix alarm, an owner alarm and a wait alarm are not counted');
+  raise(db, 'engine:tick', 1);
+  assert.equal(unactedCount(db), 1);
+  const r = await fixRepeating(db, adapters, rules);
+  assert.deepEqual([r.filed, r.reused, r.failed], [1, 0, []]);
+  assert.equal(unactedCount(db), 0);
+  assert.equal(db.children('F').filter(t => /alarm that repeats/.test(t.title)).length, 1);
+  assert.match(db.alarms().find(a => a.key === 'engine:tick').action, /filed the fix/);
+  assert.equal((await fixRepeating(db, adapters, rules)).filed, 0, 'nothing is filed twice');
 });
 
-test('an owner alarm and a wait alarm are not counted, and no open outcome leaves the alarm unacted', async () => {
-  const { db, adapters, into } = board();
-  raise(db, 4, 'engine:claude-login');
-  raise(db, 4, 'engine:load');
-  assert.equal(unacted(db).length, 0);
-  raise(db, 3);
-  assert.deepEqual(await fixRepeatingAlarms(db, adapters, { into: { under: 'missing' } }), []);
-  assert.equal(unacted(db).length, 1);
-  assert.deepEqual(await fixRepeatingAlarms(db, adapters, {}), []);
-});
-
-test('a new episode after a clear starts unacted again', async () => {
-  const { db, adapters, into } = board();
-  raise(db, 3);
-  await fixRepeatingAlarms(db, adapters, { into });
-  db.clearAlarm('engine:tick');
-  raise(db, 3);
-  assert.equal(unacted(db).length, 1);
+test('with no filing outcome nothing is filed; with one, each alarm of its own cause gets a ticket', async () => {
+  const { db, adapters, rules } = board();
+  raise(db, 'engine:tick', REPEATS);
+  raise(db, 'engine:step', REPEATS, { cause: 'it-failed' });
+  const none = await fixRepeating(db, adapters, {});
+  assert.equal(none.filed, 0);
+  assert.equal(unactedCount(db), 2, 'with no fix outcome both stay unacted');
+  const a = db.alarms().find(x => x.key === 'engine:tick'), b = db.alarms().find(x => x.key === 'engine:step');
+  assert.equal(a.cause, 'engine:tick:it-failed');
+  assert.notEqual(a.cause, b.cause);
+  const r = await fixRepeating(db, adapters, rules);
+  assert.equal(r.filed, 2);
+  assert.equal(unactedCount(db), 0);
 });

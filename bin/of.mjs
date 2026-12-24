@@ -28,8 +28,8 @@ import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
-import { unacted } from '../src/alarm-fix.mjs';
 import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
+import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -711,7 +711,7 @@ const commands = {
       const cfg = loadConfig(o.config);
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { n = what === 'unacted' ? unacted(db).length : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
+      try { n = what === 'unacted' ? unactedCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
     } catch (e) { console.error(`alarms check ${what}: ${e.message}`); process.exitCode = 1; return; }
     console.log(n);
   },

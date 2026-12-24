@@ -10,7 +10,6 @@ import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
 import { tellStuckProofs } from './proof-schedule.mjs';
-import { fixRepeatingAlarms } from './alarm-fix.mjs';
 
 const LIMIT = 1 << 20; // 1 MiB of body at most
 
@@ -195,7 +194,6 @@ export async function pullAndTick({ cfg, db, adapters, ctl, hooked = false, faul
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring engine alarm files its fix ticket; paused, the engine files nothing (the count is kept).
   if (!cfg.paused) try { await escalateAlarms(db, adapters.tracker, { into: cfg.filing?.alarms, lanes: cfg.lanes }); } catch (e) { warn(`alarm escalation failed: ${e.message}`); }
-  if (!cfg.paused) try { await fixRepeatingAlarms(db, adapters, { into: cfg.filing?.alarms }); } catch (e) { warn(`repeating alarm fix not filed: ${e.message}`); }
   tickProgress(db);
   // Paused, the engine reads the tracker and stores what it says, but sends nothing back: a push moves tickets in the tracker.
   if (!cfg.paused && adapters.tracker?.push) {

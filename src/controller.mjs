@@ -35,6 +35,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleClosedAsks, trackerCause } from './questions.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
+import { fixRepeating } from './alarm-fix.mjs';
 import { recordFail, clearStuckAlarms } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
@@ -831,6 +832,7 @@ export function createController(db, cfg) {
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     try { await bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(holdReason(db, { ...t, stage: 'ready' })?.code))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { const r = await bound(fixRepeating(db, adapters, rules)); if (r.filed || r.reused) log(`repeating alarms: ${r.filed} fix tickets filed, ${r.reused} reused`); for (const f of r.failed) log(`alarm ${f.key} not filed: ${f.error}`); } catch (e) { log(`repeating alarms not filed: ${e.message ?? e}`); }
     try { await bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy })); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
     try { await bound(proofLooks(db, adapters)); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
