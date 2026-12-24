@@ -126,8 +126,34 @@ test('the pace comes back to a step below the one that was refused', () => {
   const refused = stateOf(db).gaps['pr.new'];
   assert.ok(refused > GAP * 1.5 && refused <= GAPMAX);
   c.at(2 * FIRST + 1); hold(db, 'github', 'pr.new', 'c'); settle(db, 'github', 'pr.new', 'c', 'pass');
-  assert.ok(stateOf(db).gaps['pr.new'] < refused, 'one pass steps down');
-  assert.ok(stateOf(db).gaps['pr.new'] > GAP, 'but not in one leap to the start');
+  assert.ok(stateOf(db).gaps['pr.new'] <= refused, 'a pass never slows the pace');
+  assert.ok(stateOf(db).gaps['pr.new'] >= refused / 1.5 * 1.5 - 1 && stateOf(db).gaps['pr.new'] > GAP, 'but not in one leap to the start');
+});
+
+test('after one refusal at the base gap, 50 passes keep the gap at least 1.5 times the refused gap', () => {
+  const c = clock(), db = mem(c);
+  hold(db, 'github', 'pr.new', 'a'); settle(db, 'github', 'pr.new', 'a', 'refused');
+  c.at(FIRST + 1);
+  for (let i = 0; i < 50; i++) { const r = `p${i}`; hold(db, 'github', 'pr.new', r); settle(db, 'github', 'pr.new', r, 'pass'); c.at(5 * MIN); }
+  assert.ok(stateOf(db).gaps['pr.new'] >= GAP * 1.5);
+});
+
+test('the floor goes back one step only after six hours with no refusal', () => {
+  const c = clock(), db = mem(c), HOURS = 60 * MIN;
+  hold(db, 'github', 'pr.new', 'a'); settle(db, 'github', 'pr.new', 'a', 'refused');
+  c.at(FIRST + 1); hold(db, 'github', 'pr.new', 'b'); settle(db, 'github', 'pr.new', 'b', 'refused'); // refused at 1.5x: the floor is 2.25x
+  const pass = r => { c.at(FIRST + 1); hold(db, 'github', 'pr.new', r); settle(db, 'github', 'pr.new', r, 'pass'); return stateOf(db).gaps['pr.new']; };
+  const top = GAP * 2.25;
+  assert.equal(pass('p1'), top);
+  c.at(5 * HOURS);
+  assert.equal(pass('p2'), top, 'under six hours: the floor stands');
+  c.at(1.5 * HOURS);
+  const g = pass('p3');
+  assert.ok(g < top && g >= GAP * 1.5, 'after six calm hours the floor is one step lower, not at the base');
+  for (let i = 0; i < 60; i++) assert.ok(pass(`q${i}`) >= GAP * 1.5, 'and it stays at that step');
+  c.at(6 * HOURS);
+  for (let i = 0; i < 80; i++) pass(`z${i}`);
+  assert.equal(stateOf(db).gaps['pr.new'], GAP, 'a second calm run brings it back to the base gap');
 });
 
 test('a bad clock does not hold the writers for ever: times far ahead are cut back', () => {
@@ -145,9 +171,10 @@ test('a bad clock does not hold the writers for ever: times far ahead are cut ba
 
 test('the times come from the database, never the machine: a moved database clock moves the turns', () => {
   const c = clock(), db = mem(c), real = Date.now();
+  c.set(real + 30 * 24 * 60 * MIN);
   hold(db, 'github', 'pr.new', 'a'); const b = hold(db, 'github', 'pr.new', 'b');
   assert.equal(b.at, c.now() + LEAST);
-  assert.ok(Math.abs(b.at - real) > 10 * 24 * 60 * MIN || true);
+  assert.ok(Math.abs(b.at - real) > 10 * 24 * 60 * MIN, 'the clock is far from the machine clock');
   c.at(GAP); assert.equal(hold(db, 'github', 'pr.new', 'b'), null);
 });
 

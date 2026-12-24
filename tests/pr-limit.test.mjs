@@ -102,7 +102,7 @@ test('new pull requests go out one turn apart, each run keeps its turn, and an o
   assert.equal(hold('r1'), null, 'a quiet time leaves no wait');
 });
 
-test('a refusal slows the pace and passes bring it back; no crowd goes out when the wait ends', () => {
+test('a refusal slows the pace and passes keep it a step slower; no crowd goes out when the wait ends', () => {
   // the pace once the carried turns are used: the gap between the 5th and the 6th of six asked together
   const f = four(), gap = () => {
     const runs = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'], t = runs.map(r => prLimitHold(f.db, r)?.retryAt ?? f.now());
@@ -123,5 +123,5 @@ test('a refusal slows the pace and passes bring it back; no crowd goes out when 
   const slow = gap();
   assert.ok(slow > PR_PACE && slow <= 1.5 * PR_PACE, 'slowed once, not twice');
   for (let i = 0; i < 40; i++) prLimitSettle(f.db, 'r1', null);
-  assert.equal(gap(), PR_PACE, 'back to the pace');
+  assert.equal(gap(), slow, 'passes keep the pace a step slower than the refused one: it does not go back to the pace that was refused');
 });
