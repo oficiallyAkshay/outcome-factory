@@ -108,17 +108,22 @@ export const FIXES = {
       f.machineCause ? `The cause is in the machine ${f.machine}, not in a repository: a checkout that is behind or dirty, a script in no branch, or a source read on another machine.` : 'Find why the source cannot be read and fix that.',
       'The proof is read again after a longer wait each time, up to a day, and at once when the cause clears.', '', 'Done when:', `- The proof check of line ${f.l.line} reads its source again on ${f.machine}.`].join('\n'),
   },
-  // An alarm of the fix class that repeats (src/alarm-fix.mjs): one ticket for its cause while one is open.
+  // An alarm that keeps coming back (src/alarm-fix.mjs): one ticket for each cause, whatever the tickets and repositories it was raised
+  // on. Filed under the nearest open outcome of the first alarm's ticket, else under `filing.alarms.under`.
   alarm: {
-    trigger: 'a standing alarm of the fix class raised at least 3 times in its episode',
+    trigger: 'an alarm cause raised 3 times, recovered 3 times in 24 hours, or standing for 1 hour',
     under: f => f.under,
-    line: () => null,
-    causes: f => [`alarmfix:open:${f.alarm.cause ?? f.alarm.key}`.slice(0, 400)],
-    key: f => `alarmfix:${f.alarm.key}:${f.alarm.first}`,
-    repo: () => null,
-    title: f => `Fix the alarm that repeats: ${f.alarm.cause ?? f.alarm.key}`,
-    body: f => [`The alarm ${f.alarm.key} stands and was raised ${f.alarm.count} times.`, `Cause: ${f.alarm.cause ?? 'none given'}`, `Text: ${String(f.alarm.text).slice(0, 1000)}`,
-      'Done when:\n- A test shows the cause is gone, and the alarm does not stand again.'].join('\n\n'),
+    line: f => f.line ?? null,
+    causes: f => [`alarm:${f.cause}`.slice(0, 400)],
+    key: f => `alarm:${f.cause}:${f.prior ?? 'new'}`.slice(0, 400),
+    repo: f => f.into?.repo ?? null,
+    title: f => `Fix the recurring alarm ${f.cause}`,
+    body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
+      `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
+      `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${new Date(f.first).toISOString()}, last at ${new Date(f.last).toISOString()}.`,
+      f.prior ? `The earlier fix ${f.prior} is done and the engine has restarted since, yet the cause is raised again. Find what that fix missed.` : null,
+      'Find why this alarm keeps firing and fix that cause.',
+      `The engine files no other ticket for ${f.cause} while this one is open; an alarm raised on this ticket joins it.`].filter(Boolean).join('\n\n'),
   },
   // The owner's Fix it on a watch's finding question (src/watch.mjs). One for each finding while its fix is open.
   watcher: {
