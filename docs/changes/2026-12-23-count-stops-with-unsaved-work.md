@@ -1,0 +1,1 @@
+Each stop of a run now writes one entry with its cause, whatever the cause, and `outcome-factory stops --hours 24 --unsaved` prints how many stops lost work, or may have. The engine also makes one test stop a day through the real save, and a day with no stops reads 0 only when that test passed.
