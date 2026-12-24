@@ -288,3 +288,14 @@ test('a wait for time with no reason, a time past or a time more than a day away
     assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, name);
   }
 });
+
+test('a redo of the run gives the look-again send-back once more, so the redo\'s own bare look is sent back, not failed', async () => {
+  const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
+  const redone = () => { db.addEntry({ ticket: 'W-1', kind: 'instruction', key: `redo:${db.runsOf('W-1')[0].id}:build/merged:1`, body: { text: "The pull request's checks failed." } }); return bare(); };
+  const good = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: process.pid } } }); };
+  const s = world([bare, redone, good]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 3, 'the redo\'s bare look was sent back again');
+  assert.ok(!s.held()?.output.failure, 'the run did not stop');
+  assert.ok(s.held()?.output.until, 'the look is set');
+});
