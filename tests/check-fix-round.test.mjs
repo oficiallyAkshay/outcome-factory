@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { github, rateGuard, failedLogTail, MAX_LOG } from '../adapters/github.mjs';
+import { github, rateGuard, failedLogTail, failedTestsIn, MAX_LOG } from '../adapters/github.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 // Live shape: the failed-jobs log of a pull request whose coverage check failed on changed lines no test runs
@@ -496,4 +496,10 @@ test('a gate that fails on the head of the last fix round passes on the rerun: n
   assert.equal(reruns, 2, 'one rerun of the untouched head and one of the last round\'s head');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
+
+test('a linter summary line in a failed log is no failed test, so the fix round is not told to run a test that does not exist', () => {
+  const log = ['lint\tRun\tx eslint...Failed', 'lint\tRun\t✖ 1 problem (1 error, 0 warnings)', 'lint\tRun\t  1 error and 0 warnings potentially fixable with the `--fix` option.', 'lint\tRun\t✖ 3 problems (3 errors, 0 warnings)'].join('\n');
+  assert.deepEqual(failedTestsIn(log), []);
+  assert.deepEqual(failedTestsIn('✖ real test name (1.2ms)').map(t => t.name), ['real test name']);
 });
