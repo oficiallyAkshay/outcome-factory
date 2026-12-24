@@ -12,7 +12,9 @@ import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
-import { privateWords } from '../../src/screen.mjs';
+import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
+import { foldSaved, recordFolded } from './fold-saved.mjs';
+import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
@@ -30,9 +32,9 @@ import { healed } from '../../src/engine-alarm.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/signed-in-browser.mjs';
 import { indexWithOwnerRules } from '../../src/instructions.mjs';
-import { buildPack, namesPins } from './pack.mjs';
+import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
-import { newestSaved, resumeStart, resumeFolder } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, setNotesHow, notesHow } from './resume.mjs';
 
 export { PRESETS };
 
@@ -155,12 +157,41 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // takes the remote copy when the worktree holds no work of its own; when both hold work, the newer side goes on and the other is kept.
   // A pictures commit on top (./remote.mjs picturesCommit) is lifted off: its pictures come into the worktree, hidden from git, the
   // worktree follows the commit before it, and the branch on the remote goes back there (only while it still holds that commit).
-  async function farSync(dir, branch, { push = false } = {}) {
+  // The saved commits of stopped runs never go out (./fold-saved.mjs): before the first push of a branch that holds some, each is folded
+  // into the commit after it and the new commits are read by the outbound screen. The local branch moves only after both. A fold that
+  // fails, or a screen stop, throws an error with stayHere: nothing is pushed and the step runs on this machine. A branch the remote
+  // holds already is not folded again (only commits it lacks are).
+  // The card says why a step runs on the engine machine: the act line (cut short) and a note on the ticket with the whole reason.
+  const why = (db, runId, ticket, text) => {
+    if (!db || !runId) return;
+    try { db.noteAct(runId, `This step runs on the engine machine: ${text}`); } catch {}
+    try { if (ticket?.id) db.addEntry({ ticket: ticket.id, kind: 'note', key: `stays-here:${runId}:${db.entries(ticket.id, 'note').length + 1}`, body: { text: `This step runs on the engine machine: ${text}.` } }); } catch {}
+  };
+  async function foldBeforePush(dir, branch, mainRef, { db, ticket } = {}) {
+    const at = remote ?? 'origin', stay = why => Object.assign(new Error(why), { stayHere: true });
+    try {
+      const head = String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
+      let remoteTip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`).catch(() => '')).split(/\s/)[0] || null;
+      if (remoteTip) { await farGit(dir, 'fetch', '-q', at, `+refs/heads/${branch}:refs/remotes/${at}/${branch}`).catch(() => {}); if (!await farGit(dir, 'cat-file', '-e', `${remoteTip}^{commit}`).then(() => true, () => false)) remoteTip = null; }
+      const title = String(ticket?.title ?? '').trim() || `Work of ${ticket?.id ?? 'the ticket'}`;
+      const f = await foldSaved({ git: a => farGit(dir, ...a), tip: head, main: mainRef, remoteTip, title });
+      if (!f) return null;
+      const text = String(await farGit(dir, ...logArgs(), '--reverse', '-M', `${mainRef}..${f.tip}`, ...(remoteTip ? ['--not', remoteTip] : [])));
+      const words = cfg.words ? await cfg.words(pushRules?.repo) : [];
+      const stops = await screenDiff(text, { ...pushRules?.screen, words, held: t => mask(t) !== t, pictures: pictureFolders(pushRules?.screen, pushRules?.repo) });
+      if (stops.length) throw stay(`the outbound screen stopped the saved work (${[...new Set(stops.map(x => x.rule))].join(', ')}), so the branch was not pushed`);
+      await farGit(dir, 'reset', '-q', '--hard', f.tip);
+      if (db && ticket?.id) recordFolded(db, ticket.id, f.stands);
+      return f;
+    } catch (e) { throw e?.stayHere ? e : stay(`the saved commits could not be folded (${String(e?.message ?? e).split('\n')[0].slice(0, 200)}), so nothing was pushed`); }
+  }
+  async function farSync(dir, branch, { push = false, db, ticket } = {}) {
     const at = remote ?? 'origin';
     // Nothing of old history goes out from here either (src/roots.mjs): the roots of the head against the remote main's, read now.
     if (push) {
       const main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
       await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(e => { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread' }); });
+      await foldBeforePush(dir, branch, `refs/remotes/${at}/${main}`, { db, ticket });
       await checkRoots((...a) => farGit(dir, ...a), { branch, commit: 'HEAD', main: `refs/remotes/${at}/${main}`, own: pushRules?.ownRootBranches });
     }
     let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
@@ -234,9 +265,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       : `the branch ${branch} came back from the other machine with no new commit, and the agent there named no commit: its work, if any, did not reach ${remote ?? 'origin'}`;
   }
   // May this step go to the other machine? Not with edits that no commit holds: they exist only here.
-  async function farReady(dir, branch) {
+  async function farReady(dir, branch, who) {
     if (String(await farGit(dir, 'status', '--porcelain')).trim()) return false;
-    await farSync(dir, branch, { push: true });
+    await farSync(dir, branch, { push: true, ...who });
     return true;
   }
 
@@ -441,7 +472,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
       if (pack?.reason) { stayHere(db, runId); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } }
-      const placed = canGo && !pack?.reason;
+      // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
+      const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
+      if (notes?.reason) stayHere(db, runId), why(db, runId, ticket, notes.reason);
+      const placed = canGo && !pack?.reason && !notes?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       // A step for a burst cell that is gone or held by another run is sent nowhere: with no address the job runner would send it to
@@ -453,7 +487,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
       // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
-      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id)).catch(e => {
+      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
+        if (e?.stayHere) { stayHere(db, runId); why(db, runId, ticket, e.message); return false; }
         if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
         stayHere(db, runId);
         if (ticket?.id) markHere(db, ticket.id, 'its repository is archived on GitHub, so its branch cannot go to the other machine', 'other');
@@ -461,6 +496,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       });
       const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
+      if (was && ticket?.id && db) { try { setNotesHow(db, ticket.id, runId, notes?.how === 'in prompt' && away && !away.bare ? 'in prompt' : notesHow(was)); } catch {} }
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
       const NO_ANSWERS = 2; // tries of one step with no answer there: after that many the step runs here
@@ -504,7 +540,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
             const startedAt = db.now();
-            try { got = await call(`${sent}${pack?.text ?? ''}${cfg.factsText?.(step.facts, { db, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${cfg.factsText?.(step.facts, { db, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.host ? at.slice('burst:'.length) : null });
@@ -671,12 +707,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     },
     // A run that moves to another machine (src/controller.mjs placedAgain): its edits are committed and its branch is pushed to the
     // run's own branch first. A fault is thrown with its words; the run then stays here.
-    async handOff({ run: runId, ticket }) {
+    async handOff({ run: runId, ticket, db }) {
       if (!wt || !runId || !existsSync(wt.path(runId))) return true; // no worktree: no work only here
       const dir = wt.path(runId), branch = wt.branch(runId, ticket?.id);
       await wt.save(runId);
       if (String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) throw new Error('the edits of the worktree could not be committed');
-      await farSync(dir, branch, { push: true });
+      await farSync(dir, branch, { push: true, db, ticket });
       return true;
     },
     // A run placed on the other machine that goes on here or on a Railway cell (src/controller.mjs placedBack): what it pushed comes

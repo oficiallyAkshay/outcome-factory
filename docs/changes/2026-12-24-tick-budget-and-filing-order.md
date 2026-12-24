@@ -1,0 +1,1 @@
+The timed live-board tick test no longer fails on a quick CI runner (a calibration loop shorter than 8 ms counts as 8 ms), and the filing check test sets the creation order of its two outcomes, so two upserts in one millisecond no longer drop the fate fault (OSS-4772).
