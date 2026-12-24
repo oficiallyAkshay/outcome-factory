@@ -1139,7 +1139,7 @@ export function failedTestsIn(log) {
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
     if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
-    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name)) return;
+    if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
     at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
     out.push({ name: name.slice(0, 300), file: at });
   });
@@ -1150,6 +1150,9 @@ export function failedTestsIn(log) {
 export const LOG_LINES = 40, MAX_LOG = 6000, CAUSE_LINES = 8;
 const CAUSE_LINE = /(?:^\s*(?:FAIL\b|[✖✕×])|^not ok \d+|\b(?:assist|lint|format)\/[\w/]+|━━|AssertionError|\berror TS\d+|^Error:|##\[error\])/;
 const PLAIN_EXIT = /Process completed with exit code/;
+// The pack check names the kind it refused and a count, never a line ("refused: hostname x10"): the round is told where to look.
+const PACK_REFUSAL = /refused: ([a-z][\w -]*?) x\d+/i;
+const packHint = kind => `The pack check refused "${kind}" and names no line. Read the lines your branch adds (git diff origin/main...HEAD) for that kind: a "hostname" is a word, a dot and a word in code, a comment or a test (a property read, or a file name), so write the dot escaped or rename it. Then run PR_BODY="..." npm run prepush.`;
 export function failedLogTail(log) {
   const jobs = new Map();
   for (const raw of String(log ?? '').split('\n')) {
@@ -1172,7 +1175,9 @@ export function failedLogTail(log) {
     if (head.length + lead.length + body.length > share) body = body.slice(-Math.max(share - head.length - lead.length, 0));
     return head + lead + body;
   }).join('\n');
-  return text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  const kind = PACK_REFUSAL.exec(text)?.[1];
+  const cut = text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
+  return kind ? `${cut}\n${packHint(kind)}` : cut;
 }
 function dedupeTests(list) {
   const seen = new Map();
