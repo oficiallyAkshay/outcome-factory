@@ -1,5 +1,6 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
+import { isPrPace, WRITE_PACE_WORDS } from '../src/error-kind.mjs';
 import { test, before, after } from 'node:test';
 import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
@@ -390,7 +391,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   const local = async (cmd, args, o) => {
     if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; }
     // A transfer that breaks: the ticket branch cannot be fetched from fetch number `cut.downFrom` on.
-    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw new Error('the network is down'); }
+    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw cut.error ?? new Error('the network is down'); }
     return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
   };
   const saved = { ...process.env };
@@ -1014,6 +1015,20 @@ test('a branch that does not come back is a transfer fault: the step waits, asks
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
     assert.deepEqual(seenFaults(rig.db, rig.agent.dir({ run: 'T-1#1' }), out, false).lacks, []);
     assert.equal(sh(w.origin, 'ls-tree', '-r', '--name-only', out.branch).split('\n').filter(f => /\.png$/.test(f)).length, 0, 'the pictures commit left the branch');
+  } finally { rig.done(); }
+});
+
+test('a turn of the write limiter while the work comes back keeps its own words and time, so it holds no other run', async () => {
+  const w = world(), rig = agentRig(w, 'shots');
+  try {
+    rig.cut.downFrom = 1;
+    rig.cut.error = Object.assign(new Error(`${WRITE_PACE_WORDS}: the next try is at 19:43 UTC.`), { retryAt: 7 });
+    const e = await rig.go().catch(x => x);
+    assert.ok(isPrPace(e), e.message);
+    assert.equal(e.retryAt, 7, 'the time the limiter gave');
+    rig.cut.downFrom = Infinity;
+    assert.equal((await rig.go()).status, 'done');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
   } finally { rig.done(); }
 });
 
