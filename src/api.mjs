@@ -6,13 +6,15 @@ import { createServer } from 'node:http';
 import { readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts, turnWait } from './router.mjs';
+const turnField = (db, t) => { const wait = turnWait(db, t); return wait ? { wait } : {}; };
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
+import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -25,7 +27,7 @@ import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setSlotCounts, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
-import { rewriteQuestion, settleClosedAsk } from './questions.mjs';
+import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
@@ -353,7 +355,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), ...turnField(db, t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
@@ -534,7 +536,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
-      json(res, 200, { ticket: params.id, why, explain: why });
+      const wait = turnWait(db, db.ticket(params.id));
+      json(res, 200, { ticket: params.id, why, explain: why, ...(wait && { wait }) });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -585,7 +588,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (!took) throw httpError(502, `the tracker has no ${state} state for ${t.id}`);
       }
       db.upsertTicket({ id: t.id, source: t.source, intent, signed: b.signed });
-      settleClosedAsk(db, t.id);
+      settleUnneeded(db, [t.id]);
       db.wake();
       json(res, 200, placed([db.ticket(t.id)])[0]);
     } },
@@ -913,6 +916,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
+    { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
+      if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
+      json(res, 200, { key: params.key, retry: true });
+    } },
     // Every throughput figure the Home page shows, in one small read (src/throughput.mjs). The plan is kept with the board memo; the
     // units and credit ahead are read each time from the meters' own cache. The stream's `throughput` message says when it changed.
     { method: 'GET', path: '/api/throughput', handler: async ({ res }) => json(res, 200, await throughputNow()) },
@@ -1146,7 +1154,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     }
     const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
     const m = await machine.read().catch(() => ({})), perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: ctx.all.map(t => ({ ticket: t.id, wait: turnWait(db, t) })).filter(x => x.wait).map(({ ticket, wait }) => ({ ticket, ...wait })), pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();
@@ -1164,7 +1172,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
-      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
+      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.key.startsWith('engine:refused:') && { retry: true }) })),
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {

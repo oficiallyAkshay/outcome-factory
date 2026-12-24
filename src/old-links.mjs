@@ -110,7 +110,7 @@ export async function setBlockers(db, tracker, id, { add = [], remove = [] }, ho
   try { for (const x of add) await tracker?.block?.(x, t.id); for (const x of remove) await tracker?.unblock?.(x, t.id); }
   catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
   const cur = db.ticket(t.id);
-  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
+  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) }, { by: 'engine' });
   return db.ticket(t.id);
 }
 

@@ -1,5 +1,6 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
+import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
@@ -18,7 +19,7 @@ import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
-import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
+import { classify, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
@@ -48,6 +49,7 @@ const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream
 export const SCOPED_TESTS = 'Run each test file that covers a file you changed (the test files of the files you changed), each by path. Never run the full test command, a whole test folder or the whole suite: CI runs it on the push.';
 
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
+  need: { kind: 'ticket' },
   quoted: true,
   text: 'File under which repository?',
   body: `${again ? 'Your answer did not name a repository in the list. ' : ''}The finding "${title}" names ${repo}, and the config does not list it. Pick one.`,
@@ -433,7 +435,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const cur = db.ticket(l.waiter);
             if ((cur.blockers ?? []).includes(l.blocker)) continue;
             await adapters?.tracker?.block?.(l.blocker, l.waiter);
-            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
           }
           const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
           const outcomeNote = `${whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : ''}${moves.length ? `. ${moves.map(m => `${m.id} moved under ${m.to}`).join(', ')}, so the wait is a ticket link` : ''}`;
@@ -453,7 +455,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           const cur = db.ticket(ticket.id);
           if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
-          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to });
+          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to }, { by: 'engine' });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
@@ -528,7 +530,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
           return j;
         });
         if (!joined) {
-          const round = await raise(db, ticket.id, { quoted: true, text, body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${error}. No new work starts there until the billing is fixed. Answer once it is.`, choices, class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: error, ...(bk ? { cause: bk } : {}) }, adapters, rules);
+          const round = await raise(db, ticket.id, { need: { kind: 'billing', repo: ticket.repo ?? null }, quoted: true, text, body: `The code host would not run the checks${ticket.repo ? ` of ${ticket.repo}` : ''} for the account's billing: ${error}. No new work starts there until the billing is fixed. Answer once it is.`, choices, class: 'money', suggestion: 'Fix the billing, then answer Billing fixed', evidence: error, ...(bk ? { cause: bk } : {}) }, adapters, rules);
           db.addEntry({ ticket: ticket.id, kind: 'finding', key: next(), body: { repo: ticket.repo ?? null, round, error } });
         }
       }
@@ -556,12 +558,15 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
         if (made === false) note({ error: 'not made: the branch moved since the check, or main conflicts' });
       } else note({ error: 'no checkout, or not a rebase-only repository' });
     }
-    // A fix round that left the pull request's head as it was runs the failed jobs again, once, instead of a new
-    // agent round (a flaky job, or a fault outside the branch). The heads before and after are recorded.
+    // The first failure on a head no fix round has touched, or a fix round that left the head as it was, runs the failed jobs
+    // again, once, instead of a new agent round (a flaky job, or a fault outside the branch: OSS-4733 spent its fix rounds on a
+    // timing-sensitive test that main had fixed). The heads before and after are recorded.
     if (e?.checksFailed && e.head) {
-      const before = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`)).at(-1)?.body.head;
+      const rounds = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
+      const before = rounds.at(-1)?.body.head;
       const key = `rerun:${run}:${sid}:${e.head}`;
-      if (before === e.head && !db.entrySeq(key)) {
+      const untouched = rounds.length === 0 && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
+      if ((before === e.head || untouched) && !db.entrySeq(key)) {
         await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
         db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
         db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
@@ -646,7 +651,7 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
     }
     // A stop of the outbound screen on a filed text is the owner's to answer, like any step's: its question opens and this step waits.
     if (e?.blocked && e.question?.text) {
-      const stop = await raise(db, ticket.id, e.question, adapters, rules);
+      const stop = await raise(db, ticket.id, { need: { kind: 'ticket' }, ...e.question }, adapters, rules);
       db.setStep(run, sid, 'waiting', { picks: { round, out: made, ...(finish ? { finish } : {}) }, asked: stop, error: String(e.message ?? e), until: question(ticket.id, stop) });
       return { state: 'waiting', step: sid, asked: stop };
     }
@@ -794,7 +799,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
@@ -846,6 +851,8 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
 // The resolve rounds a pull request that conflicts with main gets in a run (merge or rebase main, resolve, checks, push) before the
 // break is diagnosed (src/diagnose.mjs): never a question to the owner by itself.
 export const CONFLICT_ROUNDS = 3;
+// How often a conflict that outlives its rounds and its diagnosed send-back is held and given fresh rounds before an engine fix is filed.
+export const CONFLICT_HOLDS = 3;
 
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
@@ -909,7 +916,16 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
         : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
-    found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
+    // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
+    // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
+    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
+      const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
+      const retryAt = db.now() + backoff(n);
+      db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
+      db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
+      return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
+    }
+    found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
   return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
@@ -923,7 +939,8 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 // a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
 // screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
 function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
-  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? ''))) return null;
+  // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
+  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   if (n >= max) {
     return failed
@@ -1043,6 +1060,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'withdrawn') {
     // It waits on its new blockers: ended as a withdrawal, which is no stop (src/stage.mjs), so the ticket is ready behind them.
+    // What it waits for is kept with the stop, so the ticket starts again only when that ends (src/restart-gate.mjs).
+    if (['waits', 'fix', 'moved'].includes(res.by)) recordStop(db, { id: runId, ticket: ticket.id }, res.by, res.by === 'moved' ? [res.moved] : res.on ?? []);
     db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn', by: res.by });
     res = { ...res, state: 'cancelled' };
   } else if (res.state === 'interrupted') {
