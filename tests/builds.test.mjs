@@ -421,13 +421,16 @@ test('a red check on a branch behind main brings the branch up to date once befo
   assert.equal(first.redo, undefined, 'no fix round yet');
   assert.deepEqual(updated, [4]);
   assert.equal(rounds, 1, 'only the build step ran');
-  // Once only: the same step failing again takes its fix round.
+  // Once only for the head: the same head failing again runs its failed jobs once (an untouched head), then takes its fix round.
+  assert.equal((await go()).redo, undefined, 'the failed jobs run again first');
   assert.equal((await go()).redo, 'build');
   assert.deepEqual(updated, [4]);
-  // A branch that is not behind takes the fix round at once.
+  // A branch that is not behind is not updated: its failed jobs run again, then it takes the fix round.
   const db2 = open(':memory:');
   behind = false;
-  assert.equal((await runJob(db2, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters })).redo, 'build');
+  const second = () => runJob(db2, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
+  assert.equal((await second()).redo, undefined);
+  assert.equal((await second()).redo, 'build');
   assert.deepEqual(updated, [4]);
 });
 

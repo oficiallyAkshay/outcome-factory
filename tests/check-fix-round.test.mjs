@@ -546,3 +546,30 @@ test('a linter summary line in a failed log is no failed test, so the fix round 
   assert.deepEqual(failedTestsIn(log), []);
   assert.deepEqual(failedTestsIn('✖ real test name (1.2ms)').map(t => t.name), ['real test name']);
 });
+
+// Replay of a live run (pull request 870): the gate failed on one timing-bound test of the engine's own suite. The branch was behind
+// main on the first failure and was brought up to date, which did not cure it (main had no fix yet), so two fix rounds ran. Main then
+// fixed the test, and the last head failed again, behind main again. The run's one catch-up was spent, so the branch was never
+// brought up to date again and the run filed a fault. A catch-up now counts for each head: the branch is updated, the gate passes.
+test('a branch that falls behind main after its fix rounds is brought up to date once more: no fault, no fix ticket, no question', async () => {
+  const { db, run } = board();
+  let prompts = 0, round = 0, behind = true, updates = 0, updated = false;
+  const failedTests = [{ name: 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
+  const engine = { runbooks: { build }, rules,
+    waits: { merged: () => {
+      if (updated) return true;
+      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests, failedLog: '' }); } },
+    adapters: { tracker: local({ db }),
+      github: { behindBase: async () => behind, updateBranch: async () => { updates++; behind = false; updated = updates > 1; }, rerunFailed: async () => { if (round >= 2) behind = true; } },
+      agent: { run: async () => { prompts++; if (prompts > 1) round++; return { status: 'done', result: 'ok' }; } } } };
+  let res;
+  for (let i = 0; i < 16; i++) {
+    res = await executeRun(db, run, engine);
+    if (res.state === 'done' || !db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 })) break;
+  }
+  assert.equal(res.state, 'done');
+  assert.equal(prompts, 3, 'the build and two fix rounds');
+  assert.equal(updates, 2, 'the branch was brought up to date on the first head and again on the last head');
+  assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
