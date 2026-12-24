@@ -408,6 +408,32 @@ test('the first failure on a head no fix round has touched re-runs the failed jo
   assert.deepEqual(reruns, [4]);
 });
 
+test('a red check on a branch behind main brings the branch up to date once before any fix round', async () => {
+  const db = open(':memory:');
+  let rounds = 0, behind = true;
+  const updated = [];
+  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { behindBase: async () => behind, updateBranch: async n => updated.push(n), rerunFailed: async () => {} } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
+  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head: 'aaa' }); } };
+  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
+  const first = await go();
+  assert.equal(first.state, 'waiting');
+  assert.equal(first.redo, undefined, 'no fix round yet');
+  assert.deepEqual(updated, [4]);
+  assert.equal(rounds, 1, 'only the build step ran');
+  // Once only for the head: the same head failing again runs its failed jobs once (an untouched head), then takes its fix round.
+  assert.equal((await go()).redo, undefined, 'the failed jobs run again first');
+  assert.equal((await go()).redo, 'build');
+  assert.deepEqual(updated, [4]);
+  // A branch that is not behind is not updated: its failed jobs run again, then it takes the fix round.
+  const db2 = open(':memory:');
+  behind = false;
+  const second = () => runJob(db2, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
+  assert.equal((await second()).redo, undefined);
+  assert.equal((await second()).redo, 'build');
+  assert.deepEqual(updated, [4]);
+});
+
 test('a capacity pause lists no claim or wait deadline that its early return cannot settle, so the engine does not spin', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });

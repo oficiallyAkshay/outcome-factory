@@ -7,6 +7,7 @@ const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' 
 import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
+import { foldSaved } from './agent/fold-saved.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
@@ -548,6 +549,23 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       catch (e) { throw e?.retryAt && !e.rateLimited ? e : pushError(e, branch); } // a turn the limiter holds back is no failed push
       return branch;
     },
+    // The saved commits of stopped runs (adapters/agent/fold-saved.mjs) are folded into the commit after each, before the first push of
+    // the branch; a commit the remote branch holds is left as it is. The local branch moves to the new tip only after the new commits
+    // exist, and is the screen's to read next. Returns null when there is none, else { from, tip, stands }.
+    async fold({ branch, title, cwd: dir = cwd, remote = cfgRemote }) {
+      const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
+      const ref = `refs/heads/${branch}`, b = bare(baseName ?? 'HEAD', remote);
+      await fetchBase(b, dir, remote);
+      const tip = String(await git('rev-parse', '--verify', `${ref}^{commit}`)).trim();
+      let theirs = String(await git('ls-remote', remote, ref).catch(() => '')).trim().split(/\s+/)[0] || null;
+      if (theirs) {
+        await git('fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`).catch(() => {});
+        if (!await git('cat-file', '-e', `${theirs}^{commit}`).then(() => true, () => false)) theirs = null;
+      }
+      const f = await foldSaved({ git: a => git(...a), tip, main: `refs/remotes/${remote}/${b}`, remoteTip: theirs, title: title || `Work of ${branch}` });
+      if (f) await git('update-ref', ref, f.tip, tip);
+      return f;
+    },
     // The branch with the author or committer of the named commits set to `name <email>`, every tree, message and date as it was:
     // fields is { <commit id>: Set of 'author' and 'committer' } (src/screen.mjs identityHits). Only the commits the branch adds
     // to its base are written again (a later one only for its new parent), and a signature is dropped, since it signed the old
@@ -750,6 +768,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         checks: { failing, pending, cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
+    },
+    // True when the pull request's branch lacks commits of its base: a red check on it may be one the base has fixed since.
+    async behindBase(number) {
+      const p = await prView(number, 'baseRefName,headRefOid');
+      return p ? (((await json('api', `${api}/compare/${p.baseRefName}...${p.headRefOid}`))?.behind_by) ?? 0) > 0 : false;
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
