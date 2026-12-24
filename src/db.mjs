@@ -171,6 +171,9 @@ function addExtras(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_log (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL,
     event TEXT NOT NULL CHECK (event IN ('turn','pass','refusal')), at INTEGER NOT NULL)`);
   db.exec('CREATE INDEX IF NOT EXISTS limiter_log_at ON limiter_log (service, at)');
+  // The run list in its own order (page): without it each page sorted every run (live 2026-12-24: 13,300 runs, 21 to 41 ms a page, about
+  // six pages a second, a fifth of the engine's work).
+  db.exec('CREATE INDEX IF NOT EXISTS runs_newest ON runs (started DESC, id)');
   // Each run's ask for a turn of a paced kind and the time its write went through: the wait is the difference (outcome-factory status --github-limit wait).
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_asks (service TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL, asked INTEGER NOT NULL, opened INTEGER, PRIMARY KEY (service, run))`);
   // Each refused answer, each first good answer after one, each planted-refusal check and each time the guard allows a call again
