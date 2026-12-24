@@ -378,19 +378,21 @@ export function createController(db, cfg) {
   const NOTHING = { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true };
   function recordSaved(r, saved, cause) {
     if (saved === null && r.state !== 'done') saved = NOTHING;
-    if (!saved?.whole) return;
-    const sig = JSON.stringify([saved.head, saved.files, saved.leftOut]);
+    // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
+    if (!saved?.whole && !saved?.record) return;
+    const sig = JSON.stringify([saved.head, saved.files, saved.leftOut, saved.job ?? null, saved.whole]);
     if (db.kv(`savedSig:${r.id}`) === sig) return;
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
-      machine: hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: true } });
+      machine: saved.machine ?? hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: saved.whole === true,
+      ...(saved.remote && { remote: saved.remote }) } });
     db.kv(`savedSig:${r.id}`, sig);
   }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
-    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
+    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
     catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
@@ -402,7 +404,7 @@ export function createController(db, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
       catch (e) {
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
