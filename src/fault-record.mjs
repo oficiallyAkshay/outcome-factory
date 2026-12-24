@@ -27,8 +27,8 @@ export const RAISED = {
   'remote-main-unread': 'The remote main could not be read, so nothing was pushed',
   'worktree-branch': 'The run worktree is on a branch other than its own',
   'note-refused': 'The release note still broke the writing rules after every send-back',
-  'unlisted-repo': 'The ticket names a repository that adapters.repos does not list',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
+  'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.

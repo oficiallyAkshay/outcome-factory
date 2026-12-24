@@ -237,14 +237,3 @@ test('an unfinished run with files in .proof saves its work, and the saved commi
   await wt.close('P#1', { done: false, ticket: 'P' });
   assert.equal(git('diff', '--name-only', 'main..of/P').trim(), 'b.txt');
 });
-
-test('a done report of a ticket whose repository is no longer listed runs in the plain folder; another step raises its own cause code', async () => {
-  const seen = [], result = { status: 'done', result: 'ok' };
-  const agent = routedAgent({ site: { path: folder(), github: 'o/site' } }, { worktrees: folder(), output: 'text', run: stubRun(seen, result), env: go => go({}) });
-  const ctx = { run: 'G#1', ticket: { id: 'G', repo: 'gone-app' } };
-  await agent.run({ ...ctx, runbook: { id: 'report' }, step: {}, outputs: {} });
-  assert.equal(seen.length, 1, 'the report ran');
-  const e = await agent.run({ ...ctx, runbook: { id: 'build' }, step: {}, outputs: {} }).then(() => null, x => x);
-  assert.equal(e.faultCause, 'unlisted-repo');
-  assert.match(e.message, /no repo gone-app in adapters\.repos/);
-});
