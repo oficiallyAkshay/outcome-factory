@@ -21,6 +21,7 @@ import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMi
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
+import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
@@ -118,7 +119,7 @@ export const FOLLOW_MODEL = 'default';
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
@@ -387,6 +388,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const s = parseStream(raw);
     // A job started without its denied servers that says a tool is missing puts the old start back (the trial guard raises one alarm).
     if (onDenyFault && deny && s.isError && denyArgs(spec, set('denyServers')).length && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? ''))) onDenyFault(new Error(String(s.result).slice(0, 200)));
+    // A job that started without its denied servers and did not lack a tool is one clean live reading (the trial check needs one each day).
+    if (onDenyOk && deny && denyArgs(spec, set('denyServers')).length && !(s.isError && /\b(tool|server)\b.*\b(missing|not found|unavailable)\b/i.test(String(s.result ?? '')))) onDenyOk();
     return { text: s.result, stream: s, raw };
   }
 
@@ -401,6 +404,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     sheetAsk: host => (far ? jobSheet({ cmd: far.cmd, host, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
+    // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
+    sweepTmp: openIds => sweepRunTmp(openIds),
     // A config reload (and PUT /api/config/models) sets the models again: the next call names the new one. A call already made keeps its own.
     setModels: ({ model, models } = {}) => { cfg = { ...cfg, model, models }; },
     // A code step's own vault read (the PostHog watcher): the same guard as an agent step's `secrets`, and the values are masked.
@@ -513,7 +518,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       return env(async (vars, account) => {
-        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
+        const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...(runId && !away && runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } })), ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
         // An answer the engine refused goes back to the session that gave it (resume): only the reasons, nothing redone. A session
@@ -776,6 +781,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     },
     async save(ctx) { return withRemote(await this.saveLocal(ctx), await remoteSaved(ctx.db, ctx.run, ctx.ticket, false)); },
     async finishLocal({ run: runId, done = false, ticket }) {
+      if (runId) removeRunTmp(runId); // its process group is gone: the call that ran it has ended
       const over = ticket?.intent === 'closed' || ticket?.intent === 'cancelled';
       if (wt) {
         const saved = await wt.close(runId, { done, ticket: ticket?.id });
