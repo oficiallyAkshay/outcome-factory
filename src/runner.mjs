@@ -10,7 +10,8 @@ import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, 
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
-import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
+import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
+import { execFile } from 'node:child_process';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
@@ -833,8 +834,10 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
-  if (loose.length || bare.length || doubt.length) {
-    const text = [loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
+  // A question about a page or a site names a page or a preview the owner can open: it goes back with the pictures check, once.
+  const aboutPage = step.kind === 'agent' ? pageLack({ ...q, page: kept_page ?? pageAsked }, { html: (await changedHtml(await dirOf(), (cwd, a) => new Promise((ok, no) => execFile('git', a, { cwd }, (e, out) => (e ? no(e) : ok(out)))))).length > 0 }) : [];
+  if (loose.length || bare.length || doubt.length || aboutPage.length) {
+    const text = [aboutPage.length && PAGE_ASK(aboutPage, q.text), loose.length && askAgain(q.text, loose), doubt.length && `${ASK_SHOWS(doubt.map(c => c.label))} Your question was: ${q.text.slice(0, 1500)}`, bare.length && `${ASK_AGAIN(bare.map(c => c.label))} Ask your question again (status blocked), with the same choices, each with its description, and "multi": true. Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(shown, bare, { ...CHOICES, show: ({ label, description }) => ({ label, description }) })}`].filter(Boolean).join(' ');
     if (refuse(`ask-pictures:${at}:${db.entries(ticket.id, 'question').length}`, text, { note: JSON.stringify({ choices: given }) })) return AGAIN;
   }
   // A question is a short whole title and a plain short body: one that is not goes back once; then a long title is split.
