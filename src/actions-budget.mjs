@@ -87,7 +87,7 @@ export async function budgetOver(db, { ticket, rerun }) {
   for (const w of s.waiting) db.addEvent({ key: `engine:${BUDGET_OVER}:${w.ticket}:${db.now()}`, source: 'engine', type: BUDGET_OVER, ticket: w.ticket, payload: {} }, { handled: true });
   db.clearAlarm(BUDGET_KEY);
   if (s.round !== null && s.asked && !db.entries(s.asked, 'answer').some(x => x.round === s.round)) {
-    db.addEntry({ ticket: s.asked, kind: 'answer', round: s.round, body: { choice: ANSWER } });
+    db.addEntry({ ticket: s.asked, kind: 'answer', round: s.round, body: { choice: ANSWER, note: 'closed by the Actions budget hold' } }); // an engine write: the note keeps it from counting as his answer (src/inputs.mjs fromOwner)
   }
   write(db, { waiting: kept, probe: null, last: kept.length ? db.now() : null, round: null });
   return true;

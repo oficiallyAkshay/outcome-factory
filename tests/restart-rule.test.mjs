@@ -6,7 +6,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
-import { restartCheck, recordStop, noteClears, CLEARED } from '../src/restart-gate.mjs';
+import { restartCheck, recordStop, noteClears, CLEARED, DROPPED } from '../src/restart-gate.mjs';
 
 function factory({ slots = 1 } = {}) {
   const db = open(':memory:');
@@ -217,4 +217,35 @@ test('a cleared cause the rule no longer bears out is dropped from the overdue c
   db.kv(`${CLEARED}K`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
   noteClears(db, []);
   assert.equal(db.kv(`${CLEARED}K`), null, 'the stale entry is cleared');
+});
+
+test('a line written while the run was still going gives no rule f once the run ended', async () => {
+  const { db, ctl } = factory();
+  put(db, 'M');
+  await ctl.tick();
+  const first = open1(db);
+  db.addEntry({ ticket: 'M', kind: 'note', key: 'n:M:1', body: { text: 'typed before the end' } }); // newer than the run's last step, older than its end
+  await new Promise(r => setTimeout(r, 5));
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.runsOf('M').length, 1, 'no new start');
+  assert.equal(restartCheck(db, db.ticket('M'), {}).ok, false);
+  db.addEntry({ ticket: 'M', kind: 'note', key: 'n:M:2', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('M'), {}).rule, 'f', 'a person\'s line after the end still starts it');
+});
+
+test('a cleared cause the rule drops is cleared with its reason recorded, and a held ticket gets none', async () => {
+  const { db, ctl } = factory();
+  put(db, 'K');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.kv(`${CLEARED}K`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null);
+  const why = JSON.parse(db.kv(`${DROPPED}K`));
+  assert.equal(why.run, first.id);
+  assert.match(why.why, /kept the ticket open/);
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}K`), null, 'a held ticket is given no new entry');
 });

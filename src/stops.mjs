@@ -1,6 +1,6 @@
 // `outcome-factory stops --hours <n> --repeats`: one number for how often a ticket started again with nothing changed
 // (src/restart-gate.mjs). The goal is 0. Each part is computed again from the stored runs, entries and tickets.
-import { partsOf, fromOwner } from './inputs.mjs';
+import { partsOf, ownerInputAfter } from './inputs.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
 
 const HOUR = 3600_000;
@@ -25,7 +25,7 @@ export function bearsOut(db, r) {
   if (!p) return false;
   const stop = db.entries(r.ticket, 'stopped').find(e => e.body.run === p.id)?.body ?? null;
   if (rule === 'a') return r.inputs == null || p.inputs == null || partsOf(p.inputs).core !== partsOf(r.inputs).core;
-  if (rule === 'f') return db.entries(r.ticket, 'answer').concat(db.entries(r.ticket).filter(fromOwner)).some(e => e.at > p.ended) || (db.ticket(r.ticket)?.opened ?? 0) > (p.ended ?? 0);
+  if (rule === 'f') return ownerInputAfter(db, r.ticket, p.ended ?? 0);
   if (rule === 'b') {
     const named = stop?.on ?? [];
     return named.length > 0 && named.every(id => { const e = db.entries(id, 'stage').filter(x => ['done', 'stopped'].includes(x.body?.stage)).at(-1); return !!e && e.at > p.ended && e.at <= r.started; });

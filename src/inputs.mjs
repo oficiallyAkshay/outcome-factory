@@ -17,6 +17,10 @@ export const fromOwner = e => (e.kind === 'answer' && !ENGINE_NOTE.test(String(e
   || e.kind === 'note' && /^n:/.test(e.key ?? '')
   || (e.kind === 'instruction' && /^n:/.test(e.key ?? ''));
 
+// Whether a person (never the engine) said or did something after `since`: an answer he gave, a note or instruction he typed, or the
+// ticket opened again. The restart rule (rule f) and the stops count both read it, so the two never disagree on what a person's input is.
+export const ownerInputAfter = (db, id, since) => db.entries(id).some(e => fromOwner(e) && e.at >= since) || (db.ticket(id)?.opened ?? 0) >= since; // a tie in one millisecond counts: a person typed it as the run ended
+
 // The two parts of the record, each a hash: `core` (the ticket, its links, lines and events, the runbook) and `owner` (what he
 // said and when he reopened it). `until` leaves out the owner's entries newer than it: what he said after a run's last step
 // began is no part of that run's record, so it counts as a change.

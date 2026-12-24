@@ -11,7 +11,7 @@
 //   f          the owner answered, chose Try again, restarted or reopened the ticket (a run that ended keep_open reopened nothing: only his input counts)
 // Only a run the engine withdrew, or a review that ended keep_open, is judged: any other end (a crash, a time limit, an unreachable machine, a finished run) clears at once.
 // Proof checks, watcher looks, reports and filing runs run on their own clocks and are never judged.
-import { inputsOf, partsOf } from './inputs.mjs';
+import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
 export const OPEN_RUN = ['running', 'waiting', 'interrupted', 'cancelling'];
 const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded'];
@@ -43,7 +43,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   try { now = inputsOf(db, t.id, { runbook: db.kv(`${RUNBOOK}${t.job}`) ?? last.runbook_hash }); }
   catch { return ok('first'); } // a hash that cannot be computed holds nothing (db.noteEnd raised the alarm)
   const was = partsOf(last.inputs), is = partsOf(now);
-  if (was.owner !== is.owner) return ok('f');
+  if (was.owner !== is.owner && ownerInputAfter(db, t.id, last.ended ?? 0)) return ok('f'); // his words, or a reopen, after the run ended: a line the run or the engine wrote never counts
   if (was.core !== is.core) return ok('a');
   const stop = db.entries(t.id, 'stopped').find(e => e.body.run === last.id)?.body ?? null;
   const by = kept ? 'kept' : last.withdrawn_by;
@@ -77,6 +77,7 @@ export function restartHold(db, t, o = {}) {
 // When (b) to (f) first became true for a ticket the start plan has not placed yet: one record for each run it follows
 // (`cleared:<ticket>` = { run, rule, at }), so the check can tell a ticket that should have started.
 export const CLEARED = 'cleared:';
+export const DROPPED = 'cleared-dropped:'; // the reason an entry above was cleared: { run, rule, why, at }
 export function noteClears(db, side = []) {
   const now = db.now(), had = db.recordedTickets(false);
   for (const t of db.tickets()) {
@@ -87,7 +88,10 @@ export function noteClears(db, side = []) {
     const prior = db.kv(`${CLEARED}${t.id}`);
     let g; try { g = restartCheck(db, t, { side }); } catch { continue; }
     const clear = g.ok && /^[b-f]$/.test(g.rule);
-    if (prior && JSON.parse(prior).run === last.id) { if (!clear) db.kvDelete(`${CLEARED}${t.id}`); continue; } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
+    if (prior && JSON.parse(prior).run === last.id) {
+      if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why
+      continue;
+    } // a cause the rule no longer bears out is no cause: its entry would count the ticket as overdue for ever
     if (clear) db.kv(`${CLEARED}${t.id}`, JSON.stringify({ run: last.id, rule: g.rule, at: now }));
   }
 }
