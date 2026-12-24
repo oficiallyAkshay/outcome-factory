@@ -517,12 +517,12 @@ test('a failed command keeps the tail of its output, not only its last stderr li
   await assert.rejects(exec('sh', ['-c', 'echo "biome: errors. Push aborted."; echo "error: failed to push" >&2; exit 1']), /Push aborted[\s\S]*failed to push/);
 });
 
-test('the pull request body closes the ticket, so the tracker closes it on merge by itself', async () => {
+test('the pull request body names no ticket, so the engine writes Done itself after the merge', async () => {
   const { builtins } = await import('../src/steps.mjs');
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/1'; } } });
   await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
-  assert.match(body, /^Closes T-7\b/m);
+  assert.doesNotMatch(body, /T-7/);
 });
 
 test('a pull request with no branch named opens on the ticket branch of the agent adapter prefix', async () => {

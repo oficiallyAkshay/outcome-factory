@@ -1,0 +1,1 @@
+After each merge the engine writes Done on the ticket itself and records the write, also when the tracker already reads Done, and raises an alarm when the write keeps failing. Its pull requests no longer name the ticket, it posts the pull request link on the ticket.
