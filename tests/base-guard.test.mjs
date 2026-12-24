@@ -100,6 +100,16 @@ test('base-guard: a merge commit GitHub has not linked to its pull request yet i
   assert.deepEqual(await g.strayOnBase('aaa', 'm3'), ['m2', 'm3']);
 });
 
+test('base-guard: a commit that is the merge commit of a merged pull request is no fault, though its link and message do not say so', async () => {
+  const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => {
+    if (line.includes('/compare/')) return { status: 'ahead', commits: [{ sha: 'r1', commit: { message: 'Rebased, no number' } }, { sha: 'r2', commit: { message: 'straight to main' } }] };
+    if (/\/commits\/\w+\/pulls/.test(line)) return []; // not linked yet
+    if (line.includes('/pulls?state=closed')) return [{ number: 7, merged_at: '2026-12-24T01:00:00Z', merge_commit_sha: 'r1' }, { number: 8, merged_at: null, merge_commit_sha: 'r2' }];
+    return null;
+  });
+  assert.deepEqual(await g.strayOnBase('aaa', 'r2'), ['r2']);
+});
+
 test('base-guard: a force-push or a deleted base is stray as a whole', async () => {
   const { g } = adapter(mkdtempSync(join(tmpdir(), 'of-base-guard-')), line => (line.includes('/compare/') ? { status: 'diverged', commits: [] } : null));
   assert.deepEqual(await g.strayOnBase('aaa', 'bbb'), ['bbb']);
