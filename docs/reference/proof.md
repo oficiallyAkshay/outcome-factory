@@ -6,8 +6,6 @@ outcome-factory proof scenarios
 outcome-factory proof convert [--apply]
 outcome-factory proof shape [--fix]
 outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
-outcome-factory proof canary --use <repo>
-outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
@@ -78,18 +76,10 @@ Prints one number from the board database and changes nothing. The proof of done
 - `--unchanged`: judged-text reads in that time that gave the same value, source and words seen as the read before on the same line, so the evidence they started with had not changed.
 - `--unread-repeats`: unread check-ins in that time that came sooner than the doubled wait of their cause (the first repeat of a cause waits twice the line's clock, each next one twice the gap before it), plus each line of an open outcome whose unread cause repeated in that time and has no open fix ticket under it or more than one.
 
-## proof canary
-
-With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, or with `"canary": true` on one repository of `adapters.repos` (the stream is then OF-System), the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A skip (the stream is off or not there, no canary repository, or one missing from `adapters.repos`) is written to `proofcanary:last` with its reason, never a pass. A stream that is off leaves `proofcanary:version` unset, so the canary is tried again every 5 minutes and runs once the stream is live. A skip for no canary repository, or one missing from `adapters.repos`, raises the alarm `proof-canary` at once, with the fix `outcome-factory proof canary --use <repository>`. When the running version has no pass an hour after its first start, the alarm `proof-canary` is raised; the first start is kept in the store (`proofcanary:first`), so a restart does not reset the hour. Every run, a pass too, writes `proofcanary:last` (version, time, each wake type's result): `proof canary` with no `--repo` prints it and `GET /api/stats` shows it as `proof_canary`. With no canary set, the start log and `doctor` say it is off. `proof canary --use <repo>` is the one writer of the setting: `<repo>` is an `adapters.repos` name or its `owner/name`; the command sets `"canary": true` on that entry, clears it on every other entry, removes a `proofCanary` key (it would outrank the mark) and refuses a repository that is not in `adapters.repos`. The engine reads it at its next start. `doctor` names the canary repository.
-
-Scenarios write their events into the store; the canary causes them. It runs a scratch engine with the real GitHub poll, then merges a pull request, lets a one-step CI run finish and publishes a release in the repository you name, which must be private and throwaway (the command adds its workflow file when missing). It also closes a ticket, ends a run, lands a report, meets a proof and lets a clock fall due, turns a work stream off and on across an engine restart, and reads the same events twice. Each line says `pass` or `fail`, the readings and the seconds; the last line is `yes` or `no`. It needs `gh` signed in.
-
-With `--live` the same wake types run on the serving engine: one test outcome in the work stream (`OF-System`), read by the real agent, with one real build ticket in the repository, which must be in `adapters.repos`. It costs one build and a few proof checks. The stream is turned off and on, with an engine restart, only when nothing else runs in it; else that line says `skip`. The limit is 2 minutes.
-
 ## How events arrive
 
 An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only for repositories a waiting proof names, with conditional requests. It slows below 1500 calls of the hourly allowance and stops below 500 until the reset. A release wakes only the proofs of its repository; a pull request or CI check proof is matched by its number, or workflow and branch. An event that arrives while a work stream is off is read once when the stream is live. A comment or attachment on the outcome or a ticket under it wakes its `report-landed` proof. An event proof that nothing has woken for 3 days raises an alarm.
 
-Every command except `proof scenarios` and `proof canary` reads `--config <file>` (default `outcome-factory.json` in the current folder).
+Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
