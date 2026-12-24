@@ -3586,7 +3586,8 @@
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
             "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
-            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." }
+            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
+            "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
