@@ -119,7 +119,7 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
   const again = before.some(e => e.body.saved === saved.key);
   const handover = handoverText({ saved, info, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
-  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)));
+  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
   const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved) };
   let entry = null;
   if (db && !again) {
@@ -160,9 +160,16 @@ const ended = p => !p.isError || /^error_/.test(p.subtype ?? '');
 // The newest cut-off session of this step on this machine: one of this run (a restart inside the run) or of the run the saved entry names
 // (a new run). A step that ended with an answer or a fatal fault is not continued. Returns the session entry's body, or null.
 export function cutSession(db, { ticket, step, run, machine, saved = null }) {
-  const proofs = new Map(db.entries(ticket, 'proof').filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
-  return db.entries(ticket, 'session').filter(e => e.body.step === step && e.body.machine === machine && (e.body.run === run || (saved && e.body.run === saved.run))
-    && !(proofs.has(e.body.sessionId) && ended(proofs.get(e.body.sessionId)))).at(-1)?.body ?? null;
+  return cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
+}
+
+// The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of
+// the stopped run on the machine of its stop): the session entries on that machine, of one of `runs`, of `step` when given, that no answer
+// or fatal stop of the session ended. sessions, proofs: entries of one ticket ({ body }).
+export function cutSessionOf(sessions, proofs, { step, machine, runs }) {
+  const answered = new Map(proofs.filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
+  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r)
+    && !(answered.has(e.body.sessionId) && ended(answered.get(e.body.sessionId))));
 }
 
 // The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
