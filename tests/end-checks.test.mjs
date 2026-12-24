@@ -326,3 +326,10 @@ test('unservedGoals: an open goal with a line no ticket serves is named once wit
   unservedPass(db, opts); unservedPass(db, opts);
   assert.equal(db.alarms().filter(a => a.key === 'unserved:G-1').length, 1);
 });
+
+test('unservedGoals: a proof canary outcome with unserved lines raises no alarm', async () => {
+  const { unservedGoals } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  db.upsertTicket({ id: 'C-1', source: 'test', title: 'Parent: proof canary 2026-12-24T17:07', body: '## Done when\n- The run canary is read [run]\n- The off canary is read [off]', job: 'review', intent: 'open' });
+  assert.deepEqual(unservedGoals(db, { open: () => true, asked: () => false }).map(g => g.goal).filter(g => g === 'C-1'), []);
+});
