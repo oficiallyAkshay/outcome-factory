@@ -1,0 +1,1 @@
+A step that was cut off by a stop, a restart, a time limit or a passing fault now goes on in its own agent session on the same machine, sent only the handover, and the resumed entry says how: session; a session that will not start falls back once to a new session with the whole prompt and the reason.
