@@ -47,7 +47,11 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   assert.ok(claim, `the engine claims its port:\n${out}`);
   const call = (method, path, b) => fetch(`http://127.0.0.1:${claim.port}${path}`, { method, headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, ...(b && { body: JSON.stringify(b) }) });
   const runsOf = async id => (await (await call('GET', '/api/runs')).json()).filter(r => r.ticket === id);
-  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // A stopped agent whose parent never collects it stays a zombie, which a signal 0 still finds: it runs nothing, so it counts as stopped.
+  const alive = pid => {
+    try { process.kill(pid, 0); } catch { return false; }
+    try { return !/^\d+ \(.*\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
+  };
 
   // The lanes route.
   const lanes = await call('GET', '/api/lanes');
@@ -68,8 +72,10 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   assert.equal(signed.status, 200, out);
   assert.equal((await signed.json()).signed, true);
   assert.ok(await until(() => /O-1-1 withdrawn: a stop sign holds it/.test(out)), `the run under the sign stops:\n${out}`);
-  const pid = Number(readFileSync(started, 'utf8'));
-  assert.ok(await until(() => !alive(pid), 60000), 'the agent of the run is stopped');
+  // The agent writes its pid in one call, but the file exists a moment before it holds it: read it once it does.
+  const pid = Number(await until(() => readFileSync(started, 'utf8').trim()));
+  assert.ok(pid > 0, 'the agent wrote its pid');
+  assert.ok(await until(() => !alive(pid), 60000), `the agent of the run is stopped (pid ${pid}, state ${(() => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^\d+ \(.*\) /, '').slice(0, 1); } catch { return 'gone'; } })()}):\n${out}`);
   assert.ok(await until(async () => (rs => rs.length > 0 && rs.every(r => !['running', 'cancelling'].includes(r.state)))(await runsOf('O-1-1')), 60000), 'the run is no longer running');
   assert.ok(await until(async () => (await (await call('GET', '/api/tickets/O-1-1')).json()).explain === 'held: the stop sign on O-1', 60000), 'the ticket waits on the sign');
   assert.equal((await call('PUT', '/api/tickets/O-1/sign', { signed: false })).status, 200);
