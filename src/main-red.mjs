@@ -199,7 +199,7 @@ async function fileRepair(ctx, s, info) {
   const roles = [ENGINE_ROLE, REPAIR_ROLE];
   const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title, body, parent: under, ...(ctx.repoKey ? { repo: ctx.repoKey } : {}), job: tracker.defaultJob ?? 'build', roles, priority: 1, key: `mainred:${slug}:${info.sha}` });
   db.tx(() => {
-    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' });
+    if (!db.ticket(made.id)) db.upsertTicket({ title, body, parent: under, blockers: [], job: tracker.defaultJob ?? 'build', ...made, line: engineLine(db, under), roles, priority: 1, source: tracker.name ?? made.source ?? 'local' }, { by: 'engine' });
     s.ticket = made.id;
     db.upsertTicket({ id: made.id, source: db.ticket(made.id).source, priority: 1 }); // the tracker's own Urgent comes back with its next read
   });

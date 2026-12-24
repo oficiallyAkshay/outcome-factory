@@ -14,6 +14,7 @@
 //     stops that job on the other machine.
 // The engine keeps the ticket's branch on the remote before the step and fast-forwards its own worktree after it, so every later
 // step (the checks, the push, the pull request) reads the work as if the agent had run here.
+import { write } from '../../src/github-write.mjs';
 import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -137,7 +138,7 @@ const limitNote = (branch, minutes) => (minutes ? ` This job is stopped ${minute
 // still holds the old one; then the worktree follows, and the edits of a saver's commit that no later commit holds stay in it
 // with no commit, as a step stopped here leaves them. Returns null when there is none or the remote moved, else
 // { tip, edits, now }: the new tip, whether such edits are left, and now(id) = the commit that stands for the old commit `id`.
-export async function dropUnfinished(git, dir, from, { remote = 'origin', branch }) {
+export async function dropUnfinished(git, dir, from, { remote = 'origin', branch, limiter }) {
   const g = (...a) => git(['-C', dir, ...a]).then(o => String(o).trim());
   const tip = await g('rev-parse', 'HEAD');
   if (!from || tip === from) return null;
@@ -153,7 +154,7 @@ export async function dropUnfinished(git, dir, from, { remote = 'origin', branch
     finally { await g('replace', '-d', id).catch(() => {}); }
   }
   const to = map.get(tip) ?? tip;
-  if (!await g('push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, remote, `${to}:refs/heads/${branch}`).then(() => true, () => false)) return null;
+  if (!await write(limiter, 'git.push', `push:${dir}:${branch}:${tip}`, () => g('push', '-q', `--force-with-lease=refs/heads/${branch}:${tip}`, remote, `${to}:refs/heads/${branch}`)).then(() => true, () => false)) return null;
   await g('reset', '-q', to);
   return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
