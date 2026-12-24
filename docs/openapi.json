@@ -1135,6 +1135,16 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/alarms/{key}/retry": {
+      "post": {
+        "summary": "Try again on a refused call: forgets the refusal, so the next timed pass calls once. The key is the whole alarm key (engine:refused:<name>:<target>), URL-encoded.",
+        "parameters": [{ "name": "key", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The refusal is forgotten.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "retry"], "properties": { "key": { "type": "string" }, "retry": { "type": "boolean" } } } } } },
+          "404": { "description": "No refused alarm with that key stands.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/update": {
       "get": {
         "summary": "Whether a newer engine is out, and whether the engine installs updates on its own. A good check is kept 5 minutes.",
@@ -3586,7 +3596,8 @@
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
             "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
-            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." }
+            "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
+            "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "502": { "description": "The tracker did not answer.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
@@ -4016,7 +4027,7 @@
                     "alarms": {
                       "type": "array",
                       "description": "Engine-wide alarms that need a person, newest first: key (engine:claude-login, engine:outage ...) and text in plain words.",
-                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" } } }
+                      "items": { "type": "object", "properties": { "key": { "type": "string" }, "text": { "type": "string" }, "retry": { "type": "boolean", "description": "True on a refused call (engine:refused:*): POST /api/alarms/{key}/retry makes the next pass call once." } } }
                     },
                     "stopped": {
                       "type": "array",

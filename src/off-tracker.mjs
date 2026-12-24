@@ -3,8 +3,10 @@
 // under the same parent and Done-when line, its text naming its branch, pull request and open question. The board copy then closes
 // with a note that names the new ticket. Closed ones stay as history. Until this has run, the copy starts nothing (src/router.mjs).
 // It runs at start (bin/of.mjs) and after each tracker read (src/intake.mjs pullAndTick). A ticket the tracker refuses raises one
-// alarm that names it and the reason, and is tried again after RETRY_MS.
+// alarm that names it and the reason, and is tried again after RETRY_MS. A refusal no try clears (a stop fault) is made once instead:
+// it is skipped until the settings, the engine start or Try again changes it (src/refused-call.mjs).
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 const RETRY_MS = 15 * 60_000;
 const CLOSED = ['closed', 'cancelled'];
@@ -35,8 +37,10 @@ export async function fileOffTracker(db, tracker, { prefix } = {}) {
     if (t.parent && left.has(t.parent) && !up) return null;
     const parent = up && !db.offTracker(db.ticket(up) ?? { source: name }) ? up : null;
     try {
-      const { refused: _r, unmapped: _u, stage: _s, ...made } = await tracker.create({ title: t.title ?? t.id, body: movedText(db, t, prefix), parent, job: t.job ?? null,
-        kind: t.kind ?? 'work', repo: t.repo ?? null, roles: t.roles ?? [], key });
+      const got = await guarded(db, { name: 'off-tracker', target: t.id, settings: name, named: true }, () => tracker.create({ title: t.title ?? t.id, body: movedText(db, t, prefix), parent, job: t.job ?? null,
+        kind: t.kind ?? 'work', repo: t.repo ?? null, roles: t.roles ?? [], key }));
+      if (got === SKIPPED) { out.push({ from: t.id, error: 'refused' }); return null; }
+      const { refused: _r, unmapped: _u, stage: _s, ...made } = got;
       db.tx(() => {
         if (!db.ticket(made.id)) db.upsertTicket({ title: t.title, body: t.body, job: t.job ?? null, blockers: [], ...made, parent, line: t.line ?? null, source: name });
         db.setIntent(t.id, 'cancelled');

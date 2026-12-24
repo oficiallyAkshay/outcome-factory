@@ -13,6 +13,7 @@ import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
 import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
+import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
 import { attach as attachFile, MAX_BYTES as ATTACH_BYTES } from './attachments.mjs';
 import { plan as planOutcome, intake } from './planner.mjs';
@@ -356,13 +357,22 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     const out = { ...t, heldBy: holdersOf(db, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
+  // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
+  const openHeads = () => {
+    const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
+    return all.filter(x => ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && !B.unplaced(x) && byId.get(B.route(x)) && !byId.get(B.route(x)).catchAll)
+      .map(x => ({ id: x.id, title: x.title, stream: B.route(x) }));
+  };
   // The filing check of an outcome on the board as the scheduler places it now (labels: the tracker's read, none for no label rule).
   const filingOf = (t, read = { team: t.team ?? null, labels: null }) => {
     const { B, all, isHead } = placeCtx(), byId = new Map([...L.lanes, ...L.pools].map(l => [l.id, l]));
     const streamOf = x => { const l = !B.unplaced(x) && byId.get(B.route(x)); return l ? { id: l.id, mode: modeOf(l) } : null; };
     // The other open outcomes ("Parent:" heads, not loose work) in its work stream: the filing states a fate for each.
-    const own = streamOf(t)?.id;
-    const beside = own ? all.filter(x => x.id !== t.id && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
+    // Only the outcomes that were open when this one was filed need a fate: an outcome filed after it never makes it fail (a tie in
+    // time keeps the board's order).
+    const own = streamOf(t)?.id, at = new Map(all.map((x, i) => [x.id, i]));
+    const before = x => x.created == null || t.created == null || x.created < t.created || (x.created === t.created && at.get(x.id) < at.get(t.id));
+    const beside = own ? all.filter(x => x.id !== t.id && before(x) && ['open', 'held'].includes(x.intent) && isHead(x) && /^\s*parent:/i.test(x.title ?? '') && streamOf(x)?.id === own).map(x => ({ id: x.id, title: x.title })) : [];
     const every = db.tickets(), crossing = (w, b) => crossingOf(every, w, b);
     return checkFiling(t, db.children(t.id), { streamOf, repos: Object.keys(repos ?? {}), labels: read.labels, team: read.team, beside, childrenOf: db.children, crossing, home: rules.filing?.alarms?.under ?? null, board: every, rows: db.lines(t.id) });
   };
@@ -402,7 +412,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     let read = { team: team ?? null, labels: null };
     try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -812,7 +822,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       let read = { team: team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(team); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines) });
+      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines),
+        open: openHeads() });
     } },
     // Is the outcome fully filed (src/filing-check.mjs)? Its faults and notes, judged on the board as the scheduler places it now.
     { method: 'GET', path: '/api/filing/check/:outcome', handler: async ({ params, res }) => {
@@ -903,6 +914,11 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, all.slice(offset, offset + limit), { 'x-total-count': all.length });
     } },
     { method: 'GET', path: '/api/stats', handler: ({ res }) => json(res, 200, stats()) },
+    // Try again on a refused call (src/refused-call.mjs guarded): the refusal is forgotten, so the next pass calls once.
+    { method: 'POST', path: '/api/alarms/:key/retry', handler: ({ params, res }) => {
+      if (!retryRefused(db, params.key)) throw httpError(404, 'no refused alarm with that key');
+      json(res, 200, { key: params.key, retry: true });
+    } },
     // Every throughput figure the Home page shows, in one small read (src/throughput.mjs). The plan is kept with the board memo; the
     // units and credit ahead are read each time from the meters' own cache. The stream's `throughput` message says when it changed.
     { method: 'GET', path: '/api/throughput', handler: async ({ res }) => json(res, 200, await throughputNow()) },
@@ -1154,7 +1170,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // The heat cap: the Settings total, the total new starts may fill now, and why it is lower ('hot', or null).
       heat: (h => ({ settings: L.total, total: h ? Math.min(h.total, L.total) : L.total, reason: h?.reason ?? null }))(db.heat()),
       // What the engine says needs a person (a lost Claude login, an outage): the Mac app shows these with their fix.
-      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text })),
+      alarms: db.alarms().filter(a => a.key.startsWith('engine:')).map(a => ({ key: a.key, text: a.text, ...(a.key.startsWith('engine:refused:') && { retry: true }) })),
       claim_to_done: { last5: group(done.slice(0, 5)), prev5: group(done.slice(5, 10)) },
       totals: totals(db, L.lanes.filter(l => !l.catchAll).length),
       stopped: db.stoppedIds().map(id => {
