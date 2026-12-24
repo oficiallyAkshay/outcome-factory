@@ -39,7 +39,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   // a review that filed work or asked: the ticket stayed open, so nothing reopened it. A watched outcome (its own clock and wake events, src/watch.mjs watchHold)
   // and a review that went stale (src/router.mjs staleLeft) start again by their own rule, so they are never held here.
   const kept = last.state === 'done' && last.end_reason === 'keep_open' && !db.lines(t.id).some(l => l.state === 'wait') && !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`);
-  if (last.state === 'done' && !kept) return ok('f'); // a ticket that finished and starts again was reopened
+  if (last.state === 'done' && !kept) return ok(last.end_reason === 'keep_open' ? 'd' : 'f'); // a ticket that finished and starts again was reopened; a kept-open review that starts by its own clock or stale note was reopened by nobody
   if (!kept && (last.end_reason !== 'withdrawn' || !last.withdrawn_by)) return ok('c'); // a restart, a crash, a time limit, an unreachable machine
   let now;
   try { now = inputsOf(db, t.id, { runbook: db.kv(`${RUNBOOK}${t.job}`) ?? last.runbook_hash }); }
@@ -89,7 +89,7 @@ export function noteClears(db, side = []) {
     if (!last) continue;
     const prior = db.kv(`${CLEARED}${t.id}`);
     let g; try { g = restartCheck(db, t, { side }); } catch { continue; }
-    const clear = g.ok && /^[b-f]$/.test(g.rule);
+    const clear = g.ok && /^[bcf]$/.test(g.rule);
     if (prior && JSON.parse(prior).run === last.id) {
       if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why
       continue;

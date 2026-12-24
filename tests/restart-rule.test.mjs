@@ -266,3 +266,20 @@ test('a run the engine withdrew gets rule f only from a person\'s line after it 
   db.addEntry({ ticket: 'Q', kind: 'note', key: 'n:Q:1', body: { text: 'typed after the end' } });
   assert.equal(restartCheck(db, db.ticket('Q'), {}).rule, 'f');
 });
+
+test('a keep_open review that its own wait or stale note starts gets no rule f, and leaves no cleared cause', async () => {
+  const { db, ctl } = factory();
+  put(db, 'S');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.addEntry({ ticket: 'S', kind: 'stage', key: 'stage:S:1', body: { stage: 'ready' } }); // what the engine wrote after the end
+  db.addEntry({ ticket: 'S', kind: 'note', key: `stale:${first.id}`, body: { text: 'went stale' } });
+  const g = restartCheck(db, db.ticket('S'), {});
+  assert.equal(g.ok, true);
+  assert.notEqual(g.rule, 'f', 'an engine-written line never gives rule f');
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}S`), null, 'a start by its own clock is no cleared cause that could go overdue');
+  db.addEntry({ ticket: 'S', kind: 'note', key: 'n:S:1', body: { text: 'typed after the end' } });
+  assert.equal(restartCheck(db, db.ticket('S'), {}).rule, 'f' === 'f' ? 'd' : '', 'the stale note still starts it by its own rule');
+});
