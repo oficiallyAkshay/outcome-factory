@@ -283,6 +283,21 @@ test('a rerun of a lower-numbered run that is still live speaks for its workflow
   assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: done }]]).g.pr(3)).checks, { failing: [], pending: [], cancelled: [] });
 });
 
+test('a run that still runs beats a finished run of its workflow that holds cancelled jobs, though its aggregate started last (replay of a stopped run)', async () => {
+  const c = (run, name, conclusion, startedAt, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, workflowName: 'gate', status, conclusion, startedAt, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  // The live shape: run 2 (the higher number) lost its test jobs to the rerun of run 1, and its aggregate started after every check of run 1.
+  const rollup = [
+    c(1, 'scope', 'SUCCESS', '2026-12-24T00:26:27Z'), c(2, 'scope', 'SUCCESS', '2026-12-24T00:28:08Z'),
+    c(1, 'test 1/5', '', '2026-12-24T00:26:30Z', 'IN_PROGRESS'), c(2, 'test 1/5', 'CANCELLED', '2026-12-24T00:28:22Z'),
+    c(2, 'gate', 'FAILURE', '2026-12-24T00:30:57Z'),
+  ];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3)).checks;
+  assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
+  // A newer run with cancelled jobs and no other run still running is as before: it fails and its cancel is rerun.
+  const alone = rollup.filter(x => x.detailsUrl.includes('/runs/2/'));
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'] });
+});
+
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
   assert.equal(await w(['gate'], ['shard 2']), false);
