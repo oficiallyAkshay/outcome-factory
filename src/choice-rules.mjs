@@ -153,3 +153,14 @@ export function reportFaults({ choices = [] } = {}, documents = 0) {
   const list = (choices ?? []).filter(c => typeof c !== 'string' && c?.label && String(c.description ?? '').trim());
   return list.length >= 2 && list.length === choices.length ? [] : ['the question carries a report and does not offer 2 to 4 ways to apply it, each {"label","description"} with its effort and its impact in the description, one of them "Keep the report, build nothing"'];
 }
+
+// A choice that only promises a fact the run lacks ("The file is at this path; use it", "I will give the path of the file"): the
+// fact is in no field of the choice, so taking it for the owner settles nothing and the run asks again (live, 2026-12-24, two rounds).
+// The engine never takes such a choice by itself (src/questions.mjs settleChoice); with no other choice left, he is asked.
+const FACT = '(?:path|value|address|url|link|id|number|name|location|folder|file|key|date|figure|answer)';
+const PROMISES_FACT = [
+  new RegExp(`\\bi\\s*(?:will|can|'ll|am going to)\\s+(?:give|provide|send|supply|share|tell|name|paste|upload|enter|type|write|attach)\\b[^.;?]{0,40}?\\b${FACT}\\b`, 'i'),
+  new RegExp(`\\b(?:is|are|lives?)\\s+(?:at|in|on|under)\\s+(?:this|that|the following|the above)\\s+${FACT}\\b`, 'i'),
+  new RegExp(`\\b(?:use|take)\\s+(?:this|that|the following|the above)\\s+${FACT}\\b`, 'i'),
+];
+export const promisesFact = c => PROMISES_FACT.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`));
