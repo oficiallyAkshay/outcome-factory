@@ -1,0 +1,1 @@
+When GitHub writes run short, the limiter gives the turns still ahead by kind: a merge first, then a push, then a new pull request, then the rest. The rest waits at most about an hour more than its own ask.
