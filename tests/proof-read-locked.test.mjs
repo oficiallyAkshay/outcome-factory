@@ -92,7 +92,7 @@ test('a miss after a fix under the line merged is red once per merged fix, while
   assert.equal(more.length, 0);
   assert.equal(red.state, 'missed after fix');
   assert.deepEqual(red.fixed, ['FIX1']);
-  assert.deepEqual(red.open, [{ id: 'OTHER', title: 'Move the logs off the disk' }], 'the open tickets under the line go with it');
+  assert.deepEqual(red.open.map(t => [t.id, t.title]), [['OTHER', 'Move the logs off the disk']], 'the open tickets under the line go with it');
   assert.equal(line1(db).mark.lock, 1, 'OTHER still holds the line open');
   clock.now += 10 * MIN;
   assert.deepEqual((await read(db, 14)).red, [], 'the same merged fix makes it red only once');
@@ -111,7 +111,7 @@ test('the next fix is filed under the line, and never one that repeats an open t
   finish(db, 'FIX1');
   clock.now += 10 * MIN;
   const { red } = await read(db, 12);
-  const pick = title => ({ why: [{ line: 1, pick: 'work', reason: 'the logs still fill the disk', ticket: { title, body: 'The disk is full.\n\nDone when:\n- Free disk is above 50 GB' } }] });
+  const pick = title => ({ why: [{ line: 1, pick: 'work', reason: 'the logs still fill the disk', read: ['OTHER'], gap: 'the build caches fill the disk', ticket: { title, body: 'The disk is full.\n\nDone when:\n- Free disk is above 50 GB' } }] });
   const repeat = await explainRed(db, 'G#a', db.ticket('G'), { count: { red }, why: pick('Move the logs off the disk') }, adapters, {}, 0);
   assert.equal(repeat.explained[0].filed, null, 'a title that repeats an open ticket files nothing');
   assert.match(db.entries('G', 'note').map(e => e.body.text).join('\n'), /OTHER is still open under the line, so nothing more is filed/);
@@ -120,7 +120,7 @@ test('the next fix is filed under the line, and never one that repeats an open t
   assert.ok(id, 'the next fix is filed while OTHER is still open');
   assert.deepEqual([db.ticket(id).line].flat(), [1]);
   const again = await explainRed(db, 'G#c', db.ticket('G'), { count: { red }, why: pick('Clear the temp folder') }, adapters, {}, 0);
-  assert.equal(again.explained[0].filed, null, 'the proof\'s own fix is still open: nothing more');
+  assert.equal(again.explained[0].filed, null, 'the same gap on the next wake: nothing more');
   checkEnded(db, 'G');
 });
 
