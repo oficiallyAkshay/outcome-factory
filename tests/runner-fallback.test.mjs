@@ -231,3 +231,18 @@ test('a repository the sign-in cannot write to is not read for a variable, and c
   assert.deepEqual(calls, ['GET repos/o/x']);
   assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
 });
+
+test('a repository GitHub cannot resolve holds the count at 0 once its one alarm stands', async () => {
+  const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
+  const kv = new Map(), rows = [];
+  const d = { kv: k => kv.get(k) ?? null, alarmed: () => ({ count: 0 }), alarms: () => rows };
+  const repos = { a: { github: 'o/a' }, gone: { github: 'o/gone' } };
+  const now = 100 * MIN;
+  kv.set(READ_KEY + 'o/a', String(now - MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 1); // the bad slug is unread, no alarm yet
+  rows.push({ key: 'engine:refused:runner-watch:o/gone', count: 1 });
+  assert.equal(unreadRunnerCount(d, repos, now), 0); // one alarm names it: it is left out
+  kv.set(READ_KEY + 'o/a', String(now - 11 * MIN));
+  assert.equal(unreadRunnerCount(d, repos, now), 1); // the others still count
+  assert.equal(unreadRunnerCount(d, { gone: { github: 'o/gone' } }, now), 0); // all refused: not the empty-list 1
+});

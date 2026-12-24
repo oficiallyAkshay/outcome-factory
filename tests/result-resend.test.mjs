@@ -121,3 +121,18 @@ test('a RESULT line with plain text after it is sent back with the contract exam
   await assert.rejects(stuck.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /not JSON/.test(e.message));
   assert.equal(stuck.calls.length, 1 + RESULT_RESENDS);
 });
+
+// AST-3435 (run AST-3435#1798106611454-32, step build/make) ended on "agent gave no RESULT line" after every resend: the last turn of
+// the session held no words, so the final text was empty while an earlier message held the line.
+test('a RESULT line in an earlier message is read when the final text is empty, with no resend and no question', async () => {
+  const stream = (final, ...before) => [{ type: 'system', subtype: 'init', session_id: 's1' },
+    ...before.map(t => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } })),
+    { type: 'result', subtype: 'success', result: final, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }].map(o => JSON.stringify(o)).join('\n') + '\n';
+  const calls = [];
+  const a = cliAgent({ run: async () => { calls.push(1); return stream('', 'Batches are pushed.\n' + GOOD, 'Waiting on the helpers.'); } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+  const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
+  await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
+});

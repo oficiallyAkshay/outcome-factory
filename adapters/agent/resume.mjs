@@ -39,7 +39,25 @@ export function setNotesHow(db, ticket, run, how) {
   return true;
 }
 
+// One instruction in the handover, whole up to INSTRUCTION_CHARS. An answer (src/questions.mjs answerInstruction) puts the choice and the
+// words first and the question after; a long question loses its end. Any other long instruction keeps its end and says what was left out.
+export const INSTRUCTION_CHARS = 4000;
+const ANSWER = /^You asked: ([\s\S]*?)\nThe owner answered: ([\s\S]*)$/;
+export function instructionText(i, max = INSTRUCTION_CHARS) {
+  const t = String(i), m = ANSWER.exec(t);
+  if (m) {
+    const [, q, a] = m, room = Math.max(0, max - a.length);
+    const asked = q.length <= room ? q : `${q.slice(0, room)} [${q.length - room} characters of the question left out]`;
+    return `The owner answered: ${a}\nYou had asked: ${asked}`;
+  }
+  return t.length <= max ? t : `[the first ${t.length - max} characters are left out] ${t.slice(-max)}`;
+}
+const fromOwner = i => ANSWER.test(String(i));
+
 const list = (a, n = 30) => (a.length ? a.slice(0, n).join(', ') + (a.length > n ? ` and ${a.length - n} more` : '') : 'none');
+
+// The instructions of the owner and the answers first, newest first; the others after them in the order they came.
+const ordered = all => [...all.filter(fromOwner).reverse(), ...all.filter(i => !fromOwner(i))];
 
 // The handover text. saved: the entry used. info: what open did (worktree.mjs resumed). restored: restoreKept's result.
 // changed: { instructions: [...], ticketChanged: bool }. last: the last message the engine saw from the session (masked), or null.
@@ -47,8 +65,8 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
   const at = saved.at ? new Date(saved.at).toISOString() : 'an unknown time';
   const why = `${saved.cause ?? 'unknown'} at ${at}${saved.machine ? ` on ${saved.machine}` : ''}${saved.minutes != null ? `, after ${saved.minutes} minutes` : ''}`;
   const since = [
-    changed.ticketChanged ? 'the ticket text or its fields changed' : null,
-    ...(changed.instructions ?? []).map(i => `instruction: ${String(i).slice(0, 300)}`),
+    changed.ticketChanged ? (changed.ticket ? `the ticket changed since the save. Its new title: ${changed.ticket.title ?? ''}\nIts new text, whole:\n${changed.ticket.body ?? ''}\n` : 'the ticket text or its fields changed') : null,
+    ...ordered(changed.instructions ?? []).map(i => `instruction: ${instructionText(i)}`),
     info.brought?.length ? `main brought in ${info.brought.length} commit${info.brought.length > 1 ? 's' : ''}: ${list(info.brought, 8)}` : null,
     info.conflicts?.length ? `taking in main conflicted and was undone, so the branch stays at the saved work; the conflicting files are ${list(info.conflicts)}. Settle them first` : null,
     info.reachedMain ? 'the work of the branch already reached main, so this run starts from main' : null,
@@ -100,7 +118,7 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const restored = restoreKept(path, saved, copy ? { copy } : {});
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
   const again = before.some(e => e.body.saved === saved.key);
-  const handover = handoverText({ saved, info, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
+  const handover = handoverText({ saved, info, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
   const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)));
   const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved) };
   let entry = null;
@@ -116,7 +134,7 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   if (!saved) return { handover: null, entry: null };
   const restored = restoreKept(folder, saved, copy ? { copy } : {});
   const before = db.entries(ticket.id, 'resumed').filter(e => e.body.run === run);
-  const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
+  const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
   const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
   const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };

@@ -384,6 +384,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
       if (h.state === 'up') {
         save(db, { ...c, state: 'up', url: h.url, upAt: now, idleSince: now, checkedAt: now });
         startedUp(db);
+        db.kv('sheets:ask', '1'); // the new cell is asked for its own sheet (src/sheets.mjs)
         if (c.ref) db.kv(IMAGE, JSON.stringify({ good: c.ref, bad: json(db, IMAGE, {}).bad === c.ref ? null : json(db, IMAGE, {}).bad }));
       } else if (h.state === 'down') {
         const why = `it did not start (${h.status}${h.error ? `: ${h.error}` : ''})`;
