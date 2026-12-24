@@ -36,7 +36,7 @@ export const ALARM_CLASSES = {
   'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:browser': FIX,
   'engine:tick': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
   'engine:github-poll': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:ci-runner': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
-  'burst': FIX, 'fault-record': FIX, 'proof-canary': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
+  'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
   'trial': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
   'disarm': FIX, 'disarmfail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
   'merge-stuck': FIX, 'rearm': FIX, 'behind': FIX, 'held': FIX, 'clonometer': FIX, 'ci-runner': FIX, 'question': FIX,

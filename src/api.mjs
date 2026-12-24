@@ -1238,7 +1238,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       }),
       // How long the newest proof checks waited between taken and started, newest first (src/proof-schedule.mjs proofWaits).
       proof_wait: (w => ({ last: w, avg_ms: w.length ? Math.round(w.reduce((a, x) => a + x.waited_ms, 0) / w.length) : null, max_ms: w.length ? Math.max(...w.map(x => x.waited_ms)) : null }))(proofWaits(db, 10)),
-      ...(db.kv('proofcanary:last') && { proof_canary: JSON.parse(db.kv('proofcanary:last')) }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
       // The tracker's rate limit (its end, or null) and its calls of the last hour by kind, most first (adapters/tracker/core.mjs).
       ...(tracker?.limit && { tracker_limit: (({ until = null, remaining = null, calls = [] } = {}) => ({ until, remaining, calls }))(tracker.limit()) }),

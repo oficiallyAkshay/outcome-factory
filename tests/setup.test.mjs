@@ -59,8 +59,7 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   const src = configRepo();
   const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
-  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'proof canary', 'engine faults', 'port']);
-  assert.match(good.lines.find(l => l.name === 'proof canary').detail, /^off: .*canary/);
+  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'engine faults', 'port']);
   // With no browser setting, the doctor line says the words a run gets in OF_BROWSER_ERROR, and it still passes (a browser is optional).
   assert.equal(good.lines.find(l => l.name === 'signed-in browser').detail, NO_BROWSER);
 

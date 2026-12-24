@@ -49,7 +49,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
-| `proofCanary` | off | A private throwaway repository (`repo`, also in `adapters.repos`) and a work stream (`stream`, default `OF-System`): the live proof canary runs there once after each engine update and raises an alarm on a failure. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, known `hosts`, `wordsFile`, the private word list, and `wordsSources`, the files it is made from (a list older than them refuses). |
