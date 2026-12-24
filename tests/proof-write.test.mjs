@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { createController } from '../src/controller.mjs';
-import { plan } from '../src/planner.mjs';
+import { plan, cleanPlan } from '../src/planner.mjs';
 import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -166,4 +166,11 @@ test('a judged question that only repeats the line title is refused, one that as
   for (const q of ['Is this line true now: Three lines are met from the count endpoint?', 'Three lines are met from the count endpoint'])
     assert.match(proofsFaults([{ line: 1, proof: judged(q) }], lines)[0], /only repeats the line title/);
   assert.deepEqual(proofsFaults([{ line: 1, proof: judged('Does each met line cite its own count, not the shared endpoint total?') }], lines), []);
+});
+
+test('the planner drops a new judged-text proof with a number target and says why', () => {
+  const proof = { ...FREE, source: { type: 'judged-text', text: 'the report', question: 'How many lines are open in the report?' }, readOn: 'anywhere' };
+  const out = cleanPlan({ reply: 'ok', lines: ['Lines stay few'], proofs: [{ line: 1, proof }], plan: [] });
+  assert.equal(out.proofs, undefined);
+  assert.match(out.refused.join(), /judged-text source takes the target "yes"/);
 });
