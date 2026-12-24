@@ -527,7 +527,7 @@ A question from the outbound screen also holds `screen`: the hash of the exact l
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
 and `Stop` (nothing goes out; the run ends). When the stopped lines are the whole change, or lie only in protected paths its
 ticket names, the question says so and never suggests `Take them out`: it suggests `Send them` when the ticket names the paths,
-else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
+else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
 and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
 and its ticket runs again. An answer stored with an old label keeps its meaning. A stop whose only rule is an added
 credential first goes back to the builder once, with no question: the line has the shape of a credential, so a made-up sample is

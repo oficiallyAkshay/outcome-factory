@@ -30,7 +30,7 @@ import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
 import { markSince, markStatusSince } from './stops-count.mjs';
 import { closeFailureAsks } from './retry-close.mjs';
-import { cleared, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
+import { cleared, takenOut, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { remoteDoor } from './remote-door.mjs';
@@ -278,6 +278,22 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         if (to !== from) {
           ({ a, stops } = await stopsOf(g, a, async () => to));
           db.addEntry({ ticket: a.ticket, kind: 'note', key: `reauthored:${a.ticket}:${to}`, body: { text: `The engine set the private author or committer of ${Object.keys(who).length} commit(s) of ${a.branch} to its own identity, with every file unchanged: ${from} became ${to}.` } });
+        }
+      }
+      // The owner took the stopped lines out, and only the protected-path rule still stops, in commits the branch holds although its last
+      // state no longer has the lines: the unpushed commits are written again without them. A commit already on GitHub is not rewritten;
+      // the question then says so. A key or a private word is never cleared this way.
+      if (db && a.ticket && g.dropPaths && stops.length && stops.every(s => s.rule === 'protected') && takenOut(db, a.ticket)) {
+        const paths = [...new Set(stops.flatMap(s => s.lines.map(l => l.path)))];
+        let r = null;
+        try { r = await g.dropPaths({ ...a, paths }); } catch { /* the branch is as it was */ }
+        if (r && r.tip !== a.commit) {
+          const from = a.commit;
+          ({ a, stops } = await stopsOf(g, a, async () => r.tip));
+          db.addEntry({ ticket: a.ticket, kind: 'note', key: `dropped:${a.ticket}:${r.tip}`, body: { text: `The engine wrote the unpushed commits of ${a.branch} again without the lines the owner had taken out of ${paths.length} ${paths.length === 1 ? 'path' : 'paths'}: ${from} became ${r.tip}.` } });
+        } else if (r?.pushed?.length) {
+          const on = new Set(r.pushed);
+          stops = stops.map(s => ({ ...s, lines: s.lines.map(l => (on.has(l.commit) ? { ...l, pushed: true } : l)) }));
         }
       }
       gate(a.ticket, stops);

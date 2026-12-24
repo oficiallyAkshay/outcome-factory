@@ -865,7 +865,7 @@ export function cleared(db, ticket, stops) {
   }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
-  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
+  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`) + (l.gone ? ' (only in an earlier commit)' : '');
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
     : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
@@ -875,7 +875,11 @@ export function cleared(db, ticket, stops) {
   const whole = stops.some(s => s.whole), asked = protectedOnly(stops) && asksFor(db.ticket?.(ticket), keyPaths(stops));
   const sensitive = stops.some(s => s.rule !== 'protected');
   const why = asked ? `The ticket asks for a change to ${keyPaths(stops).join(', ')}, so it cannot be done without these lines.` : whole ? 'These lines are the whole change: taking them out leaves nothing to send.' : null;
-  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
+  // Lines a commit adds and a later commit takes out are not in the change as it would be sent: the question says where they are.
+  const stopLines = stops.flatMap(s => s.lines), gone = stopLines.filter(l => l.gone).length, onGitHub = stopLines.some(l => l.pushed);
+  const earlier = gone ? [`${gone} of these ${gone === 1 ? 'line is' : 'lines are'} only in an earlier commit of the branch: the change as it stands no longer holds ${gone === 1 ? 'it' : 'them'}.`,
+    ...(onGitHub ? ['That commit is already on GitHub, and the engine does not rewrite a commit that is there, so taking the lines out again does not end this.'] : [])] : [];
+  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...earlier, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
   const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
   const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
