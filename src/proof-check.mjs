@@ -53,7 +53,7 @@ export async function auditProofs(db, { machines = [], repos, reach = async () =
         if (!to || to.line === l.line) add(l.line, `the chained proof names line "${t.line}", ${to ? 'its own line' : 'which is not a line of this outcome'}`, FIX.chain);
         else if (!to.proof) add(l.line, `the chained proof names line ${to.line}, which has no proof`, FIX.chain);
       }
-      if (l.mark && l.state !== 'met' && l.mark.state !== 'met') {
+      if (l.mark && l.state !== 'met') {
         const had = l.mark.lock ?? 0, { waitsFor } = lockOn(db, o.id, l);
         if (had !== waitsFor) add(l.line, `the lock says ${had} open build ticket${had === 1 ? '' : 's'} under the line, but ${waitsFor} ${waitsFor === 1 ? 'is' : 'are'} open`, FIX.lock);
       }
