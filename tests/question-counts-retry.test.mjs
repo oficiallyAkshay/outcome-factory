@@ -151,3 +151,23 @@ test('a failed step with a later hold and no retry counts 0, and one with nothin
   recordHandled(db, { ticket: 'A-1', sid: SID }, 'hold', { n: 1 });
   assert.equal(retryCount(db, 24), 0, 'a later hold handles it');
 });
+
+test('a failed step sent back by diagnosis, or held by a not-on-main or conflict hold, counts 0 in part a; with no answer it counts 1', () => {
+  for (const how of ['send-back', 'not-on-main-hold', 'conflict-hold']) {
+    const db = world();
+    db.kv(RULE_SINCE, String(db.now() - 1000));
+    recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
+    recordFail(db, { ticket: 'A-1', run: 'x', sid: SID, class: 'other', error: 'branch does not build on origin/main' });
+    assert.equal(retryCount(db, 24), 1, `no answer yet (${how})`);
+    recordHandled(db, { ticket: 'A-1', sid: SID }, how, {});
+    assert.equal(retryCount(db, 24), 0, `${how} answers it`);
+  }
+});
+
+test('a send-back is no retry by rule in part b', () => {
+  const db = world();
+  db.kv(RULE_SINCE, String(db.now() - 1000));
+  recordHandled(db, { ticket: 'A-3', sid: SID }, 'retry', {});
+  for (let i = 0; i < 6; i++) recordHandled(db, { ticket: 'A-1', sid: SID }, 'send-back', {});
+  assert.equal(retryCount(db, 24, { unknownTries: 1 }), 0);
+});

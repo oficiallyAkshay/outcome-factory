@@ -49,6 +49,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { needOfQuestion, needEnded, asksRound, UNNEEDED_FIRST, UNNEEDED_LAST } from './questions.mjs';
 import { holdsOf } from './holds.mjs';
 
+const ANSWERS = new Set(['retry', 'fix', 'hold', 'send-back', 'not-on-main-hold', 'conflict-hold']);
 export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
   const now = db.now(), since = Number(db.kv(RULE_SINCE)) || 0, from = Math.max(since, now - hours * HOUR);
   const max = policy?.unknownTries ?? DEFAULT_POLICY.unknownTries;
@@ -62,7 +63,7 @@ export function retryCount(db, hours = 24, policy = DEFAULT_POLICY) {
     const later = handled.filter(h => h.ticket === e.ticket && h.step === step && h.at >= at);
     const dated = db.runsOf(e.ticket).some(r => { const s = db.runSteps(r.id).find(x => x.id === step); return s?.state === 'waiting' && s.output?.until?.kind === 'time' && s.output.until.at > now; });
     const owner = ownerClass(f.class) && db.entries(e.ticket, 'question').some(q => (q.at ?? 0) >= at && q.body?.class === f.class);
-    if (!later.some(h => h.how === 'retry' || h.how === 'fix' || h.how === 'hold') && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
+    if (!later.some(h => ANSWERS.has(h.how)) && !dated && !owner && lastPass(db, e.ticket, step) <= at) n++;
   }
   // b. A step retried more than the limit before one fix ticket or one wait.
   const byStep = new Map();
