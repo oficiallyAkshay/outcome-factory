@@ -180,6 +180,7 @@ test('outbound-screen-refuses-when-the-word-list-cannot-be-read', async () => {
   const e2 = await stopOf(push(bad));
   assert.equal(e2.kind, 'refused');
   assert.match(e2.message, /diff cannot be read/);
+  assert.equal(e2.faultCause, 'diff-unreadable');
   assert.deepEqual(hub.pushed, []);
 });
 

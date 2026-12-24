@@ -23,6 +23,7 @@ import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody, settleUnneeded } from './questions.mjs';
 import { openCause, joinHold, labelsOf } from './cause.mjs';
 import { holdsOf } from './holds.mjs';
+import { engineRepo } from './fixes.mjs';
 import { repoFrom } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
@@ -165,7 +166,8 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
     // With nothing named and nothing near, the repositories of the outcome's own work stream (never a question with Drop it alone).
     const lane = L.lanes.find(l => l.id === B.route(top));
     const streamRepos = (lane?.values ?? []).filter(r => rules.repos.includes(r));
-    const choices = [...new Set([...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
+    const engine = engineRepo(adapters, rules.filing?.alarms); // the engine repository is always offered when other tickets of the outcome use it
+    const choices = [...new Set([...(engine && near.has(engine) ? [engine] : []), ...named, ...[...near].sort(), ...streamRepos])].slice(0, 3);
     todo.push(() => put(db, t.id, 'repo', '', {
       ...titleBody(`Which repository is "${t.title}" for?`, 'Which repository is this ticket for?', 'It has no repo label, so it cannot start. Pick one or type its name. A repo label added in the tracker also closes this question.'),
       choices: [...choices.map(label => ({ label, description: `The ticket gets the repo:${label} label and starts in ${label}.` })), { label: DROP, description: 'The ticket is cancelled and never starts.' }],

@@ -19,7 +19,7 @@ import { faultOf } from './stage.mjs';
 import { SEEN_ERROR, SEEN_TRIES } from './seen-build.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
-import { recordOf } from './fault-record.mjs';
+import { recordOf, RAISED } from './fault-record.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
@@ -80,10 +80,11 @@ export function retryInstruction(db, { ticket, run, sid, failure, where }) {
 }
 
 // The cause of a failed step, read from the run's record: { where, kind, cause } or null when none is found.
-export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape }) {
+export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause: raised }) {
   if (failed) return null; // the agent said why itself: its own question carries that
   const text = String(error ?? '');
   if (cls && cls !== 'other') return { where: 'owner', kind: cls, cause: `This is in the ${cls} class, which only you decide. ${text.slice(0, 300)}` };
+  if (RAISED[raised]) return { where: 'engine', kind: raised, cause: `${RAISED[raised]}: ${text.slice(0, 300)}` };
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);
     const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
