@@ -58,8 +58,11 @@ export function watchingText(l, next = null) {
 // The numbers of the Done-when lines no session ticket serves. lines: [{ line, state?, proof? }]; a line already met, or watched, needs
 // no ticket. The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
 export function unservedLines(lines, tickets) {
-  const served = new Set(sessionTickets(tickets).flatMap(linesOf));
-  return lines.filter(l => l.state !== 'met' && !served.has(l.line) && !watchedLine(l, lines)).map(l => l.line);
+  const open = lines.filter(l => l.state !== 'met' && !watchedLine(l, lines));
+  if (!open.length) return []; // every line is met or watched: no ticket is read
+  const served = new Set();
+  for (const c of tickets) if (c.line != null && c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c)) for (const n of linesOf(c)) served.add(n);
+  return open.filter(l => !served.has(l.line)).map(l => l.line);
 }
 
 // The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
