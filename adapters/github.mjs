@@ -1,7 +1,9 @@
 // The GitHub adapter, through git and the gh CLI. Every gh call passes a shared rate guard first, so many jobs on one
 // token back off together.
 import { checkRoots, ownRoot } from '../src/roots.mjs';
-import { exec } from './exec.mjs';
+import { run as outboundRun } from './outbound.mjs';
+// The commands of this adapter go through src/outbound.mjs: a refused answer of `gh` or `git` is logged with its target.
+const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' ? 'git' : 'gh', target }, cmd, args, opts);
 import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -78,7 +80,7 @@ const touchesWorkflows = files => (files ?? []).some(f => /^\.github\/workflows\
 // { secret, lease, lease_ends_at }; `report` (optional) is a command that takes `<lease> --remaining <n> --reset-at <time>`, so
 // the pool knows the budget and lends the token with the most room. Returns a function that gives the token in hand
 // ({ token, run, guard, low(), spent() }) or null when the pool lends none: the login then serves the call, as with no pool.
-export function lender({ lend, report, run = exec, now = Date.now, retryMs = 60_000 } = {}) {
+export function lender({ lend, report, run = outRun('lender'), now = Date.now, retryMs = 60_000 } = {}) {
   let held = null, retryAt = 0;
   return async () => {
     if (!Array.isArray(lend) || !lend.length) return null;
@@ -112,7 +114,7 @@ export function lender({ lend, report, run = exec, now = Date.now, retryMs = 60_
 // The visibility of many repositories in one GraphQL call (one point of the GraphQL budget, none of the REST one): a Map of
 // slug -> 'public' | 'private' | null (GitHub does not know the repository, or will not say). When one repository is not found gh
 // exits 1 and still prints the others, so the answer is then read from its output.
-export async function visibilities(slugs, { run = exec, guard = shared, timeout = 120_000 } = {}) {
+export async function visibilities(slugs, { run = outRun('visibility'), guard = shared, timeout = 120_000 } = {}) {
   const seen = new Map(slugs.map(s => [s, null]));
   const list = [...seen.keys()].filter(s => /^[\w.-]+\/[\w.-]+$/.test(s));
   if (!list.length) return seen;
@@ -202,7 +204,7 @@ const MISSING_RUN_MS = 3 * 60_000;
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = exec, cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, readToken, mergeToken, onNote, limiter } = {}) {
+export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, readToken, mergeToken, onNote, limiter } = {}) {
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
   const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o);

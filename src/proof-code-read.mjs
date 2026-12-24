@@ -3,6 +3,7 @@
 import { readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { runTree } from '../adapters/exec.mjs';
+import { http, run as outboundRun } from '../adapters/outbound.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
@@ -36,8 +37,8 @@ export const READERS = {
 
 export const CODE_TIMEOUT = 60_000;
 export const defaultContext = (extra = {}) => ({
-  gh: path => runTree('gh', ['api', path], { timeout: CODE_TIMEOUT }),
-  fetch: url => fetch(url, { signal: AbortSignal.timeout(CODE_TIMEOUT) }),
+  gh: path => outboundRun({ call: 'proof-read', target: path, named: true }, 'gh', ['api', path], { timeout: CODE_TIMEOUT }),
+  fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT }),
   ...extra,

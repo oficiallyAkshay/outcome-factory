@@ -6,6 +6,7 @@ import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../s
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
+import { http } from '../outbound.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -125,7 +126,7 @@ export async function putFile(fetchImpl, url, { type, data, headers = [] }) {
 // `reserve`: while fewer calls than that are left before the reset, only writes (`isWrite`) go out, so answers and status moves
 // still land. Each call that goes out is counted by its kind (`kindOf`) for an hour; `state()` gives the limit, the last answer's
 // time (`okAt`) and those counts, most first. `onAnswer(remaining, reset)` sees each answer's budget headers.
-export function limitedClient({ name, url, headers = {}, fetchImpl = fetch, now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
+export function limitedClient({ name, url, headers = {}, fetchImpl = (u, i) => http({ call: `tracker:${name}`, target: 'api', signIn: 'key' }, u, i), now = Date.now, minRemaining = 5, waitMs = 60_000, timeoutMs = 30_000,
   remainingHeader, resetHeader, resetScale = 1, resetOf = v => Number(v) * resetScale, isLimited = r => r.status === 429, errorsOf = () => null,
   probe = null, probeMs = 60_000, reserve = 0, isWrite = (body, o) => (o.method ?? 'POST') !== 'GET', kindOf = (body, o) => `${o.method ?? 'POST'} ${o.path || '/'}`.replace(/\d+/g, '#').split('?')[0],
   counter = callCounter(now), onAnswer = () => {} }) {
