@@ -232,7 +232,7 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:'];
+  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from;
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
