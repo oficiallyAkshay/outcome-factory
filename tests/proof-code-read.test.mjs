@@ -153,3 +153,19 @@ test('a command source that names outcome-factory runs this engine, not an older
     assert.equal(got.value, Number(VERSION.replace(/\./g, '')));
   } finally { process.env.PATH = was; }
 });
+
+test('a command source run from the home folder finds the engine config by the variable the engine sets', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const dir = mkdtempSync(join(tmpdir(), 'cfg-'));
+  const config = join(dir, 'outcome-factory.json');
+  writeFileSync(config, JSON.stringify({ db: join(dir, 'w.db') }));
+  const was = process.env.OUTCOME_FACTORY_CONFIG;
+  process.env.OUTCOME_FACTORY_CONFIG = config;
+  try {
+    const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: 'outcome-factory stops --hours 24 --repeats 2>&1 | grep -c "outcome-factory.json"; true', select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+    assert.equal(got.value, 0);
+  } finally { was === undefined ? delete process.env.OUTCOME_FACTORY_CONFIG : process.env.OUTCOME_FACTORY_CONFIG = was; }
+});
