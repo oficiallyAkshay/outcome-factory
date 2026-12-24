@@ -1,0 +1,1 @@
+The fix round of a pull request whose pack check refused a kind (for example a hostname) with a count and no line now reads where to look: the lines the branch adds and the pre-push check. Before, it got only "refused: hostname x10" and could not find the lines, so the step held and its alarm repeated.

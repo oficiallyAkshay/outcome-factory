@@ -473,6 +473,15 @@ test('a gate that fails once on a head no fix round touched passes on the rerun:
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
 });
 
+// The pack check says what kind it refused and how often, never which line: the round is told how to find the lines (a repeating alarm).
+test('a pack refusal with a count and no line gets a hint to find the lines', () => {
+  const log = 'pack\tRun\t2026-12-24T02:34:40.7162969Z spillproof ci: refused: hostname x10\npack\tRun\t2026-12-24T02:34:40.7205377Z ##[error]Process completed with exit code 1.';
+  const out = failedLogTail(log);
+  assert.match(out, /refused: hostname x10/);
+  assert.match(out, /git diff origin\/main\.\.\.HEAD/);
+  assert.doesNotMatch(failedLogTail('pack\tRun\tplain failure'), /git diff origin/);
+});
+
 // Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
 // test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
 // failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
