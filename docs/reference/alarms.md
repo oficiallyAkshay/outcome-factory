@@ -20,7 +20,7 @@ The number adds four parts.
 
 Read back means GitHub answered 200 with the value, or 404 for a variable that is not set (a 304 on the last answer counts too). A call that was skipped, suppressed or refused is not a read. The watch keeps the time of each read in the database. It reads the variable again once the last read is over 5 minutes old, for every repository. A pass that stops because fewer than 500 calls are left leaves its repositories unread, and the command counts them.
 
-A refused alarm clears when the read succeeds. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
+A refused alarm clears only when a good answer for that call and target is logged, never because the call was not made again. A refusal raises the alarm as soon as it is logged, for every call kind. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
 
 `alarms check unacted` prints one number: how much the alarm pass left undone. The goal is 0. It reads the database and changes nothing.
 
