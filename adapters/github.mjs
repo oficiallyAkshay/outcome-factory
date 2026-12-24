@@ -8,6 +8,7 @@ import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
+import { picturesCommit } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
@@ -484,6 +485,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const low = await updatedFrom(ours, head, base, true);
     return !!low && low !== head && low !== ours && await rebasedFrom(ours, low, base);
   };
+  // Whether the head of `p` is `ours` plus one pictures commit; then the branch on the remote goes back to `ours` (only while it
+  // still holds that head).
+  const picturesOnTop = async (ours, p) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      await git('fetch', '--quiet', cfgRemote, p.headRefOid);
+      if ((await picturesCommit(a => run('git', a), cwd ?? '.', p.headRefOid))?.parent !== ours) return false;
+      await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${ours}:refs/heads/${p.headRefName}`));
+      return true;
+    } catch { return false; }
+  };
   let methods;
   // The merge methods are read with the login: GitHub shows them only to a token that may push.
   const allowed = async () => methods ??= await ghOwn('api', api).then(t => JSON.parse(t || 'null')).then(r => {
@@ -497,6 +509,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async visibility() {
       if (!repo) return null;
       try { return (await json('api', api)).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
+    },
+    // When GitHub made this repository (ms), or null. A repository replaced under the same name is new here: its pull request numbers start again.
+    async created() {
+      if (!repo) return null;
+      try { const t = Date.parse((await json('api', api)).created_at); return Number.isFinite(t) ? t : null; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
     },
     // Whether GitHub keeps the repository archived (read only): true or false; a failed read throws (src/archived-wait.mjs).
     async archived() {
@@ -996,6 +1013,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
+      // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One
+      // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
+      // goes back to the engine's own tip, and the merge waits for the checks of that head.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on ${ours}, and the merge waits for its checks`, { kind: 'transient', notGreen: true });
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main. With no required
       // check named, a red test check on the base branch holds it the same way.
@@ -1038,6 +1059,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           missing = expected.some(f => !runs.has(f)) && Date.now() - started < MISSING_RUN_MS;
         } else missing = state === 'none';
       }
+      // A check the host does not require, finished red (not cancelled), holds the merge for good: the wait sends the build back to fix it (OSS-5099).
+      const redNames = summarizeChecks(await gated(rollup, p?.baseRefName, true)).failing.filter(n => names.length && !names.includes(n) && rollup.some(c => (c.name ?? c.context) === n && String(c.conclusion ?? c.state).toLowerCase() !== 'cancelled'));
+      if (!waiting && !missing && !unreported && state === 'fail' && redNames.length)
+        refuse(`the checks of ${ours} are fail`, { kind: 'transient', notGreen: true, failing: redNames, head: ours });
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
         refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
       // A squash commit is the title and number only: GitHub's default message adds the pull request text and every
@@ -1119,6 +1144,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { return await this.merge(number, { method: m, repair }); }
         catch (e) {
           last = e;
+          if (e.notGreen && e.failing?.length) throw Object.assign(new Error(`checks failed on pull request ${number}: ${e.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: number, head: e.head, failing: e.failing, failedTests: [], failedLog: '' });
           if (e.notGreen) return e.message;
           if (e.noRebase) return this.squashOrBack(number, e, tried);
           if (isRateFault(e) || !NOT_ALLOWED.test(String(e.message))) throw e;

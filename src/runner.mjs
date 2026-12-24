@@ -38,8 +38,9 @@ import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
-import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
+import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
+import { dropForeignPr } from './pr-home.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
 
@@ -141,6 +142,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   // `children` is the run's own copy of the runbooks it reaches (bundleOf), not a runbook field.
   assertValid('runbook', (({ children, ...rb }) => rb)(runbook));
   const outputs = {};
+  await dropForeignPr(db, { run, runbook, ticket, adapters, scope });
   for (const step of runbook.steps) {
     // A nested run of a runbook is scoped to the step that runs it, so a runbook twice in one run keeps two sets of rows.
     const sid = `${scope}${runbook.id}/${step.id}`;
@@ -259,7 +261,18 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // about an hour, each waiting here for what only its own merge could bring, and the merge comes after this step). The step ends
     // done with the look marked, the run goes on through push, checks and merge, and then waits (lookAfterMerge below).
     const pushLater = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
-    const mergesFirst = async o => !scope && !!pushLater && (await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, pushLater)) === true;
+    // A wait that cannot come after a merge (nested run, no push step after this one, or a branch that cannot be read now) says so on the
+    // ticket when it can see work on the branch: no ticket waits on its own unmerged work without a plain reason (OSS-4364).
+    const mergesFirst = async o => {
+      const probe = pushLater ?? runbook.steps.find(x => x.run === 'github.push');
+      const moved = probe ? await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, probe) : null;
+      if (!scope && pushLater && moved === true) return true;
+      if (moved === true || (moved === null && probe)) {
+        const why = moved === true ? (scope ? 'this step runs inside another run, so no push step follows it' : 'no push step follows it') : 'the branch cannot be read now';
+        db.addEntry({ ticket: ticket.id, kind: 'note', key: `wait-unmerged:${run}:${sid}:${look?.n ?? 0}`, body: { text: `Waits with work on its branch that main does not hold and no pull request is opened first: ${why}.` } });
+      }
+      return false;
+    };
     const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
     let tries = 0;
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
@@ -385,6 +398,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (watch.fault !== NO_THING && watch.fault !== PAST_TIME) return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again and names no typed thing it watches: ${watch.fault}`), { kind: 'fatal', shape: true }), rules.classes);
             const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
             watch = { thing: { type: 'time', at: db.now() + ms }, ms };
+          }
+          // A wait for time that says the owner must answer opens his question (src/look-again.mjs namesOwner): sent back once, then the engine asks.
+          if (watch.thing?.type === 'time' && namesOwner(e.waiting.reason)) {
+            if (refuse(`wait-owner:${at}${redoTag()}`, OWNER_BACK)) continue;
+            const q = ownerQuestion(e.waiting.reason, ticket.id);
+            const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...q }, adapters, rules);
+            db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
+            return { state: 'waiting', step: sid, asked: round };
           }
           if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch) && refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
           if (watch.gone) {
