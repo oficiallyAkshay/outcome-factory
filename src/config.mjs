@@ -70,11 +70,18 @@ function readDir(dir, schema, job, taken = {}) {
   return out;
 }
 
+// The proof canary is gone: an old config that still holds "proofCanary", or "canary" on a repository of adapters.repos, loads and the key is ignored.
+export function dropRetired(raw) {
+  delete raw?.proofCanary;
+  for (const r of Object.values(raw?.adapters?.repos ?? {})) if (r && typeof r === 'object') delete r.canary;
+  return raw;
+}
+
 export function loadConfig(file, { job = false } = {}) {
   const path = resolve(file);
   const base = dirname(path);
   const text = readFileSync(path, 'utf8');
-  const parsed = JSON.parse(text), streamLists = takeStreamLists(parsed);
+  const parsed = dropRetired(JSON.parse(text)), streamLists = takeStreamLists(parsed);
   const cfg = assertValid('config', parsed);
   const runbooks = readDir(join(base, cfg.runbooks ?? 'runbooks'), 'runbook', job);
   if (!runbooks[FILING_RUNBOOK.id]) runbooks[FILING_RUNBOOK.id] = structuredClone(FILING_RUNBOOK); // the filing-only run of an outcome with picks waiting (src/filing.mjs)
@@ -386,28 +393,4 @@ export function watchConfig(file, onChange, log = () => {}, { interval = 1000, d
     timer = setTimeout(reload, debounce);
   }, interval);
   return { close() { clearTimeout(timer); clearTimeout(graceTimer); clearInterval(poll); } };
-}
-
-// `proof canary --use <repository>`: marks one adapters.repos entry (by its name or its github owner/name) as the canary and clears the mark
-// on every other entry. A "proofCanary" key would outrank the mark, so it is removed. Returns the marked entry's name.
-export function setCanary(file, repo) {
-  const path = resolve(file);
-  const raw = JSON.parse(readFileSync(path, 'utf8'));
-  const repos = Object.entries(raw.adapters?.repos ?? {});
-  const hit = repos.find(([name, r]) => name === repo || r?.github === repo);
-  if (!hit) throw new Error(`${repo} is not in adapters.repos: add it before it can be the canary`);
-  for (const [, r] of repos) delete r.canary;
-  hit[1].canary = true;
-  delete raw.proofCanary;
-  writeConfig(path, raw);
-  return hit[0];
-}
-
-// The canary repository of a config: "proofCanary" names it; with none, the repository of adapters.repos marked "canary": true.
-// Returns { canary: { repo, stream }, name } (name null when the repository is not in adapters.repos), or null when none is set.
-export function canaryTarget(cfg) {
-  const repos = Object.entries(cfg?.adapters?.repos ?? {});
-  if (cfg?.proofCanary) return { canary: cfg.proofCanary, name: repos.find(([, r]) => r?.github === cfg.proofCanary.repo)?.[0] ?? null };
-  const marked = repos.find(([, r]) => r?.canary);
-  return marked ? { canary: { repo: marked[1].github }, name: marked[0] } : null;
 }
