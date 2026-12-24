@@ -70,6 +70,14 @@ test('the answer is masked like each other text that leaves', () => {
 
 test('no facts, no text', () => assert.equal(factsText(undefined, { db: board() }), ''));
 
+test('a step with no facts key, run for a ticket, gets status, alarms and its own ticket; facts [] asks for none', () => {
+  const db = board(), t = factsText(undefined, { db, ticket: 'T-1' });
+  assert.match(t, /^status: /m);
+  assert.match(t, /^alarms: /m);
+  assert.match(t, /^ticket T-1: /m);
+  assert.equal(factsText([], { db, ticket: 'T-1' }), '');
+});
+
 // The step on a Railway cell: the job runner gets the facts in its prompt, and the review ends done there.
 function rig(facts) {
   const root = mkdtempSync(join(tmpdir(), 'of-facts-test-')), origin = join(root, 'origin.git'), repo = join(root, 'repo'), seen = join(root, 'prompt.txt');
