@@ -1,0 +1,1 @@
+A run placed on the other machine now goes on here, or on a Railway cell, when that machine is held for load and has free slots; before, it waited for a machine that took no new run. While it must wait, the board says it waits for the other machine because it is held for load.
