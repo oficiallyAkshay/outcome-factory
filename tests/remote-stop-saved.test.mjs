@@ -88,7 +88,7 @@ function world(mode = {}) {
   const saved = { ...process.env };
   Object.assign(process.env, env);
   const agent = cliAgent({ repo, worktrees: join(root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600,
-    remoteSlots: { cmd, slots: 1, repos: ['r'], stopWaitSec: 1 } });
+    remoteSlots: { cmd, slots: 1, repos: ['r'], stopWaitSec: mode.CANCEL === 'silent' ? 1 : 25 } });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const stopped = async () => {
     const abort = new AbortController();
