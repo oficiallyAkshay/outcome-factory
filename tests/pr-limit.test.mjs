@@ -8,7 +8,7 @@ import { classify, isGithubLimit, isPrPace } from '../src/error-kind.mjs';
 import { prLimitHold, prLimitSettle } from '../src/pr-limit.mjs';
 import { SERVICES } from '../src/limiter.mjs';
 
-const { first: PR_LIMIT_FIRST, max: PR_LIMIT_MAX } = SERVICES.github.wait, { gap: PR_PACE, max: PR_PACE_MAX } = SERVICES.github.slow['pr.new'];
+const { first: PR_LIMIT_FIRST, max: PR_LIMIT_MAX } = SERVICES.github.wait, { gap: PR_PACE, max: PR_PACE_MAX, min: PR_MIN } = SERVICES.github.slow['pr.new'];
 
 const WORDS = 'GraphQL: was submitted too quickly (createPullRequest)';
 const MIN = 60_000;
@@ -87,23 +87,28 @@ test('new pull requests go out one turn apart, each run keeps its turn, and an o
   const f = four(), hold = (run, o) => prLimitHold(f.db, run, o);
   assert.equal(hold('r1'), null, 'the first goes at once');
   const two = hold('r2'), three = hold('r3');
-  assert.equal(two.retryAt, f.now() + PR_PACE);
-  assert.equal(three.retryAt, f.now() + 2 * PR_PACE);
+  assert.equal(two.retryAt, f.now() + PR_MIN, 'a quiet start carries turns over: the next is only the least gap behind');
+  assert.equal(three.retryAt, f.now() + 2 * PR_MIN);
   assert.equal(hold('r2').retryAt, two.retryAt, 'asking again does not move its turn');
   assert.equal(hold('r4', { paced: false }), null, 'an update of an open pull request waits for nothing');
   assert.ok(isPrPace(two) && !isGithubLimit(two), 'a turn is no limit, so no alarm names one');
   assert.equal(classify(two), 'transient');
-  f.at(PR_PACE);
+  f.at(PR_MIN);
   assert.equal(hold('r2'), null);
   assert.ok(hold('r3'), 'the third still waits');
-  f.at(PR_PACE);
+  f.at(PR_MIN);
   assert.equal(hold('r3'), null);
   f.at(10 * PR_PACE);
   assert.equal(hold('r1'), null, 'a quiet time leaves no wait');
 });
 
 test('a refusal slows the pace and passes bring it back; no crowd goes out when the wait ends', () => {
-  const f = four(), gap = () => { prLimitHold(f.db, 'x'); const g = prLimitHold(f.db, 'y').retryAt - f.now(); f.at(10 * PR_PACE_MAX); prLimitHold(f.db, 'x'); prLimitHold(f.db, 'y'); f.at(10 * PR_PACE_MAX); return g; };
+  // the pace once the carried turns are used: the gap between the 5th and the 6th of six asked together
+  const f = four(), gap = () => {
+    const runs = ['p0', 'p1', 'p2', 'p3', 'p4', 'p5'], t = runs.map(r => prLimitHold(f.db, r)?.retryAt ?? f.now());
+    f.at(10 * PR_PACE_MAX); for (const r of runs) prLimitHold(f.db, r); f.at(10 * PR_PACE_MAX);
+    return t[5] - t[4];
+  };
   assert.equal(gap(), PR_PACE);
   prLimitSettle(f.db, 'r1', new Error(WORDS));
   prLimitSettle(f.db, 'r2', new Error(WORDS)); // asked before the first refusal came back

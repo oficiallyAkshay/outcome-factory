@@ -343,14 +343,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return out;
   };
   // See mainRun: the one read of the newest finished result, shared by the repair and by the hold on a merge.
+  // A failed commit the culprit answer called "did not repeat" is cleared ({ sha, id }: the newest failed run the engine had seen): its
+  // failed runs up to that id count as passed. A later failed run of it has a higher id and counts again (src/main-red.mjs).
+  let clearedMain = null;
   const newestResult = async (branch, names) => {
     const got20 = await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
     for (const c of list.slice(0, 20)) {
       const got = await finishedAt(c.sha, names);
-      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()));
+      const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
+      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
-      if (done) return { sha: c.sha, base: branch, tip, conclusion: String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
+      const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
+      if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     return null;
   };
@@ -737,6 +742,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // Whether `ref` holds commit `sha` (it is that commit or comes after it), and the time a commit was made: the close step of page
     // work reads them (src/page-source.mjs).
     holds,
+    // One REST read by its path (the same pooled read as the others): `outcome-factory releases check --shipped`.
+    async read(path) { return json('api', path); },
+    async readText(path) { return gh('api', path, '-H', 'Accept: application/vnd.github.raw'); },
     async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) {
@@ -762,6 +770,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // The required check on the base branch (src/main-red.mjs). `slug` names the repository for the one place that holds a hub per repository.
     slug: repo,
+    setCleared(c) { clearedMain = c?.sha ? { sha: c.sha, id: c.id ?? null } : null; },
     requiredCheck,
     requiredChecks,
     requiredRead,
@@ -920,7 +929,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
-      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`);
+      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held while the required check's newest run on the base branch failed: a merge would land on a red main. With no required
       // check named, a red test check on the base branch holds it the same way.
       const names = await requiredChecks(p?.baseRefName);

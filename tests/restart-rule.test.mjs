@@ -76,15 +76,32 @@ test('a ticket the engine stopped for order starts again only when a holder ends
   withdraw(db, t, 'order', [h.id], { slots: 2, rank: 0, priority: 0 });
   await ctl.tick(); await ctl.tick();
   assert.equal(db.runsOf('T').length, 1, 'no new start while the same run holds the slot');
-  assert.equal(alarms(db).length, 1, 'one report');
+  assert.equal(alarms(db).length, 0, 'an order hold names what it waits for: no fault report');
   put(db, 'X', { rank: 5 }); // an unrelated reorder
   await ctl.tick();
   assert.equal(db.runsOf('T').length, 1, 'an unrelated reorder starts nothing');
-  assert.equal(alarms(db).length, 1, 'and reports nothing more');
+  assert.equal(alarms(db).length, 0, 'and reports nothing');
   db.moveRun(h.id, ['running'], 'done');
   await ctl.tick(); await ctl.tick();
   assert.equal(db.runsOf('T').length, 2, 'one start when a holder ends');
   assert.equal(db.runsOf('T')[1].allowed, 'c');
+});
+
+test('a ticket stopped for order is not held by runs that no longer hold a slot', async () => {
+  // Replay of a refused start: the stop named runs that held the slots; some now only wait, so the plan has a free slot and nothing it named holds one.
+  const { db, ctl } = factory({ slots: 3 });
+  put(db, 'H1'); put(db, 'H2'); put(db, 'T');
+  await ctl.tick();
+  const runs = db.runsIn('running');
+  const t = runs.find(r => r.ticket === 'T');
+  const holders = runs.filter(r => r.ticket !== 'T');
+  assert.equal(holders.length, 2);
+  withdraw(db, t, 'order', holders.map(r => r.id), { slots: 3, rank: 0, priority: 0 });
+  db.moveRun(holders[1].id, ['running'], 'waiting');
+  await ctl.tick(); await ctl.tick();
+  assert.equal(db.runsOf('T').length, 2, 'it starts once: a run that waits holds no slot');
+  assert.equal(db.runsOf('T')[1].allowed, 'c');
+  assert.equal(alarms(db).length, 0, 'and nothing is reported');
 });
 
 test('each cleared cause lets the ticket start', async () => {
@@ -153,4 +170,20 @@ test('a ticket with no earlier run starts as before', () => {
   const { db } = factory();
   put(db, 'W');
   assert.deepEqual(restartCheck(db, db.ticket('W')), { ok: true, rule: 'first' });
+});
+
+test('replay: a ticket stopped for order while 6 runs hold its 10 slots is held, files no fix ticket and raises no alarm', async () => {
+  const { db, ctl } = factory({ slots: 10 });
+  for (let i = 0; i < 7; i++) put(db, `H${i}`);
+  await ctl.tick();
+  const runs = db.runsIn('running');
+  const t = runs.find(r => r.ticket === 'H6');
+  const holders = runs.filter(r => r !== t).map(r => r.id);
+  assert.equal(holders.length, 6);
+  withdraw(db, t, 'order', holders, { slots: 10, rank: 0, priority: 0 });
+  for (let i = 0; i < 3; i++) await ctl.tick();
+  assert.equal(db.runsOf('H6').length, 1, 'held: no new start');
+  assert.match(holdReason(db, db.ticket('H6')).text, /stopped for order, and 6 runs still hold the 10 slots/);
+  assert.equal(alarms(db).length, 0, 'no fault, no question');
+  assert.equal(db.entries('H6', 'finding').filter(e => /restart-unchanged|nothing changed/.test(JSON.stringify(e.body))).length, 0, 'no fix ticket');
 });
