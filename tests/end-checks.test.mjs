@@ -334,3 +334,17 @@ test('unservedGoals: an open goal with a line no ticket serves is named once wit
   assert.equal(db.alarms().filter(a => a.key === 'unserved:G-1').length, 1);
 });
 
+test('unservedPass: a filing-owed alarm stands while its ticket owes filing, and clears once the ticket owes none', async () => {
+  const { unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  const opts = { open: () => false, asked: () => false };
+  db.alarm({ key: 'filing-owed:T-1', ticket: 'T-1', text: 'T-1 ended done with tickets owed and none filed.' });
+  unservedPass(db, opts);
+  assert.ok(db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The engine files no other ticket while this one is open', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.alarm({ key: 'filing-owed:GONE-1', ticket: 'GONE-1', text: 'x' });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:GONE-1'));
+});

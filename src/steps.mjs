@@ -175,7 +175,7 @@ export function builtins(adapters, rules = {}) {
     },
     'github.pr.open': async ({ db, run, key = '', ticket, outputs, step }) => {
       if (noPr(outputs)) return NO_CHANGE;
-      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? `${Object.values(outputs).some(v => v?.lookAfter) ? 'Part of' : 'Closes'} ${ticket.id}\n\nBuilt by Outcome Factory.` /* the closing word lets the tracker close it on merge; a build that looks again after the merge closes at that look */, base: step.base };
+      const pr = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), title: step.title ?? ticket.title ?? ticket.id, body: step.body ?? 'Built by Outcome Factory.' /* no ticket id: the engine finds the ticket by its record and writes Done itself after the merge (src/pull-record.mjs) */, base: step.base };
       // Its kind, from the agent's result: the gate check fails a pull request without one, and the release sets the version from it.
       // A result that names none (a fix round's, often) is a fix: only a feature needs the note, so the gate never fails on a missing
       // line (pull request 667). A body the step gives with its own kind keeps it.
@@ -322,6 +322,8 @@ export function builtins(adapters, rules = {}) {
       if (state !== 'merged' && (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length))) clearHeldAlarm(db, ticket);
       if (state === 'merged') {
         db.clearAlarm(`merge-stuck:${ticket.id}`);
+        // The pull request link on the tracker ticket, so the owner still sees it there (one comment for each pull request).
+        if (tracked(ticket, adapters.tracker?.name)) try { await adapters.tracker.comment?.(ticket.id, `Pull request merged: https://github.com/${hub(ticket, run).slug}/pull/${n}`, `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
         db.addEvent({ key: `engine:merged:${run}:${n}`, source: 'engine', type: 'pr.merged', ticket: ticket.id, payload: { number: n } }, { handled: true });
         // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
