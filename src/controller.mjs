@@ -48,6 +48,7 @@ import { JOB as WATCH_JOB } from './posthog-watch.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isPrPace, isRepoFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
+import { mootCheck, typeWaits, readersOf } from './moot.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
 import { selfTest, selfTestDue } from './stops-unsaved.mjs';
@@ -147,6 +148,8 @@ export function createController(db, cfg) {
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
   const mend = (() => { try { return mendWaits(db, { version: cfg.version === undefined ? VERSION : cfg.version }); } catch (e) { return { error: e.message ?? e, rerun: [] }; } })();
+  // Each wait names its thing, typed (src/thing.mjs): one stored before that gets it from its `until`; one with none runs its step once.
+  try { const typed = typeWaits(db); if (typed.once.length) log(`waits: ${typed.once.length} named no thing that can end them and run their step once`); } catch (e) { log(`waits not typed: ${e.message ?? e}`); }
   if (mend.error || mend.rerun.length) log(mend.error ? `waits not mended: ${mend.error}` : `waits: ${mend.rerun.length} held on a failure run again for this version`);
   const gate = cfg.onGate ?? (() => {});
   db.on('change', k => { if (k === 'gate') gate(); });
@@ -942,6 +945,7 @@ export function createController(db, cfg) {
     trackerUp = await trackerTick();
     githubTick();
     await budgetTick();
+    await mootTick();
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1325,6 +1329,18 @@ export function createController(db, cfg) {
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
 
+  // A wait ends when what it waits for is gone (src/moot.mjs). Board things are read each tick; a repository, pull request or release at most
+  // once an hour. A read that fails keeps the wait. A run whose repository is gone ends with its work saved and one question that names it.
+  async function mootTick() {
+    const readers = readersOf({ db, adapters, rules });
+    const repoGone = async (r, t, why) => {
+      db.moveRun(r.id, ['waiting'], 'cancelled', { reason: 'withdrawn', by: 'norepo', stop: { reason: 'norepo', on: [] } });
+      const repo = t.repo;
+      ask(db, r.ticket, { need: { kind: 'ticket' }, quoted: true, class: 'owner', text: `Does the repository ${repo} exist again?`, body: `The run of ${r.ticket} waited for something in ${repo}, and ${why}. Nothing can run there, so the run ended. Its work is saved.`,
+        choices: [{ label: 'It exists again', description: `${r.ticket} starts again from its saved work.` }, { label: 'Move the ticket', description: `Change the repository label of ${r.ticket}; it starts there.` }], suggestion: 'Check the repository on the code host, then answer It exists again or move the ticket.', evidence: why, classes: rules.classes });
+    };
+    try { await bound(mootCheck(db, { readers: { ...readers, machine: hostname() }, save: r => saveKept(r, 'moot-wait'), repoGone, live })); } catch (e) { log(`moot check failed: ${e.message ?? e}`); }
+  }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry

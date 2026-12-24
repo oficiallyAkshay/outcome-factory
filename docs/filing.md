@@ -246,7 +246,7 @@ A `new` part is sent back once to carry on, and a part it still lists is then fi
 build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. An entry
 that an open ticket already holds is `{"part", "ticket"}` and is not filed. A `new` part whose text equals the build's title or one
 of its Done-when lines exactly is never filed: a ticket never files itself. For a `running` or `own` part the build is asked once to
-end with `"status":"waiting"`, `"waitsFor":"look-again"` and `"lookIn"` (the minutes to its next look). A build that lists the
+end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
 part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
 in its build step: the look may need its own merge. Its run goes on through push, checks and merge first, then waits, and the look

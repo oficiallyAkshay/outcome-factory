@@ -48,7 +48,7 @@ test('a build whose only open part is "the job still runs" waits with a next loo
   await s.turn();
   assert.equal(s.starts['W-1'], 2, 'sent back once for the wait, then it named the part again');
   assert.match(s.told[1], /names as open only that something still runs: "the job still runs, about 10 hours in all"/);
-  assert.match(s.told[1], /"waitsFor":"look-again" and "lookIn"/);
+  assert.match(s.told[1], /"waitsFor":"look-again", "lookIn": the minutes until it is worth a look again and "watches"/);
   const held = s.held();
   assert.ok(held, 'the ticket waits on its step');
   assert.equal(held.output.until.kind, 'time');
@@ -85,7 +85,7 @@ test('each look the engine sets itself is longer than the one before', async () 
 });
 
 test('a build that ends waiting with "look-again" and "lookIn" looks again after those minutes', async () => {
-  const wait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs until about 22:00' } }); };
+  const wait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs until about 22:00', watches: { type: 'process', pid: process.pid } } }); };
   const s = world([wait, 'The export job ended. Tests: export 6/6.']), { db } = s;
   await s.turn();
   assert.equal(s.starts['W-1'], 1, 'nothing is sent back');
@@ -97,11 +97,30 @@ test('a build that ends waiting with "look-again" and "lookIn" looks again after
   assert.deepEqual(s.filed(), []);
 });
 
+test('a look-again with no typed thing is sent back once with the field to give, then fails as a wrong shape', async () => {
+  const bare = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: 'the export job' } }); };
+  const s = world([bare, bare]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.match(s.told[1], /Give "watches": what the look is for/);
+  assert.ok(!s.held()?.output.look, 'no look is set');
+  assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, 'the second answer fails as a wrong shape');
+});
+
+test('a look-again on a process that has already ended is refused with the news', async () => {
+  const gone = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: 2147483000 } } }); };
+  const s = world([gone, 'The job had ended. Tests: export 6/6.']);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.match(s.told[1], /what you watch has ended: process 2147483000 has already ended/);
+  assert.equal(s.db.runsOf('W-1')[0].state, 'done');
+});
+
 test('the RESULT line takes the look, and the prompt says when to use it', () => {
   const r = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":120}');
   assert.equal(r.waitsFor, LOOK);
   assert.equal(r.lookIn, 120);
-  assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again" and "lookIn"/);
+  assert.match(CONTRACT, /When the only part left is that something still runs .*"waitsFor": "look-again", "lookIn": the minutes until the next look, and "watches"/);
 });
 
 // A ticket the engine filed from a part left undone: its title and Done when are that part.
@@ -142,7 +161,7 @@ test('a part that is other work is still filed beside a part that still runs, an
 // its build step for a release or a job that could only move once its own change merged, and the merge comes after that step.
 const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
   { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
-const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason } }); };
+const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason, watches: { type: 'process', pid: process.pid } } }); };
 function shipping(answers, { commits = true } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
