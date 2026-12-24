@@ -848,7 +848,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const t = api.ticket(id);
       if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
-      else if (t) api.upsertTicket({ id, source: t.source, intent });
+      else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
     },
     reopen(id, tracker = null) {
@@ -862,13 +862,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id, tracker = null) {
+    reopenDone(id, tracker = null, { by = null } = {}) {
       return api.tx(() => {
         const t = api.ticket(id);
         if (t?.stage !== 'done') return false;
-        const owed = tracked(t, tracker);
+        const owed = tracked(t, tracker), at = now();
         if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
-        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
+        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, at, id);
+        if (by === 'engine') api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine took it back: no person reopened it
         api.refreshStage(id);
         return true;
       });

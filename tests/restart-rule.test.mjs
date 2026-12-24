@@ -305,3 +305,23 @@ assert.equal(restartCheck(db, db.ticket('E'), {}).ok, false, 'an engine open is 
   put(db, 'E', { intent: 'open' }); // a person opened it
   assert.equal(restartCheck(db, db.ticket('E'), {}).rule, 'f');
 });
+
+test('a review the engine takes back (reopenDone by the engine) or opens by setIntent gives no rule f; a person reopening it still does', async () => {
+  const { db, ctl } = factory();
+  put(db, 'R');
+  await ctl.tick();
+  const first = open1(db);
+  db.moveRun(first.id, ['running'], 'done', { reason: 'keep_open' });
+  db.setIntent('R', 'closed');
+  await new Promise(r => setTimeout(r, 5));
+  db.setIntent('R', 'open'); // the engine opens it again
+  assert.notEqual(restartCheck(db, db.ticket('R'), {}).rule, 'f', 'an engine intent write is no rule f');
+  db.kv(`${CLEARED}R`, JSON.stringify({ run: first.id, rule: 'f', at: db.now() - 7200000 }));
+  noteClears(db, []);
+  assert.equal(db.kv(`${CLEARED}R`), null, 'the entry the faulty rule wrote is cleared');
+  assert.ok(db.kv(`${DROPPED}R`), 'and its reason is recorded');
+  put(db, 'R', { intent: 'held' });
+  await new Promise(r => setTimeout(r, 5));
+  put(db, 'R', { intent: 'open' }); // a person opened it
+  assert.equal(restartCheck(db, db.ticket('R'), {}).rule, 'f');
+});

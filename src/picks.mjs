@@ -324,7 +324,7 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
   const run = live ? live.id : `${id}#picks-${db.now()}`;
   const round = db.tx(() => {
     if (!live) {
-      if (t.stage === 'done' && !db.reopenDone(id, tracker)) return null;
+      if (t.stage === 'done' && !db.reopenDone(id, tracker, { by: 'engine' })) return null;
       if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }
