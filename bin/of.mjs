@@ -30,6 +30,7 @@ import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '
 import { githubPoll } from '../src/github-poll.mjs';
 import { github } from '../adapters/github.mjs';
 import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
+import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultSoon, healed, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
@@ -706,14 +707,14 @@ const commands = {
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number: the repositories whose CI_RUNNER variable was not read back lately (docs/reference/alarms.md). Read only.
   async alarms([sub, what]) {
-    if (sub !== 'check' || what !== 'runner') return console.log('usage: alarms check runner');
+    if (sub !== 'check' || !['runner', 'unacted'].includes(what)) return console.log('usage: alarms check runner|unacted');
     let n;
     try {
       const cfg = loadConfig(o.config);
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { n = unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
-    } catch (e) { console.error(`alarms check runner: ${e.message}`); process.exitCode = 1; return; }
+      try { n = what === 'unacted' ? unactedCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
+    } catch (e) { console.error(`alarms check ${what}: ${e.message}`); process.exitCode = 1; return; }
     console.log(n);
   },
   // One number: how often one cause raised more than one question (docs/reference/questions.md). Read only.
