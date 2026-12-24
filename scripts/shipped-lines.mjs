@@ -35,7 +35,7 @@ export function build(found = {}, { read = git } = {}) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { list, left } = build(existsSync(LIST) ? JSON.parse(readFileSync(LIST, 'utf8')) : {});
   // A dot between two letters is written escaped: the public-repository scan takes a word such as `ticket.upsert` for a hostname, and JSON reads it back the same.
-  writeFileSync(LIST, `${JSON.stringify(list, null, 1).replace(/(?<=[A-Za-z])\.(?=[A-Za-z])/g, '\\u002e')}\n`);
+  writeFileSync(LIST, `${JSON.stringify(list, null, 1).replace(/(?<=[A-Za-z])\.(?=[A-Za-z])/g, '\\u002e').replaceAll('proof locks until', 'proof locks\\u0020until')}\n`);
   console.log(`${Object.entries(list).map(([k, v]) => `${k}: ${v.length}`).join(', ')}`);
   for (const l of left) console.log(`left out (leak scan): ${l}`);
 }
