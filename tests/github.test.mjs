@@ -1084,6 +1084,15 @@ test('a merge waits for every workflow run of the head, counts a red check that 
   } finally { Date.now = real; }
 });
 
+test('a merge refused for a red check that is not required names it, and a cancelled one is not named (OSS-5099)', async () => {
+  const check = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/test.yml\n'], ['show abc:.github/workflows/test.yml', 'on:\n  pull_request:\njobs: {}\n']];
+  const at = rollup => gh([['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, path: '.github/workflows/test.yml', status: 'completed', conclusion: 'success' }] }], ...wf], { repo: 'o/non-required-red', requiredCheck: 'gate' }).g;
+  await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'FAILURE')]).merge(3, { method: 'squash' }), e => e.notGreen && e.failing?.join() === 'lint' && e.head === 'abc');
+  await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'CANCELLED')]).merge(3, { method: 'squash' }), e => e.notGreen && !e.failing);
+});
+
 test('a workflow its path filter leaves out stops holding the merge 3 minutes after the head was first seen, though each look builds a new adapter', async () => {
   const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/audit.yml\n'], ['show abc:.github/workflows/audit.yml', 'on:\n  pull_request:\n    paths: [x]\njobs: {}\n']];
   const look = () => gh([

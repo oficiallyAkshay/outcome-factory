@@ -99,3 +99,14 @@ test('a held alarm clears when the pull request is behind a red main with an ope
   await b.look('merge-when-green');
   assert.equal(b.db.alarms('T').length, 0, 'the wait is on the card, so the alarm goes');
 });
+
+test('a failing check the host does not require sends the run to a fix round, not to an hour of held alarm (OSS-5099)', async () => {
+  const s = setup({}, 'unused');
+  const fail = Object.assign(new Error('checks failed on pull request 7: lint'), { checksFailed: true, kind: 'checks-failed', failing: ['lint'] });
+  const { waits } = builtins({ github: { armMerge: async () => {}, pr: async () => ({ state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h' }), checks: async () => ({}), mergeIfReady: async () => { throw fail; } } });
+  const w = waits['github.pr.merged'];
+  const ctx = { db: s.db, run: 'r', ticket: s.db.ticket('T'), outputs: { arm: 'armed' } };
+  await (w.check ?? w)(ctx);
+  s.later(11);
+  await assert.rejects((w.check ?? w)(ctx), e => e.checksFailed && e.kind === 'checks-failed');
+});
