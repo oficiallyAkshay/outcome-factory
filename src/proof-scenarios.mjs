@@ -14,10 +14,10 @@ import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
-const SRC = { type: 'judged-text', text: 'the scratch reads', question: 'How many reads are there?' };
+const SRC = { type: 'judged-text', text: 'the scratch reads', question: 'How many reads are there?', evidence: [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }] };
 const PAGE = { type: 'web-page', url: 'https://scratch.example/reads', read: 'the reads', select: 'field:n' }; // a typed source: code reads it, so a number target is allowed
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
-const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: 'anywhere' });
+const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: source.type === 'judged-text' ? 'engine Mac' : 'anywhere' });
 
 class Miss extends Error {}
 const expect = (ok, what) => { if (!ok) throw new Miss(what); };
@@ -189,7 +189,7 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(HOUR);
+      await w.later(2 * HOUR); // an unread read waits twice its clock
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
       return w;
     } },

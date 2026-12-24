@@ -19,6 +19,7 @@ import { faultOf } from './stage.mjs';
 import { SEEN_ERROR, SEEN_TRIES } from './seen-build.mjs';
 import { isShapeFault } from '../adapters/agent/result.mjs';
 import { writeFix } from './fixes.mjs';
+import { recordOf } from './fault-record.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
@@ -135,7 +136,9 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
   for (let x = broke, n = 0; x && !own && n < 50; x = x.parent ? db.ticket(x.parent) : null, n++) if (isOpenOutcome(db, x, parentJob)) own = x.id;
   const at = db.ticket(home), fallback = at && !ended(at) ? home : null, under = own ?? fallback;
   if (!under) return null;
-  const { id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error) });
+  const rec = recordOf(db, run, sid);
+  const { id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null });
+  if (rec && fix) db.patchEntry(rec.key, { fix }); // the record keeps the id of the fix it filed or joined
   if (inNoStream(db, rules.lanes, db.ticket(fix))) {
     db.addEntry({ ticket, kind: 'finding', key: `fix-no-stream:${ticket}:${fix}`, body: { error: `${fix} is filed under ${under}, which no work stream runs, so ${ticket} would wait for it for ever` } });
     return null;
@@ -148,7 +151,7 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
     }
     if (p.move) await applyMove(db, tracker, p.move, `the fix ${fix} waits for it`);
     await tracker.block?.(l.blocker, l.waiter);
-    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+    db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
   }
   db.addEntry({ ticket, kind: 'note', key: `waits-fix:${run}:${sid}:${fix}`, body: { text: found.kind === 'unfinished' ? `Waits for ${fix}. The agent could not finish the step. Cause: ${found.cause}` : `Waits for ${fix}. The step broke on a fault in the engine, not in this work. Cause: ${found.cause}` } });
   if (sid) recordHandled(db, { ticket, sid }, 'fix', { fix });

@@ -1,5 +1,6 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
+import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
@@ -9,6 +10,7 @@ import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, 
 import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
+import { keepPage, PAGE_BACK, PAGE_BYTES } from './pages.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
@@ -17,13 +19,13 @@ import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
-import { classify, isLocalFault, isRateFault, isServerFault, isTrackerLimit } from './error-kind.mjs';
+import { classify, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless } from './stage.mjs';
+import { keyless, CANCEL_CAUSES } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
@@ -432,7 +434,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const cur = db.ticket(l.waiter);
             if ((cur.blockers ?? []).includes(l.blocker)) continue;
             await adapters?.tracker?.block?.(l.blocker, l.waiter);
-            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+            db.upsertTicket({ id: l.waiter, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
           }
           const whole = links.filter(l => l.waiter !== ticket.id).map(l => `${l.waiter} waits on ${l.blocker}`);
           const outcomeNote = `${whole.length ? `. A ticket it needs sits under another outcome, so the whole outcome waits: ${[...new Set(whole)].join(', ')}` : ''}${moves.length ? `. ${moves.map(m => `${m.id} moved under ${m.to}`).join(', ')}, so the wait is a ticket link` : ''}`;
@@ -452,7 +454,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           const cur = db.ticket(ticket.id);
           if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
-          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to });
+          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to }, { by: 'engine' });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
           db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
           db.setStep(run, sid, 'done', { movedTo: to });
@@ -677,7 +679,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     db.setStep(run, sid, 'waiting', { held: cause, error: why, until: time(at) });
     return { state: 'waiting', step: sid, held: cause, retryAt: at };
   }
-  const { files = [], attachments: kept = [], lost = [], withdrawn, ...q } = e.question;
+  const { files = [], attachments: kept = [], lost = [], withdrawn, page: pageAsked = null, ...q } = e.question;
   const first = step.kind === 'agent' ? choicesHeld() : null;
   if (first && q.choices?.length && q.choices.every(c => first.some(h => labelOf(h) === labelOf(c)))) q.choices = memo.choices = keepHeld(first, q.choices, withdrawnOf({ withdrawn })).list;
   // A report is kept with its title. One that is named and cannot be kept goes back to the agent: a question without it is no review.
@@ -686,6 +688,16 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   if (missing.length && step.kind === 'agent') {
     if (refuse(`ask-report:${at}`, `${lostDocument(missing)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's report is not there: ${missing.join(', ')}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A page is kept with every local file it uses, before the folder goes. One that cannot be kept goes back to the agent once, with the names.
+  let kept_page = null;
+  if (pageAsked?.path && step.kind === 'agent') {
+    const got = keepPage(db, await dirOf() ?? process.cwd(), pageAsked, { limit: rules.pageBytes ?? PAGE_BYTES });
+    if (got.faults) {
+      if (refuse(`ask-page:${at}`, `${PAGE_BACK(got.faults, rules.pageBytes ?? PAGE_BYTES)} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the blocked agent's page cannot be kept: ${JSON.stringify(got.faults).slice(0, 400)}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    kept_page = got.page;
   }
   const attached = [...kept, ...read.filter(a => !a.lost)];
   // A choice names its picture: an attached file by its name (the page draws it), or a file of the worktree, which is kept.
@@ -783,7 +795,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
@@ -835,6 +847,8 @@ function holdTransient(db, { run, sid, prior, e, policy = {} }) {
 // The resolve rounds a pull request that conflicts with main gets in a run (merge or rebase main, resolve, checks, push) before the
 // break is diagnosed (src/diagnose.mjs): never a question to the owner by itself.
 export const CONFLICT_ROUNDS = 3;
+// How often a conflict that outlives its rounds and its diagnosed send-back is held and given fresh rounds before an engine fix is filed.
+export const CONFLICT_HOLDS = 3;
 
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
@@ -898,7 +912,16 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
         : `The step "${step.id}" broke. Cause: ${found.cause}. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
     if (back) return back;
     if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
-    found = { ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
+    // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
+    // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
+    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && handledSince(db, ticket, sid, 'conflict-hold').length < CONFLICT_HOLDS) {
+      const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
+      const retryAt = db.now() + backoff(n);
+      db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
+      db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
+      return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
+    }
+    found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
   }
   const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
   return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
@@ -912,7 +935,8 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 // a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
 // screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
 function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
-  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? ''))) return null;
+  // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
+  if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   if (n >= max) {
     return failed
@@ -1032,6 +1056,8 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else if (res.state === 'waiting') finishRun(db, runId, 'waiting');
   else if (res.state === 'withdrawn') {
     // It waits on its new blockers: ended as a withdrawal, which is no stop (src/stage.mjs), so the ticket is ready behind them.
+    // What it waits for is kept with the stop, so the ticket starts again only when that ends (src/restart-gate.mjs).
+    if (['waits', 'fix', 'moved'].includes(res.by)) recordStop(db, { id: runId, ticket: ticket.id }, res.by, res.by === 'moved' ? [res.moved] : res.on ?? []);
     db.moveRun(runId, ['running'], 'cancelled', { reason: 'withdrawn', by: res.by });
     res = { ...res, state: 'cancelled' };
   } else if (res.state === 'interrupted') {
@@ -1048,16 +1074,25 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   return res;
 }
 
-export function cancelRun(db, id) {
+// `cause` (one of heat, order, pause, restart) ends the run withdrawn under it, so the ticket is ready again with no stop. `person` marks a cancel
+// that a person made (the API, from a caller that is no build session): it stores `person` and the action as an entry. With neither, the
+// cancel stores no cause: it is never given a made-up one, and `outcome-factory stops --no-cause` counts it.
+export function cancelRun(db, id, { cause = null, person = false } = {}) {
   const run = db.run(id);
   if (!run) throw httpError(404, 'no run');
-  // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way.
-  // An owner's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
-  // withdrawal the planner restarts.
-  if (run.state === 'cancelling' && run.end_reason === 'withdrawn') db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
+  if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
+  // A repeat of a cancel (a lost response, a retry) is the same success: the run is already going or gone that way, and it keeps its first cause.
+  // A person's cancel is authoritative: a run the engine is withdrawing ends as a plain cancel (stopped), not as a
+  // withdrawal the planner restarts. The cause stored with the withdrawal stays.
+  if (run.state === 'cancelling' && run.end_reason === 'withdrawn' && !cause) db.moveRun(id, ['cancelling'], 'cancelling', { reason: null });
   if (['cancelling', 'cancelled'].includes(run.state)) return { ok: true, state: run.state };
   const to = run.state === 'running' ? 'cancelling' : ['waiting', 'interrupted'].includes(run.state) ? 'cancelled' : null;
-  if (to && db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to)) { db.wake(); return { ok: true, state: to }; }
+  const by = cause ?? (person ? 'person' : undefined);
+  if (to && db.tx(() => {
+    const moved = db.moveRun(id, to === 'cancelling' ? ['running'] : ['waiting', 'interrupted'], to, { ...(cause && { reason: 'withdrawn' }), ...(by && { by }) });
+    if (moved && by === 'person') db.addEntry({ ticket: run.ticket, kind: 'person', key: `person:${id}`, body: { text: 'A person cancelled the run.', run: id, source: 'api' } });
+    return moved;
+  })) { db.wake(); return { ok: true, state: to }; }
   const now = db.run(id).state;
   if (['cancelling', 'cancelled'].includes(now)) return { ok: true, state: now };
   throw httpError(409, `run is ${now}`, { details: { state: now } });

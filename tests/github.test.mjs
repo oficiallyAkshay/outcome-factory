@@ -213,7 +213,7 @@ test('a branch that falls behind again and again is updated each time, and past 
   assert.equal(c.db.alarmed('merge-stuck:T-1').count, 0, 'no alarm within the limit');
   assert.equal(await w(c), false);
   assert.deepEqual(seen, [9, 9, 9], 'the third update is made too');
-  assert.match(c.db.alarms().find(a => a.key === 'merge-stuck:T-1').text, /fell behind its base 3 times/);
+  assert.match(c.db.alarms().find(a => a.key === 'merge-stuck:T-1').text, /keeps falling behind its base/);
 });
 
 // The run record of a build whose merge wait broke: its pull request fell behind its base 6 times while other pull requests
@@ -281,6 +281,21 @@ test('a rerun of a lower-numbered run that is still live speaks for its workflow
   // The older-numbered run finished green: the pull request is green.
   const done = rollup.map(x => x.workflowName && x.detailsUrl.includes('/runs/1/') ? { ...x, status: 'COMPLETED', conclusion: 'SUCCESS' } : x);
   assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: done }]]).g.pr(3)).checks, { failing: [], pending: [], cancelled: [] });
+});
+
+test('a run that still runs beats a finished run of its workflow that holds cancelled jobs, though its aggregate started last (replay of a stopped run)', async () => {
+  const c = (run, name, conclusion, startedAt, status = 'COMPLETED') => ({ __typename: 'CheckRun', name, workflowName: 'gate', status, conclusion, startedAt, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  // The live shape: run 2 (the higher number) lost its test jobs to the rerun of run 1, and its aggregate started after every check of run 1.
+  const rollup = [
+    c(1, 'scope', 'SUCCESS', '2026-12-24T00:26:27Z'), c(2, 'scope', 'SUCCESS', '2026-12-24T00:28:08Z'),
+    c(1, 'test 1/5', '', '2026-12-24T00:26:30Z', 'IN_PROGRESS'), c(2, 'test 1/5', 'CANCELLED', '2026-12-24T00:28:22Z'),
+    c(2, 'gate', 'FAILURE', '2026-12-24T00:30:57Z'),
+  ];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3)).checks;
+  assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
+  // A newer run with cancelled jobs and no other run still running is as before: it fails and its cancel is rerun.
+  const alone = rollup.filter(x => x.detailsUrl.includes('/runs/2/'));
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'] });
 });
 
 test('the github.pr.merged wait sends failed checks back for a fix once every check has finished', async () => {
@@ -429,14 +444,14 @@ test('only the one required check named in config decides', async () => {
 
 test('a merge is held while the required check is red on main', async () => {
   const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
-  const main = conclusion => ['commits/main/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
-  const red = gh([head, main('failure')], { requiredCheck: 'gate' });
+  const main = conclusion => ['commits/m1/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
+  const red = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
   assert.equal(await red.g.armMerge(3), 'merge-when-green');
   await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
   assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
-  assert.ok(red.calls.includes('gh api repos/o/r/commits/main/check-runs?check_name=gate'));
+  assert.ok(red.calls.includes('gh api repos/o/r/commits/m1/check-runs?check_name=gate&per_page=100'));
   const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
-  const green = gh([passed, main('success')], { requiredCheck: 'gate' });
+  const green = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
 
@@ -967,4 +982,45 @@ test('a ticket with its own open question about the budget joins the hold', asyn
   assert.deepEqual(budgetState(db).waiting.map(w => w.ticket), ['T-9']);
   assert.equal(db.alarms().filter(a => a.key === 'budget:actions').length, 1);
   assert.ok(c);
+});
+
+test('a merge waits for every workflow run of the head, counts a red check that is not required, and gives up on a missing run after 3 minutes', async () => {
+  const check = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/test.yml\n'], ['show abc:.github/workflows/test.yml', 'on:\n  pull_request:\njobs: {}\n']];
+  const run = (status, conclusion = null, path = '.github/workflows/test.yml') => ({ workflow_runs: [{ id: 1, path, status, conclusion }] });
+  const at = (rollup, runs, extra = [], opts) => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    ['actions/runs?head_sha=abc', runs], ...wf, ...extra], opts);
+  const real = Date.now;
+  try {
+    let now = 1e12; Date.now = () => now;
+    // One fast check passed, the workflow's check has not reported: the merge waits, then goes when it passes, and is refused when it fails.
+    const early = at([check('lint', 'SUCCESS')], { workflow_runs: [] }, [], { requiredCheck: 'test' });
+    await assert.rejects(early.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    const noRequired = at([check('lint', 'SUCCESS')], { workflow_runs: [] });
+    await assert.rejects(noRequired.g.merge(3, { method: 'squash' }), e => e.notGreen && /have not reported/.test(e.message));
+    await assert.rejects(at([check('lint', 'SUCCESS')], run('in_progress')).g.merge(3, { method: 'squash' }), e => e.notGreen && /still run/.test(e.message));
+    const ok = at([check('lint', 'SUCCESS'), check('test', 'SUCCESS')], run('completed', 'success'));
+    assert.equal(await ok.g.merge(3, { method: 'squash' }), 'merged');
+    await assert.rejects(at([check('lint', 'SUCCESS'), check('test', 'FAILURE')], run('completed', 'failure')).g.merge(3, { method: 'squash' }), e => e.notGreen);
+    await assert.rejects(at([check('lint', 'SUCCESS')], run('completed', 'failure')).g.merge(3, { method: 'squash' }), e => e.notGreen && /failing/.test(e.message));
+    // A skipped or neutral check is a pass.
+    assert.equal(await at([check('a', 'SKIPPED'), check('b', 'NEUTRAL')], run('completed', 'success')).g.merge(3, { method: 'squash' }), 'merged');
+    // A red check that is not named as required holds the merge.
+    await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'FAILURE')], run('completed', 'success'), [], { requiredCheck: 'gate' }).g.merge(3, { method: 'squash' }), e => e.notGreen && /fail/.test(e.message));
+    // A workflow its path filter leaves out starts no run: it holds the merge for 3 minutes at most.
+    const filtered = at([check('lint', 'SUCCESS')], { workflow_runs: [] });
+    await assert.rejects(filtered.g.merge(3, { method: 'squash' }), e => e.notGreen);
+    now += 3 * 60_000 + 1;
+    assert.equal(await filtered.g.merge(3, { method: 'squash' }), 'merged');
+  } finally { Date.now = real; }
+});
+
+test('with no required check named, a red test on the base branch holds every merge but the repair', async () => {
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/release.yml\n'], ['show abc:', 'on:\n  push:\n']];
+  const at = () => gh([
+    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
+    ['/commits/main/check-runs', { check_runs: [{ id: 9, name: 'test (ubuntu)', status: 'completed', conclusion: 'failure' }] }], ...wf]);
+  await assert.rejects(at().g.merge(3, { method: 'squash' }), e => e.mainRed && /red on main/.test(e.message));
+  assert.equal(await at().g.merge(3, { method: 'squash', repair: true }), 'merged');
 });

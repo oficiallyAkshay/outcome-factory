@@ -46,7 +46,8 @@ for each part ([file](reference/file.md)).
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
   first tickets, and a ticket the engine files itself never counts toward a line.
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
-  in the outcome picks one by its id instead.
+  in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
+  live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
 - **Its team.** A new outcome with no parent, and all its tickets, go in the tracker team that holds most of its work
   stream's outcomes. A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
   `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
@@ -57,7 +58,9 @@ for each part ([file](reference/file.md)).
   new outcome waits on it) or `waits` (it waits on the new outcome). Every open outcome the plan names no fate for is kept (no
   link), and the receipt lists each one as `keep (by default: the plan names no fate)`: read that list for an outcome the plan
   should wait on or fold in. The door writes one `keep` row for each of them, named or kept by default, under an
-  `Other outcomes` heading in the outcome's text, so the filed outcome has a fate for each at once. The check reads a row
+  `Other outcomes` heading in the outcome's text, so the filed outcome has a fate for each at once. The filing check asks a fate only
+  for the outcomes that were open when this one was filed, so an outcome filed later never fails an earlier one. The draft check
+  (`--draft`) reads fates by the same rule, so `draft: ok` leaves no fate fault. The check reads a row
   whose id the tracker turned into a link the same as a bare id.
 - **Where it goes.** `into` names an open outcome (not a question, a work ticket, or a closed, cancelled or failed outcome).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
@@ -193,7 +196,7 @@ ticket and files no second one, and its pull request merges while main is red. A
 ## Fix tickets the engine files
 
 The engine files some fix tickets by itself: an engine fault that stopped a step, a red proof whose proof check found work missing
-or broke (or the same unread reason twice; at most one open under a line), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
+or broke (or the same unread reason twice; at most one open under a line). A proof that code cannot read waits twice as long before each next read, up to a day, and is read at once when the cause clears. The cause is the reason code of the unread check-in, never its words, so two reasons that differ only in a number are one cause. After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause is the machine and not the repository (a checkout that is behind, a script in no branch), and the owner's Fix it on a watch finding. Each kind is one entry of the fix index in `src/fixes.mjs`: what files
 it, its title and text, the ticket it goes under, the line it serves and the causes it fixes. One writer builds every one of them
 and files it through the ticket door (`fileChild`). One miss files one fix: before a proof miss or an outcome review files a fix, the engine
 compares it with every open build ticket of the whole outcome, not only of its own Done-when line. When one already covers the root cause (the

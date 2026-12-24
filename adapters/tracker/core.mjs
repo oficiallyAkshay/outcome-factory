@@ -455,7 +455,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
         if (!await move(id, status, true)) continue; // owed until the sign is off
       }
       db.kvDelete(k); db.clearAlarm(`owed:${id}`);
-    } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}` }); }
+    } catch (err) { db.alarm({ key: `owed:${id}`, ticket: id, text: `${name}: could not write the ${want} status: ${err.message ?? err}`, error: err }); }
   }
   return list.length;
 }

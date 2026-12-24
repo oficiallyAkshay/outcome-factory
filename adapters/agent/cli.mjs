@@ -1,6 +1,7 @@
 // The coding-agent adapter for any CLI. Claude Code is the default: `claude -p --output-format stream-json`.
 // Another CLI: pick a preset (presets.mjs) or pass cmd, args and output. The prompt goes to the CLI on stdin, never on
 // the command line: a prompt of any size fits (a long one made the spawn fail with E2BIG).
+import { write } from '../../src/github-write.mjs';
 import { PRESETS, childEnv } from './presets.mjs';
 import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
@@ -112,7 +113,7 @@ export const FOLLOW_MODEL = 'default';
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree }), packRun, grant = [], repoName } = {}) {
-  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -128,7 +129,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
-  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, words: () => privateWords(pushRules?.screen), ...(cfg.copy && { copy: cfg.copy }), ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
+  const wt = repo ? makeWorktrees({ repo, dir: worktrees, base, policy, words: () => privateWords(pushRules?.screen), ...(cfg.copy && { copy: cfg.copy }), ...(cfg.linear && { linear: cfg.linear }), ...(remote && { remote }), ...(branchPrefix !== undefined && { prefix: branchPrefix }), ...(git ? { run: git } : {}), ...(limiter && { limiter }), ...(pushRules?.ownRootBranches && { ownRootBranches: pushRules.ownRootBranches }) }) : null;
 
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
@@ -136,6 +137,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farRun = a => run('git', a, { timeout: policy.pushTimeout });
   const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
+  // A push takes its turn from the limiter through write() (src/github-write.mjs).
+  const farPush = (dir, ...a) => write(limiter, 'git.push', `push:${dir}:${a.join(' ')}`, () => farGit(dir, 'push', ...a));
   // The worktree and the ticket branch on the remote hold the same commit: what the other machine pushed comes in (fast-forward
   // only), and with `push` what only this machine has goes out. Histories that parted (an earlier run's branch left on the remote,
   // and a worktree that started again from fresh main): a remote copy whose merge would change nothing (main took it as a squash)
@@ -153,7 +156,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     }
     let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
     // The branch follows its copy on the remote (-u, --set-upstream-to): a job runner may ask that the branch it is given is pushed.
-    if (!tip) { if (push) await farGit(dir, 'push', '-q', '-u', at, `HEAD:refs/heads/${branch}`); return; }
+    if (!tip) { if (push) await farPush(dir, '-q', '-u', at, `HEAD:refs/heads/${branch}`); return; }
     await farGit(dir, 'fetch', '-q', at, `+refs/heads/${branch}:refs/remotes/${at}/${branch}`);
     await farGit(dir, 'branch', '-q', `--set-upstream-to=${at}/${branch}`).catch(() => {});
     const shots = await picturesCommit(farRun, dir, tip).catch(() => null);
@@ -165,7 +168,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (head !== tip) {
       const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
       if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
-      else if (base === tip) { if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`); }
+      else if (base === tip) { if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`); }
       else if (String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim() === String(await farGit(dir, 'rev-parse', 'HEAD^{tree}')).trim()) {
         if (push) lease = lifted ?? tip;
       } else {
@@ -184,10 +187,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           const mine = own && (edits || await time('HEAD') >= await time(tip));
           if (own) await farGit(dir, 'update-ref', `refs/parted/${branch}/${(mine ? tip : head).slice(0, 12)}`, mine ? tip : head);
           if (mine) { if (push) lease = lifted ?? tip; } else await farGit(dir, 'reset', '-q', '--hard', tip);
-        } else if (push && !lease) await farGit(dir, 'push', '-q', at, `HEAD:refs/heads/${branch}`);
+        } else if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`);
       }
     }
-    if (lease) await farGit(dir, 'push', '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
+    if (lease) await farPush(dir, '-q', `--force-with-lease=refs/heads/${branch}:${lease}`, at, `HEAD:refs/heads/${branch}`);
   }
   // A step on the other machine comes back only through what it pushed. A commit it names that the fetched branch does not hold
   // is work left there: the step fails with the reason, never closed as "main already held the work". So is no new commit and none
@@ -446,7 +449,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // same minute again (live, 2026-12-22: a second hour there left nothing on the branch, and a third job began), so the
               // next try runs here, at once, from what the worktree holds, and so does every later run of the ticket (HERE).
               // A job that failed any other way after its saver ran leaves that commit too: it is taken out the same way.
-              const saved = away.bare ? null : await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch }).catch(() => null);
+              const saved = away.bare ? null : await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
               if (e?.limitHit) {
                 const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
                 stayHere(db, runId);
@@ -478,7 +481,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // A job that finished after its saver ran pushed its own commits on top of the saver's: that commit leaves the branch here
           // too, and the commit the agent names is read as the one that now stands for it (farHeld).
           if (!away.bare) {
-            try { await farSync(dir, away.branch); took = await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch }).catch(() => null); }
+            try { await farSync(dir, away.branch); took = await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null); }
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kv(kept, JSON.stringify({ text: got.text, before }));
@@ -544,7 +547,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           throw Object.assign(new Error(`the work of the other machine conflicts with the branch ${away.branch}, which moved while it ran: ${what}`), { kind: 'fatal', proof,
             sendBack: `Your step ran on another machine, and the branch ${away.branch} moved while it ran. Its commits conflict with the branch, so they were not pushed. The conflict: ${what}. This worktree holds the branch as it is now: build the change on top of it, keep the intent of the commits the branch already holds, never drop one, and commit.` });
         }
-        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
+        if (r.status !== 'done') throw Object.assign(new Error(`agent ${r.status}: ${r.result}`), { kind: 'fatal', proof, ...(r.status === 'waiting' ? { waiting: { on: [r.waitsOn ?? []].flat(), reason: r.result ?? '', ...(r.waitsFor != null && { condition: r.waitsFor }), ...(r.lookIn != null && { lookIn: r.lookIn }), ...(r.background === true && { background: true }) } } : {}), ...(r.status === 'moved' ? { moved: { repo: typeof r.repo === 'string' ? r.repo.trim() : '', reason: r.result ?? '' } } : {}), ...(r.status === 'failed' ? { failed: { reason: r.result, tried: [r.tried ?? []].flat().join('; ') || null, suggestion: r.suggestion ?? null } } : {}), ...(r.status === 'blocked' ? { blocked: true, question: { text: r.result, ...(typeof r.body === 'string' && r.body.trim() ? { body: r.body } : {}), choices: r.choices ?? [], class: r.class, suggestion: r.suggestion ?? null, evidence: r.evidence ?? null, ...(r.undoable === true ? { undoable: true } : {}), ...(r.needsOwner === true ? { needsOwner: true } : {}), ...(r.multi ? { multi: true } : {}), ...(Array.isArray(r.withdrawn) && r.withdrawn.length ? { withdrawn: r.withdrawn } : {}), ...(typeof r.change === 'string' && r.change.trim() ? { change: r.change } : {}), ...(Array.isArray(r.commands) && r.commands.length ? { commands: r.commands } : {}), ...(r.page && typeof r.page.path === 'string' && r.page.path.trim() ? { page: { path: r.page.path.trim(), title: typeof r.page.title === 'string' ? r.page.title : '' } } : {}), files: inside(folder ?? '.', r.attachments), lost: lostIn(folder ?? '.', r.attachments) } } : {}) });
         const left = moved !== null && !r.noChange ? await farHeld(dir, r, moved, away.branch, took?.now, builds(r), t => { try { db?.noteAct(runId, t); } catch {} }) : null;
         if (left) db.kv(`${LEFT}${runId}`, String(left).slice(0, 300));
         if (left) throw Object.assign(new Error(`agent done, but ${left}`), { kind: 'fatal', final: true, proof, failed: { reason: left, tried: 'the step ran on the other machine, and the engine fetched the branch back after it', suggestion: 'Make the push from the other machine possible for this repository (its push rules), or run the ticket on this machine, then try again.' } });

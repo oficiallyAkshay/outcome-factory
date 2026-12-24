@@ -145,11 +145,13 @@ test('the filing of 2026-12-20 is refused with each of its three faults named', 
 // The route on a real database and board, and the script against that same route: the same faults for the same outcome.
 async function engine({ mode = 'live', down = false } = {}) {
   const db = open();
-  db.upsertTicket({ id: 'O-1', source: 't', title: head.title, body, job: 'review', intent: 'open', labels: ['stream:of'] });
+  // O-2 was open when O-1 was filed: only such an outcome needs a fate (an outcome filed later never fails an earlier one).
+  // The times are given: two writes in one millisecond are a tie, and the fast macOS runner hit it.
+  db.upsertTicket({ id: 'O-2', source: 't', title: 'Parent: runs are cheap', body, job: 'review', intent: 'open', labels: ['stream:of'], created: 1 });
+  db.upsertTicket({ id: 'O-1', source: 't', title: head.title, body, job: 'review', intent: 'open', labels: ['stream:of'], created: 2 });
   db.upsertTicket({ id: 'A', source: 't', parent: 'O-1', outcome: 'O-1', title: 'Do A', body: kidBody, job: 'build', intent: 'open', repo: 'r', labels: ['repo:r', 'repo:s'], line: 1 });
   db.upsertTicket({ id: 'B', source: 't', parent: 'O-1', outcome: 'O-1', title: 'Make this true: Questions are named', body: kidBody, job: 'build', intent: 'open', repo: 'r', labels: ['repo:r'], line: 2 });
   db.upsertTicket({ id: 'L', source: 't', title: 'Loose work', body: kidBody, job: 'build', intent: 'open', labels: [] });
-  db.upsertTicket({ id: 'O-2', source: 't', title: 'Parent: runs are cheap', body, job: 'review', intent: 'open', labels: ['stream:of'] });
   db.upsertTicket({ id: 'O-9', source: 't', title: 'Parent: a closed one', body, job: 'review', intent: 'closed', labels: ['stream:of'] });
   const tracker = { async labels(team = 'OSS') { if (down) throw new Error('offline'); return { team, labels: ['repo:r'] }; } };
   const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode }, { id: 'rest', catchAll: true, slots: 1 }];
