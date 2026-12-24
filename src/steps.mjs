@@ -406,7 +406,7 @@ export function builtins(adapters, rules = {}) {
           db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
           // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
           const sid = ctx.key?.slice(run.length + 1) || 'merge';
-          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base' }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
+          recordFault(db, { code: 'behind-base', ticket: ticket.id, run, sid, e: Object.assign(new Error(text), { faultCause: 'behind-base', notThrown: true }), key: `fault:${run}:${sid}:behind`, source: 'behind-base' });
         }
         await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again

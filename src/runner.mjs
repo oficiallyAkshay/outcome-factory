@@ -215,6 +215,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && prior?.state === 'running' && prior.attempts >= limit) {
       const error = `step cut off ${prior.attempts} times`;
       db.setStep(run, sid, 'failed', { error });
+      // The record of this failure too (src/fault-record.mjs): the step failed from the engine's own count, so no error was thrown.
+      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: null });
       return { state: 'failed', step: sid, error };
     }
     // A ticket the tracker already closed stays done while the run finishes.
@@ -340,7 +342,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const way = hub?.directPaths?.length ? ` (a commit only under ${hub.directPaths.join(', ')} is allowed: repository setting directPaths)` : ' (the repository setting directPaths names paths a job may push straight to the base)';
             const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
-            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved' }), rules.classes);
+            return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved', notThrown: true }), rules.classes);
           }
           if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())

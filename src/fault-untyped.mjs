@@ -1,24 +1,11 @@
 // The count of untyped faults (`outcome-factory faults --hours <n> --untyped`): read only, from the work database. The goal is 0.
 // Each part reads the records of src/fault-record.mjs and counts what they, their fix tickets or their events leave out.
-import { CODES, RAISED } from './fault-record.mjs';
+import { CODES, RAISED, untypedRecord } from './fault-record.mjs';
+export { untypedRecord };
 import { DEFAULT_POLICY } from './policy.mjs';
 
-const HOUR = 3_600_000, NONE = 'none';
-// Places that only report a fault: a record placed there says nothing of the cause.
-const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs', 'src/posthog-watch.mjs']);
+const HOUR = 3_600_000;
 const MARKS = ['Cause code:', 'Step:', 'Last run:', 'Place:'];
-
-// Whether one record is untyped: a code outside the list, no step or last run, no place and no reason for none, a place where there can
-// be none, a place in a reporter, or a failed check without its check name or log lines. The idle engine has no step by its nature.
-export function untypedRecord(b) {
-  const row = CODES[b?.code];
-  if (!row) return true;
-  if (b.code !== 'idle' && (!b.step || b.step === NONE || !b.lastRun || b.lastRun === NONE)) return true;
-  if (!b.place?.file && !b.noPlace) return true;
-  if (b.place?.file && (row.place === 'none' || b.thrown === false || REPORTERS.has(b.place.file))) return true;
-  if (row.checks && (!b.checks?.names?.length || !String(b.checks?.log ?? '').trim())) return true;
-  return false;
-}
 
 export function untypedCount(db, hours) {
   const now = db.now(), all = db.keyed('fault:').filter(e => e.kind === 'fault');
