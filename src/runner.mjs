@@ -26,12 +26,12 @@ import { PROOF_JOB } from './proof-read.mjs';
 import { keyless } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner, undoneParts, fileUndone, UNDONE_BACK, ownPart } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
-import { LOOK, stillRuns, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
+import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, BACKGROUND_MAX_MS } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 

@@ -208,11 +208,11 @@ test('noFindingsNote: a plain "no findings" is noted', () => {
   assert.match(db.entries('T-1', 'note')[0].body.text, /^No findings\. Nothing wrong\./);
 });
 
-test('undoneBack: a part of the Done when named as not done goes back once to carry on', async () => {
-  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: ['the second settings page'] } });
+test('undoneBack: a new part of the Done when goes back once to carry on', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] } });
   const a = await entry('undoneBack')(c);
   assert.equal(a.back.key, 'undone:r1:build/make');
-  assert.deepEqual(c.undone.parts, ['the second settings page']);
+  assert.deepEqual(c.undone.parts.map(e => e.part), ['the second settings page']);
 });
 
 test('undoneFile: a part that only says something still runs waits to look again', async () => {

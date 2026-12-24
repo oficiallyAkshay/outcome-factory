@@ -1,0 +1,7 @@
+{
+  "result-field": {
+    "engine": true,
+    "place": "none",
+    "means": "A build's RESULT line left out a field the engine decides from (leftOut, or the state or repo of an entry) or gave it the wrong type, after the resends of RESULT_RESENDS."
+  }
+}
