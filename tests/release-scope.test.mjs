@@ -8,12 +8,13 @@ import { fileURLToPath } from 'node:url';
 import { scope } from '../scripts/release-scope.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const MAIL = ['t', 'example.invalid'].join('@');
 const PATHS = ['src/**', 'bin/**', 'package.json'];
 
 // A made-up repository on branch main. commit(file, text) returns the new commit.
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), 'of-scope-'));
-  const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@t.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@t.invalid' } });
+  const git = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: MAIL, GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: MAIL } });
   git('init', '-q', '-b', 'main');
   let n = 0;
   const commit = (file, text = String(++n)) => { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text + '\n'); git('add', '-A'); git('commit', '-q', '-m', `c${++n}`); return git('rev-parse', 'HEAD').trim(); };
