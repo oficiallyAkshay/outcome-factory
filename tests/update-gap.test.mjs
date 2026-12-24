@@ -13,8 +13,9 @@ test('the first pass resumes a lapsed run from the stored state while a slow rea
   db.moveRun('T-1#1', ['running'], 'interrupted'); // the job of the old engine died with it
   const logs = [];
   let metered = 0;
+  const slow = [];
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 3 }], slots: 3, ttl: 60_000, log: m => logs.push(m),
-    remoteMeter: () => { metered++; return new Promise(ok => setTimeout(ok, 30_000).unref()); }, // a meter that answers after 30 s
+    remoteMeter: () => { metered++; return new Promise(ok => slow.push(setTimeout(ok, 30_000))); }, // a meter that answers after 30 s
     adapters: { agent: { remoteSlots: { slots: 1, repos: [] } } }, runbooks: { build: { id: 'build', steps: [] } }, code: {} });
   try {
     const t = Date.now();
@@ -28,7 +29,7 @@ test('the first pass resumes a lapsed run from the stored state while a slow rea
     await ctl.tick();
     assert.equal(metered, 1, 'the slow read is not made a second time while it runs');
     assert.equal(logs.filter(m => /^first job start/.test(m)).length, 1);
-  } finally { await ctl.shutdown?.({ grace: 100 }); }
+  } finally { slow.forEach(clearTimeout); await ctl.shutdown?.({ grace: 100 }); }
 });
 
 test('an update waits only for the gap since the last one; an urgent release goes at once', () => {
