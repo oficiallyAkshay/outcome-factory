@@ -11,7 +11,7 @@ import { loosenings, proofChanges, ENGINE_MACHINE } from '../src/proof-typed.mjs
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 0);
 const BODY = '## Done when\n- The desk reads 3 posts [desk-reads]\n- Ship the editor';
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
-const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads', select: 'field:count' };
 const proof = (more = {}) => ({ target: { comparison: '>=', number: 3, unit: 'count' }, window: null, trigger: HOURLY, source: SRC, readOn: 'anywhere', ...more });
 
 async function world(first) {
@@ -66,7 +66,7 @@ test('a source change keeps the check-ins as history and restarts the count', as
   const before = (await w.card()).typedProof;
   assert.equal(before.state, 'met');
   assert.deepEqual(before.checkIns.map(c => [c.kind, c.reason ?? c.value]), [['value', 4], ['unread', 'the dashboard timed out'], ['skipped', 'the desk was paused']], 'unread and skipped reasons');
-  const moved = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } }), 'agent:review');
+  const moved = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2', select: 'field:count' } }), 'agent:review');
   assert.equal(moved.status, 200);
   assert.equal(moved.body.state, 'waiting', 'the old reads no longer count');
   assert.deepEqual(moved.body.checkIns.map(c => c.counts), [false, false, false], 'all three are kept, as history');
@@ -75,7 +75,7 @@ test('a source change keeps the check-ins as history and restarts the count', as
   const after = await (await fetch(`${w.base}/api/tickets/G/lines/desk-reads/proof`)).json();
   assert.equal(after.state, 'met', 'a check-in from the new source counts');
   assert.equal(after.checkIns.at(-1).counts, true);
-  const tighter = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' }, target: { comparison: '>=', number: 4, unit: 'count' } }), 'agent:review');
+  const tighter = await w.save(proof({ source: { type: 'metric', provider: 'posthog', name: 'desk reads v2', select: 'field:count' }, target: { comparison: '>=', number: 4, unit: 'count' } }), 'agent:review');
   assert.equal(tighter.body.state, 'waiting', 'a later target change judges again only the check-ins since the source change: the old 4 stays history');
   assert.deepEqual(tighter.body.checkIns.map(c => c.counts), [false, false, false, true]);
 });
@@ -102,7 +102,7 @@ test('an agent\'s loosening is refused and the owner\'s is accepted; a bad proof
 test('with no machines in the settings, the route moves a proof to the Mac the engine runs on and refuses any other name', async t => {
   const w = await world(proof());
   t.after(() => w.srv.close());
-  const file = { type: 'file', path: '/tmp/desk.log', read: 'reads' };
+  const file = { type: 'file', path: '/tmp/desk.log', read: 'reads', select: 'match:ok' };
   const other = await w.save(proof({ source: file, readOn: 'dev Mac' }), 'agent');
   assert.equal(other.status, 400);
   assert.match(other.body.error, /readOn: "dev Mac" is not a machine of the engine's settings: engine Mac/);
