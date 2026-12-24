@@ -73,3 +73,7 @@ test('a call inside 30 minutes prints the stored number and reads nothing; a lat
   assert.equal(JSON.parse(db.kv(KEY)).n, 1, 'the failed read changed nothing');
   db.close();
 });
+
+test('"repaired" counts 0, as "did not repeat" does', async () => {
+  assert.equal(await count({ notes: note({ failed: A, culprit: 'repaired' }) }), 0);
+});
