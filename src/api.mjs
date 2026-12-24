@@ -336,8 +336,9 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // The whole list reads every outcome's lines in one query, not one per ticket.
   // Each proof line also carries what its card draws (proofView's `nextCheck` and `typedProof`, the newest 7 check-ins), read for
   // the whole list at once: the store reads do not grow with the count of proof lines.
-  const listLines = all => {
-    const lines = db.allLines(), r = listReads(db, all, lines), now = db.now();
+  // Only the lines of the `of` tickets are worked out, but each reads the whole board: a finished ticket under an outcome moves its lock.
+  const listLines = (all, of = all) => {
+    const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), r = listReads(db, all, lines), now = db.now();
     return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
       if (!l.proof) return l;
       const { nextCheck, typedProof } = proofView(r, id, l, now);
@@ -345,16 +346,16 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     })]));
   };
   // A done or stopped ticket keeps its worked-out row (its lines with their proofs, its reason, its filings) until its own record, its
-  // lines, its entries, a run of it or its steps change, or KEEP_MS passes (the catch-up: a look at the whole board again, so nothing
-  // that moved without a write here, such as a clock, stays old). The open tickets are worked out each time: their order and their
+  // lines, its entries, a run of it or its steps change. The catch-up works out the CATCHUP_ROWS longest-kept rows older than KEEP_MS
+  // again with each read, so nothing that moved without a write here, such as a clock, stays old, and no read rebuilds the whole board. The open tickets are worked out each time: their order and their
   // waits depend on each other. A row whose other facts (lane, order, holders) are as they were is the same object, so the list's
   // readers (heldRows) pass it without writing it to JSON again.
-  const KEEP_MS = 40_000;
-  let rowKeep = null; // { change, at, L, paused, rows: Map id -> { sig, row } }
+  const KEEP_MS = 40_000, CATCHUP_ROWS = 100;
+  let rowKeep = null; // { change, L, paused, rows: Map id -> { sig, row, at } }
   const touchedSince = change => {
-    const out = new Set(), runs = new Map(db.raw.prepare('SELECT id, ticket FROM runs').all().map(r => [r.id, r.ticket]));
+    const out = new Set();
     for (const [table, key] of [['tickets', 'id'], ['entries', 'ticket'], ['runs', 'ticket'], ['lines', 'outcome'], ['outcomes', 'id']]) for (const r of db.changesAfter(table, change)) out.add(r[key]);
-    for (const r of db.changesAfter('steps', change)) out.add(runs.get(r.run));
+    for (const { ticket } of db.raw.prepare('SELECT DISTINCT r.ticket FROM steps s JOIN runs r ON r.id = s.run WHERE s.change > ?').all(change)) out.add(ticket);
     return out;
   };
   const CLOSED = new Set(['done', 'stopped']);
@@ -362,27 +363,25 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     const ctx = placeCtx();
     if (ctx.list) return ctx.list;
     const at = Date.now(), change = db.meta('change'), paused = isPaused();
-    const keep = rowKeep && rowKeep.L === L && rowKeep.paused === paused && at - rowKeep.at < KEEP_MS ? rowKeep : null;
+    const keep = rowKeep && rowKeep.L === L && rowKeep.paused === paused ? rowKeep : null;
     const touched = keep ? touchedSince(keep.change) : null, rows = new Map();
-    const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && keep.rows.has(t.id)));
-    const worked = new Map(placed(open, { ...ctx, lines: listLines(open) }).map(r => [r.id, r]));
+    const due = new Set(keep ? [...keep.rows].filter(([, k]) => at - k.at >= KEEP_MS).sort((a, b) => a[1].at - b[1].at).slice(0, CATCHUP_ROWS).map(([id]) => id) : []);
+    const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && !due.has(t.id) && keep.rows.has(t.id)));
+    const worked = new Map(placed(open, { ...ctx, lines: listLines(ctx.all, open) }).map(r => [r.id, r]));
     ctx.list = ctx.all.map(t => {
       let row = worked.get(t.id);
       if (!row) {
         const was = keep.rows.get(t.id), fresh = placedCheap(t, ctx), sig = JSON.stringify(fresh), wasSig = was.sig ?? JSON.stringify(cheapOf(was.row));
         if (sig === wasSig) row = was.row;
         else { const { order: _o, holdsWork: _h, ...rest } = was.row; row = { ...rest, ...fresh }; }
-        rows.set(t.id, { sig, row });
-      } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row });
+        rows.set(t.id, { sig, row, at: was.at });
+      } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row, at });
       return row;
     });
-    // The catch-up: a whole rebuild with nothing kept is compared with the rows that were kept, and each row that differs (one moved
-    // by a clock or by a write the change log missed) is counted in the event log. The list's readers then send it as a moved row.
-    if (!keep && rowKeep && rowKeep.L === L && rowKeep.paused === paused) {
-      const ids = [...rowKeep.rows].filter(([id, k]) => rows.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify(k.row)).map(([id]) => id);
-      if (ids.length) db.addEvent({ key: `rows-catchup:${at}`, source: 'engine', type: 'rows.catchup', payload: { moved: ids.length, tickets: ids.slice(0, 20) } }, { handled: true });
-    }
-    rowKeep = { change, at: keep ? keep.at : at, L, paused, rows };
+    // A row the catch-up found moved (by a clock or by a write the change log missed) is counted in the event log.
+    const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
+    if (moved.length) db.addEvent({ key: `rows-catchup:${at}`, source: 'engine', type: 'rows.catchup', payload: { moved: moved.length, tickets: moved.slice(0, 20) } }, { handled: true });
+    rowKeep = { change, L, paused, rows };
     return ctx.list;
   };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
