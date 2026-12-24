@@ -103,7 +103,8 @@ export const FIXES = {
     trigger: 'a red proof whose proof check found work missing or broke',
     under: f => f.outcome,
     line: f => f.l.line,
-    causes: f => [`proofwhy:open:${f.outcome}:${lineId(f.l)}`],
+    // A gap the open fixes leave is its own cause, so the earlier open fix of the line does not take it (src/proof-why.mjs fileWork).
+    causes: f => [`proofwhy:open:${f.outcome}:${lineId(f.l)}${f.gap ? `:gap:${f.gap}` : ''}`],
     key: f => `proofwhy:${f.outcome}:${lineId(f.l)}:${f.run}`,
     repo: f => f.repo ?? null,
     title: f => f.title,
