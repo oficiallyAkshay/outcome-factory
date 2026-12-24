@@ -132,3 +132,11 @@ test('a port held by another profile is refused and nothing is started', async (
     assert.equal(r.ok, false); assert.equal(st.starts, 0);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
+
+test('the config schema accepts app in adapters.agent.browser', async () => {
+  const { check, SCHEMAS } = await import('../src/schema.mjs');
+  const browser = { port: 9333, profileDir: '~/p', app: '~/b/Chrome' };
+  const cfg = { adapters: { agent: { browser } } };
+  const errs = check(SCHEMAS.config, cfg).filter(e => /browser/.test(e.path));
+  assert.deepEqual(errs, []);
+});
