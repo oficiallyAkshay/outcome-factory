@@ -1,0 +1,1 @@
+The proof canary now tries its calls to the engine again when a connection is lost, and runs again after an update up to 3 times when it could not read anything, so one lost connection no longer raises its alarm for the whole version.

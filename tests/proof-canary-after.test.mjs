@@ -77,3 +77,13 @@ test('three restarts of the watch within an hour on one version do not reset the
   t = 5_000_000 + 61 * 60_000; assert.equal(canaryOverdue(db, 'v6', t, () => t), true);
   assert.equal(db.alarmed('proof-canary').count, 1);
 });
+
+test('a run that threw a lost connection is tried again, and settles after 3 tries', async () => {
+  const db = open(); let n = 0;
+  const run = async () => { n++; throw new Error('fetch failed'); };
+  const deps = { api: apiOf({ now: 'live' }), repoName: 'canary', run };
+  await canaryAfterUpdate(db, target, 'v7', deps); assert.equal(db.kv(VERSION_KEY), null);
+  await canaryAfterUpdate(db, target, 'v7', deps); assert.equal(db.kv(VERSION_KEY), null);
+  await canaryAfterUpdate(db, target, 'v7', deps); assert.equal(db.kv(VERSION_KEY), 'v7');
+  assert.equal(await canaryAfterUpdate(db, target, 'v7', deps), null); assert.equal(n, 3);
+});
