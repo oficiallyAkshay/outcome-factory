@@ -52,6 +52,7 @@ test('a step time limit and a job that died are cuts; one stop written twice cou
   assert.equal(unsavedStops(db, 24), 1);
   // A job killed with no chance to write: the claim lapses and the next tick finds it.
   db.raw.prepare("UPDATE runs SET claim_until=1 WHERE id='R-1'").run();
+  db.raw.prepare("UPDATE entries SET at=at-10 WHERE kind='stopped'").run(); // the first cut is older than the step write that follows
   db.raw.prepare("UPDATE steps SET at=at+1").run();
   await ctl.tick(); await ctl.settle();
   assert.deepEqual(stoppedKeys(db).slice(0, 2), ['stopped:R-1', 'stopped:R-1:2']);
