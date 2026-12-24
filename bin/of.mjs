@@ -84,7 +84,7 @@ import { createAlerts } from '../src/push.mjs';
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
-const VALUE_FLAGS = new Set(['--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least']);
+const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least']);
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
