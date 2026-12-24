@@ -345,6 +345,13 @@ export function builtins(adapters, rules = {}) {
         // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
         let failedLog = '';
         try { failedLog = String((await hub(ticket, run).failedLog?.(n)) ?? ''); } catch { failedLog = ''; }
+        // A gate that failed only because its test legs were cancelled (a newer push or a lost runner cut them off, and the cancel
+        // reruns above are spent) says nothing about the branch: a fix round cannot cure it. The jobs run again and the step holds
+        // as a transient fault, which has its own limit (OSS-4807).
+        if (!failedTests.length && /gate failed:[^\n]*=cancelled/.test(failedLog)) {
+          await hub(ticket, run).rerunFailed?.(n);
+          throw Object.assign(new Error(`the checks of pull request ${n} were cancelled before they ended: ${checks.failing.join(', ')}`), { kind: 'transient' });
+        }
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failing: checks.failing, failedTests, failedLog });
       }
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
