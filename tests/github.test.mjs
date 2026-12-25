@@ -1168,3 +1168,29 @@ test('a required check with no entry at the head is named as missing, and a pres
   assert.deepEqual((await pr([lint], 'gate')).checks.missing, ['gate']);
   assert.equal('missing' in (await pr([lint, { ...lint, name: 'gate' }], 'gate')).checks, false);
 });
+
+// The aggregate `gate` job reports only after its test jobs end, so while they run it has no entry at the head. That is a wait on
+// the running jobs, not a check that never started: it is pending, and the alarm of an hour's wait names the running checks.
+test('a required aggregate with no entry while the other checks of the head still run is pending, not missing', async () => {
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g.pr(3);
+  const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+  const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
+  assert.equal('missing' in running, false);
+  assert.deepEqual(running.pending, ['gate']);
+  const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
+  assert.deepEqual(none.missing, ['gate']);
+  assert.deepEqual(none.pending, []);
+});
+
+// A head with no workflow run at all has nothing to wake its checks: the pull request is closed and opened again, once the host
+// holds no run for the head; a head with a run is left alone.
+test('startChecks closes and reopens a pull request whose head has no workflow run, and leaves one with a run', async () => {
+  const view = [['pr view', { state: 'OPEN', headRefOid: 'abc' }]];
+  const none = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [] }]]);
+  assert.equal(await none.g.startChecks(3), true);
+  const at = c => none.calls.findIndex(x => x.startsWith(c));
+  assert.ok(at('gh pr close 3') > -1 && at('gh pr reopen 3') > at('gh pr close 3'));
+  const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
+  assert.equal(await some.g.startChecks(3), false);
+  assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
+});
