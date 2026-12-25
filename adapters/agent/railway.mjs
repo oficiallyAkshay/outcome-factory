@@ -287,7 +287,7 @@ async function sweep(db, api, say, all = false) {
     }
     const tries = (c.tries ?? 0) + 1;
     save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
-    if (ids && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
+    if (ids && (all || tries >= 3) && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
   if (look && ids) {
@@ -418,14 +418,16 @@ async function cellPass(db, burst, { api, say, upMs }) {
     const older = await differs(c.ref, img.good), behind = await differs(c.ref, target);
     if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
   }
-  // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped.
-  const kept = id => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state));
+  // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
+  // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
+  // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
+  const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
   // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
   // the limit, and it counts against the limit on cells.
   const held = id => backgroundOn(db, id).length > 0;
   // Idle cells stop; a cell that holds a run is not idle.
   for (const c of all().filter(c => c.state === 'up')) {
-    if (!runOn.has(c.id) && !kept(c.id) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
+    if (!runOn.has(c.id) && !held(c.id) && !kept(c) && c.behind) { halt(c, 'main has a newer change to the files it runs'); continue; }
     if (!runOn.has(c.id) && held(c.id)) { if (c.idleSince !== null || c.run) save(db, { ...c, idleSince: null, run: null }); continue; }
     if (runOn.has(c.id)) { if (c.idleSince !== null || c.run !== runOn.get(c.id)) save(db, { ...c, idleSince: null, run: runOn.get(c.id) }); continue; }
     const since = c.idleSince ?? now;
@@ -441,7 +443,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
   const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
-  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id)).length;
+  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;
   for (let i = 0; i < Math.min(want, room) && now >= wait; i++) {

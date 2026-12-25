@@ -45,6 +45,15 @@ export function planKey(plan) {
 
 // The plan as the tickets it files: the outcome ({ title, body, repo, noRepo, stream, parent }) and each ticket ({ key, title,
 // body, repo, line, blockers }) in plan order. into: the open outcome the tickets go under, with no new outcome and no fates.
+// The fields a plan knows, at each level: a field outside them is a fault that names it (checkPlan), never dropped in silence.
+const KNOWN = { plan: ['key', 'into', 'outcome', 'tickets', 'fates', 'allowOff'], outcome: ['title', 'goal', 'lines', 'proofs', 'reasons', 'stream', 'parent', 'sections'],
+  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'line', 'blockers'], fate: ['outcome', 'fate', 'why'] };
+const RESERVED = ['done when', 'other outcomes'];
+const unknownIn = (x, known, where) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).filter(k => !known.includes(k)).map(k => `${where}${k}`) : []);
+export function unknownFields(plan) {
+  const list = (a, known, where) => (Array.isArray(a) ? a : []).flatMap((x, i) => unknownIn(x, known, `${where}[${i}].`));
+  return [...unknownIn(plan, KNOWN.plan, ''), ...unknownIn(plan?.outcome, KNOWN.outcome, 'outcome.'), ...list(plan?.tickets, KNOWN.ticket, 'tickets'), ...list(plan?.fates, KNOWN.fate, 'fates')];
+}
 export function shapePlan(plan) {
   const into = text(plan?.into) || null;
   const o = plan?.outcome ?? {};
@@ -57,7 +66,8 @@ export function shapePlan(plan) {
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
   const reasons = Array.isArray(o.reasons) ? o.reasons : o.reasons === undefined ? [] : o.reasons; // not a list: named by the check
-  return { into, title: text(o.title), body: headBody(o.goal, lines), lines, proofs, reasons, stream: text(o.stream) || null, parent: text(o.parent) || null,
+  const sections = Array.isArray(o.sections) ? o.sections.map(x => ({ title: text(x?.title), text: text(x?.text) })) : o.sections === undefined ? [] : o.sections; // not a list: named by the check
+  return { into, title: text(o.title), body: headBody(o.goal, lines, Array.isArray(sections) ? sections : []), lines, proofs, reasons, sections, stream: text(o.stream) || null, parent: text(o.parent) || null,
     repo: repos.length === 1 ? repos[0] : null, noRepo: repos.length > 1, tickets,
     allowOff: plan?.allowOff === true,
     fates: (into || !Array.isArray(plan?.fates) ? [] : plan.fates).map(f => ({ outcome: text(f?.outcome), fate: text(f?.fate), why: text(f?.why) })) };
@@ -71,17 +81,24 @@ const planOutcome = (p, parentJob) => ({ id: PLAN_OUTCOME, title: p.title, body:
 export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t?.id ?? ''))?.[1] ?? null;
 
 // The team a plan files in. A plan with `into` or `outcome.parent` keeps that ticket's team. A new outcome with no parent goes to
-// the team that holds most of its work stream's outcomes (the first such team on a tie); a stream with no outcome yet gives
+// the team that holds most of its work stream's open outcomes (closed ones when none is open; the first such team on a tie); a stream with no outcome yet gives
 // null, and the tracker then uses the first team of its settings. ctx: streamsFor, inStream and parentJob as checkPlan reads them.
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
   const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
   if (held) return teamOf(db.ticket(held));
-  const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
-  const count = new Map();
+  const o = planOutcome(p, parentJob);
+  return streamTeam(db, streamsFor(o, [])(o)?.id, { inStream, parentJob });
+}
+
+// The team that holds most of a work stream's open outcomes (the first such team on a tie). A stream with no open outcome counts its
+// closed ones; a stream with no outcome, or no stream, gives null. The one rule of `outcome-factory file` and POST /api/goals.
+export function streamTeam(db, stream, { inStream = () => [], parentJob = 'review' } = {}) {
+  const open = new Map(), closed = new Map();
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id), team = isOutcome(db, t, parentJob) ? teamOf(t) : null;
-    if (team) count.set(team, (count.get(team) ?? 0) + 1);
+    if (team) { const m = ended(t) ? closed : open; m.set(team, (m.get(team) ?? 0) + 1); }
   }
+  const count = open.size ? open : closed;
   let best = null;
   for (const [team, n] of count) if (!best || n > count.get(best)) best = team;
   return best;
@@ -128,6 +145,15 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   const lineRows = p.lines.map((text, i) => ({ line: i + 1, text }));
   for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines, repoInfo })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines');
+  for (const f of unknownFields(plan)) fault(PLAN_OUTCOME, 'plan', `has the field "${f}", which the filing does not know: nothing is filed. Known fields: ${KNOWN.plan.join(', ')}; outcome: ${KNOWN.outcome.join(', ')}`);
+  if (!Array.isArray(p.sections)) fault(PLAN_OUTCOME, 'plan', 'outcome.sections is not a list of { title, text }');
+  else {
+    if (p.into && p.sections.length) fault(PLAN_OUTCOME, 'plan', 'a plan with into adds tickets only: give sections on the outcome that holds the lines');
+    for (const [i, x] of p.sections.entries()) {
+      if (!x.title || !x.text) fault(PLAN_OUTCOME, 'plan', `section ${i + 1} needs a title and a text`);
+      else if (RESERVED.includes(x.title.toLowerCase())) fault(PLAN_OUTCOME, 'plan', `section "${x.title}" is written by the filing itself: name it otherwise`);
+    }
+  }
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
   const keys = new Set();
   for (const t of p.tickets) {

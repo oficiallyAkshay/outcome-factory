@@ -6,13 +6,22 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { github, rateGuard, failedLogTail, failedTestsIn, MAX_LOG } from '../adapters/github.mjs';
+import { github as realGithub, failedLogTail, failedTestsIn, MAX_LOG, useKernel } from '../adapters/github.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 // Live shape: the failed-jobs log of a pull request whose coverage check failed on changed lines no test runs
 // (`gh run view <run> --log-failed`, the coverage and summary jobs, captured 2026-12-20).
 const LOG = readFileSync(new URL('./fixtures/coverage-failed-log.txt', import.meta.url), 'utf8');
 const NAMED = 'src/claude-leftovers.mjs: changed lines no test runs: 564,565,566,567,568,569,585';
+
+// The branch a read of open pull requests by head asked for, as GitHub gives it back.
+const asked = line => ({ ref: decodeURIComponent(/head=[^:]*:([^&]+)/.exec(line)[1]) });
 
 test('the failing log of a pull request is read per failed job, its last lines, bounded and without host prefixes', async () => {
   const red = { __typename: 'CheckRun', name: 'coverage (22)', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
@@ -25,7 +34,7 @@ test('the failing log of a pull request is read per failed job, its last lines, 
     if (line.includes('run view 5 --log-failed')) return LOG;
     return '';
   };
-  const log = await github({ repo: 'o/r', run, guard: rateGuard() }).failedLog(3);
+  const log = await github({ repo: 'o/r', run }).failedLog(3);
   assert.ok(calls.some(c => c.includes('run view 5 --log-failed')));
   assert.ok(log.includes(NAMED), log);
   assert.match(log, /^== coverage \(22\)$/m);
@@ -35,7 +44,7 @@ test('the failing log of a pull request is read per failed job, its last lines, 
   assert.ok(failedLogTail(LOG.repeat(50)).length <= MAX_LOG);
   assert.equal(failedLogTail(''), '');
   // A log that cannot be read gives no log, never a failure.
-  const bad = github({ repo: 'o/r', guard: rateGuard(), run: async (cmd, args) => { const l = [cmd, ...args].join(' '); if (l.includes('rate_limit')) return '{}'; if (l.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] }); throw new Error('no log'); } });
+  const bad = github({ repo: 'o/r', run: async (cmd, args) => { const l = [cmd, ...args].join(' '); if (l.includes('rate_limit')) return '{}'; if (l.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] }); if (args[0] === 'api') return ''; throw new Error('no log'); } });
   assert.equal(await bad.failedLog(3), '');
 });
 
@@ -106,6 +115,23 @@ test('a check the public scan refused sends the build to make one clean commit, 
   assert.equal(b2.db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, undefined);
 });
 
+test('a check that failed on formatter diffs tells the build to run the formatter and commit its output', async () => {
+  const { db, run } = board();
+  const prompts = [];
+  let checked = 0;
+  // Live shape: the ci log of a Rust repository whose `cargo fmt --check` step failed (run OSS-5949#1798199701481-55, paths made up).
+  const fmt = () => Object.assign(red(), { failedLog: '== ci\ncargo fmt --check\nDiff in pkg/rust/src/owners/mod.rs:122:\n-pub fn fold(\n+pub fn fold(asks: &[&Ask], item: &Item) -> Result<Answer, OwnerError> {\n##[error]Process completed with exit code 1.' });
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { if (++checked === 1) throw fmt(); return true; } },
+    adapters: { tracker: local({ db }), agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  await drive(db, run, engine);
+  assert.match(prompts[1], /run the formatter of that language over the whole project \(cargo fmt, gofmt, prettier\)/);
+  assert.match(prompts[1], /Diff in pkg/);
+  const b2 = board(), plain = [];
+  let n = 0;
+  await drive(b2.db, b2.run, { ...engine, waits: { merged: () => { if (++n === 1) throw red(); return true; } }, adapters: { ...engine.adapters, agent: { run: async ({ instructions }) => { plain.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } });
+  assert.doesNotMatch(plain[1], /run the formatter/);
+});
+
 test('after the fix rounds run out, the diagnosis files a fix and the ticket waits on it: no "Try again or drop it" question', async () => {
   const { db, run } = board();
   let rounds = 0;
@@ -133,14 +159,14 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, url: 'https://github.com/o/r/pull/243', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, html_url: 'https://github.com/o/r/pull/243', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/243'; }
     if (line.startsWith('gh pr edit 243')) { pr.body = args[args.indexOf('--body') + 1]; pr.edits++; return ''; }
     return '';
   };
   // The gate as it ran: it reads the note from the pull request's body, never from the branch.
   const gate = () => noteFaults(/^Note: (.*)$/m.exec(pr.body)?.[1] ?? '', []);
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => ({ state: gate().length ? 'open' : 'merged', conflicting: false, behind: false, head: `h${pr.edits}`,
       checks: { failing: gate().length ? ['gate'] : [], pending: [], cancelled: [] } }),
     rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
@@ -152,7 +178,7 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const fixed = { ...live, note: 'A work stream now shows which outcomes in other streams wait on its work.' };
   const results = [live, fixed];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
@@ -180,7 +206,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, url: 'https://github.com/o/r/pull/251', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, html_url: 'https://github.com/o/r/pull/251', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 251')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/251'; }
     return '';
   };
@@ -191,7 +217,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
     const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
     return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
   };
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => {
       const conflicting = round === pr.conflictAt && !pr.settled;
       const red = !conflicting && !!gate();
@@ -213,7 +239,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
     { ...base, result: 'note shortened', note: 'A work stream now shows which outcomes in other streams wait on its work.', steps: goodSteps },
   ];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
@@ -244,7 +270,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, url: 'https://github.com/o/r/pull/253', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, html_url: 'https://github.com/o/r/pull/253', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 253')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/253'; }
     return '';
   };
@@ -254,7 +280,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
     const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
     return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
   };
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => {
       const conflicting = round === pr.conflictAt && !pr.settled;
       const red = !conflicting && !!gate();
@@ -330,7 +356,7 @@ test('a check that fails on main too starts no fix round and does not hold the m
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.open ? [{ number: 94, url: 'https://github.com/o/r/pull/94', body: '' }] : []);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.open ? [{ number: 94, html_url: 'https://github.com/o/r/pull/94', body: '', head: asked(line) }] : []);
     if (line.startsWith('gh pr create')) { pr.open = true; return 'https://github.com/o/r/pull/94'; }
     if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: onMain });
     if (line.includes('compare/abc...main')) return JSON.stringify({ files: [], commits: [] });
@@ -341,7 +367,7 @@ test('a check that fails on main too starts no fix round and does not hold the m
     if (line.startsWith('gh pr merge 94')) { pr.merged = true; return ''; }
     return '';
   };
-  const hub = github({ repo: 'o/r', run: gh, guard: rateGuard() });
+  const hub = github({ repo: 'o/r', run: gh });
   assert.deepEqual((await hub.pr(94)).checks.failing, [], 'the README check, red on main too, is not counted');
   assert.equal(await hub.mergeIfReady(94), 'merged', 'the host says unstable (a check it does not require failed), and that check is red on main too');
   pr.merged = false;
@@ -369,7 +395,7 @@ test('a failing check counts when main is green, still running or holds no run o
       if (line.startsWith('gh pr view')) return JSON.stringify({ state: 'OPEN', baseRefName: 'main', statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }] });
       return '';
     };
-    return github({ repo: 'o/r', run: gh, guard: rateGuard() });
+    return github({ repo: 'o/r', run: gh });
   };
   for (const [name, main] of [['green on main', [{ id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]],
     ['running on main', [{ id: 1, name: 'lint', status: 'in_progress', conclusion: null }]],
@@ -405,13 +431,13 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, url: 'https://github.com/o/r/pull/665', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, html_url: 'https://github.com/o/r/pull/665', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 665')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/665'; }
     return '';
   };
   // The kind check as it ran (scripts/pr-kind.mjs): it reads the kind from the pull request's body.
   const red = () => !KINDS.includes(kindOf(pr.body));
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => ({ state: red() ? 'open' : 'merged', conflicting: false, behind: false, head: 'h1', checks: { failing: red() ? ['kind', 'gate'] : [], pending: [], cancelled: [] } }),
     rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => '== kind\nThis pull request names no kind.' };
@@ -459,7 +485,7 @@ test('the failing log keeps the cause lines above the tail of a long job', () =>
 test('a job stopped at its time limit has no log: its annotation and a hang hint go to the fix round', async () => {
   const red = { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
   const notes = [{ message: 'The job has exceeded the maximum execution time of 15m0s' }, { message: 'The operation was canceled.' }];
-  const mk = (notesOf) => github({ repo: 'o/r', guard: rateGuard(), run: async (cmd, args) => {
+  const mk = (notesOf) => github({ repo: 'o/r', run: async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
     if (line.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] });
@@ -485,7 +511,7 @@ test('behindBase reads whether the pull request branch lacks commits of its base
       if (line.includes('compare/main...abc')) return JSON.stringify({ behind_by });
       return '';
     };
-    assert.equal(await github({ repo: 'o/r', run, guard: rateGuard() }).behindBase(4), want);
+    assert.equal(await github({ repo: 'o/r', run }).behindBase(4), want);
   }
 });
 
@@ -556,11 +582,11 @@ test('a linter summary line in a failed log is no failed test, so the fix round 
 test('a branch that falls behind main after its fix rounds is brought up to date once more: no fault, no fix ticket, no question', async () => {
   const { db, run } = board();
   let prompts = 0, round = 0, behind = true, updates = 0, updated = false;
-  const failedTests = [{ name: 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
+  const failedTests = () => [{ name: round >= 2 ? 'another timing-bound test' : 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
   const engine = { runbooks: { build }, rules,
     waits: { merged: () => {
       if (updated) return true;
-      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests, failedLog: '' }); } },
+      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests: failedTests(), failedLog: '' }); } },
     adapters: { tracker: local({ db }),
       github: { behindBase: async () => behind, updateBranch: async () => { updates++; behind = false; updated = updates > 1; }, rerunFailed: async () => { if (round >= 2) behind = true; } },
       agent: { run: async () => { prompts++; if (prompts > 1) round++; return { status: 'done', result: 'ok' }; } } } };
@@ -574,4 +600,43 @@ test('a branch that falls behind main after its fix rounds is brought up to date
   assert.equal(updates, 2, 'the branch was brought up to date on the first head and again on the last head');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
+
+// Replay of live pull requests 1196, 1296 and 1281 (OSS-5955): the same test failed before and after an update, and main kept moving,
+// so each new head earned another update and another rerun, and no agent was sent the failure.
+const named = n => () => Object.assign(new Error('checks failed on pull request 9: gate'), { checksFailed: true, kind: 'checks-failed', pr: 9, head: n.head ?? `h${n.i++}`, failedTests: [{ name: n.test }], failedLog: '' });
+test('a test that fails again after an update goes to its fix round with its name: no second update, no rerun', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'held-card: a held fault that stops every start' };
+  let updates = 0, reruns = 0; const prompts = [];
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { reruns++; } },
+      agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  let res = await executeRun(db, run, engine);
+  assert.equal(res.state, 'waiting'); assert.equal(updates, 1);
+  assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+  res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make', 'the fix round');
+  assert.equal(updates, 1, 'no second update'); assert.equal(reruns, 0, 'no rerun');
+  assert.ok(db.entries('S-1', 'finding').some(x => x.key.startsWith('catchup:') && x.body.tests.includes(n.test)), 'the names are kept with the update');
+});
+
+test('other tests failing after an update allow a second update, never a third', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'a' }; let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => {} }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const go = async () => { const r = await executeRun(db, run, engine); db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); return r; };
+  await go(); n.test = 'b'; await go(); assert.equal(updates, 2); n.test = 'c'; n.head = 'last';
+  assert.equal((await go()).redo, undefined, 'the failed jobs run again once, as before'); assert.equal((await go()).redo, 'make'); assert.equal(updates, 2, 'no third update');
+});
+
+test('an update recorded without names goes to its fix round at the next failure', async () => {
+  const { db, run } = board();
+  db.addEntry({ ticket: 'S-1', kind: 'finding', key: `catchup:${run}:build/merged:old`, body: { updated: 9, head: 'old' } });
+  let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named({ i: 1, test: 'x' })(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { updates += 10; } }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make'); assert.equal(updates, 0);
 });

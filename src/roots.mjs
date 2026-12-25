@@ -21,22 +21,13 @@ export async function foreignRoots(git, ref, main) {
   return [...mine].filter(r => !theirs.has(r));
 }
 
-// The error of a remote main that could not be read. A network fault (the remote could not be reached) is short: a later try
-// clears it, so it is transient and never a refusal that stops the ticket or asks the owner (live: OSS-4727, port 443 unreachable).
-// Any other unreadable main stays a refusal.
-// `short` is the engine's isShortFault, passed in so this file stays a leaf (adapters import it).
-export function mainUnread(branch, e, short = () => false) {
-  const text = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
-  return short(e) ? Object.assign(new Error(text), { kind: 'transient' }) : Object.assign(new Error(text), { kind: 'refused', faultCause: 'remote-main-unread' });
-}
-
 // Throws a refused error (kind 'refused', oldHistory true) when the branch has a root the remote main lacks, and a refused one when
 // main cannot be read. `main` is the remote's main as fetched just now. A branch named in `own` is not checked.
-export async function checkRoots(git, { branch, commit, main, own, short: isShort }) {
+export async function checkRoots(git, { branch, commit, main, own }) {
   if (ownRoot(branch, own)) return;
   let extra;
   try { extra = await foreignRoots(git, commit, main); }
-  catch (e) { throw mainUnread(branch, e, isShort); }
+  catch (e) { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread', cause: e }); }
   if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true });
 }
 

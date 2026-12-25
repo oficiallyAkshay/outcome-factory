@@ -174,3 +174,17 @@ test('with only the local board, every door works as before', async () => {
   assert.deepEqual(await fileOffTracker(db, { name: 'local', create: async () => { throw new Error('never'); } }), []);
   db.close();
 });
+
+test('a goal filed through POST /api/goals picks the team with most open outcomes of its work stream', async () => {
+  const db = open(), tracker = fakeLinear();
+  db.setTracker('linear');
+  const mk = (id, team, intent) => db.upsertTicket({ id, source: 'linear', team, title: `Parent: ${id}`, body: '## Done when\n\n- Done\n      It is done.\n', job: 'review', intent, labels: ['stream:web'], repo: 'r' });
+  mk('AAA-1', 'AAA', 'closed'); mk('AAA-2', 'AAA', 'closed'); mk('BBB-1', 'BBB', 'open');
+  const srv = createApi(db, { token: 's', tracker, lanes: [{ id: 'web', slots: 1 }, { id: 'main', catchAll: true, slots: 1 }] }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/goals`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify({ text: 'Ship the dark mode', stream: 'web' }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    assert.equal(tracker.made.at(-1).teamFrom, 'BBB');
+  } finally { srv.close(); }
+});

@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { hold, settle, release, SERVICES } from '../src/limiter.mjs';
 import { writeLimiter, namedWait } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX, min: LEAST, carry: CARRY } = SERVICES.github.slow['pr.new'];
 // The n-th turn asked for together from a quiet start: the carried ones come the least gap apart, then one gap apart.
@@ -184,7 +190,8 @@ test('a write whose answer was lost looks on GitHub first: no second pull reques
   let lose = true;
   const run = async (cmd, args) => {
     calls.push(args.slice(0, 2).join(' '));
-    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs.filter(p => args.includes(p.head) && (args.includes('open') ? p.state === 'open' : true)).map(p => ({ number: p.number, url: p.url, body: p.body })));
+    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
+    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
     if (args[0] === 'pr' && args[1] === 'create') {
       prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
       if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost
@@ -214,4 +221,28 @@ test('a comment whose answer was lost is found by its mark and not posted again'
   const issue = await tracker.read('GH-1');
   const n = JSON.stringify(issue).split('hello').length - 1;
   assert.ok(n <= 1, 'one comment holds the text');
+});
+
+test('a push takes no room in the hour, whatever comes of it, and never gives back the room of another write', () => {
+  const c = clock(), db = mem(c), l = writeLimiter(db), stamps = () => stateOf(db).stamps?.length ?? 0;
+  const here = new Error('git exited 1: spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x3\nerror: failed to push some refs');
+  const go = (kind, e) => { assert.equal(l.hold(kind, 'push:a', {}), null); l.settle(kind, 'push:a', e); c.at(1000); };
+  go('comment', null);
+  assert.equal(stamps(), 1);
+  for (let i = 0; i < 500; i++) go('git.push', i % 2 ? here : null); // more than the hour allows, and none waits
+  assert.equal(stamps(), 1);
+  go('comment', here);
+  assert.equal(stamps(), 2);
+});
+
+test('a turn nobody took is given up after five minutes and its room goes to the next write', () => {
+  const c = clock(), db = mem(c), rows = { toyhub: { perMinute: 100, perHour: 3, wait: { first: 60_000, max: 240_000 } } };
+  const go = (kind, run) => hold(db, 'toyhub', kind, run, { rows });
+  for (const x of ['a', 'b', 'c']) assert.equal(go('merge', x), null);
+  const left = go('merge', 'gone'); // its turn comes when the hour of the first ends, and it never comes back for it
+  c.at(left.at - c.now() + 1000);
+  assert.equal(go('merge', 'd'), null); assert.equal(go('merge', 'e'), null);
+  assert.equal(go('status', 'f')?.kind, 'pace', 'the hour is full: the left turn still counts');
+  c.at(6 * 60_000);
+  assert.equal(go('merge', 'g'), null, 'its room is free again');
 });

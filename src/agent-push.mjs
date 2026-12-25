@@ -7,7 +7,6 @@ import { screened } from './engine.mjs';
 import { github } from '../adapters/github.mjs';
 import { refusalLines } from './screen.mjs';
 import { checkRoots, ownRoot } from './roots.mjs';
-import { isShortFault } from './error-kind.mjs';
 
 const [file, remote, url] = process.argv.slice(2);
 let tip = null, upstream = null;
@@ -39,7 +38,7 @@ try {
     const git = (...a) => Promise.resolve(execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }));
     try { await git('fetch', '--quiet', s.remote, `+${at === 'HEAD' ? 'HEAD' : `refs/heads/${at}`}:refs/remotes/${s.remote}/${at}`); }
     catch (e) { if (!ownRoot(branch, s.ownRootBranches)) say(`the remote main cannot be read (${String(e.stderr ?? e.message).trim().slice(0, 200)}), so nothing was pushed`); }
-    await checkRoots(git, { branch, commit: sha, main: `refs/remotes/${s.remote}/${at}`, own: s.ownRootBranches, short: isShortFault });
+    await checkRoots(git, { branch, commit: sha, main: `refs/remotes/${s.remote}/${at}`, own: s.ownRootBranches });
     await screen.push({ branch, sha });
   }
 } catch (e) {

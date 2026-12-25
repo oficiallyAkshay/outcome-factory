@@ -10,10 +10,11 @@ import { isGate } from './board-facts.mjs';
 import { isPrPace, isRepoFault, prTurnCause, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { HERE, NOCELL, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
-import { restartHold } from './restart-gate.mjs';
+import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
+import { turnHolder } from './merge-turn.mjs';
 
 export { signOf };
 
@@ -133,7 +134,9 @@ function blockHold(db, t, ctx) {
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
-  if (open.length) return { code: 'blocked', text: `Blocked by ${named(open)}`, open };
+  // A leftover ticket ("Build what X left undone") whose source X stopped without being done says so, and does not start by itself.
+  const src = /^Build what (\S+) left undone/.exec(t.title ?? '')?.[1], lost = src && open.includes(src) && get(src)?.stage === 'stopped' ? src : null;
+  if (open.length) return { code: 'blocked', text: lost ? `Blocked by ${named(open)}: ${lost} stopped without being done, so this ticket does not start by itself` : `Blocked by ${named(open)}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
   const path = new Set([t.id]);
@@ -201,8 +204,11 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 // when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
 // after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
+  // The notes first: they are kept until this ticket gets one, while a write to any run of the board has every ticket's runs read again.
+  const stale = db.entries(t.id, 'note').filter(e => e.key.startsWith('stale:'));
+  if (!stale.length) return false;
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
-  if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
+  if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
   const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
@@ -347,9 +353,10 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
 export function checkingRuns(db) {
   const ids = db.checkingRuns();
   for (const r of db.runsIn('running')) {
-    if (ids.has(r.id) || db.pr(r.id) === null) continue;
+    if (ids.has(r.id)) continue;
     const rb = db.runbookOf(r.id);
     if (!Array.isArray(rb?.steps)) continue;
+    if (db.pr(r.id) === null && !db.runSteps(r.id).some(s => s.state === 'running' && opensPull(rb, s.id))) continue;
     if (!db.runSteps(r.id).some(s => (s.state === 'running' || s.state === 'redo') && isAgentStep(rb, s.id))) ids.add(r.id);
   }
   return ids;
@@ -357,10 +364,16 @@ export function checkingRuns(db) {
 
 const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
 
-const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
+// The step that opens the pull request: the work is on its branch, and what is left is one call to GitHub, so it holds no slot. New pull
+// requests go out in turns, and a run whose turn came while the one local cell was taken lost it: two waited 1 and 2 hours past
+// their turn (live, 2026-12-25).
+const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.run === 'github.pr.open' && String(id).endsWith(`${rb.id}/${s.id}`));
+
+const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && !opensPull(rb, id) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
 
 // Does a waiting run go back to work that holds a slot once it goes on? The same rule as checkingRuns: a redo (no step left
-// to wait on), a retry of an agent step, or a retry of another work step before the pull request. A wait step (a check, merge
+// to wait on), a retry of an agent step, or a retry of another work step before the pull request, but for the step that opens it
+// (opensPull). A wait step (a check, merge
 // or pull-request wait, or its transient retry), or a step of a runbook the run did not keep, only re-checks and goes on at its
 // due time, slot or no slot: gating it on a free slot left its retry with no timer while the slots were full.
 export function resumesIntoWork(db, r, held = db.waitingStep(r.id)) {
@@ -455,7 +468,7 @@ export function ideal(db, L) {
 // plan passes and each one asked for the same reads again.
 export function holdContext(db, all = db.tickets()) {
   const shared = db.viewMemo && db.board && all === db.tickets();
-  return shared ? { ...db.viewMemo('holdContext', [''], () => buildHoldContext(db, all)) } : buildHoldContext(db, all);
+  return shared ? { ...db.viewMemo('holdContext', ['tickets', 'lines', 'runs', ...PLACE_ENTRIES], () => buildHoldContext(db, all)), tracker: db.tracker?.() ?? null } : buildHoldContext(db, all);
 }
 function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
@@ -477,7 +490,12 @@ export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-ch
 
 // What a change of the board settles once for every plan built from it: the memos of the plans of one change (a write to a table the plan reads) are kept in one map. planBuilds counts the shared bases built (a test reads it).
 // The tables the shared parts of a plan read: a write to the others (a slot wait mark, a count, an event) leaves them as they were.
-const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', 'entries', 'question_views', 'reports'];
+// Of the entries only these parts are read (src/db.mjs partOf: by kind, or by the start of the key), so a note, a status or a proof on one
+// ticket keeps the plan. A new read of an entry in a hold, a plan or a waiting reason adds its part here
+// (tests/list-kept-over-notes.test.mjs writes every kind of entry and compares with a board read from scratch).
+export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction', 'entries:watchfix',
+  'entries#n', 'entries#stale', 'entries#look', 'entries#fixof', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
+const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
 const planMemos = new WeakMap();
 export const planBuilds = { n: 0 };
@@ -562,6 +580,9 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
+  // A finished ticket is asked only when it goes on (inc): most of a board is finished, and each waiting run asks for a plan.
+  const live = base.live ??= all.filter(t => !settled(t));
+  const asked = [...inc].some(id => { const t = base.ctx.byId.get(id); return t && settled(t); }) ? all : live;
   const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !settled(t) && !busy.has(t.id) && holdOf(t, false) === null); // a finished ticket is held by its stage: no hold is built for it
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
@@ -575,7 +596,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
   // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
   const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  const ready = asked.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
@@ -588,7 +609,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const away = off.has(t.id), over = !away && room <= 0;
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
-    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
+    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
@@ -621,11 +642,16 @@ const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return 
 // The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
-export const slotOrder = db => (a, b) =>
-  (db.ticket(b.ticket)?.priority === 1) - (db.ticket(a.ticket)?.priority === 1)
-  || cellGone(db, a.id) - cellGone(db, b.id)
-  || agentDone(db, b) - agentDone(db, a)
-  || waitedSince(db, a) - waitedSince(db, b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays
+// read at first ask only, because cellGone writes the step of a lost cell (adapters/agent/cells.mjs backgroundLost).
+export const slotOrder = db => {
+  const once = read => { const seen = new Map(); return r => { let v = seen.get(r.id); if (v === undefined) seen.set(r.id, v = read(r)); return v; }; };
+  const urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));
+  return (a, b) => urgent(b) - urgent(a)
+    || gone(a) - gone(b)
+    || built(b) - built(a)
+    || since(a) - since(b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
 
 // "2nd of 3 runs that wait for this machine, 12 min", for a run that found no free slot; '' for one that has not.
 function slotPlace(db, r) {
@@ -637,9 +663,10 @@ function slotPlace(db, r) {
 
 function slotWhy(db, r, t) {
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway';
-  const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
-  const here = db.kv(`${HERE}${t.id}`);
-  const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;
+  const stays = db.kv(`${PLACE}${r.id}`) === STAYS, here = db.kv(`${HERE}${t.id}`);
+  // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A stay with no
+  // reason on record (made before reasons were kept) shows the mark of its ticket, else that it stays.
+  const why = rewriteDue(db, t.id) ? REWRITE_WHY : stays ? db.kv(`${STAYWHY}${r.id}`) ?? (here ? `the other machine could not run its step: ${here}` : 'it stays on this machine') : here ? `the other machine could not run its step: ${here}` : null;
   const place = slotPlace(db, r);
   if (!why || isAway(db, r.id)) return `waits for a free slot to go on${place}`;
   const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
@@ -675,8 +702,17 @@ function waitWhy(db, t) {
       if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
+      if (n && o.said?.on === 'group') return `merges with ${o.said.size - 1} other${o.said.size === 2 ? '' : 's'} after one check of all of them together${o.said.check ? `: group check on pull request ${o.said.check}` : ''}`;
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
-      if (n && o.said?.on === 'turn') return `waits for pull request ${o.said.ahead} to merge first, then pull request ${n} is brought up to date`;
+      // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
+      // never words stored when the wait began.
+      let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
+      if (n && o.said?.on === 'repair') return `conflicts with main again: pull request ${n} is repaired when fewer others are`;
+      if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
+      if (n && o.said?.on === 'turn') {
+        const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
+        return ahead ? `waits for pull request ${ahead} to merge first, then pull request ${n} is brought up to date` : `waits for its turn, then pull request ${n} is brought up to date`;
+      }
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
@@ -769,6 +805,13 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
+    if (sp?.railwayOnly?.(t)) return `waits for a Railway cell: its repository can only run on one and none is free${noCell(t)}${note}`;
+    if (sp && !sp.far(t) && sp.localSlots <= 0) {
+      const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
+      const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
+      if (off) return `waits: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`}), and this machine has no slot${holds}${noCell(t)}${railOf?.(t) ? '; no Railway cell is free' : ''}${note}`;
+      if (railOf?.(t)) return `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}${note}`;
+    }
     if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = sp.own; return `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`; }
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;

@@ -36,29 +36,22 @@ function rig(breaks, github) {
 }
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
 
-test('a build sent back to rebase (a repository that allows rebase merges only) runs on this machine while the other machine has free cells, and waits for a local cell', async () => {
+test('a conflict in a repository that allows rebase merges only is settled by a merge of main too: the run keeps its place on the other machine', async () => {
   const w = rig({ conflict: true }, { rebaseOnly: async () => true });
-  w.db.upsertTicket(T('L-1', 'other')); // a repository the other machine does not take: it holds the one local cell
+  w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
   assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the conflict sends the build back');
   const run = w.db.runsOf('R-1')[0].id;
-  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there'], 'the first build ran on the other machine');
-  assert.equal(w.db.kv(`${PLACE}${run}`), STAYS, 'the run stays here from the send-back on');
-  assert.equal(rewriteDue(w.db, 'R-1'), true);
-  // Both remote cells are free and the one local cell is taken: the build waits for the local cell.
-  await w.ctl.tick(); await w.ctl.tick();
-  assert.deepEqual(w.cellsNow(), { local: ['L-1'], remote: [] });
-  assert.equal(w.db.run(run).state, 'waiting', 'it does not go to a free remote cell');
-  assert.ok(w.logs.some(l => l.startsWith(`${run} waits for a free local cell: 1 of 1`)), w.logs.join('\n'));
-  // The local cell frees: the build runs here, with the rebase instruction.
-  w.blocks.get('L-1')();
-  assert.ok(await until(() => w.db.run(w.db.runsOf('L-1')[0].id).state === 'done'));
+  assert.equal(rewriteDue(w.db, 'R-1'), false);
+  assert.equal(w.db.entries('R-1', 'instruction').some(e => e.body.rewrites), false);
+  assert.equal(w.db.kv(`${PLACE}${run}`), 'remote');
   await w.ctl.tick();
   assert.ok(await until(() => w.db.run(run).state === 'done'), w.logs.join('\n'));
-  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there', 'R-1 here']);
-  assert.ok(w.told.some(i => /rebase this branch on origin\/main/.test(i)));
-  assert.equal(rewriteDue(w.db, 'R-1'), false, 'the instruction was taken');
+  assert.deepEqual(w.ran.filter(l => l.startsWith('R-1')), ['R-1 there', 'R-1 there']);
+  assert.ok(w.told.some(i => /merge origin\/main into this branch.*never a rebase and never a force push/.test(i)), w.told.join('\n'));
+  assert.ok(!w.told.some(i => /rebase this branch on origin\/main/.test(i)));
+  w.blocks.get('L-1')();
   await w.ctl.settle();
 });
 
@@ -97,12 +90,13 @@ test('a build sent back for failed checks does not rewrite its branch: it keeps 
   await w.ctl.settle();
 });
 
-test('a new run of a ticket whose rebase instruction no build has taken is placed here; with it taken, on the other machine', () => {
+test('a new run of a ticket whose old rebase instruction no build has taken is placed on the other machine, as the instruction now reads as a merge', () => {
   const db = open(':memory:');
   db.upsertTicket(T('R-1', 'x'));
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
   db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'redo:R-1#1:build/merged:1', body: { text: 'Fetch origin, rebase this branch on origin/main.', conflict: true, rewrites: true, rebase: true } });
-  assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'local');
+  assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
+  assert.equal(rewriteDue(db, 'R-1'), false);
   db.addEntry({ ticket: 'R-1', kind: 'instruction', key: 'g:redo:R-1#1:build/merged:1', body: { given: 'redo:R-1#1:build/merged:1', run: 'R-1#2', step: 'build/make' } });
   assert.equal(placeRun(db, db.ticket('R-1'), { remote, total }), 'remote');
 });
