@@ -3,12 +3,12 @@
 // work while its pull request is open.
 import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { saveWork, dropKept } from './save-work.mjs';
+import { saveWork, dropKept, MIN_GONE } from './save-work.mjs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
-import { isShortFault } from '../../src/error-kind.mjs';
+import { isShortFault, isPrPace } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
 import { retireOldHistory } from '../../src/roots.mjs';
@@ -116,13 +116,20 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
       const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
-      let sent = await send().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
+      let paced = null;
+      const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
+      let sent = await send().then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {
         const tip = `refs/remotes/${remote}/${at}`;
         sent = await (async () => {
-          await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
+          if (paced) throw paced;
+          // A branch the remote does not hold yet has nothing to take in: the push's own answer is the cause, never the fetch's.
+          const first = sent;
+          try { await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]); }
+          catch (e) { throw /couldn't find remote ref/.test(String(e?.message ?? e)) ? new Error(first) : e; }
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
             try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
@@ -130,12 +137,24 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
             made.commits = [made.head, ...made.commits];
           }
           await send();
-        })().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+        })().then(() => null, say);
       }
+      if (paced) throw Object.assign(new Error(String(paced.message ?? paced)), { kind: 'transient', ...(paced.retryAt && { retryAt: paced.retryAt }) });
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;
+  }
+
+  // A worktree kept from before the engine branch left the ticket id sits on of/<ticket>: the step then ended "worktree is on a branch
+  // other than its own" on every retry. The old branch becomes the own branch (renamed), or is merged into it when that exists too.
+  async function ownBranch(path, b, ticket) {
+    const at = String(await run('git', ['-C', path, 'branch', '--show-current'])).trim();
+    if (!at || at === b || at !== ticketBranch(ticket ?? ticketOf(basename(path)), prefix)) return;
+    if (!(await has(b))) { await run('git', ['-C', path, 'branch', '-m', at, b]); return; }
+    await run('git', ['-C', path, 'checkout', '-q', b]);
+    const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
+    try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', at]); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); }
   }
 
   // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
@@ -174,15 +193,20 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
     // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
-    // and the worktree goes back to it. Only when the run's branch tip is already in them, so no commit is dropped. Returns true when moved.
+    // and the worktree goes back to it. The run's branch commits the agent's branch lacks (a resumed run, a branch re-made from the base)
+    // join it by a merge, never a force; a conflict keeps the agent's side of the hunk. Returns true when moved.
     async adopt(id, ticket) {
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
       if (at === own || !ticket || at !== `of/${ticket}`) return false;
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
       if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
-        // The run's branch holds commits the ticket branch lacks (a resumed run): join them, so none is dropped; a conflict leaves both as they are.
-        const g = ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid'];
-        if (!(await ok(run('git', [...g, 'merge', '-q', '--no-edit', tip])))) { await run('git', [...g, 'merge', '--abort']).catch(() => ''); return false; }
+        const merge = (...x) => run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', ...x, tip]);
+        // A merge that conflicts keeps the agent's side of each conflicting hunk: its work is the newer, and the run branch's commits still join the history.
+        try { await merge(); }
+        catch {
+          await ok(run('git', ['-C', path, 'merge', '--abort']));
+          try { await merge('-X', 'ours'); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+        }
       }
       await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
       return true;
@@ -209,13 +233,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     async open(id, ticket, note, saved = null) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
-      const info = { head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null };
+      const info = { head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null, dropped: [] };
       infos.set(name(id), info);
       if (existsSync(path)) {
         await dropIndexLock(path, 0);
         // git keeps a worktree locked as "initializing" until its add ends: an unlock that works means the add was killed.
         // A worktree kept from before the bare-clone repair gets it too: it is reused as it is, and git would refuse status there.
-        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
+        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); await ownBranch(path, b, ticket).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
@@ -281,6 +305,18 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
       if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
         throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head) });
+      }
+      // A commit at the tip that only deletes most of the files of its parent is a save of a half removed folder, never work: it is dropped.
+      for (let n = 0; n < 5 && mine; n++) {
+        const parent = String(await git('rev-parse', '-q', '--verify', `${mine}^`).catch(() => '')).trim();
+        if (!parent || await anc(mine, start)) break;
+        const diff = String(await git('diff-tree', '-r', '--no-renames', '--name-status', '-z', parent, mine).catch(() => '')).split('\0').filter(Boolean);
+        const gone = diff.filter((x, i) => i % 2 === 0 && x === 'D').length;
+        const total = String(await git('ls-tree', '-r', '--name-only', '-z', parent).catch(() => '')).split('\0').filter(Boolean).length;
+        if (!(diff.length / 2 === gone && gone >= MIN_GONE && gone * 2 > total)) break;
+        info.dropped.push({ commit: mine, why: `a saved commit that only deleted ${gone} of ${total} files was dropped` });
+        await git('update-ref', `refs/heads/${b}`, parent);
+        mine = parent;
       }
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0 && await own()) {
         await git('worktree', 'add', path, b);

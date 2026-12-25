@@ -37,6 +37,10 @@ for each part ([file](reference/file.md)).
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
   outcome's ticket could meet belongs on that later outcome.
+- **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
+  and `Looked up` (facts found). The door writes each one whole after the Done when list and before `Other outcomes`. A title of
+  `Done when` or `Other outcomes` is a fault. A plan with `into` takes none. A field the plan does not know (at the plan, `outcome`,
+  a ticket or a fate) is a fault that names it: nothing is filed, so no ruling is dropped in silence.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
   ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
@@ -71,6 +75,12 @@ for each part ([file](reference/file.md)).
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
+- **A review's plan.** A plan a review files (verdict `files`, `schemas/plan.json`) takes `reasons` on an outcome head, one
+  `{ "line": <its number in the head's `lines`>, "reason": "<one sentence, at most 200 characters>" }` each, the same form as the filing door,
+  and `proofs` as before. The engine stores each reason with the proofs. A bad reason (an unknown line, an empty or too long reason, a
+  second reason for one line) sends the plan back once with the fault. A line with neither is still filed, so no weekly round stops;
+  the note on the filed outcome names each such line.
 - **Proof or reason: three questions, in this order.**
   1. **Does the line need a proof?** Ask if the claim could still be false after its tickets merged and passed their tests and
      review. If not, give a reason that names what settles it. A screen that matches its design, a feature its tests cover, a

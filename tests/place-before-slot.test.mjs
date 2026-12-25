@@ -8,7 +8,7 @@ import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { cellView, seats } from '../src/place.mjs';
-import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, DOWN, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { LIMIT } from '../src/burst.mjs';
 
 const LOCAL = 'waits: it may run only on this machine, and this machine has no slot'; // the reason goes on to name the runs that hold the slots
@@ -98,4 +98,18 @@ test('a ticket that may go to the other machine and finds both sides full says s
   assert.equal(await w.ctl.tick(), 0);
   assert.equal(db.runsOf('s1').length, 0);
   await w.end();
+});
+
+test('a ticket that may run on the other machine says it is on hold, why and until when; a ticket kept here still says so', () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db);
+  for (const id of ['l1', 'l2', 'l3']) w.run(id, 'near');
+  w.ready('p1', 'near'); w.ready('a1', 'far');
+  for (const id of ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8']) w.run(id, 'far');
+  db.kv(DOWN, db.now() + 3_600_000); db.kv(DOWN_WHY, 'the job service is at capacity');
+  const text = w.why('a1');
+  assert.ok(text.startsWith('waits: the other machine takes no new run now (on hold: the job service is at capacity, until '), text);
+  assert.match(text, / UTC\), and this machine has no slot/);
+  assert.ok(!text.includes('may run only'), text);
+  assert.ok(w.why('p1').startsWith(LOCAL), w.why('p1'));
 });

@@ -184,6 +184,8 @@ test('mainRun reads the newest finished result: newer commits that wait, run or 
 // The required checks come from GitHub when no setting names one (OSS-4365).
 const ruleOf = (...ctx) => ['rules/branches/main', [{ type: 'required_status_checks', parameters: { required_status_checks: ctx.map(context => ({ context })) } }]];
 const runOf = (id, conclusion, name) => [`check_name=${name}`, { check_runs: [{ id, status: 'completed', conclusion, details_url: `https://example.invalid/o/r/actions/runs/${id}/job/9`, html_url: `https://example.invalid/o/r/actions/runs/${id}` }] }];
+// With two required checks the commit's whole list is read, once.
+const bothRuns = (...runs) => ['check-runs?per_page=100', { check_runs: runs.map(([id, conclusion, name]) => ({ name, ...runOf(id, conclusion, name)[1].check_runs[0] })) }];
 const noSetting = replies => { const f = fake([plenty, ...replies]); return { ...f, g: github({ repo: 'o/r', run: f.run, base: 'main' }) }; };
 
 test('a repository with a rule on GitHub and no setting gets the hold and the repair', async () => {
@@ -211,14 +213,21 @@ test('classic branch protection names the checks when the rules name none, and t
 });
 
 test('a repository with two required checks is red when either fails and passes only when both passed', async () => {
-  const at = (ci, scan) => noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(...ci, 'ci'), runOf(...scan, 'scan')]).g.mainRun();
+  const at = (ci, scan) => noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], bothRuns([...ci, 'ci'], [...scan, 'scan'])]).g.mainRun();
   assert.equal((await at([2, 'success'], [3, 'failure'])).conclusion, 'failure', 'the second fails');
   assert.equal((await at([2, 'failure'], [3, 'success'])).conclusion, 'failure', 'the first fails');
   assert.equal((await at([2, 'success'], [3, 'success'])).conclusion, 'success');
-  const unfinished = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), ['check_name=scan', { check_runs: [] }]]);
+  const unfinished = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], bothRuns([2, 'success', 'ci'])]);
   assert.equal(await unfinished.g.mainRun(), null, 'one has not finished: no result');
-  const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: ['ci', 'scan'].map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }], head, ...tail]);
+  const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], bothRuns([2, 'success', 'ci'], [3, 'failure', 'scan']), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: ['ci', 'scan'].map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }], head, ...tail]);
   await assert.rejects(red.g.merge(3), e => e.mainRed && /scan is red on main/.test(e.message), 'a merge is held by the second check');
+});
+
+test('a commit with many required checks is read once, not once for each check', async () => {
+  const names = ['ci', 'scan', 'lint', 'types'];
+  const f = noSetting([ruleOf(...names), ['commits?sha=main', [{ sha: 'tip' }]], bothRuns(...names.map((n, i) => [i + 2, 'success', n]), [9, 'failure', 'extra'])]);
+  assert.equal((await f.g.mainRun()).conclusion, 'success', 'a check that is not required does not count');
+  assert.equal(f.calls.filter(c => c.includes('/check-runs?')).length, 1);
 });
 
 test('a merge reads all the required checks and no other', async () => {
