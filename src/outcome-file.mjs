@@ -114,7 +114,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     // proof keeps it (a repeat of the filing writes nothing new).
     const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
       .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
-    if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo });
+    if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo, standard: true });
     const lineOf = (c, i) => {
       const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? (count === 1 ? 1 : null) : 1;
       if (want === null) return null;
