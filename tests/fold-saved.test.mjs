@@ -99,10 +99,6 @@ test('a saved commit the outbound screen stops pushes nothing, and the step runs
 test('a kept picture goes nowhere, the step still goes to the other machine, and the brief names the picture', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'the work\n', '.proof/shot.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 1, 2]) });
-  const waits = await go(w).catch(e => e);
-  assert.equal(waits.movedHere, true, 'the move to this machine waits for a free local cell first');
-  assert.deepEqual(w.here, [], 'nothing ran while it waited');
-  w.db.kvDelete(`cell:moved:T-1#1`); // the controller admits it (src/place.mjs goOn)
   const out = await go(w);
   assert.equal(out.status, 'done');
   assert.deepEqual(w.here, [], 'no agent ran on this machine');

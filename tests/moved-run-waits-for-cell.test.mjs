@@ -15,7 +15,8 @@ const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' 
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: [] }), total = 3; // 2 remote cells, 1 local cell
 
 function rig(db, started = []) {
-  const agent = { limitMs: () => 60_000, run: ctx => { started.push(ctx.ticket.id); return new Promise(() => {}); }, finish: async () => {}, remoteSlots: remote };
+  const ends = [];
+  const agent = { limitMs: () => 60_000, run: ctx => { started.push(ctx.ticket.id); return new Promise(ok => ends.push(() => ok({ status: 'done', result: 'x' }))); }, finish: async () => {}, remoteSlots: remote };
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build }, adapters: { agent }, log: () => {} });
   // A run placed on the other machine that is working now.
   const placed = id => {
@@ -24,12 +25,13 @@ function rig(db, started = []) {
     db.kv(`${PLACE}${id}#1`, 'remote');
     return `${id}#1`;
   };
-  return { ctl, agent, placed };
+  return { ctl, agent, placed, ends };
 }
 
 test('three runs moved to this machine in one pass with 1 local slot: one runs and two wait', async () => {
   const db = open(':memory:', { now: clock() }), started = [];
   const w = rig(db, started);
+  try {
   const ids = ['m1', 'm2', 'm3'].map(w.placed);
   for (const r of ids) assert.equal(stayHere(db, r), true);
   assert.equal(cells(db).local.length, 3, 'the move alone counts three runs here: over the one local cell');
@@ -50,6 +52,7 @@ test('three runs moved to this machine in one pass with 1 local slot: one runs a
   const [goes] = ids.filter(r => db.run(r).state === 'running');
   assert.equal(movedHere(db, goes), false, 'the admitted run lost its mark');
   for (const r of ids.filter(x => x !== goes)) assert.equal(movedHere(db, r), true, 'the others still wait for a cell');
+  } finally { w.ends.forEach(end => end()); await w.ctl.settle(); await w.ctl.shutdown({ grace: 100 }); } // end the admitted run's agent, so no timer stays open
 });
 
 test('a run that was never placed away takes no mark and does not wait', () => {
