@@ -43,6 +43,7 @@ import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs'
 import { dropForeignPr } from './pr-home.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
+import { heldAt } from './spread.mjs';
 
 export { mergeTargets };
 
@@ -990,10 +991,10 @@ function transientLeft(prior, policy = {}, e) {
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
 // with every fault in a row; `tries` counts only the faults that are no outage. A try that ends in "the other machine lacks" is no fault of the step.
-function holdTransient(db, { run, sid, prior, e, policy = {} }) {
+export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
-  const retryAt = e?.retryAt ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
+  const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(e?.mainRed && { mainRed: true }), ...(e?.notGreen && { notGreen: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };

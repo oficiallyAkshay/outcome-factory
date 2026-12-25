@@ -179,6 +179,11 @@ function addExtras(db) {
   db.exec('CREATE INDEX IF NOT EXISTS runs_newest ON runs (started DESC, id)');
   // Each run's ask for a turn of a paced kind and the time its write went through: the wait is the difference (outcome-factory status --github-limit wait).
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_asks (service TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL, asked INTEGER NOT NULL, opened INTEGER, PRIMARY KEY (service, run))`);
+  // What GitHub says about main that many runs ask for at once (src/main-reads.mjs). commit_files: the file names of one commit, kept 30
+  // days (a commit never changes). shared_reads: a fact about main for a minute or less, and the lock of the one process that asks for it.
+  db.exec(`CREATE TABLE IF NOT EXISTS commit_files (repo TEXT NOT NULL, sha TEXT NOT NULL, files TEXT NOT NULL, message TEXT, at INTEGER NOT NULL, PRIMARY KEY (repo, sha))`);
+  db.exec('CREATE INDEX IF NOT EXISTS commit_files_at ON commit_files (at)');
+  db.exec(`CREATE TABLE IF NOT EXISTS shared_reads (key TEXT PRIMARY KEY, body TEXT, at INTEGER NOT NULL DEFAULT 0, lock INTEGER NOT NULL DEFAULT 0)`);
   // Each refused answer, each first good answer after one, each planted-refusal check and each time the guard allows a call again
   // (src/outbound.mjs, src/refused-call.mjs): the call's name, its target, the sign-in's name (never its value), the answer and the time.
   db.exec(`CREATE TABLE IF NOT EXISTS outbound_log (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, target TEXT NOT NULL, signIn TEXT NOT NULL DEFAULT 'login',
@@ -1670,6 +1675,23 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       else st('INSERT INTO machine_sheets (machine,hash,body,sent,at) VALUES (?,?,?,?,?)').run(machine, hash, body, sent ? 1 : 0, t);
       st('DELETE FROM machine_sheets WHERE at<?').run(t - 30 * 86_400_000);
     },
+    // The files of a commit of a repository (src/main-reads.mjs): { files: [name], message } or null; rows older than 30 days go with each new one.
+    commitFiles: (repo, sha) => { const r = st('SELECT files, message FROM commit_files WHERE repo=? AND sha=?').get(repo, sha); return r ? { files: JSON.parse(r.files), message: r.message } : null; },
+    commitFilesPut: (repo, sha, files, message) => {
+      const t = now();
+      st('INSERT INTO commit_files (repo,sha,files,message,at) VALUES (?,?,?,?,?) ON CONFLICT(repo,sha) DO UPDATE SET files=excluded.files, message=excluded.message, at=excluded.at').run(repo, sha, JSON.stringify(files), message ?? null, t);
+      st('DELETE FROM commit_files WHERE at<?').run(t - 30 * 86_400_000);
+    },
+    // A shared fact: its body and the time it was stored, or null. sharedClaim takes the right to ask GitHub for it until `until` (one
+    // process wins, whichever the number that ask); sharedPut stores the answer and lets go; sharedLetGo lets go after a fault.
+    sharedRead: key => { const r = st('SELECT body, at FROM shared_reads WHERE key=? AND body IS NOT NULL').get(key); return r ? { body: r.body, at: r.at } : null; },
+    sharedClaim: (key, until) => {
+      const t = now();
+      if (st('INSERT OR IGNORE INTO shared_reads (key, lock) VALUES (?, ?)').run(key, until).changes === 1) return true;
+      return st('UPDATE shared_reads SET lock=? WHERE key=? AND lock<=?').run(until, key, t).changes === 1;
+    },
+    sharedPut: (key, body) => { const t = now(); st('UPDATE shared_reads SET body=?, at=?, lock=0 WHERE key=?').run(body, t, key); st('DELETE FROM shared_reads WHERE at<? AND lock<=?').run(t - 86_400_000, t); },
+    sharedLetGo: key => { st('UPDATE shared_reads SET lock=0 WHERE key=?').run(key); st('DELETE FROM shared_reads WHERE key=? AND body IS NULL').run(key); },
     slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
     kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),

@@ -216,7 +216,7 @@ const firstSeen = new Map();
 // GitHub's list price per billable minute of a standard runner, by its OS; config github.minuteCost overrides.
 const MINUTE_COST = { UBUNTU: 0.008, WINDOWS: 0.016, MACOS: 0.08 };
 
-export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, mergeToken, onNote, limiter, keepDir } = {}) {
+export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'local'), cwd, guard = shared, minuteCost = MINUTE_COST, base: cfgBase, remote: cfgRemote = 'origin', limits = {}, deploy, releaseWorkflow, directPaths, ownRootBranches, settleMs = 5000, readToken, mergeToken, onNote, limiter, keepDir, memo } = {}) {
   // keepDir: a folder for the answers of reads that seldom change, asked again with their ETag (src/kept-reads.mjs). None: every read is whole.
   const kept = keepDir ? keptReads(keepDir) : null;
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
@@ -286,6 +286,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return gh(...args);
   };
   const json = async (...a) => JSON.parse((kept && a.length === 2 && a[0] === 'api' && isKept(a[1]) ? await kept.read(a[1], args => gh(...args)) : await gh(...a)) || 'null');
+  // memo (src/main-reads.mjs): what many jobs ask about main is asked once. A commit's files never change, so the table keeps them; a
+  // fact about main (the repository's record, a commit's gate result) is kept for a minute. The head and the checks of a pull request never go through it.
+  const commitFilesOf = sha => {
+    const fetch = async () => {
+      const c = await json('api', `${api}/commits/${sha}`);
+      if (!c) throw new Error(`commit ${sha} could not be read`);
+      return { files: (c.files ?? []).map(f => ({ filename: f.filename, ...(f.previous_filename && { previous_filename: f.previous_filename }) })), message: String(c.commit?.message ?? '').split('\n')[0] };
+    };
+    return memo ? memo.commitFiles(repo ?? '', sha, fetch) : fetch();
+  };
+  const sharedOf = (key, fetch) => (memo ? memo.shared(`${repo ?? ''}:${key}`, fetch) : fetch());
+  const record = () => sharedOf('record', () => json('api', api));
   // An extra read of a merge that the login's spent REST budget refuses gives nothing: the merge goes by the checks it already holds.
   const spentAsNone = async read => { try { return await read(); } catch (e) { if (e?.rateLimited) return null; throw e; } };
   // A pull request as `gh pr view --json` shows it, read over REST: the lent token reads it, and the login's GraphQL budget is
@@ -347,7 +359,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const requiredRead = async onBranch => {
     if (requiredCheck) return [requiredCheck];
     if (known && Date.now() - known.at < REQUIRED_KEPT_MS) return known.list;
-    const branch = onBranch ?? baseName ?? (await json('api', api))?.default_branch;
+    const branch = onBranch ?? baseName ?? (await record())?.default_branch;
     if (!branch) return [];
     const names = new Set();
     for (const r of [(await json('api', `${api}/rules/branches/${encodeURIComponent(branch)}`)) ?? []].flat())
@@ -563,24 +575,24 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // 'private' or 'public'; null when GitHub cannot say (the screen then treats the repository as public).
     async visibility() {
       if (!repo) return null;
-      try { return (await json('api', api)).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
+      try { return (await record()).private === true ? 'private' : 'public'; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
     },
     // When GitHub made this repository (ms), or null. A repository replaced under the same name is new here: its pull request numbers start again.
     async created() {
       if (!repo) return null;
-      try { const t = Date.parse((await json('api', api)).created_at); return Number.isFinite(t) ? t : null; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
+      try { const t = Date.parse((await record()).created_at); return Number.isFinite(t) ? t : null; } catch (e) { if (isRateFault(e) || e.rateLimited) throw e; return null; }
     },
     // Whether GitHub keeps the repository archived (read only): true or false; a failed read throws (src/archived-wait.mjs).
     async archived() {
       if (!repo) return false;
-      return (await json('api', api))?.archived === true;
+      return (await record())?.archived === true;
     },
     // What src/clonometer-check.mjs judges: the repository's visibility, fork and archive state, the workflows of the default branch
     // that run the counter action with the result of the last finished run of each, and the README text. Only a public repository
     // that is not a fork and not archived is read further.
     async counterFacts() {
       if (!repo) return null;
-      const info = await json('api', api);
+      const info = await record();
       const facts = { visibility: info?.private === true ? 'private' : 'public', fork: info?.fork === true, archived: info?.archived === true, workflows: [], readme: '' };
       if (facts.visibility !== 'public' || facts.fork || facts.archived) return facts;
       const ref = `ref=${encodeURIComponent(info.default_branch ?? 'main')}`, text = f => Buffer.from(f?.content ?? '', 'base64').toString('utf8');
@@ -882,7 +894,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!hit) return cmp.files.length >= 300 ? { file: 'more than 300 files', pr: null } : null;
       let pr = null;
       for (const c of [...(cmp.commits ?? [])].reverse()) {
-        const files = (await json('api', `${api}/commits/${c.sha}`).catch(() => null))?.files ?? [];
+        const files = (await commitFilesOf(c.sha).catch(() => null))?.files ?? [];
         if (files.some(f => f.filename === hit.filename || f.previous_filename === hit.filename)) { pr = Number(/\(#(\d+)\)/.exec(String(c.commit?.message ?? '').split('\n')[0])?.[1]) || null; break; }
       }
       return { file: hit.filename, pr };
@@ -950,7 +962,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async mainRun() {
       const names = await requiredChecks();
       if (!names.length) return null;
-      const base = baseName ?? (await json('api', api))?.default_branch;
+      const base = baseName ?? (await record())?.default_branch;
       return base ? newestResult(base, names) : null;
     },
     // One read of this repository's REST API (a path after /repos/<repo>/), through the same pooled read path as every other read here.
@@ -990,11 +1002,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async lastPassed(from) {
       const names = await requiredChecks();
       if (!names.length) return null;
-      const list = (await json('api', `${api}/commits?sha=${from}&per_page=20`)) ?? [];
+      const list = (await sharedOf(`commits:${from}`, () => json('api', `${api}/commits?sha=${from}&per_page=20`))) ?? [];
       for (const c of list.slice(1)) {
         let all = true;
         for (const name of names) {
-          const runs = (await json('api', `${api}/commits/${c.sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`))?.check_runs ?? [];
+          const runs = (await sharedOf(`gate:${c.sha}:${name}`, () => json('api', `${api}/commits/${c.sha}/check-runs?check_name=${encodeURIComponent(name)}&per_page=100`)))?.check_runs ?? [];
           if (!runs.some(r => String(r.conclusion).toLowerCase() === 'success')) { all = false; break; }
         }
         if (all) return c.sha;
@@ -1281,7 +1293,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       const held = async ({ sha, commit }) => {
         if (directPaths?.length && !own.includes(sha)) {
-          const files = (await json('api', `${api}/commits/${sha}`).catch(() => null))?.files;
+          const files = (await commitFilesOf(sha).catch(() => null))?.files;
           if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
