@@ -1,0 +1,1 @@
+`POST /api/window-times` takes the time of a row as `ts` as well as `at`, and each saved row holds both with the same value, so a reader of `kind`, `ms`, `ok`, `jobs` and `ts` finds every save the window sends.

@@ -7,7 +7,7 @@ import { httpError } from './http-error.mjs';
 export const KINDS = ['read', 'poll', 'save', 'held', 'draw', 'restart'];
 export const KEEP = { read: 20_000, other: 5_000 }; // the newest reads, and the newest rows of each other kind
 export const MAX_BATCH = 1000;
-const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what'];
+const FIELDS = ['at', 'ts', 'kind', 'ms', 'jobs', 'ok', 'what'];
 // `what` is a route pattern or a page name: no space, no ticket id, no long number, no uuid. A row never carries a title or a text.
 const WHAT = /^[\w/:.{}*-]{1,80}$/, ID = /[A-Za-z]{2,6}-\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
 const count = n => Number.isInteger(n) && n >= 0;
@@ -17,12 +17,13 @@ export function check(row, jobs) {
   const extra = Object.keys(row).filter(k => !FIELDS.includes(k));
   if (extra.length) throw httpError(400, `a row takes only ${FIELDS.join(', ')}: refused ${extra.join(', ')}`);
   if (!KINDS.includes(row.kind)) throw httpError(400, `kind is one of ${KINDS.join(', ')}`);
-  if (!Number.isFinite(row.at) || row.at < 0) throw httpError(400, 'at is a time in milliseconds');
+  const at = row.at ?? row.ts; // the window's time is `ts` (epoch ms); `at` is the older name
+  if (!Number.isFinite(at) || at < 0) throw httpError(400, 'at is a time in milliseconds');
   if (!Number.isFinite(row.ms) || row.ms < 0) throw httpError(400, 'ms is a number of milliseconds');
   if (typeof row.ok !== 'boolean') throw httpError(400, 'ok is true or false');
   if (typeof row.what !== 'string' || !WHAT.test(row.what) || ID.test(row.what)) throw httpError(400, 'what is a route pattern or a page name, never an id, a title or a text');
   if (row.jobs !== undefined && !count(row.jobs)) throw httpError(400, 'jobs is a whole number of 0 or more');
-  return { at: row.at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what };
+  return { at, ts: at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what };
 }
 
 // A line that does not parse (a file torn by a crash of an older writer) is left out.

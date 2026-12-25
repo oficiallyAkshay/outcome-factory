@@ -10,7 +10,7 @@ import { record } from '../src/window-times.mjs';
 const dir = () => mkdtempSync(join(tmpdir(), 'wt-'));
 const lines = f => readFileSync(f, 'utf8').trim().split('\n').map(l => JSON.parse(l));
 const row = (kind, i, extra = {}) => ({ at: i, kind, ms: i % 50, jobs: 2, ok: true, what: '/api/tickets', ...extra });
-const NAMED = ['at', 'kind', 'ms', 'jobs', 'ok', 'what'];
+const NAMED = ['at', 'ts', 'kind', 'ms', 'jobs', 'ok', 'what'];
 
 test('window times keep the newest 20,000 reads and 5,000 saves, in order, with only the named fields', () => {
   const f = join(dir(), 'state', 'window-times.jsonl');
@@ -60,4 +60,12 @@ test('POST /api/window-times adds the jobs running when the sender gives none', 
     assert.deepEqual(lines(file).map(r => r.jobs), [db.runsIn('running').length, 7]);
     assert.equal((await post([row('draw', 7, { title: 'x' })])).status, 400);
   } finally { srv.close(); }
+});
+
+test('a save row with ts is kept as the proof reads it: kind, ms, ok, jobs and ts', () => {
+  const f = join(dir(), 'w.jsonl');
+  record(f, [{ ts: 1_700_000_000_000, kind: 'save', ms: 42, ok: false, jobs: 3, what: '/api/tickets/:id' }]);
+  const [r] = lines(f);
+  assert.equal(r.kind, 'save'); assert.equal(r.ts, 1_700_000_000_000); assert.equal(r.at, r.ts);
+  assert.deepEqual([r.ms, r.ok, r.jobs], [42, false, 3]);
 });
