@@ -188,7 +188,7 @@ export function builtins(adapters, rules = {}) {
       const held = kind === 'feature' && !out.noNote && !(out.title && out.note && out.picture && out.steps)
         ? noteOf((await Promise.resolve(hub(ticket).findPr?.(pr.branch)).catch(() => null))?.body ?? '') : {};
       const note = kind === 'feature' ? [['Title', out.title ?? held.title], ['Note', out.note ?? held.note], ['Picture', out.picture ?? held.picture],
-        ['Steps', out.steps ? JSON.stringify(out.steps) : held.steps], ['No note', out.noNote]]
+        ['Steps', out.steps ? (typeof out.steps === 'string' ? out.steps : JSON.stringify(out.steps)) : held.steps], ['No note', out.noNote]]
         .filter(([, v]) => v).map(([k, v]) => `${k}: ${String(v).replace(/\s+/g, ' ').trim()}`) : [];
       // A note under an outcome (not the standing fix outcome, which never closes) names it: the release holds the note until
       // that outcome is done (scripts/release-notes.mjs).
