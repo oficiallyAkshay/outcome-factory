@@ -674,3 +674,24 @@ test('a proof check reads on the cheap model, and a judged-text source asks for 
   await cliAgent({ run, models: { judge: 'judge' } }).run({ step, index: 'i.md', ticket, outputs: { due: { stronger: true } } });
   assert.deepEqual(seen.map(a => arg(a, '--model')), ['haiku', 'my-check', 'big', 'judge']);
 });
+
+test('replay of run OSS-5112#1798163642917-19: an agent on of/OSS-5112 whose work conflicts with the run branch ends the run without the worktree-branch fault', async () => {
+  const { repo, g } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const id = 'OSS-5112#1798163642917-19', own = `of/b-${createHash('sha256').update('OSS-5112').digest('hex').slice(0, 12)}`;
+  writeFileSync(join(repo, 'f.txt'), '1\n'); g('add', '.'); g('commit', '-q', '-m', 'file');
+  const wt = join(dir, 'OSS-5112-1798163642917-19');
+  g('branch', own);
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '-q', wt, own]);
+  writeFileSync(join(wt, 'f.txt'), '2\n');
+  const inWt = (d, ...x) => execFileSync('git', ['-C', d, '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...x]);
+  inWt(wt, 'commit', '-qam', 'saved');
+  const agent = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
+    inWt(o.cwd, 'checkout', '-q', '--detach', 'main'); inWt(o.cwd, 'checkout', '-q', '-b', 'of/OSS-5112');
+    inWt(o.cwd, 'rm', '-q', 'f.txt'); inWt(o.cwd, 'commit', '-qm', 'removed');
+    return sample;
+  } });
+  const out = await agent.run({ run: id, index: 'i.md', ticket: { id: 'OSS-5112', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, own);
+  assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current']).toString().trim(), own);
+});
