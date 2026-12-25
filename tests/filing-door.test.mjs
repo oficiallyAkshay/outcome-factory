@@ -310,3 +310,34 @@ test('a line with neither a proof nor a reason is refused, naming the line and b
     assert.deepEqual(ok.receipt.reasons.map(x => x.line), [1, 2], 'the receipt lists each line filed with a reason');
   } finally { srv.close(); }
 });
+
+test('a plan with Rulings and Looked up files both after the Done when list, word for word, and the lines keep their keys', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const sections = [{ title: 'Rulings', text: 'The owner chose the short form.\n- Keep the old name.' }, { title: 'Looked up', text: 'The route answers 422 on a fault.' }];
+    const r = await send(plan({ outcome: { ...plan().outcome, sections } }));
+    assert.equal(r.http, 200);
+    const head = db.tickets().find(t => t.title === 'Parent: a session files with one command');
+    const body = head.body;
+    for (const s of sections) assert.ok(body.includes(`## ${s.title}\n\n${s.text}\n`), `${s.title} is read back word for word`);
+    assert.ok(body.indexOf('## Done when') < body.indexOf('## Rulings') && body.indexOf('## Rulings') < body.indexOf('## Looked up'));
+    assert.equal(db.lines(head.id).length, 2, 'both lines are kept');
+    assert.ok(db.lines(head.id).every(l => l.key), 'each line keeps its key');
+    assert.equal(db.children(head.id).length, 2);
+  } finally { srv.close(); }
+});
+
+test('a plan with an unknown field is refused, the fault names the field, and nothing is written', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const before = db.tickets().length;
+    const r = await send(plan({ outcome: { ...plan().outcome, rulings: 'lost' } }));
+    assert.equal(r.http, 422);
+    assert.ok(r.faults.some(f => f.text.includes('outcome.rulings')), 'the fault names the field');
+    const t = await send(plan({ tickets: [{ ...plan().tickets[0], notes: 'x' }, plan().tickets[1]] }));
+    assert.ok(t.faults.some(f => f.text.includes('tickets[0].notes')));
+    const s = await send(plan({ outcome: { ...plan().outcome, sections: [{ title: 'Done when', text: 'x' }] } }));
+    assert.equal(s.http, 422);
+    assert.equal(db.tickets().length, before, 'nothing is written');
+  } finally { srv.close(); }
+});
