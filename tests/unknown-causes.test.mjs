@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo', 'pr-closed']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -135,4 +135,19 @@ test('the unknown count adds a code outside the list, leaves owner classes out, 
 test('a ticket whose repository adapters.repos does not list ends as unknown-repo, not unknown', () => {
   const agent = routedAgent({}, {});
   assert.throws(() => agent.dir({ ticket: { id: 'S-1', repo: 'made-up-repo' } }), e => e.faultCause === 'unknown-repo' && /no repo made-up-repo in adapters.repos/.test(e.message));
+});
+
+test('a pull request closed without merging ends as pr-closed, not unknown', async () => {
+  const pr = { state: 'closed', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h' };
+  const { waits } = builtins({ github: { pr: async () => pr } });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build' });
+  const rb = { id: 'ship', steps: [{ id: 'open', kind: 'code', run: 'opened' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
+  assert.ok(db.startRun({ id: 'S-1#1', ticket: 'S-1', job: 'build', runbook: bundleOf({ ship: rb }, 'ship') }));
+  const engine = { runbooks: { ship: rb }, code: { opened: ({ db, run }) => { db.setPr(run, 100); return true; } }, waits, rules, adapters: { tracker: local({ db }) } };
+  await executeRun(db, 'S-1#1', engine);
+  const rec = faults(db).at(-1);
+  assert.equal(rec.body.code, 'pr-closed');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry of an error with a cause');
 });

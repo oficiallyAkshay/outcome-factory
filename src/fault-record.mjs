@@ -29,6 +29,7 @@ export const RAISED = {
   'note-refused': 'The release note still broke the writing rules after every send-back',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
+  'pr-closed': 'The pull request of a run was closed without merging, so the merge wait has nothing left to wait for',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.
