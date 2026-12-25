@@ -13,7 +13,8 @@ import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
-import { restartHold } from './restart-gate.mjs';
+import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
+import { turnHolder } from './merge-turn.mjs';
 
 export { signOf };
 
@@ -596,7 +597,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const away = off.has(t.id), over = !away && room <= 0;
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
-    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
+    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
@@ -689,7 +690,14 @@ function waitWhy(db, t) {
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
-      if (n && o.said?.on === 'turn') return `waits for pull request ${o.said.ahead} to merge first, then pull request ${n} is brought up to date`;
+      // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
+      // never words stored when the wait began.
+      let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
+      if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
+      if (n && o.said?.on === 'turn') {
+        const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
+        return ahead ? `waits for pull request ${ahead} to merge first, then pull request ${n} is brought up to date` : `waits for its turn, then pull request ${n} is brought up to date`;
+      }
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;

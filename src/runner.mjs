@@ -639,6 +639,22 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
   let met;
   try { met = await withDeadline(() => check(ctx), step.timeout ? step.timeout * 1000 : policy.stepTimeout, `wait ${step.until}`); }
   catch (e) {
+    // One way out of a wait: any fault in the handling of this one (a GitHub call that throws) ends in a stored next time on this step,
+    // the fault's own retryAt when it has one, else the growing wait. The change that woke the wait is never spent with no reaction.
+    try { return await reactToWait(e); }
+    catch (e2) {
+      if (isLocalFault(e2)) throw e2;
+      try { db.kvDelete?.(`mlook:sig:${run}`); } catch {}
+      return holdTransient(db, { run, sid, prior, e: e2, policy });
+    }
+  }
+  // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
+  // ctx.soon (ms): the next named deadline of the wait, for an end no event and no change of the pull request says.
+  if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: ctx.until ?? event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
+  db.setStep(run, sid, 'done', true);
+  return null;
+
+  async function reactToWait(e) {
     if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
     // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
     // checks again after a backoff that grows with each fault in a row.
@@ -696,12 +712,19 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // A red check on a branch that lacks the newest main is run again on the branch brought up to date, once for each head,
     // before any fix round: a test that main has fixed since (a timing flake) cannot be cured by a round on this branch (OSS-4744); main can fix it after the first update, so each failing head earns its own.
     // An update that fails (a conflict) goes on to the fix round, which resolves it.
-    if (e?.checksFailed && e.head && e.pr) {
+    // A test that failed before an update of this run and fails again is the branch's own: it goes to its fix round at once, with no
+    // more update and no rerun (OSS-5955: each update makes a new head, so "once for each head" never ended while main moved). Only other
+    // tests: two updates in a run; no test named in the log: one. An update recorded with no names (before names were kept) counts as that one.
+    const failedNames = (e?.failedTests ?? []).map(t => t?.name).filter(Boolean);
+    const updates = e?.checksFailed ? db.entries(ticket.id, 'finding').filter(x => x.key.startsWith(`catchup:${run}:${sid}:`)) : [];
+    const seen = new Set(updates.flatMap(x => x.body?.tests ?? []));
+    const ownFault = updates.length > 0 && (updates.some(x => !Array.isArray(x.body?.tests)) || failedNames.some(n => seen.has(n)));
+    if (e?.checksFailed && e.head && e.pr && !ownFault && updates.length < (failedNames.length ? 2 : 1)) {
       const gh = adapters.githubFor?.(ticket) ?? adapters.github, key = `catchup:${run}:${sid}:${e.head}`;
       if (!db.entrySeq(key) && await Promise.resolve(gh?.behindBase?.(e.pr)).catch(() => false)) {
         const moved = await Promise.resolve(gh.updateBranch?.(e.pr)).then(() => true, () => false);
         if (moved) {
-          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head } });
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head, tests: failedNames } });
           db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
           return { state: 'waiting', step: sid };
         }
@@ -718,7 +741,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       // The head the last fix round made fails once the rounds are spent: that failure runs again once before the engine files a
       // fault, since a timing-sensitive test of another change can fail the third head alone (OSS-4722, pull request 868).
       const spent = rounds.filter(x => !x.body?.conflict && !x.key.includes(':retry:')).length >= (step.maxRedo ?? 2) && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
-      if ((before === e.head || untouched || spent) && !db.entrySeq(key)) {
+      if ((before === e.head || untouched || spent) && !ownFault && !db.entrySeq(key)) {
         await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
         db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
         db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
@@ -748,11 +771,6 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     }
     return failStep(db, run, sid, e, rules.classes);
   }
-  // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
-  // ctx.soon (ms): the next named deadline of the wait, for an end no event and no change of the pull request says.
-  if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: ctx.until ?? event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
-  db.setStep(run, sid, 'done', true);
-      return null;
 }
 
 // A step that ended with findings and waits for the owner's picks: the answer files them, then the step ends with its own output
@@ -1243,7 +1261,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   if (res.state === 'failed' && run.job === PROOF_JOB && !cancelled && !lost) res = { ...res, dropped: true };
   try {
     if (res.state === 'failed' && !res.dropped && !cancelled && !lost) {
-      sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
+      sid = res.step ?? db.runSteps(runId).filter(s => ['failed', 'running'].includes(s.state)).at(-1)?.id ?? db.runSteps(runId).filter(s => s.state === 'waiting').at(-1)?.id ?? `${runbook.id}/${runbook.steps[0]?.id}`;
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
       // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
       // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause, and a fault sent back once by name.

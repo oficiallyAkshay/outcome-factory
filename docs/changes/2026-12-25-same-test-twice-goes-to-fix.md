@@ -1,0 +1,1 @@
+A pull request that fails a test again after the engine brought it up to date now goes straight to its fix round with the test's name, with no second update and no rerun of the failed jobs. Other failing tests still earn a second update, and a log that names no test earns one.
