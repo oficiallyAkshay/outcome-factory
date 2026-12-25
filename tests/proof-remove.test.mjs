@@ -49,7 +49,7 @@ test("the owner's recorded answer meets such a line, and a closed ticket with no
   t.after(() => w.srv.close());
   await w.del({ by: 'owner', reason: 'only my yes meets it' });
   askTicket(w.db);
-  w.db.setStage?.('Q', 'done');
+  done(w.db, 'Q');
   await proofLooks(w.db, {});
   assert.equal(w.db.lines('G')[0].state, 'open', 'no answer: not met');
   w.db.addEntry({ ticket: 'Q', kind: 'answer', round: 1, key: 'a:Q:1', body: { choice: 'Yes', text: '' } });
@@ -130,4 +130,43 @@ test('a line that is already met stays met', async t => {
   assert.equal(r.status, 409);
   assert.equal(w.db.lines('G')[0].state, 'met');
   assert.ok(w.db.lines('G')[0].proof, 'a met line keeps its proof');
+});
+
+const done = (db, id) => { db.upsertTicket({ id, source: 's', intent: 'closed' }, { by: 'engine' }); db.refreshStage(id); };
+const yes = (db, round, choice = 'Yes') => db.addEntry({ ticket: 'Q', kind: 'answer', round, key: `a:Q:${round}`, body: { choice, text: '' } });
+
+test('a round turned down on a ticket still open leaves the line open', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.del({ by: 'owner', reason: 'only my yes meets it' });
+  askTicket(w.db);
+  yes(w.db, 1, 'None of these, start again');
+  await proofLooks(w.db, {});
+  assert.equal(w.db.lines('G')[0].state, 'open');
+});
+
+test('the last answer on a done ticket meets the line', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.del({ by: 'owner', reason: 'only my yes meets it' });
+  askTicket(w.db);
+  yes(w.db, 1, 'None of these, start again');
+  yes(w.db, 2);
+  done(w.db, 'Q');
+  await proofLooks(w.db, {});
+  const l = w.db.lines('G')[0];
+  assert.equal(l.state, 'met');
+  assert.deepEqual({ ...l.settled }, { kind: 'waived', ticket: 'Q', round: 2 });
+});
+
+test('an answer on a cancelled ticket does not meet the line', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  await w.del({ by: 'owner', reason: 'only my yes meets it' });
+  askTicket(w.db);
+  yes(w.db, 1);
+  w.db.upsertTicket({ id: 'Q', source: 's', intent: 'cancelled' }, { by: 'engine' });
+  w.db.refreshStage('Q');
+  await proofLooks(w.db, {});
+  assert.equal(w.db.lines('G')[0].state, 'open');
 });
