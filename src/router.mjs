@@ -134,7 +134,9 @@ function blockHold(db, t, ctx) {
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
-  if (open.length) return { code: 'blocked', text: `Blocked by ${named(open)}`, open };
+  // A leftover ticket ("Build what X left undone") whose source X stopped without being done says so, and does not start by itself.
+  const src = /^Build what (\S+) left undone/.exec(t.title ?? '')?.[1], lost = src && open.includes(src) && get(src)?.stage === 'stopped' ? src : null;
+  if (open.length) return { code: 'blocked', text: lost ? `Blocked by ${named(open)}: ${lost} stopped without being done, so this ticket does not start by itself` : `Blocked by ${named(open)}`, open };
   // A blocked outcome holds everything under it, however deep: an outcome's blockers mean its work waits, not only its
   // review. A blocker that is this ticket, a ticket between it and that outcome, or a child of that outcome is its own work, never a hold.
   const path = new Set([t.id]);
