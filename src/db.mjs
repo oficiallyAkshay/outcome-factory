@@ -365,61 +365,87 @@ function snapshot(db, path, version) {
   renameSync(`${to}.part`, to);
   return to;
 }
-// The damage check (quick_check) of a database file, in a child process at the lowest priority, so it never holds the event loop of
-// the caller. Resolves to null for a whole file and to the reason for a damaged one; it throws when the check did not run to its end.
-const CHECK = `const { DatabaseSync } = require('node:sqlite');
-require('node:fs').statSync(process.argv[1]); // a missing file is never made here
-try {
-  // Not opened read-only: quick_check then leaves out the CHECK rules. query_only still refuses every write.
-  const db = new DatabaseSync(process.argv[1]);
-  db.exec('PRAGMA busy_timeout=5000; PRAGMA query_only=ON');
-  const r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]);
-  console.log(r.length === 1 && r[0] === 'ok' ? 'ok' : 'failed its integrity check (' + r.slice(0, 3).join('; ').replace(/\\s+/g, ' ') + ')');
-} catch (e) {
-  if (![11, 26].includes(e.errcode & 255)) throw e; // only a damaged file or one that is no database says so: a lock or a full disk is no damage
-  console.log('cannot be read (' + e.message + ')');
-}`;
-export function checkDamage(file, { timeout = 10 * 60_000, onChild = null } = {}) {
+// The damage check (quick_check) in one child process at the lowest priority, so it never holds the event loop of the caller. It
+// checks a database file and, with a second path, a copy of it too: a copy is built anew, so damage in the page map of the file does
+// not show in it.
+const CHILD = `const { DatabaseSync } = require('node:sqlite');
+const [file, copy] = process.argv.slice(1);
+require('node:fs').statSync(file); // a missing file is never made here
+// null for a whole file, else the reason
+const check = path => {
+  try {
+    // Not opened read-only: quick_check then leaves out the CHECK rules. query_only still refuses every write.
+    const db = new DatabaseSync(path);
+    db.exec('PRAGMA busy_timeout=5000; PRAGMA query_only=ON');
+    const r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]);
+    db.close();
+    return r.length === 1 && r[0] === 'ok' ? null : 'failed its integrity check (' + r.slice(0, 3).join('; ').replace(/\\s+/g, ' ') + ')';
+  } catch (e) {
+    if (![11, 26].includes(e.errcode & 255)) throw e; // only a damaged file or one that is no database says so: a lock or a full disk is no damage
+    return 'cannot be read (' + e.message + ')';
+  }
+};
+console.log(JSON.stringify({ copy: copy ? check(copy) : null, file: check(file) }));`;
+function inChild(files, what, { timeout, onChild = null }) {
   return new Promise((ok, no) => {
-    const child = spawn(process.execPath, ['--no-warnings', '-e', CHECK, file], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
-    try { setPriority(child.pid, 19); } catch { /* the check runs at the normal priority */ }
+    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, ...files], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
+    try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
+    const end = () => child.kill('SIGKILL'); // the child never outlives a caller that exits
+    process.once('exit', end);
     onChild?.(child);
     let out = '', err = '';
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { err += d; });
-    child.on('error', no);
+    child.on('error', e => { process.off('exit', end); no(e); });
     child.on('close', (code, signal) => {
-      const said = out.trim();
-      if (code === 0 && said) return ok(said === 'ok' ? null : said);
-      no(new Error(`the damage check of ${file} did not end (${signal ?? `exit ${code}`}${err ? `: ${err.trim().split('\n').find(l => /Error\b/.test(l)) ?? ''}` : ''})`));
+      process.off('exit', end);
+      if (code === 0 && out.trim()) return ok(JSON.parse(out));
+      no(new Error(`${what} did not end (${signal ?? `exit ${code}`}${err ? `: ${err.trim().split('\n').find(l => /Error\b/.test(l)) ?? ''}` : ''})`));
     });
   });
 }
+// Resolves to null for a whole file and to the reason for a damaged one; it throws when the check did not run to its end.
+export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null } = {}) => (await inChild([file], `the damage check of ${file}`, { timeout, onChild })).file;
+// Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
+const LEFT = /^\d+-v\d+\.db(\.gz)?\.(part(-journal|-wal|-shm)?|bad)$/;
+function sweep(dir) {
+  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+}
 // A copy counts as good only after its damage check: until then it stays a .part, which no list, prune, pack or mirror reads as a copy.
-// One that fails is kept aside as <name>.bad (the newest such one only), and the older copies stay as they are.
-async function checkedSnapshot(db, path, version) {
+// It throws when the copy or the live file fails, and the older copies then stay as they are. A copy that fails is kept aside as
+// <name>.bad. A whole copy of a damaged live file may hold the newest rows: it is kept aside as <name>.held (the newest such one only,
+// until a later copy passes). The leftovers go first: a full disk must get their space back before the copy needs it.
+async function checkedSnapshot(db, path, version, copyTo) {
+  for (const dir of [snapDir(path), copyTo]) if (dir) sweep(dir);
   const to = copyOf(db, path, version), part = `${to}.part`, dir = snapDir(path);
+  const dropHeld = () => { for (const f of readdirSync(dir)) if (f.endsWith('.db.held')) rmSync(join(dir, f), { force: true }); };
   busy.add(to); // prune leaves the files of a copy in work
   try {
-    const why = await checkDamage(part);
-    if (why) {
-      for (const f of readdirSync(dir)) if (f.endsWith('.db.bad')) rmSync(join(dir, f), { force: true });
+    const said = await inChild([path, part], 'the damage check of the snapshot', { timeout: 20 * 60_000 });
+    const live = said.file && `the work database ${said.file}`;
+    if (said.copy) {
       renameSync(part, `${to}.bad`);
-      throw new Error(`the new snapshot ${why}: it is kept as ${to}.bad, and the older snapshots stay`);
+      throw new Error(`${live ? `${live}, and ` : ''}the new snapshot ${said.copy}: it is kept as ${to}.bad, and the older snapshots stay`);
+    }
+    if (live) {
+      dropHeld();
+      renameSync(part, `${to}.held`);
+      throw new Error(`${live}: the copy taken from it is kept as ${to}.held, and the older snapshots stay`);
     }
     renameSync(part, to);
+    dropHeld();
     return to;
   } finally { busy.delete(to); for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true }); }
 }
 // What a folder of copies keeps: the newest KEEP, the newest pre-migration copy (one from an older schema version) and
-// the newest copy of each of the last KEEP_DAYS days; a half copy that a kill left behind goes too.
+// the newest copy of each of the last KEEP_DAYS days; the leftovers (sweep) go too.
 function prune(dir, now = Date.now()) {
   const files = copiesIn(dir), at = f => Number(basename(f).split('-')[0]), days = new Set();
   const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db(\.gz)?$/.exec(f)[1]) < SCHEMA_VERSION)]);
   for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
-  try { for (const f of readdirSync(dir)) if (f.includes('.part') && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  sweep(dir);
 }
 // Packing: a full copy becomes a gzip file at the lowest priority and with the memory of one gzip stream. The packed file is
 // written beside it as .part, read back whole (gzip -t checks every block and the length), renamed, and only then is the full
@@ -478,8 +504,8 @@ function checkWhole(db, path, existed, check) {
 function metaOf(db, key) { try { return db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null; } catch { return null; } }
 // The engine start leaves this mark once the passes of open have run: the hash of this file, so other code never matches it. A job
 // process of the same code then skips the passes whose result no later write can undo (the shape, report titles, unheld fixes).
-let code;
-const codeMark = () => (code ??= createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex'));
+// Read as the module loads: a newer file written under a running engine must not pass for the code it runs.
+const CODE = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
 // columns that chain lacked and this build's triggers in place of its own, and then carries this build's number. Those releases
@@ -610,7 +636,7 @@ const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
 
-// check: the engine start, which runs the damage check. job: a job process, which skips what the engine start already did.
+// check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -620,11 +646,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   try {
     if (path !== ':memory:') { checkWhole(db, path, existed, check); db.exec('PRAGMA journal_mode=WAL'); }
-    const done = job && metaOf(db, 'opened_by') === codeMark();
+    const done = job && metaOf(db, 'opened_by') === CODE;
     migrate(db, path !== ':memory:' ? path : null, done);
     if (!done) { reportTitles(db); unheldFixes(db); }
     noPickRoles(db); // at every open: a parent's text can rule a ticket's role after the engine started
-    if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== codeMark()) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(codeMark());
+    if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== CODE) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(CODE);
   } catch (e) {
     try { db.close(); } catch {}
     if (existed && [11, 26].includes(e.errcode & 255)) refuse(path, `cannot be read (${e.message})`); // damaged, or no database at all
@@ -778,10 +804,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The database file, for a reader that opens it read-only (the outcome review); null in memory.
     file: path === ':memory:' ? null : path,
     // With pack on (the engine), the full copies are packed in the background; the packed ones are what the folders keep and mirror.
-    // It rejects when the copy fails its damage check or a mirror fails.
+    // It rejects when the copy or the live file fails its damage check or a mirror fails.
     snapshot: async () => {
       if (path === ':memory:') return null;
-      const copy = await checkedSnapshot(db, path, SCHEMA_VERSION); prune(snapDir(path));
+      const copy = await checkedSnapshot(db, path, SCHEMA_VERSION, copyTo); prune(snapDir(path));
       const mirrored = () => { if (copyTo) mirror(path, copyTo); };
       if (!packCopies) { mirrored(); return copy; }
       api.packed = packAll(snapDir(path)).then(() => { prune(snapDir(path)); mirrored(); }).catch(e => log(`snapshot pack failed: ${e.message}`));

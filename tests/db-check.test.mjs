@@ -1,15 +1,18 @@
 // The damage check of the work database: at the engine start and on each snapshot, not in a job process or a command.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { open, snapshots, checkDamage } from '../src/db.mjs';
 import { snapshotPass } from '../src/engine-alarm.mjs';
 
-const bin = join(dirname(fileURLToPath(import.meta.url)), '../bin/of.mjs');
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const bin = join(root, 'bin/of.mjs');
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-check-'));
 const MARK = 'page-to-damage';
 const fill = db => { for (let i = 0; i < 200; i++) db.raw.prepare(`INSERT INTO events (key,source,type,at,payload) VALUES (?,'test','note',?,?)`).run(`k${i}`, i, JSON.stringify({ text: `${MARK} ${'x'.repeat(600)}` })); };
@@ -134,5 +137,99 @@ test('the check runs off the thread of the caller, and a check that cannot run i
     assert.equal(await checkDamage(path), null);
     assert.equal(turned, true);
     await assert.rejects(checkDamage(join(dir, 'not-there.db')), /did not end/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// The header of the file says the free list has pages it does not have. VACUUM INTO builds a whole copy from such a file.
+function damagePageMap(path) {
+  const buf = readFileSync(path);
+  buf.writeUInt32BE(5, 36);
+  writeFileSync(path, buf);
+}
+const alarm = db => db.alarms().find(a => a.key === 'engine:snapshot' && a.count > 0)?.text;
+const later = () => new Promise(ok => setTimeout(ok, 3));
+
+test('page-map damage that the copy hides fails the pass, and no older snapshot goes', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const made = open(path); fill(made);
+    for (let i = 0; i < 5; i++) { await made.snapshot(); await later(); }
+    made.close();
+    const good = snapshots(path);
+    damagePageMap(path);
+    const db = open(path);
+    for (let i = 0; i < 2; i++) { await snapshotPass(db); await later(); }
+    assert.match(alarm(db), /the work database failed its integrity check/);
+    assert.deepEqual(snapshots(path), good, 'nothing is rotated while the live file is damaged');
+    const held = readdirSync(folder).filter(f => f.endsWith('.held'));
+    assert.equal(held.length, 1, 'the newest whole copy of the damaged file is kept aside, one only');
+    assert.equal(await checkDamage(join(folder, held[0])), null);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('leftovers of earlier copies are swept before the next copy, also when it cannot be taken', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`, away = join(dir, 'away');
+    const made = open(path, { copyTo: away }); fill(made); await made.snapshot(); made.close();
+    const good = snapshots(path);
+    const left = ['000000000000001-v1.db.part', '000000000000001-v1.db.part-journal', '000000000000002-v1.db.gz.part', '000000000000003-v1.db.bad'];
+    for (const f of left) { writeFileSync(join(folder, f), 'half'); writeFileSync(join(away, f), 'half'); }
+    damage(path); // the copy now fails, as on a full disk
+    const db = open(path, { copyTo: away });
+    await snapshotPass(db);
+    assert.match(alarm(db), /malformed|integrity|cannot be read/);
+    for (const d of [folder, away]) assert.deepEqual(readdirSync(d).filter(f => left.includes(f)), [], d);
+    assert.deepEqual(snapshots(path), good);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the mark of the engine start is the code that was loaded, not the file on disk later', async () => {
+  const dir = tmp();
+  try {
+    for (const part of ['src', 'adapters', 'bin', 'schemas']) cpSync(join(root, part), join(dir, part), { recursive: true });
+    cpSync(join(root, 'package.json'), join(dir, 'package.json'));
+    const file = join(dir, 'src/db.mjs'), loaded = readFileSync(file);
+    const mod = await import(pathToFileURL(file).href);
+    appendFileSync(file, '\n// a newer version, written while this one runs\n');
+    const db = mod.open(join(dir, 'work.db'), { check: true });
+    assert.equal(db.raw.prepare(`SELECT value FROM meta WHERE key='opened_by'`).get().value, createHash('sha256').update(loaded).digest('hex'));
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a job process opens the database as a job: it skips what the engine start of this code did', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), engine = join(dir, 'engine.mjs');
+    open(path, { check: true }).close();
+    const raw = new DatabaseSync(path); raw.exec('DROP TABLE slot_counts'); raw.close();
+    writeFileSync(engine, `export default async () => { throw new Error('stop after the open'); };`);
+    const r = spawnSync(process.execPath, ['--no-warnings', join(root, 'src/job-process.mjs'), '--db', path, '--run', 'T-1#1', '--engine', engine], { encoding: 'utf8', timeout: 30_000 });
+    assert.match(r.stderr, /stop after the open/);
+    const seen = new DatabaseSync(path);
+    assert.equal(seen.prepare(`SELECT 1 FROM sqlite_master WHERE name='slot_counts'`).get(), undefined);
+    seen.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('tick and learn do not run the check: only serve does', () => {
+  const dir = tmp();
+  try {
+    const env = { ...process.env, OF_HOME: join(dir, 'home'), OF_PORT: '0', OF_UPDATE_AUTO: '0' };
+    delete env.OF_SUPERVISED; delete env.OF_REPLACES_PID; delete env.LINEAR_API_KEY;
+    const of = (...args) => spawnSync(process.execPath, ['--no-warnings', bin, ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+    assert.equal(of('init', '.').status, 0);
+    const config = join(dir, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(config, 'utf8'));
+    delete cfg.adapters.agent; delete cfg.adapters.github; // nothing outside is called
+    writeFileSync(config, JSON.stringify(cfg));
+    assert.equal(of('status').status, 0);
+    const path = join(dir, readdirSync(dir, { recursive: true }).find(f => f.endsWith('.db')));
+    const db = open(path); breakRule(db); db.close();
+    for (const cmd of ['tick', 'learn']) assert.doesNotMatch(of(cmd).stderr, /failed its integrity check/, cmd);
+    assert.match(of('serve').stderr, /failed its integrity check/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

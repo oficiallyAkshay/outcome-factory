@@ -110,14 +110,14 @@ async function standDown({ except = [] } = {}) {
   return null;
 }
 
-async function boot() {
+async function boot({ check = false } = {}) {
   process.env.OF_CONFIG = resolve(o.config); // every command that starts the engine (serve, tick, learn): a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
-  try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
+  try { const b = await bootOne(cfg0, check); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
-async function bootOne(cfg) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check: true }); // the engine start checks the whole file
+async function bootOne(cfg, check) {
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check }); // check: the start of serve checks the whole file
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
@@ -378,7 +378,7 @@ const commands = {
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     let b;
-    try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
+    try { b = await boot({ check: true }); } catch (e) { faults.crashed(e); throw e; }
     b.faults = faults;
     faults.lastCrash();
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
