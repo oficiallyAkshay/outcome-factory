@@ -76,7 +76,13 @@ export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
   const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
   if (held) return teamOf(db.ticket(held));
-  const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
+  const o = planOutcome(p, parentJob);
+  return streamTeam(db, streamsFor(o, [])(o)?.id, { inStream, parentJob });
+}
+
+// The team that holds most of a work stream's outcomes (the first such team on a tie), or null for no stream or no outcome yet.
+// The one rule of `outcome-factory file` and POST /api/goals.
+export function streamTeam(db, stream, { inStream = () => [], parentJob = 'review' } = {}) {
   const count = new Map();
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id), team = isOutcome(db, t, parentJob) ? teamOf(t) : null;
