@@ -58,5 +58,5 @@ test('a Try again that sends the work back to an earlier agent step gives that s
   assert.equal((await go()).redo, 'make');
   await go();
   assert.equal(calls, 2, 'the build is sent back once more before it stops');
-  assert.ok(db.entries('ABC-2', 'instruction').some(x => x.key === `gate-fail:${run}:build/make~try1`));
+  assert.ok(db.entries('ABC-2', 'instruction').some(x => x.key === `gate-fail:${run}:build/make~try1:redo1`));
 });
