@@ -301,6 +301,21 @@ test('a worktree the agent moved to another branch stops the run, and with no wo
   assert.equal((await plain('of/b-f5d132d4bb1d')).branch, 'of/b-f5d132d4bb1d');
 });
 
+test('a worktree the agent moved to a branch named for its ticket goes back to its own branch with its commits', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  let sha;
+  const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
+    const g = (...x) => execFileSync('git', ['-C', o.cwd, ...x]).toString().trim();
+    g('checkout', '-q', '-b', 'of/T-9'); writeFileSync(join(o.cwd, 'f.txt'), 'x'); g('add', 'f.txt');
+    g('-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '-m', 'work'); sha = g('rev-parse', 'HEAD');
+    return sample;
+  } });
+  const out = await moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, 'of/b-f5d132d4bb1d');
+  assert.equal(execFileSync('git', ['-C', repo, 'rev-parse', 'of/b-f5d132d4bb1d']).toString().trim(), sha);
+});
+
 test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));

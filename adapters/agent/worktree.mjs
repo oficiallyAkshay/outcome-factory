@@ -158,6 +158,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // A run whose agent switched its worktree to another branch under the prefix (one named for the ticket, say) goes back to its own
+    // branch, which takes the commits on the way: only when the own branch is behind the head or absent, so no commit is dropped.
+    // Returns true when the worktree is on its own branch afterwards.
+    async adopt(id, ticket) {
+      const path = join(root, name(id)), b = branch(id, ticket);
+      const at = await this.branchAt(id, ticket);
+      if (at === b) return true;
+      if (!at.startsWith(prefix)) return false;
+      if (await has(b) && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', `refs/heads/${b}`, 'HEAD'])))) return false;
+      return ok(run('git', ['-C', path, 'checkout', '-q', '-B', b]));
+    },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
