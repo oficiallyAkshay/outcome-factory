@@ -135,7 +135,8 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
   let sentAt = 0, unsure = 0, checkedAt = -Infinity, list = null;
   const numberNow = change => Math.max(change, Number(db.meta('change') ?? 0));
   const hold = change => { held.reset(); list = null; sentAt = unsure = numberNow(change); };
-  const movedText = change => { const m = held.moved(), n = numberNow(change); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
+  // The number is read first: a read that fails after moved() would lose rows it already counts as sent.
+  const movedText = change => { const n = numberNow(change), m = held.moved(); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
   function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {

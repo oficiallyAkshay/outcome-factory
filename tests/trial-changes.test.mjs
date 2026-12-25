@@ -115,7 +115,7 @@ function stream(rows, opts = {}) {
   const res = { write: t => sent.push(...[...t.matchAll(/^event: (.+)$/gm)].map(m => m[1])), on: (_, f) => { res.leave = f; }, end() {} };
   w.add(res);
   let n = 0;
-  return { sent, readings, faults, leave: () => { res.leave(); db.close(); }, change: async () => { db.upsertTicket({ id: `S-${++n}`, source: 't', title: 'x', job: 'build' }); await new Promise(r => setTimeout(r, 20)); } };
+  return { db, w, sent, readings, faults, leave: () => { res.leave(); db.close(); }, change: async () => { db.upsertTicket({ id: `S-${++n}`, source: 't', title: 'x', job: 'build' }); await new Promise(r => setTimeout(r, 20)); } };
 }
 
 test('live: the whole-board check runs at the first change and then at most once a minute', async () => {
@@ -148,6 +148,30 @@ test('live: a difference sends one board signal, gives a failed reading and swit
     await s.change();
     assert.equal(s.sent.filter(e => e === 'board').length, 2, 'the old way: each change sends board'); assert.equal(s.faults.length, 1);
   } finally { s.leave(); }
+});
+
+test('live: a failed read of the change number loses no row', async () => {
+  let v = 0;
+  const s = stream(() => [{ id: 'a', v }]), meta = s.db.meta;
+  try {
+    v = 1; s.db.meta = () => { throw new Error('database is locked'); };
+    s.w.config(); // a settings change: its read fails and is not tried again by itself
+    s.db.meta = meta;
+    assert.equal(s.sent.length, 0);
+    await s.change();
+    assert.equal(s.sent.filter(e => e === 'ticket').length, 1, 'the next read sends the row');
+  } finally { s.db.meta = meta; s.leave(); }
+});
+
+test('a day of clean readings, one a minute, does not fill the state file; a bad one stays', () => {
+  const { dir } = setup(), file = join(dir, 'trial.json');
+  let t = 1_000_000;
+  const g = trialGuard({ file, root, now: () => t });
+  try {
+    for (let i = 0; i < 100; i++) { t += 60_001; g.reading('changes', { ok: i !== 50 }); }
+    const kept = JSON.parse(readFileSync(file, 'utf8')).changes.readings;
+    assert.deepEqual(kept.map(r => r.ok), [true, false, true]); assert.equal(kept.at(-1).at, t);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the command prints the record as JSON, as the engine reads it at its start', () => {
