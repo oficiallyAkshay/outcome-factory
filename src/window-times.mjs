@@ -21,9 +21,9 @@ export function check(row, jobs) {
   if (!Number.isFinite(at) || at < 0) throw httpError(400, 'at is a time in milliseconds');
   if (!Number.isFinite(row.ms) || row.ms < 0) throw httpError(400, 'ms is a number of milliseconds');
   if (typeof row.ok !== 'boolean') throw httpError(400, 'ok is true or false');
-  if (typeof row.what !== 'string' || !WHAT.test(row.what) || ID.test(row.what)) throw httpError(400, 'what is a route pattern or a page name, never an id, a title or a text');
+  if (row.what !== undefined && (typeof row.what !== 'string' || !WHAT.test(row.what) || ID.test(row.what))) throw httpError(400, 'what is a route pattern or a page name, never an id, a title or a text');
   if (row.jobs !== undefined && !count(row.jobs)) throw httpError(400, 'jobs is a whole number of 0 or more');
-  return { at, ts: at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what };
+  return { at, ts: at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, ...(row.what === undefined ? {} : { what: row.what }) };
 }
 
 // A line that does not parse (a file torn by a crash of an older writer) is left out.

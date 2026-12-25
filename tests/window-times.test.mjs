@@ -69,3 +69,20 @@ test('a save row with ts is kept as the proof reads it: kind, ms, ok, jobs and t
   assert.equal(r.kind, 'save'); assert.equal(r.ts, 1_700_000_000_000); assert.equal(r.at, r.ts);
   assert.deepEqual([r.ms, r.ok, r.jobs], [42, false, 3]);
 });
+
+test('the save row of the proof, with no what, is kept and a refused save writes ok false', () => {
+  const f = join(dir(), 'w.jsonl');
+  record(f, [{ kind: 'save', ms: 12, ok: false, jobs: 2, ts: 1_700_000_000_000 }]);
+  const [r] = lines(f);
+  assert.deepEqual([r.kind, r.ms, r.ok, r.jobs, r.ts], ['save', 12, false, 2, 1_700_000_000_000]);
+  assert.equal('what' in r, false);
+});
+
+test('the file keeps taking rows after 3,000 and keeps the newest saves', () => {
+  const f = join(dir(), 'w.jsonl');
+  for (let i = 0; i < 3; i++) record(f, Array.from({ length: 1000 }, (_, j) => ({ kind: 'read', ms: 1, ok: true, ts: 1 + i * 1000 + j, what: '/api/x' })));
+  record(f, [{ kind: 'save', ms: 9, ok: true, jobs: 0, ts: 99_999 }]);
+  const rows = lines(f);
+  assert.equal(rows.length, 3001);
+  assert.equal(rows.at(-1).kind, 'save');
+});
