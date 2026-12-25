@@ -62,7 +62,8 @@ export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 // An agent that worked past its step's time limit (adapters/exec.mjs): the length of that one step, no outage, so it holds that run
 // alone (live, 2026-12-24: one build at its 60 minutes held every start on the board). A git or network command's timeout still holds all.
 const AGENT_TIMEOUT_TEXT = /^(?:\S*\/)?(?:claude|codex) timed out after \d+ ms\b/;
-export const isAgentTimeout = e => AGENT_TIMEOUT_TEXT.test(msg(e));
+// The runner's own limit marks its error (agentTimeout), so the rule reads the mark and no wording can break it; the adapter's words still count.
+export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(msg(e));
 
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
