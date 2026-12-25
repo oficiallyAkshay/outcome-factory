@@ -120,9 +120,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {
-        const tip = `refs/remotes/${remote}/${at}`;
+        const tip = `refs/remotes/${remote}/${at}`, first = sent;
         sent = await (async () => {
-          await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
+          // A branch the remote does not hold has nothing to take in: the refusal of the first push is the cause, never the failed fetch.
+          try { await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]); }
+          catch (e) { throw /couldn't find remote ref/.test(String(e?.message ?? e)) ? new Error(first) : e; }
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
             try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }

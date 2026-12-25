@@ -169,3 +169,11 @@ test('save keeps its own side when the other machine edited a file this run dele
   assert.equal(g(remote, 'rev-parse', `refs/heads/${b8}`).trim(), saved.head);
   assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim(), 'a.txt');
 });
+
+test('a refused first push keeps its own reason when the remote has no such branch to take in', async () => {
+  const { root, wt } = withRemote(async () => { throw new Error('remote: hook declined the branch'); });
+  g(root, 'init', '-q', '--bare', join(root, 'remote.git'));
+  const path = await wt.open('T-7#1', 'T-7');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  await assert.rejects(() => wt.save('T-7#1', 'T-7'), e => /hook declined/.test(e.message) && !/couldn't find remote ref/.test(e.message));
+});
