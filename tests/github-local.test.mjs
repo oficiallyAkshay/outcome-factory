@@ -58,6 +58,27 @@ function hub(work, api) {
 }
 const pr = (sha, more = {}) => ({ state: 'open', merged: false, head: { ref: 'of/x', sha, repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } }, ...more });
 
+test('one look reads a pull request once: its clash with main takes the head just read, and a write or a later look reads again', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  const w = world(t);
+  let head = w.pull(7, { 'a.txt': `${lines}\nmine` });
+  const { g, asked } = hub(w.work, path => (/pulls\/7$/.test(path) ? pr(head) : {}));
+  const reads = () => asked.filter(p => p === 'repos/o/r/pulls/7').length;
+  assert.equal(await g.prState(7), 'open');
+  assert.equal(await g.mainClash(7), null);
+  assert.equal(reads(), 1, 'the second question of the look takes the first answer');
+  assert.equal(await g.prState(7), 'open');
+  assert.equal(reads(), 2, 'its state is always read');
+  await g.closePr(7, 'done');
+  await g.mainClash(7);
+  assert.equal(reads(), 3, 'a write ends what was kept');
+  t.mock.timers.tick(10_001);
+  head = w.pull(7, { 'b.txt': 'mine' });
+  w.onMain({ 'b.txt': 'theirs' }, 'Add b (#3)');
+  assert.deepEqual(await g.mainClash(7), { file: 'b.txt', pr: 3 }, 'a later look sees the new head');
+  assert.equal(reads(), 4);
+});
+
 test('main clash, behind and files are read from git: a shared file names the pull request that changed it, docs/changes never counts', async t => {
   const w = world(t);
   const head = w.pull(7, { 'a.txt': `${lines}\nmine`, 'docs/changes/one.md': 'mine', 'new name.txt': 'n' });
@@ -102,7 +123,9 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   const [first, gone] = await look();
   assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main'), closed: true, conflict: false, failed: false, clash: null }]);
   assert.deepEqual([first.closed, first.conflict, first.failed, first.clash], [false, false, false, null]);
-  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'in_progress', null, 1]], false, ['["screen","success"]'], null]);
+  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'open', null, 1]], false, ['["screen","success"]'], null]);
+  state.runs = [{ ...state.runs[0], status: 'queued' }];
+  assert.equal((await look())[0].signature, first.signature, 'a run that only waits for a machine, or starts, is no change');
   const tip = w.onMain({ 'b.txt': 'theirs' }, 'Change b (#3)');
   const [moved] = await look();
   assert.deepEqual([moved.signature, moved.main], [first.signature, tip]);
