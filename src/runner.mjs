@@ -18,7 +18,7 @@ import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './d
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
-import { REMOTE_GRACE } from '../adapters/agent/remote.mjs';
+import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
@@ -904,7 +904,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
-  if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run); return AGAIN; }
+  if (acts.length && refuse(`ask-engine-act:${at}`, askEngineAct(q.text, acts), { rewrites: true })) { stayHere(db, run, REWRITE_WHY); return AGAIN; }
   // A choice that names an action (set up, attach, start, turn on) names what does it, or the question is not shown (src/ask-cause.mjs).
   const idle = step.kind === 'agent' ? unperformed(q) : [];
   if (idle.length) {
@@ -1084,7 +1084,7 @@ function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head,
   db.tx(() => {
     db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(conflict ? { conflict } : {}), ...(rewrites ? { rewrites } : {}), ...(rewrites && conflict ? { rebase: true } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
-    if (rewrites) stayHere(db, run);
+    if (rewrites) stayHere(db, run, REWRITE_WHY);
   });
   return { state: 'waiting', step: sid, redo: to };
 }
