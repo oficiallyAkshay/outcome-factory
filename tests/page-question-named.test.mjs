@@ -49,6 +49,6 @@ test('a question about something else is left alone', async () => {
 test('pageLack: a branch HTML file the question does not mention leaves it alone', () => {
   assert.deepEqual(pageLack({ text: 'Which retry limit do you want?' }, { html: true }), []);
   assert.equal(pageLack({ text: 'Which look do you want for the page?' }, { html: true }).length, 1);
-  assert.equal(pageLack({ text: 'Which look do you want for the page?', preview: true }, { html: true }).length, 0);
+  assert.equal(pageLack({ text: 'Which look do you want for the page?', preview: { commit: 'abc1234' } }, { html: true }).length, 0);
   assert.equal(pageLack({ text: 'See /tmp/someone/work/out.html' }).length, 2);
 });
