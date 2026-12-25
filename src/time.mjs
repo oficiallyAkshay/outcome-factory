@@ -1,0 +1,13 @@
+// The one place a promise sleep is written, and the shared time constants.
+export const SECOND = 1000;
+export const MINUTE = 60 * SECOND;
+export const HOUR = 60 * MINUTE;
+export const DAY = 24 * HOUR;
+
+// Resolve after `ms`. `unref` lets the process exit while the timer is pending; `.stop()` clears the timer.
+export function sleep(ms, { unref = false } = {}) {
+  let t;
+  const p = new Promise(done => { t = setTimeout(done, ms); if (unref) t.unref?.(); });
+  p.stop = () => clearTimeout(t);
+  return p;
+}

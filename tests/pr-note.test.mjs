@@ -264,3 +264,19 @@ test('a feature under an outcome names it on an "Outcome:" line, so the release 
   assert.doesNotMatch(await bodyOf('OSS-21'), /Outcome:/, 'the standing fix outcome never closes');
   assert.doesNotMatch(await bodyOf('OSS-30'), /Outcome:/, 'a ticket with no outcome');
 });
+
+// A control outside the app window (the menu bar) has no step to mark: "Steps: none, <where the control is>".
+const OUTSIDE = place => `Title: Try again from the menu\nNote: Try again from the menu bar when a run stops\nPicture: .github/notes/export.svg\nSteps: none, ${place}\nKind: feature`;
+
+test('a note with "Steps: none, in the menu bar" passes the gate check', () => {
+  assert.equal(noteGap(OUTSIDE('in the menu bar')), null);
+  assert.equal(gate(OUTSIDE('in the menu bar')).code, 0);
+});
+
+test('"Steps: none" with no place, a place the sentence does not name, and a missing Steps line are still refused', () => {
+  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none\n')), /no walkthrough/);
+  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none,\n')), /no walkthrough/);
+  assert.match(noteGap(OUTSIDE('in the dock')), /does not say where/);
+  assert.match(noteGap(OUTSIDE('in the menu bar').replace(/Steps:.*\n/, '')), /no walkthrough/);
+  assert.equal(gate(OUTSIDE('in the dock')).code, 1);
+});

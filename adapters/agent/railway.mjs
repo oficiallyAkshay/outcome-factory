@@ -33,6 +33,7 @@ import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
+import { sleep } from '../../src/time.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
@@ -172,7 +173,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
         let id = null;
         for (let i = 0; i < tries && !id; i++) {
           id = [...await ids()].find(x => x && x !== service && !before.has(x)) ?? null;
-          if (!id) await new Promise(r => setTimeout(r, wait));
+          if (!id) await sleep(wait);
         }
         if (!id) throw new Error(`Railway made no copy of the service in ${Math.round(tries * wait / 1000)} seconds`);
         try {

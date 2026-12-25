@@ -13,6 +13,7 @@ import { ended as done } from './board-facts.mjs';
 import { lockOf } from './proof-typed.mjs';
 import { sameFault, evidenceLines, untypedRecord } from './fault-record.mjs';
 import { scrub } from './secrets.mjs';
+import { DAY } from './time.mjs';
 
 const lineId = l => l.key ?? `#${l.line}`;
 // A fix ticket that ended, unless the engine opened it again and the tracker has not taken that yet.
@@ -34,7 +35,6 @@ export function faultRecord(f) {
   if (untypedRecord(f.record)) throw Object.assign(new Error(`the fault record for ${f.ticket} step ${f.sid} lacks a cause code, step, last run, place or reason for none, or check name and log lines: a fix ticket is never filed from it`), { noRecord: true });
   return f.record;
 }
-const DAY = 24 * 3_600_000;
 // The engine's own repository: the config's `filing.alarms.repo`, else the one repository whose GitHub name is `outcome-factory`.
 export const engineRepo = (adapters, into) => into?.repo ?? repoKeyOf('outcome-factory', adapters?.repoInfo) ?? null;
 // The repository of the tickets of the outcome that serve a line (the work that made a proof's source), when they all name one.
