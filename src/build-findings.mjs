@@ -171,12 +171,43 @@ export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of th
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
 // Each new part is filed in the repository its entry names (`repo`): no other field and no word of it chooses one.
+export const UNDONE_TITLE = /^Build what (\S+) left undone/;
+export const sourceOf = t => UNDONE_TITLE.exec(t?.title ?? '')?.[1] ?? null;
+// The leftover tickets above `ticket` (itself first when it is one), by their source link; the last one's source is the root.
+function chainUp(db, ticket) {
+  const up = [], seen = new Set();
+  for (let t = ticket; t && !seen.has(t.id) && sourceOf(t); t = db.ticket(sourceOf(t))) { seen.add(t.id); up.push(t); }
+  return up;
+}
+export const CHAIN_MAX = 3;
+// A chain's third leftover is never filed: its open parts go into the newest open leftover of the chain as Done-when lines.
+function chainTarget(db, ticket) {
+  const up = chainUp(db, ticket);
+  if (up.length < CHAIN_MAX - 1) return null;
+  const root = sourceOf(up.at(-1)), inChain = t => { const u = chainUp(db, t); return u.length && sourceOf(u.at(-1)) === root; };
+  return db.tickets().filter(t => t.id !== ticket.id && !['done', 'stopped'].includes(t.stage) && inChain(t))
+    .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || (b.id > a.id ? 1 : -1))[0] ?? null;
+}
+const WAITS = id => `Waits for ${id}: it starts once ${id} is merged and done. If ${id} stops without being done, this ticket says so here and does not start by itself.`;
+
 export async function fileUndone(db, adapters, ticket, entries) {
   const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
   for (const { part, repo } of entries) {
     const key = `undone:${ticket.id}:${slugOf(part)}`;
-    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: knownRepo(repo, adapters.repos, adapters.repoInfo, ticket.repo),
-      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
+    const into = chainTarget(db, ticket);
+    if (into) {
+      const cur = db.ticket(into.id), body = String(cur.body ?? '');
+      if (!body.includes(`- ${part}`)) {
+        const next = /^## Done when\s*$/m.test(body) ? `${body.replace(/\s*$/, '')}\n- ${part}\n` : `${body.replace(/\s*$/, '')}\n\n## Done when\n- ${part}\n`;
+        await adapters.tracker?.updateBody?.(into.id, next);
+        if (db.ticket(into.id)?.body !== next) db.upsertTicket({ id: into.id, source: cur.source, body: next }, { by: 'engine' });
+      }
+      db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${into.id}:${slugOf(part)}`, body: { text: `The chain of left-over tickets is long: the part went into ${into.id} as a Done when line, and no new ticket was filed: ${part}` } });
+      filed.push({ id: into.id, part });
+      continue;
+    }
+    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: knownRepo(repo, adapters.repos, adapters.repoInfo, ticket.repo), blockers: [ticket.id],
+      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n${WAITS(ticket.id)}\n\n## Done when\n- ${part}` });
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
     filed.push({ id, part });
   }
