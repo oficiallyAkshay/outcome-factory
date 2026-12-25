@@ -10,7 +10,9 @@ import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { BOARD_WIP } from '../adapters/agent/save-work.mjs';
-import { keptNotes } from '../adapters/agent/notes.mjs';
+import { keptNotes, UNPACK } from '../adapters/agent/notes.mjs';
+import { randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { foldSaved } from '../adapters/agent/fold-saved.mjs';
 import { PLACE, STAYS } from '../adapters/agent/remote.mjs';
 
@@ -104,15 +106,31 @@ test('a kept picture keeps the step on this machine, with the reason', async () 
 test('notes past the budget, a note that is no text and a kept file outside the notes keep the step on this machine', async () => {
   const root = mkdtempSync(join(tmpdir(), 'of-notes-')), kept = join(root, 'k');
   mkdirSync(join(kept, '.proof'), { recursive: true });
-  writeFileSync(join(kept, '.proof/big.md'), 'x'.repeat(2000)); writeFileSync(join(kept, 'src.txt'), 'held back\n');
+  writeFileSync(join(kept, '.proof/big.md'), randomBytes(1500).toString('base64')); writeFileSync(join(kept, 'src.txt'), 'held back\n');
   const file = (path, where = 'kept') => ({ path, where });
   const r = keptNotes({ saved: { kept, files: [file('.proof/big.md')] }, room: 1000 });
-  assert.equal(r.how, 'on this machine'); assert.match(r.reason, /2000 bytes, over the 1000/);
+  assert.equal(r.how, 'on this machine'); assert.match(r.reason, /bytes \(\d+ compressed\), over the 1000/);
   assert.match(keptNotes({ saved: { kept, files: [file('src.txt')] } }).reason, /no note/);
   assert.match(keptNotes({ saved: { kept, files: [file('.proof/gone.md')] } }).reason, /cannot be read/);
   assert.equal(keptNotes({ saved: { kept, files: [file('.proof/big.md')] } }).how, 'in prompt');
   assert.equal(keptNotes({ saved: { files: [file('work.txt', 'commit')] } }).how, 'none');
   assert.equal(keptNotes({ saved: null }).how, 'none');
+});
+
+test('notes of 400000 bytes over the room of a job go along whole, compressed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-notes-')), kept = join(root, 'kept');
+  mkdirSync(join(kept, '.proof'), { recursive: true });
+  const lines = n => Array.from({ length: n }, (_, i) => `step ${i}: checked the ticket queue, ${i % 7} runs waited, result ${i * 31 % 97}\n`).join('');
+  const text = lines(9000).slice(0, 400_000);
+  assert.equal(Buffer.byteLength(text), 400_000);
+  writeFileSync(join(kept, '.proof/progress.md'), text);
+  const r = keptNotes({ saved: { kept, files: [{ path: '.proof/progress.md', where: 'kept' }] }, room: 170_339 });
+  assert.equal(r.how, 'in prompt'); assert.equal(r.packed, true);
+  assert.ok(Buffer.byteLength(r.text) <= 170_339);
+  const b64 = /=== packed notes ===\n([^]*)\n=== end of packed notes ===/.exec(r.text)[1];
+  const back = JSON.parse(gunzipSync(Buffer.from(b64.replace(/\s/g, ''), 'base64')));
+  assert.deepEqual(back, [{ name: '.proof/progress.md', text }]);
+  assert.ok(r.text.includes(UNPACK));
 });
 
 test('a branch already on the remote is not folded again, and no saved work changes nothing', async () => {

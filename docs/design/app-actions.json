@@ -24,6 +24,7 @@
     { "name": "tap Send report on the Mac app's fault report ask", "control": ".st-sw[data-act=\"app:set:metrics\"]", "shows": "[data-did~=\"fault-sent\"]" },
     { "name": "hover or focus a Done when line with a fingerprint, so its proof card shows", "control": ".oc-row[data-line]", "shows": "[data-did~=\"line-card\"]" },
     { "name": "click the mic in the answer box or the new-goal box, so it listens", "control": ".qmic", "shows": ".qmic.on" },
-    { "name": "open the work stream menu on the graph", "control": ".wsdd > summary", "shows": ".wsdd[open]" }
+    { "name": "open the work stream menu on the graph", "control": ".wsdd > summary", "shows": ".wsdd[open]" },
+    { "name": "start a preview of the site from a question", "control": "[data-act=\"previewstart\"]", "shows": "[data-did~=\"preview-start\"]" }
   ]
 }
