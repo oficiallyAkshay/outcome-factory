@@ -729,6 +729,7 @@ const LOOK_MS = 20;
 let writes = 0;
 
 // check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
+export const CACHE_KIB = job => (job ? -2_048 : -16_384); // page cache of one connection, in KiB (negative = KiB): a job reads little, serve rereads the same hot pages
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -750,7 +751,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     throw e;
   }
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
-  db.exec(`PRAGMA cache_size=${job ? -8_192 : -65_536}`);
+  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}`);
   let ticketsCache = null, tracker;
   const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
