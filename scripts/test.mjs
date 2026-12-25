@@ -71,10 +71,13 @@ export function removeStaleRoots(dir = tmpdir()) {
   return gone;
 }
 
-// The entries a run added to the temp folder and left, never counting a root of a live run.
+// A name the system makes in its own temp folder (macOS daemons write com.apple.* and plain names beside ours): a test's folder always has a dash in its name.
+const systemName = n => n.startsWith('com.apple.') || !n.includes('-');
+
+// The entries a run added to the temp folder and left, never counting a root of a live run or a system entry.
 export function leftBehind(before, dir = tmpdir()) {
   const known = new Set(before);
-  return entriesOf(dir).filter(n => !known.has(n) && !(ROOT_RE.test(n) && alive(Number(ROOT_RE.exec(n)[1]))));
+  return entriesOf(dir).filter(n => !known.has(n) && !systemName(n) && !(ROOT_RE.test(n) && alive(Number(ROOT_RE.exec(n)[1]))));
 }
 
 const readList = file => { try { return parseIsolated(readFileSync(file, 'utf8')); } catch { return new Set(); } };
