@@ -134,3 +134,38 @@ test('save keeps its own lines when the other machine moved the branch and edite
   assert.equal(g(path, 'show', 'HEAD:a.txt'), 'work\n');
   assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').sort().join(), 'a.txt');
 });
+
+test('save keeps its own side when the other machine edited a file this run deleted', async () => {
+  const b8 = branchFor('T-8');
+  const root = mkdtempSync(join(tmpdir(), 'of-save-del-'));
+  const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');
+  mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  mkdirSync(join(repo, 'notes'));
+  writeFileSync(join(repo, 'notes', 'p.md'), 'one\n');
+  g(repo, 'add', '.');
+  g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'start');
+  g(root, 'init', '-q', '--bare', remote);
+  g(repo, 'remote', 'add', 'origin', remote);
+  const run = async (cmd, args, o) => {
+    if (args.indexOf('push') >= 0) {
+      const dir = args[args.indexOf('-C') + 1], ref = args[args.length - 1].split(':')[1];
+      return exec('git', ['-C', remote, 'fetch', '-q', dir, `HEAD:${ref}`], o);
+    }
+    return exec(cmd, args, o);
+  };
+  const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
+  const path = await wt.open('T-8#1', 'T-8');
+  g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b8}`);
+  g(root, 'clone', '-q', remote, other);
+  g(other, 'checkout', '-q', b8);
+  writeFileSync(join(other, 'notes', 'p.md'), 'theirs\n');
+  g(other, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-am', 'of: unfinished');
+  g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b8}`);
+  g(path, 'rm', '-q', 'notes/p.md');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-8#1', 'T-8');
+  assert.equal(saved.whole, true);
+  assert.equal(g(remote, 'rev-parse', `refs/heads/${b8}`).trim(), saved.head);
+  assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim(), 'a.txt');
+});
