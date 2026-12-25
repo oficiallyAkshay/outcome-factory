@@ -288,6 +288,15 @@ test('the git shim reads any managed checkout when the engine has no repository 
   assert.equal(out.trim(), 'b.txt');
 });
 
+test('the git shim names the configured repository folders after the engine folders', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir(['/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
+  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+});
+
 test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
   const { readByCode } = await import('../src/proof-code-read.mjs');
   const err = Object.assign(new Error('/bin/sh exited 1: only 0 of 214 things left alone have a size yet'), { code: 1 });
