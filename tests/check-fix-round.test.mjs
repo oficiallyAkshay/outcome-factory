@@ -623,3 +623,14 @@ test('an update recorded without names goes to its fix round at the next failure
   const res = await executeRun(db, run, engine);
   assert.equal(res.redo, 'make'); assert.equal(updates, 0);
 });
+
+// Replay of a stopped run (checks-failed, 2 fix rounds): passing tests printed "Error: ... cannot be opened" on stderr before the failing
+// tests, and those lines filled the room for cause lines, so the round got no failing test line.
+test('a passing test that prints an Error line does not crowd out a failing test line in the log tail', () => {
+  const noise = Array.from({ length: 12 }, (_, i) => `test\tRun\tError: the work database /tmp/x/of-outside-${i} cannot be opened (unable to open database file); no snapshot exists`);
+  const fails = ['✖ plan() over 10,000 tickets does not read the database once per ticket (12ms)', '✖ every alarm raise names a family the table lists (3ms)'].map(l => `test\tRun\t${l}`);
+  const tail = Array.from({ length: 60 }, (_, i) => `test\tRun\tok line ${i}`);
+  const out = failedLogTail([...noise, ...fails, ...tail, 'test\tRun\t##[error]Process completed with exit code 1.'].join('\n'));
+  assert.match(out, /✖ plan\(\) over 10,000 tickets/);
+  assert.match(out, /✖ every alarm raise/);
+});

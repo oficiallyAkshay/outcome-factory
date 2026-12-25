@@ -1741,7 +1741,8 @@ export function failedTestsIn(log) {
 // job's last lines under its own name, the whole bounded to the last MAX_LOG characters, so the failing line stays in.
 export const LOG_LINES = 40, MAX_LOG = 6000, CAUSE_LINES = 8;
 const CAUSE_LINE = /(?:^\s*(?:FAIL\b|[✖✕×])|^not ok \d+|\b(?:assist|lint|format)\/[\w/]+|━━|AssertionError|\berror TS\d+|^Error:|##\[error\])/;
-const PLAIN_EXIT = /Process completed with exit code/;
+const STRONG_CAUSE = /^\s*(?:FAIL\b|[✖✕×]|not ok \d+)|AssertionError/;
+const PLAIN_EXIT =/Process completed with exit code/;
 // The pack check names the kind it refused and a count, never a line ("refused: hostname x10"): the round is told where to look.
 const PACK_REFUSAL = /refused: ([a-z][\w -]*?) x\d+/i;
 const packHint = kind => `The pack check refused "${kind}" and names no line. Read the lines your branch adds (git diff origin/main...HEAD) for that kind: a "hostname" is a word, a dot and a word in code, a comment or a test (a property read, or a file name), so write the dot escaped or rename it. Then run PR_BODY="..." npm run prepush.`;
@@ -1761,7 +1762,12 @@ export function failedLogTail(log) {
     const head = job ? `== ${job}\n` : '';
     // A long job's cause often sits above its last lines (a linter's rule and file, a test's name, with only a summary after
     // them): the first error lines that the tail leaves out go first, so a fix round reads the cause and not only the summary.
-    const cause = lines.slice(0, -LOG_LINES).filter(l => CAUSE_LINE.test(l) && !PLAIN_EXIT.test(l)).slice(0, CAUSE_LINES).map(l => l.slice(0, 200));
+    // A failing test's own lines come first: a passing test that prints "Error: ..." on stderr must not fill the room (OSS-4715).
+    const found = lines.slice(0, -LOG_LINES).filter(l => CAUSE_LINE.test(l) && !PLAIN_EXIT.test(l));
+    const strong = new Set(found.filter(l => STRONG_CAUSE.test(l)).slice(0, CAUSE_LINES));
+    const rest = found.filter(l => !STRONG_CAUSE.test(l)).slice(0, CAUSE_LINES - strong.size);
+    const kept = new Set([...strong, ...rest]);
+    const cause = found.filter(l => kept.has(l)).slice(0, CAUSE_LINES).map(l => l.slice(0, 200));
     const lead = cause.length ? `${cause.join('\n')}\n...\n` : '';
     let body = lines.slice(-LOG_LINES).join('\n');
     if (head.length + lead.length + body.length > share) body = body.slice(-Math.max(share - head.length - lead.length, 0));
