@@ -4,7 +4,7 @@
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
-import { choiceFaults, engineAct, promisesFact } from './choice-rules.mjs';
+import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { pageUrl } from './pages.mjs';
@@ -180,7 +180,7 @@ function followsOf(db, ticket, own = []) {
 // A choice that names an act of the engine on the branch ("the engine resets the branch") is never taken: a decision is stored and
 // read by the build, and no code does the act (live, 2026-12-22: taken twice on one ticket, and nothing reset the branch).
 export function settleChoice(q = {}, classes) {
-  if (classOf(q.class, classes) !== 'other') return null;
+  if (classOf(q.class, classes) !== 'other' || skipsCheck(q)) return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
   const said = String(q.suggestion ?? '').trim();
   // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not

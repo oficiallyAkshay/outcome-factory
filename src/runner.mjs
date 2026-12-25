@@ -11,7 +11,7 @@ import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, loo
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { previewLack } from './preview.mjs';
@@ -925,6 +925,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
   }
+  // A question to skip a commit or push check, a hook or a key scan is never decided by the engine: the run gets it back once.
+  if (step.kind === 'agent' && skipsCheck(q) && refuse(`ask-skip-check:${at}`, `${SKIP_BACK} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
