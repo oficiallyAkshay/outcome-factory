@@ -273,6 +273,10 @@ A build that ends done always gives a `leftOut` list; an empty list says nothing
 `state` is `running` (something still runs), `own` (the build's own Done when) or `new` (separate work: `repo` is required). The engine
 reads these fields and nothing in the words of `result` (`gate`, `findings`, `leftOut`, with `needsOwner` on each finding): a
 sentence such as "Not built:" or "is not done", "still runs" or a ticket id inside a part files nothing, waits for nothing and picks no
+repository. An entry may add `"skipped":{"ticket","round"}`, the question and round of an answer in which the owner told the ticket to skip that part.
+The engine checks that this answer exists on the ticket, its outcome or a ticket under it, and that the owner gave it: an answer the engine decided
+for him is none. A checked mark files no ticket; the engine writes one note on the ticket and one on its outcome with the part and his words, and the
+line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is filed as any other open part. No word of the part is read.
 repository. A missing or wrong-typed field goes back to the agent with the shape named, and after two returns the step fails with the
 fault code `result-field`. A run already in flight with an older shape (an entry that is a plain text) is sent back like any wrong shape.
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field

@@ -7,6 +7,7 @@ import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
+import { ownerAnswers } from './watch.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
@@ -138,13 +139,42 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
 // runs), own (the ticket's own Done when) or new (separate work, filed in `repo`). `ticket` names an open ticket that already holds the
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
-const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
 export const STATES = ['running', 'own', 'new'];
-export function undoneEntries(out) {
+export function undoneEntries(out, skipped = () => false) {
   if (out?.status !== 'done') return [];
   const seen = new Set();
-  return listed(out).filter(e => !e.ticket && !e.plan && !seen.has(e.part) && seen.add(e.part));
+  return listed(out).filter(e => !e.ticket && !e.plan && !skipped(e) && !seen.has(e.part) && seen.add(e.part));
+}
+
+// A part the owner told the ticket to skip (live, 2026-12-25: "skip only the npm publish. do the rest" was listed as left out, filed as
+// a ticket and asked of him again). An entry marks it as `skipped: { ticket, round }`, the answer that said so. The mark counts only
+// when that answer exists on this ticket, its outcome or a ticket under them, and is his: an answer the engine decided is none
+// (ownerAnswers). Any other entry is an open part as before. No word of the part is read.
+export function skipAnswer(db, ticket, e) {
+  const m = e?.skipped;
+  if (!m || typeof m !== 'object') return null;
+  const scopes = [...new Set([ticket.id, holderOf(db, ticket)])];
+  return scopes.flatMap(id => ownerAnswers(db, id)).find(a => a.ticket === m.ticket && a.round === m.round) ?? null;
+}
+
+export function skippedParts(db, ticket, out) {
+  if (out?.status !== 'done') return [];
+  const seen = new Set();
+  return listed(out).flatMap(e => { const answer = skipAnswer(db, ticket, e); return answer && !seen.has(e.part) && seen.add(e.part) ? [{ part: e.part, answer }] : []; });
+}
+
+// Records each skipped part: one note on the ticket and one on its outcome with the part and his words, and the line the ticket serves
+// is stored as `skipped` (a settled line, like waived and dropped: it is not met, and every reader shows who skipped it).
+export function recordSkips(db, ticket, skips) {
+  const holder = holderOf(db, ticket), line = lineOf(ticket);
+  for (const { part, answer: a } of skips) {
+    const text = `The owner skipped this part of ${ticket.id}, so no ticket is filed for it: ${part}. His words (${a.ticket}, round ${a.round}): ${a.said || a.asked}`;
+    for (const id of new Set([ticket.id, holder])) db.addEntry({ ticket: id, kind: 'note', key: `skipped:${ticket.id}:${id}:${slugOf(part)}`, body: { text } });
+    const l = line && holder !== ticket.id ? db.lines(holder).find(x => x.line === line) : null;
+    if (l && l.state !== 'met') db.judgeLines(holder, 'engine', [{ line, state: 'met', value: 'skipped', evidence: `Skipped by the owner's answer on ${a.ticket}, round ${a.round}: ${part}`, settled: { kind: 'skipped', ticket: a.ticket, round: a.round } }]);
+  }
 }
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
