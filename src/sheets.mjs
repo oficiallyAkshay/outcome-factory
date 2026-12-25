@@ -28,12 +28,13 @@ export function repoNamesOf(repos = {}) {
 const keyOfName = (name, far, names) => (far.repos ?? []).find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
 
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
-export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
+export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
 
 // The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin; a cell never holds `none`.
 function shape(sheet, machine, far) {
   const repos = sheet.repos.filter(r => r !== 'none');
   if (machine === OTHER) {
+    for (const k of far.railwayOnly ?? []) if (repos.includes(k)) repos.splice(repos.indexOf(k), 1);
     if (far.home) repos.push('none');
     return { ...sheet, repos, minutes: sheet.minutes === null || sheet.minutes > far.timeoutMin ? far.timeoutMin : sheet.minutes };
   }
