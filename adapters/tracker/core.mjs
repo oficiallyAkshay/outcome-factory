@@ -86,12 +86,15 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // runs `parentJob`, the outcome review, never a build; its repository is its own repo: label only, never the team default, and it
 // may name several (src/router.mjs places it by them). A ticket to build with two repo: labels is refused. A missing repository is
 // not an unknown one (src/unstick.mjs finds it or asks). `tail` goes last in the ticket, so its content hash keeps its key order.
+const REPO_NAME = /^[A-Za-z0-9_.-]+$/;
 export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, parentJob }) {
   const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
   const gate = !kids && !!parent && rules.isGate(title, labels);
   const head = !!kids || (!gate && /^\s*parent:/i.test(title ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? ''));
-  const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null;
-  const repo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
+  // A repo: name the ticket schema cannot hold (a slash, a space) is no repository: it would fail every upsert of the ticket.
+  const badRepo = repoLabels.find(r => !REPO_NAME.test(r));
+  const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : badRepo !== undefined ? `repo label ${JSON.stringify(badRepo.slice(0, 60))} is no repository name` : null;
+  const repo = repoLabels.length > 1 || badRepo !== undefined ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
   const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels);
   const stage = gone ? 'stopped' : map.stageOf(state), unmapped = !gone && map.unmapped(state);
   // Canceled and Duplicate: closed for good, whatever the config maps them to.
