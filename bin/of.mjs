@@ -132,7 +132,7 @@ async function bootOne(cfg, check) {
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
+  const ctl = createController(db, { between: true, repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off

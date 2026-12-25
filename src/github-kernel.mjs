@@ -37,6 +37,7 @@ const explain = (cmd, code, out, err) => {
   const body = /^HTTP\/\S+ \d{3}/.test(out) ? readAnswer(out).body : out;
   return `${cmd} exited ${code}: ${err.trim().slice(-500)}${body.trim() ? `\n${body.trim().slice(-2000)}` : ''}`;
 };
+const CUT_OFF = /unexpected end of JSON input/i;
 // What the answer's headers say of the budget it was counted on.
 function limitsOf(text) {
   if (!/^HTTP\/\S+ \d{3}/.test(String(text ?? ''))) return null;
@@ -144,7 +145,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
 
   // ----- one call -----
   // lent: the pool's token, or null for the login. The answer is { text, status, etag, changed }.
-  async function once(args, o, lent, { action, kind, key }) {
+  async function once(args, o, lent, { action, kind, key }, bare = false) {
     const top = args[0], path = pathOf(args), res = budgetOf(args);
     const all = [...args, ...(o.repo && top !== 'api' && !args.includes('--repo') && !args.includes('-R') ? ['--repo', o.repo] : [])];
     const rest = all.slice(1), whole = rest.some(a => WHOLE.test(a));
@@ -154,7 +155,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const sign = signOf(lent), who = fixed ? 'fixed' : sign, signIn = lent ? (o.merge ? 'merge' : 'lent') : 'login';
     const entry = keep ? store.get(key) : null;
     const last = entry && Object.values(entry.by).sort((a, b) => b.at - a.at)[0];
-    const was = entry?.by[who] ?? (isShared(path) && last?.etag ? last : null);
+    const was = bare ? null : entry?.by[who] ?? (isShared(path) && last?.etag ? last : null);
     let cmd = all;
     if (get) cmd = ['api', '-i', ...rest, ...(was?.etag ? ['-H', `If-None-Match: ${was.etag}`] : [])];
     else if (top === 'api' && path === 'graphql' && !whole) cmd = [...all, '-i'];
@@ -173,6 +174,10 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       note(sign, res, lim, free);
       count(action, signIn, free);
       if (free) { if (!held(sign)) paused.delete(sign); store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
+      // A read sent with its saved ETag that GitHub answers with a 5xx, or with an answer cut off, is asked once more without it: the
+      // same ETag would fail the same way at every try. A second fault is GitHub's and is thrown.
+      if (added && !bare && was?.etag && (Number(e?.status) >= 500 || CUT_OFF.test(`${e?.err ?? ''}\n${e?.message ?? ''}`))) return once(args, o, lent, { action, kind, key }, true);
+      if (bare && e && typeof e === 'object' && (Number(e.status) >= 500 || CUT_OFF.test(`${e.err ?? ''}\n${e.message ?? ''}`))) e.github = true;
       if (e && typeof e === 'object') {
         e.signIn = lent ? 'lent' : 'login';
         // A refusal that says no call is left is a spent limit, whatever its words. One with calls left that names a secondary
