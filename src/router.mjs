@@ -13,7 +13,7 @@ import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
-import { restartHold } from './restart-gate.mjs';
+import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 
 export { signOf };
 
@@ -596,7 +596,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     const away = off.has(t.id), over = !away && room <= 0;
     if ((over && extra <= 0) || taken.has(t.id) || passed.has(t.id) || refused.has(t.id) || !below(at, t)) continue;
     // The plan places it: a ticket that has run before and has had no change since is refused here, takes no slot, and is reported once.
-    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
+    if (!inc.has(t.id) && !busy.has(t.id) && ctx.judged.has(t.id)) { const hold = restartHold(db, t, { side: [...SIDE_JOBS], cap: cap[at], placed: true, holding: new Set(running.map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? (seat?.far(t) ? (seat.free?.remote ?? 0) > 0 : !!seat && !seat.only(t)) : (seat?.free?.local ?? 0) > 0) }); if (hold) { refused.set(t.id, { code: 'unchanged', ...hold }); continue; } }
     // A waiting run that goes on (L.holds: ticket -> 'remote' | 'local') is asked for the place it holds: a run placed on the
     // other machine needs a slot there, one that stays here needs one here.
     const held1 = inc.has(t.id) ? L.holds?.get(t.id) : undefined;
