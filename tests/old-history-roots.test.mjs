@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { isShortFault } from '../src/error-kind.mjs';
 import { github } from '../adapters/github.mjs';
 import { retireOldHistory, checkRoots, mainUnread } from '../src/roots.mjs';
 
@@ -74,11 +75,11 @@ test('the clone moves its old branches out of refs/heads and refs/remotes, and k
 
 test('a remote main that cannot be reached over the network is a short fault, not a refusal (replay of a run record)', () => {
   const said = new Error("git exited 128: fatal: unable to access 'https://example.invalid/org/repo.git/': Failed to connect to example.invalid port 443 after 21993 ms: Couldn't connect to server");
-  const e = mainUnread('of/OSS-4727', said);
+  const e = mainUnread('of/OSS-4727', said, isShortFault);
   assert.equal(e.kind, 'transient');
   assert.equal(e.faultCause, undefined);
   assert.match(e.message, /remote main cannot be read/);
-  const gone = mainUnread('of/OSS-4727', new Error('the roots of refs/remotes/origin/main cannot be read'));
+  const gone = mainUnread('of/OSS-4727', new Error('the roots of refs/remotes/origin/main cannot be read'), isShortFault);
   assert.equal(gone.kind, 'refused');
   assert.equal(gone.faultCause, 'remote-main-unread');
 });
