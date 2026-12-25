@@ -19,6 +19,9 @@ import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { writeLimiter } from './pr-limit.mjs';
+import { createKernel } from './github-kernel.mjs';
+import { nameKernel } from './github-process.mjs'; // loading it also gives the adapter its kernel maker
+import { createKernelClient, socketPathFor, SOCKET_ENV } from './github-kernel-socket.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
@@ -48,7 +51,7 @@ function jobsSwitch(file, db) {
   return { denyOn: () => g.active('jobs'), onDenyFault: e => g.fault('jobs', e), onDenyOk: () => g.reading('jobs', READERS.jobs({ leftOutServers: 0, missingToolFailures: 0 })) };
 }
 
-export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
+export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job = false } = {}) {
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
@@ -87,16 +90,21 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
   const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, ownRootBranches: a.github?.ownRootBranches, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
-  const openNames = { batch: slugs => visibilities(slugs), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
+  const openNames = { batch: slugs => visibilities(slugs, { kernel }), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
   // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
   // main by a rebase (adapters/agent/worktree.mjs). Read when a worktree opens, after the adapters below exist.
   const linearFor = async name => !!(await (name && adapters.githubFor ? adapters.githubFor({ repo: name }) : adapters.github)?.rebaseOnly?.());
-  const agentCfg = { ...(db && { limiter: writeLimiter(db) }), factsText, guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
+  const agentCfg = { ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   // adapters.github.mergeToken: the same, for the merge, the auto-merge and the branch update only (never read, never written to a job).
   const lendMerge = a.github?.mergeToken ? lender(a.github.mergeToken) : null;
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(cfg.db && { keepDir: join(dirname(resolve(cfg.db)), 'github-reads') }), ...(db && { limiter: writeLimiter(db) }) }; // every GitHub write takes a turn from the kernel limiter
+  const keepDir = cfg.db ? join(dirname(resolve(cfg.db)), 'github-reads') : null;
+  // Every GitHub call goes through one kernel (src/github-kernel.mjs). A job of a serving engine asks that engine's over its socket
+  // (`serve` names it in the environment); every other process has its own.
+  kernel ??= job && cfg.db && process.env[SOCKET_ENV] === socketPathFor(cfg.db) ? createKernelClient(process.env[SOCKET_ENV], { callMs: lim.callMs })
+    : createKernel({ ...(lend && { lend }), ...(lendMerge && { lendMerge }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db) }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const adapters = {
@@ -144,7 +152,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
   };
-  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos, lend };
+  return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos, lend, kernel };
 }
 
 // The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
@@ -411,7 +419,8 @@ export async function allSteps(cfg, adapters, rules = {}) {
 
 export default async function engine({ config, db }) {
   process.env.OF_CONFIG ??= resolve(config);
-  const built = await buildEngine(loadConfig(config, { job: true }), { db });
+  const built = await buildEngine(loadConfig(config, { job: true }), { db, job: true });
+  nameKernel(built.kernel); // a caller in this job that is handed no kernel uses this one, not a bare one of its own
   built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
   return built;
 }

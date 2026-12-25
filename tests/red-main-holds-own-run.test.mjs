@@ -41,6 +41,12 @@ test('an agent that worked past its step time holds its own run only', async () 
   assert.doesNotMatch(reason, /so no new run starts/);
 });
 
+test('an agent past the runner limit waits to try again and a new ticket starts in the same pass', async () => {
+  const { seen, reason } = await held({ kind: 'transient', agentTimeout: true }, 'agent step make did not finish within 3610 s');
+  assert.ok(seen.has('B-1'));
+  assert.doesNotMatch(reason, /so no new run starts/);
+});
+
 test('a git command that timed out still holds new starts', async () => {
   const { seen } = await held({ kind: 'transient', timedOut: true }, 'git timed out after 60000 ms');
   assert.ok(!seen.has('B-1'));
