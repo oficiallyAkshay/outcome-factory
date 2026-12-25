@@ -463,14 +463,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
   const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
+  // The runs of one named check at a commit, for a caller that asks for each of `names` in turn: with more than one name the commit's
+  // whole list is read, once, not one read for each name.
+  const runsByName = (sha, names, opts) => {
+    let whole;
+    return async name => (names.length > 1 ? (await (whole ??= checkRunsAt(sha, '', opts))).filter(r => r.name === name) : checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts));
+  };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
   const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
-    const out = [];
+    const out = [], read = runsByName(sha, names, opts);
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null }); keep(name, k); continue; }
-      const runs = await checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts), run = finishedOf(runs);
+      const runs = await read(name), run = finishedOf(runs);
       out.push({ name, run });
       if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
@@ -857,8 +863,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const sha = commit ?? String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], dir ? { cwd: dir } : undefined)).trim();
       await put('status', `status:${sha}:${context}:${state}`, () => gh('api', `${api}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`));
     },
-    async tip({ branch, cwd: dir = cwd }) {
-      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
+    // A checkout of a run on another machine can hold the branch only as the remote's copy: that is read when no local branch is there.
+    async tip({ branch, cwd: dir = cwd, remote = cfgRemote }) {
+      const rev = ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], dir ? { cwd: dir } : undefined);
+      try { return String(await rev(`refs/heads/${branch}`)).trim(); }
+      catch (e) { try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { throw e; } }
     },
     // Every commit the branch adds to the base, message and patch, for the outbound screen: a push sends each commit, not
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch
@@ -1263,8 +1272,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const list = (await json('api', `${api}/commits?sha=${from}&per_page=20`)) ?? [];
       for (const c of list.slice(1)) {
         let all = true;
+        const read = runsByName(c.sha, names);
         for (const name of names) {
-          const runs = await checkRunsAt(c.sha, `check_name=${encodeURIComponent(name)}&`);
+          const runs = await read(name);
           if (!runs.some(r => String(r.conclusion).toLowerCase() === 'success')) { all = false; break; }
         }
         if (all) return c.sha;
@@ -1532,8 +1542,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (id) await rerunRun(id);
     },
     async disarmMerge(number) {
-      try { const state = (await prView(number, 'state'))?.state; if (state && state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
-      await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto']));
+      // A pull request GitHub cannot resolve (a number that was never one, or one removed) has no merge to disarm.
+      const gone = e => /Could not resolve to a PullRequest/i.test(String(e?.message ?? e));
+      // One GitHub says is not armed needs no write: GitHub refuses it, and the refused call counts as a write all the same.
+      try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch (e) { if (gone(e)) return; /* read failed: try the disarm itself */ }
+      try { await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto'])); } catch (e) { if (!gone(e)) throw e; }
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
     // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.

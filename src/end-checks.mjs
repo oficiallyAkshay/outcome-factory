@@ -20,7 +20,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, redosOf, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -259,6 +259,8 @@ async function heldList(c) {
   return GO;
 }
 // A redo of this run (a conflict or failed checks sends the build again) opens a send-back once more: the earlier round used it up.
+// A redo is kept under `redo:<run>:` or, when the engine diagnosed its cause (a conflict with main), under `diagnosed:<run>:`.
+export const redosOf = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key?.startsWith(`redo:${run}:`) || x.key?.startsWith(`diagnosed:${run}:`)).length;
 const redoTag = c => { const n = redosOf(c.db, c.ticket.id, c.run); return n ? `:redo${n}` : ''; };
 const bareGateFail = c => doneAgent(c) && !c.found.length && !c.carry && gateFailed(c.out);
 

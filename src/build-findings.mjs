@@ -15,9 +15,6 @@ const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question re
 export const GATE_BACK = 'Your result has "gate": "fail" and gives no "findings" list. Give "findings": one entry for each item that is still open, with "needsOwner": true on each one that is the owner\'s call. Leave out what this run finished: an item that is built, fixed or added is no finding. Send the whole RESULT line again with "gate" and "findings" as fields.';
 export const GATE_AGREE = 'Your result has "gate": "fail" and an empty "findings" list. Give one entry in "findings" for each item that fails the gate, or give "gate": "pass" when nothing is open. Send the whole RESULT line again.';
 export const FINDINGS_BACK = 'Your result has no "findings" field. Give "findings": one entry for each finding, or "findings": [] when there is none. Send the whole RESULT line again.';
-// The redos of a run (a conflict or failed checks sends the build again): their instructions are keyed `redo:<run>:` or, when a
-// diagnosed cause sends the run back, `diagnosed:<run>:`. Each opens the once-only send-backs of its round again.
-export const redosOf = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key?.startsWith(`redo:${run}:`) || x.key?.startsWith(`diagnosed:${run}:`)).length;
 export const gateFailed = out => /^fail(?:ed)?$/i.test(String(out?.gate ?? '').trim());
 // A finding the build left to the owner says so in its `needsOwner` field. Its words decide nothing.
 export const needsOwner = f => f?.needsOwner === true;

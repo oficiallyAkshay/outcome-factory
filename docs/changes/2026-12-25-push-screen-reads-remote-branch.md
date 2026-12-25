@@ -1,0 +1,1 @@
+The push screen reads the tip of a run's branch from the remote's copy when the checkout holds no local branch of that name. Before, a run that came back from another machine with only the remote copy ended with "outbound screen refused: the diff cannot be read: Needed a single revision", and the engine filed a fault. A test builds that checkout and reads its tip.

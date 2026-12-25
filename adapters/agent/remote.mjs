@@ -78,9 +78,11 @@ export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
-// The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
+// The settings as the engine uses them, or null when there are none. 0 slots are still settings: the other machine takes no run, and
+// the local limit and the burst cells stay in force. Read as none, 0 took every limit off this machine: 15 waiting runs went on here at
+// once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
-  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
+  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
   return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
@@ -191,14 +193,14 @@ export const picturesNote = branch => `Pictures and reports: each picture your R
   `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
-// and only added picture files. Returns { parent, paths }.
+// and only added or changed picture files (a screenshot taken again over one an earlier job pushed). Returns { parent, paths }.
 export async function picturesCommit(git, dir, tip) {
   const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
   const parent = parents.trim().split(' ');
   if (subject !== PICTURES_MARK || parent.length !== 1 || !parent[0]) return null;
   const rows = String(await git(['-C', dir, 'diff-tree', '-r', '-z', '--no-renames', '--name-status', parent[0], tip])).split('\0').filter(Boolean);
   const paths = [];
-  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
+  for (let i = 0; i < rows.length; i += 2) { if (!['A', 'M'].includes(rows[i]) || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
   return paths.length ? { parent: parent[0], paths } : null;
 }
 
