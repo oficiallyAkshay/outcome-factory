@@ -32,11 +32,11 @@ export function mainUnread(branch, e, short = () => false) {
 
 // Throws a refused error (kind 'refused', oldHistory true) when the branch has a root the remote main lacks, and a refused one when
 // main cannot be read. `main` is the remote's main as fetched just now. A branch named in `own` is not checked.
-export async function checkRoots(git, { branch, commit, main, own, short }) {
+export async function checkRoots(git, { branch, commit, main, own, short: isShort }) {
   if (ownRoot(branch, own)) return;
   let extra;
   try { extra = await foreignRoots(git, commit, main); }
-  catch (e) { throw mainUnread(branch, e, short); }
+  catch (e) { throw mainUnread(branch, e, isShort); }
   if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true });
 }
 
