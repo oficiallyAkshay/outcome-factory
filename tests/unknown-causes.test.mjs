@@ -147,3 +147,15 @@ test('a push the pre-push screen refuses ends as push-screen-refused, not unknow
   assert.equal(faults(db)[0].body.code, 'push-screen-refused');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
 });
+
+test('the refusal of a push with no settings file, as the run record holds it, ends as push-screen-refused with no owner question', async () => {
+  const text = 'spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x1\nspillproof pre-push: the file and line of each finding are in the private findings record on this machine\nerror: failed to push some refs to \'https://example.invalid/org/repo.git\'';
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-screen-refused');
+  assert.match(git.message, /^git exited 1: .*spillproof pre-push: refused: owner-remark/s);
+  const { db, engine } = board(() => { throw git; });
+  await executeRun(db, 'S-1#1', engine);
+  assert.equal(faults(db)[0].body.code, 'push-screen-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
+});
