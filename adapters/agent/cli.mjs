@@ -425,7 +425,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let handover = null;
       let dir;
       if (wt && runId) {
-        if (db?.entries && ticket?.id) { const r = await resumeStart({ db, wt, run: runId, ticket, note, saved: was, instructions, last, copy: cfg.copy }); dir = r.path; handover = r.handover; }
+        if (db?.entries && ticket?.id) { const r = await resumeStart({ db, wt, run: runId, ticket, note, saved: was, instructions, last, copy: cfg.copy, recordFault: cfg.recordFault }); dir = r.path; handover = r.handover; }
         else dir = await wt.open(runId, ticket?.id, note);
       }
       // The branch again, after the stopped job's limit: its saver's commit leaves the branch, its edits stay in the worktree.

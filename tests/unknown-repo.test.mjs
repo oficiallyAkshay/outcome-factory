@@ -70,3 +70,14 @@ test('a repo label the ticket schema cannot hold is refused, so the ticket still
   }
   assert.equal(parts(['repo:web']).repo, 'web');
 });
+
+test('a stored event whose repo the schema cannot hold still upserts, with the reason as a finding', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks: {} });
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'T-9', payload: { id: 'T-9', source: 'linear', title: 'x', repo: 'acme/web', job: 'build' } });
+  await c.tick(); await c.settle();
+  assert.ok(db.ticket('T-9'), 'the ticket is stored');
+  assert.equal(db.ticket('T-9').repo ?? null, null);
+  assert.equal(db.alarms().filter(a => a.key.startsWith('event:')).length, 0);
+});
