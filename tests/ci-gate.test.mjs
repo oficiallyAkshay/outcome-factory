@@ -1,7 +1,10 @@
 // Required-check hygiene: the branch rule requires one check, `gate`. These tests lock what keeps that one name honest.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { FILES_LEG_LIMIT, MAIN_MAC_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
 
@@ -105,7 +108,7 @@ test('ci-gate: the test job runs the legs the scope job printed, each in its sha
   assert.match(block(gate, 'scope'), /run: node scripts\/gate-legs\.mjs >> "\$GITHUB_OUTPUT"/);
   assert.match(block(gate, 'scope'), /fetch-depth: 2/, 'the diff needs the base commit');
   const t = block(gate, 'test');
-  assert.match(t, /needs: scope/);
+  assert.match(t, /needs: \[scope\]/);
   assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
   assert.match(t, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/, 'the shared-process runner, one shard a leg');
   assert.doesNotMatch(t, /--test-concurrency/, 'a test file on every core fails the tick budgets measured in wall time');
@@ -132,7 +135,7 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
 test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
   const mac = block(gate, 'test-mac');
   assert.match(mac, /needs: \[scope, test\]/, 'macOS waits for the Linux job');
-  assert.match(mac, /if: needs\.test\.result == 'success' && needs\.test\.outputs\.newest != 'false'/, 'a failed Linux leg or an older main commit leaves macOS unstarted');
+  assert.match(mac, /if: needs\.test\.result == 'success'/, 'a failed or skipped Linux job leaves macOS unstarted');
   assert.match(mac, /fromJSON\(needs\.scope\.outputs\.mac\)/);
   assert.match(block(gate, 'test'), /fromJSON\(needs\.scope\.outputs\.legs\)/);
   assert.match(block(gate, 'scope'), /mac: \$\{\{ steps\.legs\.outputs\.mac \}\}/);
@@ -147,16 +150,54 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   assert.deepEqual(names(push.after), ['macos-latest 22 1/1']);
 });
 
-test('ci-gate: an older main commit skips its macOS test and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
-  const n = block(gate, 'test');
+test('ci-gate: an older main commit skips its tests and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
+  const n = block(gate, 'scope');
   assert.ok(!jobsOf(gate).includes('newest'), 'no job of its own: it would wait for a runner again');
-  assert.match(n, /newest: \$\{\{ steps\.newest\.outputs\.newest \}\}/);
-  assert.match(n, /if: github\.event_name == 'push' && strategy\.job-index == 0/, 'one leg asks, on main only');
+  assert.match(n, /run: \$\{\{ steps\.newest\.outputs\.run \}\}/);
   assert.match(n, /commits\/main/);
-  assert.match(n, /\$head" != "\$GITHUB_SHA" \]; then .*echo newest=false/, 'only a newer main commit skips it');
-  assert.match(n, /unreadable: the macOS test runs"; exit 0/, 'an unreadable main runs it');
+  assert.match(n, /\$head" = "\$GITHUB_SHA"/, 'compares main\'s head with this run\'s commit');
+  assert.match(n, /\$EVENT" != push \]; then run true/, 'a pull request always runs it');
+  assert.match(n, /main unreadable: the tests run/, 'an unreadable main runs it');
+  assert.doesNotMatch(n, /cancel/i);
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
   assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
+});
+
+test('ci-gate: an older main commit skips its Linux tests too, never cancels them; the gate reads the skip as passed', () => {
+  const t = block(gate, 'test');
+  assert.match(t, /needs: \[scope\]/);
+  assert.match(t, /if: needs\.scope\.outputs\.run == 'true'/, 'a skipped main commit runs no Linux test');
+  assert.doesNotMatch(gate, /cancel-in-progress: true/);
+  assert.match(block(gate, 'gate'), /needs\.test\.result }}" = skipped/, 'a skipped Linux test passes the gate');
+});
+
+// The step's own script, with a stand-in for gh: the newest main commit, an older one, every fourth one, and answers that cannot be read.
+test('ci-gate: on main the newest commit and every fourth one run the tests, so a busy main is still tested and released', () => {
+  const lines = block(gate, 'scope').split('\n'), at = lines.findIndex(l => l.trim() === '- id: newest');
+  const from = lines.findIndex((l, i) => i > at && l.trim() === 'run: |') + 1, to = lines.findIndex((l, i) => i > from && l.trim() === 'env:');
+  const script = lines.slice(from, to).map(l => l.slice(10)).join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'newest-'));
+  try {
+    writeFileSync(join(dir, 'gh'), `#!/bin/sh
+case "$*" in
+  *commits/main*) [ -n "$HEAD_IS" ] || exit 1; echo "$HEAD_IS";;
+  *) [ -n "$COUNT" ] && printf 'Link: <https://x/commits?sha=a&per_page=1&page=2>; rel="next", <https://x/commits?sha=a&per_page=1&page=%s>; rel="last"\\r\\n' "$COUNT";;
+esac
+exit 0
+`, { mode: 0o755 });
+    const run = env => {
+      const out = join(dir, 'out');
+      writeFileSync(out, '');
+      execFileSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', GITHUB_SHA: 'a', EVENT: 'push', ...env } });
+      return readFileSync(out, 'utf8').trim();
+    };
+    assert.equal(run({ HEAD_IS: 'a', COUNT: '1171' }), 'run=true', 'the newest');
+    assert.equal(run({ HEAD_IS: 'b', COUNT: '1171' }), 'run=false', 'an older one');
+    assert.equal(run({ HEAD_IS: 'b', COUNT: '1172' }), 'run=true', 'every fourth');
+    assert.equal(run({ HEAD_IS: 'b' }), 'run=true', 'no count');
+    assert.equal(run({}), 'run=true', 'main unreadable');
+    assert.equal(run({ EVENT: 'pull_request', HEAD_IS: 'b', COUNT: '1171' }), 'run=true', 'a pull request');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });
