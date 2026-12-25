@@ -46,14 +46,17 @@ function env0() { return process.env; }
 const CALLER_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
 
 /** The pre-push hook: stdin lines are `<local ref> <local sha> <remote ref> <remote sha>`. Only the job's branch, never a delete. */
-export function prePushHook(branch) {
+export function prePushHook(branch, screen = null) {
 	return [
 		"#!/bin/sh",
 		`allowed="refs/heads/${branch}"`,
-		"while read local_ref local_sha remote_ref remote_sha; do",
+		"input=$(cat)",
+		"printf '%s\\n' \"$input\" | while read local_ref local_sha remote_ref remote_sha; do",
+		'  [ -z "$local_ref" ] && continue',
 		'  case "$local_sha" in 0000000000000000000000000000000000000000) echo "push refused: a job never deletes a branch" >&2; exit 1;; esac',
 		'  if [ "$remote_ref" != "$allowed" ]; then echo "push refused: this job may push only $allowed" >&2; exit 1; fi',
-		"done",
+		"done || exit 1",
+		...(screen ? [`printf '%s\\n' "$input" | ${screen} "$@" || exit 1`] : []),
 		"exit 0",
 		"",
 	].join("\n");
@@ -186,6 +189,8 @@ export function createService({ config, token, stateDir = config.stateDir, comma
 		const got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer /, ""));
 		return got.length === want.length && timingSafeEqual(got, want);
 	};
+	// The screen of a push to a public repository (./screen.mjs): on whenever the image holds Spillproof.
+	const screenCmd = env.SPILLPROOF_CLI ? `node ${path.join(path.dirname(new URL(import.meta.url).pathname), "screen.mjs")}` : null;
 	const git = (args, opts = {}) => exec("git", args, { env: { ...env, GIT_TERMINAL_PROMPT: "0" }, timeoutMs: 120_000, ...opts });
 
 	async function prepare(body, id) {
@@ -198,7 +203,7 @@ export function createService({ config, token, stateDir = config.stateDir, comma
 		if (added.code !== 0) return { error: `a worktree of ${body.repo} could not be made` };
 		const hooks = path.join(stateDir, "service", "hooks", id);
 		stateFolder(hooks);
-		fs.writeFileSync(path.join(hooks, "pre-push"), prePushHook(body.branch), { mode: 0o700 });
+		fs.writeFileSync(path.join(hooks, "pre-push"), prePushHook(body.branch, screenCmd), { mode: 0o700 });
 		step(id, "the checkout is ready");
 		const brief = `Push branch: ${body.branch}. This is the only branch you may push; push with \`git push origin HEAD:${body.branch}\`.\nWork path: ${dir}. Do all work there.\n\n`;
 		return { dir, hooks, brief, cleanup: () => git(["-C", clone, "worktree", "remove", "--force", dir]).then(() => fs.rmSync(hooks, { recursive: true, force: true })) };

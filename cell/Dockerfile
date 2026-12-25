@@ -7,6 +7,8 @@ ARG CLAUDE_CODE_VERSION
 ARG PLAYWRIGHT_VERSION
 ARG POOLSHARK_COMMIT
 ARG POOLSHARK_REPO
+ARG SPILLPROOF_REPO
+ARG SPILLPROOF_COMMIT
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
 ARG RUSTUP_VERSION
@@ -36,6 +38,13 @@ RUN npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
 RUN printf '<h1>ok</h1>' > /tmp/probe.html \
 	&& chromium --no-sandbox --disable-gpu --screenshot=/tmp/probe.png --window-size=400,200 file:///tmp/probe.html \
 	&& test -s /tmp/probe.png && rm -f /tmp/probe.html /tmp/probe.png
+# Spillproof, the screen of a push to a public repository, at one commit. The private list is not here: it reaches a cell as hashes only.
+RUN git init -q /opt/spillproof \
+	&& git -C /opt/spillproof fetch -q --depth 1 https://github.com/${SPILLPROOF_REPO}.git "${SPILLPROOF_COMMIT}" \
+	&& git -C /opt/spillproof checkout -q --detach FETCH_HEAD \
+	&& test "$(git -C /opt/spillproof rev-parse HEAD)" = "${SPILLPROOF_COMMIT}" \
+	&& rm -rf /opt/spillproof/.git && chmod -R a+rX /opt/spillproof
+ENV SPILLPROOF_CLI=/opt/spillproof/bin/spillproof.mjs SPILLPROOF_HOME=/var/lib/poolshark/spillproof
 # gitleaks, checked against its published sha256.
 RUN curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
 	&& echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - \

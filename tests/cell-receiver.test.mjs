@@ -1,7 +1,7 @@
 // The cell's receiver (cell/receiver): the version it takes, keys asked for at each ticket, a cell that fails its checks takes no job.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createService } from '../cell/receiver/index.mjs';
@@ -69,4 +69,23 @@ test('checks: tools, login, disk, and the key store through Connect', async () =
   const k = connectKeys({ host: 'http://connect:8080', token: 'tok', vault: 'v1', fetchImpl });
   assert.deepEqual(await k.load(['A']), { A: 'made-up-secret' });
   assert.equal(await k.ping(), true);
+});
+
+test('the push screen: private repos pass, public ones need Spillproof and the hash list, the hook runs both steps', async () => {
+  const { screen, repoOf, writeList, LIST_HEADER } = await import('../cell/receiver/screen.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'cell-screen-'));
+  const lines = 'refs/heads/b 1111111111111111111111111111111111111111 refs/heads/b 0000000000000000000000000000000000000000\n';
+  assert.equal(repoOf('https://github.com/Made-Up/Repo.git'), 'made-up/repo');
+  assert.equal((await screen({ url: 'https://github.com/a/b', lines, ask: async () => 'private', env: {} })).code, 0);
+  assert.match((await screen({ url: 'https://github.com/a/b', lines, ask: async () => 'public', env: {} })).why, /not installed/);
+  assert.match((await screen({ url: 'https://github.com/a/b', lines, ask: async () => 'unknown', env: { SPILLPROOF_CLI: process.execPath, SPILLPROOF_LIST: join(dir, 'none') } })).why, /list is missing/);
+  const list = join(dir, 'l', 'list');
+  assert.ok(writeList('abc', list));
+  assert.ok(readFileSync(list, 'utf8').startsWith(LIST_HEADER));
+  const ran = [];
+  const ok = await screen({ url: 'https://github.com/a/b', lines, ask: async () => 'public', env: { SPILLPROOF_CLI: process.execPath, SPILLPROOF_LIST: list }, run: (...a) => (ran.push(a), { status: 0 }) });
+  assert.equal(ok.code, 0); assert.equal(ran.length, 1);
+  assert.equal((await screen({ url: 'https://github.com/a/b', lines, ask: async () => 'public', env: { SPILLPROOF_CLI: process.execPath, SPILLPROOF_LIST: list }, run: () => ({ status: 1, stderr: 'a rule, 2 hits' }) })).code, 1);
+  const { prePushHook } = await import('../cell/receiver/index.mjs');
+  assert.match(prePushHook('b', 'node screen.mjs'), /node screen\.mjs "\$@" \|\| exit 1/);
 });
