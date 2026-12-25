@@ -30,6 +30,7 @@ export const RAISED = {
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
   'branch-unread': 'The branch of a run is in neither the local branches nor the remote ones, so its changes cannot be read',
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
+  'pr-closed': 'The pull request of the run was closed without merging, so its work did not land',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
