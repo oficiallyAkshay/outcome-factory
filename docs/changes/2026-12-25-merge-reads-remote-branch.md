@@ -1,0 +1,1 @@
+The merge reads the run branch from the remote's copy when the checkout holds no local branch of that name. Before, a run that came back from another machine ended its merge step with "its head is not the commit the engine pushed (none)", and the engine filed a fault. A test builds that checkout and merges it.
