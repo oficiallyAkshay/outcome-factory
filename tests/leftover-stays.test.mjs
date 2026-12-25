@@ -17,7 +17,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
 function world() {
   const db = open(':memory:', { now: () => 1e12 });
-  for (const id of ['A-1', 'B-1', 'C-1']) {
+  for (const id of ['A-1', 'B-1', 'C-1', 'D-1']) {
     db.upsertTicket({ id, source: 'test', job: 'build', repo: 'r', title: id, body: '' });
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' }));
   }
@@ -61,11 +61,13 @@ test('the card gives the true reason of a run that stays here, and the rewritten
 
 test('once at the update, a run tied only for a left-over file or long notes is freed, and a run with a real reason stays', () => {
   const db = world();
-  for (const id of ['A-1', 'B-1', 'C-1']) db.kv(`${PLACE}${id}#1`, STAYS);
+  for (const id of ['A-1', 'B-1', 'C-1', 'D-1']) db.kv(`${PLACE}${id}#1`, STAYS);
+  note(db, 'D-1', 'the saved notes are 792383 bytes (274359 compressed), over the 170339 a job there takes');
   note(db, 'A-1', 'the saved file .proof/shot.png is not text, so it cannot go to the other machine');
   note(db, 'B-1', 'the saved notes are 229893 bytes, over the 170339 a job there takes');
   note(db, 'C-1', 'the outbound screen stopped the saved work');
-  assert.equal(dropLeftoverStays(db, rewriteDue), 2);
+  assert.equal(dropLeftoverStays(db, rewriteDue), 3);
+  assert.equal(db.kv(`${PLACE}D-1#1`), null);
   assert.equal(db.kv(`${PLACE}A-1#1`), null);
   assert.equal(db.kv(`${PLACE}B-1#1`), null);
   assert.equal(db.kv(`${PLACE}C-1#1`), STAYS);
