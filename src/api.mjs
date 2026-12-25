@@ -397,6 +397,17 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     return out;
   };
   const CLOSED = new Set(['done', 'stopped']);
+  // A read writes nothing: the rows a catch-up found moved are counted by the engine's own timer, never inside the read that found them.
+  let catchupPending = null;
+  const noteCatchup = (at, moved) => {
+    if (catchupPending) { catchupPending.moved += moved.length; return; }
+    catchupPending = { at, moved: moved.length, tickets: moved.slice(0, 20) };
+    const flush = setTimeout(() => {
+      const p = catchupPending; catchupPending = null;
+      try { db.addEvent({ key: `rows-catchup:${p.at}`, source: 'engine', type: 'rows.catchup', payload: { moved: p.moved, tickets: p.tickets } }, { handled: true }); } catch {}
+    }, 0);
+    flush.unref?.();
+  };
   const placedAll = () => {
     const ctx = placeCtx();
     if (ctx.list) return ctx.list;
@@ -418,7 +429,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     });
     // A row the catch-up found moved (by a clock or by a write the change log missed) is counted in the event log.
     const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
-    if (moved.length) db.addEvent({ key: `rows-catchup:${at}`, source: 'engine', type: 'rows.catchup', payload: { moved: moved.length, tickets: moved.slice(0, 20) } }, { handled: true });
+    if (moved.length) noteCatchup(at, moved);
     rowKeep = { change, L, paused, rows };
     return ctx.list;
   };
