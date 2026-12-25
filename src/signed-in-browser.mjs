@@ -8,6 +8,7 @@ import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
 import { resolve, dirname } from 'node:path';
+import { sleep } from './time.mjs';
 
 const execFileP = promisify(execFileCb);
 export const expand = (p, home = homedir()) => resolve(String(p).replace(/^~(?=\/|$)/, home));
@@ -99,7 +100,6 @@ export const idleMs = 30 * 60_000;
 export const recordFile = ({ port, profileDir } = {}, home = homedir()) => resolve(expand(profileDir, home), '..', `.of-browser-${port}.json`);
 const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 const readRecord = file => { try { const r = JSON.parse(readFileSync(file, 'utf8')); return Number.isInteger(r?.pid) ? r : null; } catch { return null; } };
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 export const browserArgs = ({ port, profileDir }, home = homedir()) => ['--headless=new', `--user-data-dir=${expand(profileDir, home)}`, `--remote-debugging-port=${port}`, '--remote-debugging-address=127.0.0.1', '--no-first-run', '--no-default-browser-check'];
 

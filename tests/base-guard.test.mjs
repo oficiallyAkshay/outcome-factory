@@ -547,6 +547,56 @@ test('base-guard: a head that is a clean update on top of the engine\'s push plu
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
 
+// The repository owner pushes a commit of their own on the engine's branch (after GitHub's update of it): not a stranger's head.
+for (const [who, moved] of [['o', false], ['someone-else', true]]) test(`base-guard: a commit on the branch by ${who === 'o' ? 'the repository owner' : 'another login'} is ${moved ? 'still refused' : 'not a moved head'}`, async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main'); // the update of the branch
+  commit(host, 'doc.txt', 'a line\n', 'a line of docs');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
+  const shas = git(host, 'rev-list', head, '--not', git(engine, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'origin/main').split('\n').filter(Boolean);
+  const { g } = adapter(engine, line => {
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
+    if (/pulls\/9\/commits/.test(line)) return shas.map(sha => ({ sha, author: { login: who } }));
+    return null;
+  });
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => moved ? e.faultCause === 'head-moved' : e.faultCause !== 'head-moved' && /checks/.test(e.message));
+});
+
+// Replay of OSS-5860 step build/merged: a step on another machine pushed commits made as the engine's own identity on top of the
+// engine's push (GitHub names no login for them), after GitHub's update of the branch. That head is the engine's, not a stranger's.
+for (const [email, moved] of [['noreply@outcome-factory.invalid', false], ['stranger@example.invalid', true]]) test(`base-guard: commits made as ${moved ? 'another identity' : 'the engine identity'} with no login on the branch are ${moved ? 'still refused' : 'not a moved head'}`, async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-ac3bcc02a596');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/b-ac3bcc02a596');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/b-ac3bcc02a596', 'origin/of/b-ac3bcc02a596');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main'); // the update of the branch
+  writeFileSync(join(host, 'doc.txt'), 'a line\n');
+  git(host, 'add', 'doc.txt');
+  git(host, '-c', 'user.name=Outcome Factory', '-c', `user.email=${email}`, 'commit', '-q', '-m', 'the step\'s work');
+  git(host, 'push', '-q', 'origin', 'of/b-ac3bcc02a596');
+  const head = tip('refs/heads/of/b-ac3bcc02a596');
+  const { g } = adapter(engine, line => {
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-ac3bcc02a596', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
+    if (/pulls\/9\/commits/.test(line)) return [];
+    return null;
+  });
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => moved ? e.faultCause === 'head-moved' : e.faultCause !== 'head-moved' && /checks/.test(e.message));
+});
+
 // The run record of the fault of 2026-12-25 (OSS-5167 build/make): a timed job's commit under a directPaths path moved the base while
 // the step ran. The step's worktree had rebased onto the moved base, so that commit sat above the step's start and counted as its own.
 test('base-guard: a directPaths commit that the step\'s worktree only rebased onto is not the step\'s own', async () => {

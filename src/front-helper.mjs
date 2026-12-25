@@ -8,6 +8,7 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { DatabaseSync } from 'node:sqlite';
 import { request } from 'node:http';
+import { sleep } from './time.mjs';
 
 const { db: dbPath, socket, token, everyMs = 250, minGapMs = 250 } = workerData;
 let db = null, version = null, wanted = new Map(), running = false, again = false, timer = null, lastRound = 0;
@@ -40,7 +41,7 @@ async function round() {
     do {
       again = false;
       const wait = lastRound + minGapMs - Date.now();
-      if (wait > 0) await new Promise(r => setTimeout(r, wait));
+      if (wait > 0) await sleep(wait);
       lastRound = Date.now();
       for (const [key, path] of [...wanted]) {
         const r = await ask(path);

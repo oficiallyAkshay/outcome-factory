@@ -8,9 +8,9 @@ import { OPTION_REFUSED } from './option-refused.mjs';
 import { writeFix } from './fixes.mjs';
 import { recheckOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { DAY } from './time.mjs';
 import { sourceText } from './proof-typed.mjs';
 
-const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
 export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);

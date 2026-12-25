@@ -17,7 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT, REWRITE_WHY } from './remote.mjs';
+import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT, STAYS, REWRITE_WHY } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
@@ -159,6 +159,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // fails, or a screen stop, throws an error with stayHere: nothing is pushed and the step runs on this machine. A branch the remote
   // holds already is not folded again (only commits it lacks are).
   // The card says why a step runs on the engine machine: the act line (cut short) and a note on the ticket with the whole reason.
+  // True when every reason this run was kept here is that its saved notes were too big (nothing else holds it on this machine).
+  const lastWhy = (db, id, runId) => { try { const w = db.entries(id, 'note').filter(e => e.key.startsWith(`stays-here:${runId}:`)); return w.length > 0 && w.every(e => /the saved notes are \d+ bytes/.test(e.body?.text ?? '')); } catch { return false; } };
   const why = (db, runId, ticket, text) => {
     if (!db || !runId) return;
     try { db.noteAct(runId, `This step runs on the engine machine: ${text}`); } catch {}
@@ -475,7 +477,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // edits in the worktree that no commit holds, runs here: neither reaches the other machine. So does a step whose limit is
       // longer than the longest job the other machine takes (timeoutMin): there it would be killed with its work half done.
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
-      const at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
+      let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
+      // A run kept here only by its saved notes (an older entry that counted files the commit holds) is free again: its next step is placed anew.
+      if (at === STAYS && was && dir && keptNotes({ saved: was, dir }).how !== 'on this machine' && lastWhy(db, ticket?.id, runId)) { db.kvDelete(`${PLACE}${runId}`); at = ''; }
       const canGo = (at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
