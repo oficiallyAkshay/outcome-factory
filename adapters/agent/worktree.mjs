@@ -158,6 +158,14 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // A run left on the ticket's own branch (of/<ticket id>), not the run's: its commits move onto the run's branch when that branch's
+    // tip is among them. Returns true when the worktree is on its own branch after.
+    async reclaim(id, ticket) {
+      const path = join(root, name(id)), b = branch(id, ticket);
+      if (!existsSync(path)) return true;
+      if (!await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', `refs/heads/${b}`, 'HEAD']))) return false;
+      return ok(run('git', ['-C', path, 'checkout', '-q', '-B', b, 'HEAD']));
+    },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },

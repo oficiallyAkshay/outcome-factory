@@ -748,7 +748,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The run's worktree branch holds the commits, whatever branch the agent names. One the agent moved to another branch stops the run:
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
-          const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
+          let at = await wt.branchAt(runId, ticket?.id);
+          const own = wt.branch(runId, ticket?.id);
+          if (at !== own && ticket?.id && at === ticketBranch(ticket.id, branchPrefix) && await wt.reclaim(runId, ticket.id)) at = await wt.branchAt(runId, ticket.id);
           if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof, faultCause: 'worktree-branch' });
           r.branch = at;
         } else if (r.branch !== branchFor(ticket?.id, branchPrefix)) delete r.branch;
