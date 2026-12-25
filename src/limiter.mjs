@@ -9,6 +9,8 @@
 //                       stretch's unused time the next turns may use, so a small crowd after quiet goes out at once, never closer than min apart)
 //   rank                a run asks with a rank: 'urgent' takes the first turn still ahead, 'bulk' goes after the others that ask
 //                       within BULK_LATE (it waits only for those, so it never stops); every other run goes in the order it asked
+//   apart               the kinds the service does not count with the others: each goes at once and takes no room in the caps; a wait
+//                       after a refusal holds them too
 //   wait                after a refusal no write goes out until a wait ends: { first, max } (ms), doubled on each refusal;
 //                       then one run tries first and the others go on when it passes
 // The caps are a ceiling for the account, not the pace: the pace of a slow kind keeps the factory well under them.
@@ -18,6 +20,9 @@ export const SERVICES = {
   // Live, 2026-12-25: it took 82 in an hour with no refusal.
   github: {
     perMinute: 60, perHour: 450,
+    // GitHub's 500 an hour are requests to its API and its website. A push goes over git, not the API: 100 of the 336 turns of one busy
+    // hour (2026-12-25) were pushes, room that merges and pull requests waited for.
+    apart: ['git.push'],
     // 60 s apart is 60 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 64, under the 82 it took. A refusal
     // slows it by half again by itself, so a day on which GitHub allows less costs one short wait.
     slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
@@ -26,15 +31,18 @@ export const SERVICES = {
     // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
     crowd: { after: 20, step: 2_000, max: 60_000 },
     // When the hour is nearly used, the turns still ahead of the kinds with no pace of their own are given out by kind: a merge asks as
-    // if it asked `late` ms earlier than a push, a push than a new pull request, and those than the rest. The rest is only ever
+    // if it asked `late` ms earlier than a new pull request, and those than the rest. The rest is only ever
     // `rest` later than the first, so it waits at most about an hour more than its own ask (a kind's late is never over an hour).
-    priority: { late: { 'pr.merge': 0, 'git.push': 15 * 60_000, 'pr.new': 30 * 60_000 }, rest: 45 * 60_000 },
+    priority: { late: { 'pr.merge': 0, 'pr.new': 30 * 60_000 }, rest: 45 * 60_000 },
   },
 };
 
 const MINUTE = 60_000, HOUR = 60 * MINUTE;
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
+// One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull
+// request merged, the checks ran again). In one busy hour 90 of the 399 turns the cap counted were of this sort (live, 2026-12-25).
+const TURN_LEFT = 5 * MINUTE;
 // A refused gap is forgotten one step at a time, each after this long with no refusal.
 const CALM = 6 * HOUR;
 // How soon a run that waits for the trying run looks again, and how long a try counts before its run is taken to be lost.
@@ -82,7 +90,7 @@ function mend(r, s, now) {
   if (s.trial && s.trial.at > now) s.trial = { ...s.trial, at: now };
 }
 
-// The turns still ahead of the kinds with no pace of their own are given out again over the same times, by kind first (a merge, a push,
+// The turns still ahead of the kinds with no pace of their own are given out again over the same times, by kind first (a merge,
 // a new pull request, the rest), then by when they asked. A kind with a pace of its own keeps its times. Returns this run's time.
 function byKind(r, s, run, at, now) {
   const late = t => r.priority.late[t.kind] ?? r.priority.rest;
@@ -97,9 +105,15 @@ function byKind(r, s, run, at, now) {
 const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
   mend(r, s, now);
-  for (const [id, t] of Object.entries(s.turns)) if (now - t.at > TURN_STALE) delete s.turns[id];
+  for (const [id, t] of Object.entries(s.turns)) {
+    if (now - t.at <= (r.slow?.[t.kind] ? TURN_STALE : TURN_LEFT)) continue;
+    delete s.turns[id];
+    const i = s.stamps.indexOf(t.at);
+    if (i >= 0) s.stamps.splice(i, 1);
+  }
   s.stamps = s.stamps.filter(x => x > now - HOUR);
   for (const [c, xs] of Object.entries(s.crowds ?? {})) if (!xs.some(x => x > now - HOUR)) delete s.crowds[c];
+  if (r.apart?.includes(kind)) { delete s.turns[run]; write(db, service, s); record(db, service, kind, 'turn'); return null; }
   let at = s.turns[run]?.at;
   if (at === undefined) {
     const crowd = r.crowd && crowdOf(run), made = crowd ? (s.crowds?.[crowd]?.filter(x => x > now - HOUR).length ?? 0) : 0;
@@ -171,7 +185,7 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
     if (result === 'other') db.limitFault(service, kind, run, cause || 'unknown');
     if (result !== 'refused') {
       // The caps count turns, not runs, so the newest one spent stands for this one.
-      const spent = sent ? -1 : s.stamps.findLastIndex(x => x <= now);
+      const spent = sent || r.apart?.includes(kind) ? -1 : s.stamps.findLastIndex(x => x <= now);
       if (spent >= 0) s.stamps.splice(spent, 1);
       if (s.trial?.run === run) s.trial = null; else if (spent < 0) return null;
       write(db, service, s);
