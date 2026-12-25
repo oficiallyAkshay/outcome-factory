@@ -237,6 +237,13 @@ export function builtins(adapters, rules = {}) {
       if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
       if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
+      // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
+      if (spent && gap && fixed === pr.body) {
+        const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
+        const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
+        if (!noteGap(none)) { pr.body = none; gap = null; }
+      }
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
@@ -366,7 +373,16 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
-      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      if (state === 'closed') {
+        // Someone closed the pull request with no merge (the engine's own stray closer, or a person). Its branch still holds the work, so it
+        // is opened again once per run and pull request, and the wait goes on. A host that cannot, or a second close, is an engine fault with its own code.
+        const key = `reopen-closed:${run}:${n}`;
+        if (typeof hub(ticket, run).reopenPr === 'function' && db.kv(key) === null) {
+          db.kv(key, '1');
+          try { await hub(ticket, run).reopenPr(n); ctx.said.on = 'checks'; return false; } catch { /* the fault below says it */ }
+        }
+        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      }
       // In conflict again after a round that settled it: it waits for one of the few places (src/merge-turn.mjs repairTurn).
       if (!conflicting) dropRepair(db, run);
       else if (!repairTurn(db, run, ticket)) {
