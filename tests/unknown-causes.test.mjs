@@ -179,3 +179,26 @@ test('a push the screen refuses goes back to the agent once, and the run ends wi
   assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /refused: private-word x1/);
   assert.equal(db.keyed('ask:').length, 0);
 });
+
+test('replay: the agent step of a run whose own push the screen refused twice ends without a fault or a question to the owner', async () => {
+  const text = 'spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: private-word x2\nspillproof pre-push: the file and line of each finding are in the private findings record on this machine\nerror: failed to push some refs to \'https://example.invalid/org/swarm.git\'';
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-screen-refused');
+  const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let runs = 0;
+  const hub = { changed: async () => true, push: async () => 'pushed' };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => { if (!runs++) throw git; return { status: 'done', result: 'Built.', prKind: 'fix' }; }, dir: async () => dir } };
+  const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
+  let res = await executeRun(db, 'ABC-1#1', engine);
+  for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
+  assert.deepEqual(faults(db), []);
+  assert.equal(runs, 2);
+  assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /refused: private-word x2/);
+  assert.equal(db.keyed('ask:').length, 0);
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'ABC-1'), []);
+});
