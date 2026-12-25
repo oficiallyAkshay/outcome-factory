@@ -84,6 +84,17 @@ test('450 writes go out in an hour, under the 500 GitHub allows, and the next on
   assert.equal(hold(f.db, 'github', 'status', 'one more')?.kind, 'pace');
 });
 
+test('a pull request that is not armed is not disarmed again: no write goes out', async () => {
+  const writes = async (auto, state = 'open') => {
+    const calls = [], run = async (cmd, args) => { calls.push(args.join(' ')); return args[0] === 'api' ? JSON.stringify({ number: 4, state, auto_merge: auto, head: { sha: 'abc', ref: 'b' }, base: { ref: 'main' } }) : ''; };
+    await github({ repo: 'o/r', run, limiter: writeLimiter(mk().db) }).disarmMerge(4);
+    return calls.filter(c => c.includes('--disable-auto')).length;
+  };
+  assert.equal(await writes(null), 0);
+  assert.equal(await writes({ merge_method: 'squash' }), 1);
+  assert.equal(await writes(undefined), 1, 'not said: disarmed to be safe');
+});
+
 // A gh that answers every call, and keeps what it was asked.
 const fakeRun = () => { const calls = []; const run = async (cmd, args) => { calls.push([cmd, ...args]); return args[0] === 'release' && args[1] === 'view' ? Promise.reject(new Error('release not found')) : args[0] === 'api' && !args.some(a => a === '-X' || a === '-f') ? '{"allow_squash_merge":true}' : args[0] === 'pr' ? '{"state":"OPEN"}' : ''; }; return { run, calls }; };
 
