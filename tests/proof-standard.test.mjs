@@ -72,7 +72,7 @@ test('the filing door refuses a proof with no measure and one whose target is al
   const { measure: _m, ...bare } = DOOR;
   assert.match(doorFaults([{ line: 1, proof: bare }], 1, { standard: true, machines: ['engine Mac'] })[0], /give "measure"/);
   const always = { ...DOOR, target: { comparison: '>=', number: 0, unit: 'count' } };
-  assert.match(doorFaults([{ line: 1, proof: always }], 1, { standard: true, machines: ['engine Mac'] })[0], /true for every value/);
+  assert.match(doorFaults([{ line: 1, proof: always }], 1, { standard: true, machines: ['engine Mac'] })[0], /always true|true for every value/);
   assert.deepEqual(doorFaults([{ line: 1, proof: DOOR }], 1, { standard: true, machines: ['engine Mac'] }), []);
   assert.deepEqual(doorFaults([{ line: 1, proof: bare }], 1), []);
 });

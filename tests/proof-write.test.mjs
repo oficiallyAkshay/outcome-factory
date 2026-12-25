@@ -139,7 +139,7 @@ test('a target no reading can miss is refused at the doors, and a stored one is 
 });
 
 test('a new outcome with a proof that has no measure is refused, naming its line', () => {
-  const measure = 'of the disk is free', bare = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
+  const measure = 'of the disk is free', { measure: _, ...bare } = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
   assert.match(coverFaults([{ line: 1, proof: bare }], undefined, lines).join(), /line 1 proof is refused: measure: missing/);
   assert.deepEqual(coverFaults([{ line: 1, proof: { ...bare, measure } }], undefined, lines), []);
 });
