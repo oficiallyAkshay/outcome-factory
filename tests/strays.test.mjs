@@ -14,7 +14,7 @@ const board = () => {
   db.startRun({ id: 'r3', ticket: 'T-3', job: 'build' }); db.moveRun('r3', ['running'], 'done'); // its runbook left the pull request open
   return db;
 };
-const prs = [{ number: 1, head: 'of/T-1' }, { number: 2, head: 'of/T-2' }, { number: 3, head: 'of/T-3' }, { number: 4, head: 'of/T-9' }, { number: 5, head: 'feature/x' }];
+const prs = [{ number: 1, head: 'of/b-cd4a8a25abc2' }, { number: 2, head: 'of/b-4ed39c7bac26' }, { number: 3, head: 'of/b-ad567e4e8cd1' }, { number: 4, head: 'of/b-f5d132d4bb1d' }, { number: 5, head: 'feature/x' }];
 
 test('a pull request with no live run is closed with a comment by default', async () => {
   const db = board(), g = hub(prs);
@@ -34,7 +34,7 @@ test('a pull request with no live run is adopted when the config says adopt: an 
 });
 
 test('a ticket whose last runs all failed is adopted no more: its pull request is closed, with the reason on the ticket', async () => {
-  const db = board(), g = hub([{ number: 2, head: 'of/T-2' }]);
+  const db = board(), g = hub([{ number: 2, head: 'of/b-4ed39c7bac26' }]);
   await settleStrays(db, [g], { strays: 'adopt', limit: 2 });
   assert.deepEqual(g.closed, [], 'one failed run: adopted');
   db.reopen('T-2');
@@ -47,11 +47,18 @@ test('a ticket whose last runs all failed is adopted no more: its pull request i
 test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state keeps its pull request', async () => {
   const { OPEN_RUN } = await import('../src/stage.mjs');
   for (const state of OPEN_RUN) {
-    const db = open(':memory:'), g = hub([{ number: 1, head: 'of/T-1' }]);
+    const db = open(':memory:'), g = hub([{ number: 1, head: 'of/b-cd4a8a25abc2' }]);
     db.upsertTicket({ id: 'T-1', source: 'tracker', job: 'build', intent: 'open' });
     db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
     db.raw.prepare('UPDATE runs SET state=? WHERE id=?').run(state, 'r1');
     await settleStrays(db, [g]);
     assert.deepEqual(g.closed, [], `a run in ${state} keeps its pull request`);
   }
+});
+
+test('a pull request on an old branch named by its ticket id reaches that ticket and raises no alarm', async () => {
+  const db = board(), g = hub([{ number: 9, head: 'of/T-2' }]);
+  await settleStrays(db, [g]);
+  assert.equal(db.alarms?.().some(a => /pull-unmatched/.test(a.key)) ?? false, false);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 9/);
 });

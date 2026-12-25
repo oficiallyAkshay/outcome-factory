@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github, rateGuard, RateLimited } from '../adapters/github.mjs';
+import { github, RateLimited, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 import { GH } from './fixtures/gh-errors.mjs';
+
+useKernel(createKernel);
 
 // A fake `run`: answers each call from a list of [matcher, reply] pairs and records every call.
 function fake(replies) {
@@ -28,31 +32,31 @@ const roots = ['rev-list --max-parents=0', 'r0\n']; // every ref has the one roo
 const pushed = [['headRefOid', { headRefName: 'b', headRefOid: 'abc', isCrossRepository: false }], ['rev-parse --verify refs/heads/b', 'abc\n']];
 const gh = (replies, opts = {}) => {
   const f = fake([plenty, ...replies, roots, ...pushed]);
-  return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
+  return { ...f, g: github({ repo: 'o/r', run: viaPrView(f.run), ...opts }) };
 };
 
 test('the GitHub adapter pushes a branch with git', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
-  await g.push({ branch: 'of/T-1' });
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n']]);
+  await g.push({ branch: 'of/b-cd4a8a25abc2' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git rev-list --max-parents=0 abc', 'git rev-list --max-parents=0 refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'git ls-remote origin refs/heads/of/b-cd4a8a25abc2', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git rev-list --max-parents=0 abc', 'git rev-list --max-parents=0 refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/b-cd4a8a25abc2: origin abc:refs/heads/of/b-cd4a8a25abc2']);
 });
 
 test('a branch that does not build on the remote default branch is refused and nothing is pushed', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
-  await assert.rejects(g.push({ branch: 'of/T-1' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/b-cd4a8a25abc2' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
   assert.ok(calls.some(c => c.startsWith('git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main')));
   assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
 test('a failed ancestor check other than "not an ancestor" is a failure, not a refusal of the history, and pushes nothing', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
-  await assert.rejects(g.push({ branch: 'of/T-1' }), e => !/does not build on/.test(e.message));
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/b-cd4a8a25abc2' }), e => !/does not build on/.test(e.message));
   assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 7, url: 'https://github.com/o/r/pull/7' }]]]);
+  const { g, calls } = gh([['pulls?state=open&head=o:b', [{ number: 7, html_url: 'https://github.com/o/r/pull/7', body: 'x', head: { ref: 'b' } }]]]);
   assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x' }), 'https://github.com/o/r/pull/7');
   assert.ok(!calls.some(c => c.includes('pr create')));
 });
@@ -126,7 +130,7 @@ test('a branch GitHub cannot rebase, where no squash is allowed, is refused for 
   const arm = gh([flags, ['--rebase', GH.noRebase()]]);
   await assert.rejects(arm.g.armMerge(3), own);
   assert.ok(!arm.calls.some(c => c.includes('--squash') || c.includes('--merge ')), 'no other method: the build makes the branch one commit');
-  const now = gh([flags, ['mergeStateStatus', { mergeStateStatus: 'CLEAN' }], ['--rebase', GH.noRebase()]]);
+  const now = gh([flags, ['headRefOid', { mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'abc' }], ['--rebase', GH.noRebase()]]);
   await assert.rejects(now.g.mergeIfReady(3), own);
   // A ruleset that refuses the squash leaves the rebase refusal standing.
   const rules = gh([['--rebase', GH.noRebase()], ['--squash', GH.squashRefused()]]);
@@ -148,31 +152,18 @@ test('the GitHub adapter creates a release once and reuses it after', async () =
   assert.ok(!again.calls.some(c => c.includes('release create')));
 });
 
-test('the rate guard reads the limit sparingly', async () => {
-  const f = fake([plenty]);
-  const guard = rateGuard({ every: 3 });
-  for (let i = 0; i < 7; i++) await guard.before(f.run);
-  assert.equal(f.calls.filter(c => c.includes('rate_limit')).length, 3);
+test('a budget the answer\'s headers show as low refuses the next call, with the reset time and no wait', async () => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const f = fake([['api -i repos/o/r', `HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 3\nX-Ratelimit-Reset: ${reset}\n\n{"private":true}`]]);
+  const g = github({ repo: 'o/r', run: f.run });
+  assert.equal(await g.visibility(), 'private');
+  await assert.rejects(g.visibility(), e => e instanceof RateLimited && e.retryAt === reset * 1000);
+  assert.equal(f.calls.length, 1);
 });
 
-test('the rate guard never sleeps: a low limit with a near reset throws RateLimited carrying the reset time', async () => {
-  const t = 1_000_000;
-  const run = async () => JSON.stringify({ resources: { core: { remaining: 10, reset: (t + 30_000) / 1000 }, graphql: { remaining: 4000, reset: 9e9 } } });
-  const guard = rateGuard({ floor: 50, now: () => t });
-  const t0 = Date.now();
-  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt === t + 30_000);
-  assert.ok(Date.now() - t0 < 1000, 'it returns at once instead of waiting');
-});
-
-test('the rate guard refuses a call when the reset is far off', async () => {
-  const run = async () => JSON.stringify({ resources: { core: { remaining: 3, reset: 9e9 }, graphql: { remaining: 3, reset: 9e9 } } });
-  const guard = rateGuard({ floor: 50, now: () => 0 });
-  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt > 0);
-});
-
-test('the rate guard backs off after GitHub says the limit is hit', async () => {
+test('the adapter backs off after GitHub says the limit is hit', async () => {
   const f = fake([plenty, ['pr close', new Error('gh exited 1: API rate limit exceeded')]]);
-  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  const g = github({ repo: 'o/r', run: viaPrView(f.run) });
   await assert.rejects(g.closePr(1, 'x'));
   await assert.rejects(g.closePr(1, 'x'), e => e instanceof RateLimited);
 });
@@ -191,7 +182,7 @@ test('the github wait fails on a merge conflict', async () => {
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
   const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'closed' }) }) }).waits['github.pr.merged'];
-  await assert.rejects(w(ctx()), /closed without merging/);
+  await assert.rejects(w(ctx()), e => /closed without merging/.test(e.message) && e.faultCause === 'pr-closed' && e.closed === true);
   const m = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged' }) }) }).waits['github.pr.merged'];
   assert.equal(await m(ctx()), true);
 });
@@ -221,7 +212,7 @@ test('a branch that falls behind again and again is updated each time, and past 
 // request up to date and ends once it merges: no fault, no finding and no question to the owner.
 test('replay: a pull request that falls behind its base 8 times still merges, with no fault and no question', async () => {
   const states = [...Array(8).fill(view({ behind: true, checks: { failing: [], pending: ['gate'], cancelled: [] } })),
-    view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), view({ state: 'merged', branch: 'of/T-1' })];
+    view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), view({ state: 'merged', branch: 'of/b-cd4a8a25abc2' })];
   const seen = [];
   const hub = fakeHub({ pr: async () => states.shift(), updateBranch: async n => seen.push(n), deleteBranch: async () => {} });
   const w = builtins({ github: hub }).waits['github.pr.merged'];
@@ -247,11 +238,11 @@ test('updating a branch that is behind leaves no finding, so the last finding st
 });
 
 test('the adapter hands the steps a pull request with no host words in it', async () => {
-  const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/T-1', headRefOid: 'abc',
+  const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc',
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },
       { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS' }] };
   assert.deepEqual(await gh([['pr view', raw]]).g.pr(3), { state: 'open', conflicting: true, behind: true,
-    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/T-1', head: 'abc' });
+    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
 });
 
 test('a check of an older run that a newer run of the same workflow replaced is not counted or run again', async () => {
@@ -306,9 +297,9 @@ test('the github.pr.merged wait sends failed checks back for a fix once every ch
 
 test('one github.pr.merged check reads the pull request once', async () => {
   const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
-  const hub = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  const hub = github({ repo: 'o/r', run: viaPrView(f.run) });
   assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
-  assert.equal(f.calls.filter(c => c.includes('statusCheckRollup')).length, 1);
+  assert.equal(f.calls.filter(c => c.includes('commits/abc/check-runs')).length, 1, 'the checks of the head are read once');
 });
 
 test('the github code steps push, merge and release with the right arguments', async () => {
@@ -318,7 +309,7 @@ test('the github code steps push, merge and release with the right arguments', a
   await code['github.push'](ctx({ step: { cwd: '/w' } }));
   await code['github.pr.merge'](ctx({ step: { auto: true } }));
   await code['github.release'](ctx({ step: { tag: 'v2', notes: 'n' } }));
-  assert.deepEqual(seen, [['push', { branch: 'of/T-1', base: undefined, cwd: '/w', ticket: 'T-1' }], ['merge', 9, { auto: true, repair: false }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined, ticket: 'T-1' }]]);
+  assert.deepEqual(seen, [['push', { branch: 'of/b-cd4a8a25abc2', base: undefined, cwd: '/w', ticket: 'T-1' }], ['merge', 9, { auto: true, repair: false }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined, ticket: 'T-1' }]]);
 });
 
 test('a wait check that throws stops the job as failed', async () => {
@@ -327,12 +318,6 @@ test('a wait check that throws stops the job as failed', async () => {
   const res = await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits: { boom: () => { throw new Error('checks failed: gate'); } } });
   assert.equal(res.state, 'failed');
   assert.match(res.error, /checks failed: gate/);
-});
-
-test('the rate guard lets calls through when the limit cannot be read', async () => {
-  const guard = rateGuard();
-  await guard.before(async () => { throw new Error('gh: not logged in'); });
-  await guard.before(async () => '');
 });
 
 test('a squash merge writes only the title and number as its commit message, so no tracker id or pull request text reaches the history', async () => {
@@ -349,15 +334,15 @@ test('a GitHub server error leaves at once as a transient error and the call nev
   const flaky = () => { n++; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query on 2026-12-08T06:10:03Z.'); };
   const { g } = gh([['pr list', flaky]]);
   const t0 = Date.now();
-  await assert.rejects(() => g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => e.kind === 'transient');
+  await assert.rejects(() => g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), e => e.kind === 'transient');
   assert.equal(n, 1, 'one call, no inline retry');
   assert.ok(Date.now() - t0 < 1000, 'no inline sleep');
   const bad = gh([['pr list', new Error('gh exited 1: no such repository')]]);
-  await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => /no such repository/.test(e.message) && e.kind === 'fatal');
+  await assert.rejects(() => bad.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), e => /no such repository/.test(e.message) && e.kind === 'fatal');
 });
 
 test('a merge is pinned to the head the engine pushed and refuses a fork or a moved head', async () => {
-  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, ...over }];
+  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, ...over }];
   const ours = ['rev-parse', 'abc\n'];
   const { g, calls } = gh([head(), ours]);
   await g.merge(4);
@@ -367,7 +352,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
 });
 
 test('the merge step refuses a pull request with zero changed files', async () => {
-  const head = ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
+  const head = ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
   const { g, calls } = gh([head, ['rev-parse', 'abc\n']]);
   await assert.rejects(g.merge(4), e => e.kind === 'refused' && /changes no files/.test(e.message));
   await assert.rejects(g.armMerge(4), /changes no files/);
@@ -386,10 +371,10 @@ test('a build whose branch changes nothing against main pushes nothing and opens
   g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
   writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base'); g(repo, 'push', '-q', 'origin', 'HEAD:main');
   // The branch repeats a fix that main merged after the branch started.
-  g(repo, 'checkout', '-q', '-b', 'of/T-1'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix again');
+  g(repo, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix again');
   g(repo, 'checkout', '-q', 'main'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix'); g(repo, 'push', '-q', 'origin', 'main');
   // A branch with no commit past the base changes nothing either.
-  g(repo, 'branch', 'of/T-2', 'main');
+  g(repo, 'branch', 'of/b-4ed39c7bac26', 'main');
   const real = github({ cwd: repo, base: 'main' });
   const opened = [];
   const hub = { ...real, openPr: async a => { opened.push(a.branch); return 'https://github.com/o/r/pull/1'; } };
@@ -405,21 +390,21 @@ test('a build whose branch changes nothing against main pushes nothing and opens
   assert.deepEqual(opened, [], 'no pull request opened');
   assert.equal(g(join(d, 'remote.git'), 'branch', '--list', 'of/*').trim(), '', 'no branch pushed');
   // A branch with a real change still pushes and opens its pull request.
-  g(repo, 'checkout', '-q', '-b', 'of/T-3'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
+  g(repo, 'checkout', '-q', '-b', 'of/b-ad567e4e8cd1'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
   const outputs = {};
   outputs.push = await code['github.push']({ ticket: { id: 'T-3' }, outputs, step: { base: 'main', cwd: repo } });
   await code['github.pr.open']({ db, run: 'T-3#1', ticket: { id: 'T-3' }, outputs, step: {} });
-  assert.deepEqual(opened, ['of/T-3']);
+  assert.deepEqual(opened, ['of/b-ad567e4e8cd1']);
 });
 
 test('a merged pull request has its branch deleted', async () => {
   const { g, calls } = gh([['git/refs', new Error('gh: Reference does not exist (HTTP 422)')]]);
-  await g.deleteBranch('of/T-1'); // already gone: not an error
-  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/T-1'), calls.join('\n'));
+  await g.deleteBranch('of/b-cd4a8a25abc2'); // already gone: not an error
+  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/b-cd4a8a25abc2'), calls.join('\n'));
   const gone = [];
-  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged', branch: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
+  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged', branch: 'of/b-cd4a8a25abc2' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
   assert.equal(await w(ctx()), true);
-  assert.deepEqual(gone, ['of/T-1']);
+  assert.deepEqual(gone, ['of/b-cd4a8a25abc2']);
 });
 
 test('a merge reads the methods the repository allows and uses only those', async () => {
@@ -445,12 +430,15 @@ test('only the one required check named in config decides', async () => {
 test('a merge is held while the required check is red on main', async () => {
   const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
   const main = conclusion => ['commits/m1/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
-  const red = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
+  const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
+  const waiting = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
+  await assert.rejects(waiting.g.merge(3), e => e.notGreen && !e.mainRed);
+  assert.ok(!waiting.calls.some(c => c.includes('commits?sha=main') || c.includes('commits/m1')), 'a pull request that waits for its own checks never reads main');
+  const red = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
   assert.equal(await red.g.armMerge(3), 'merge-when-green');
   await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
   assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
   assert.ok(red.calls.includes('gh api repos/o/r/commits/m1/check-runs?check_name=gate&per_page=100'));
-  const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
   const green = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
@@ -468,8 +456,8 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
 });
 
 test('the open pull requests on the engine branch prefix are listed, and a stray one is closed with a comment', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/T-1' }, { number: 8, headRefName: 'feature/x' }]]]);
-  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/T-1' }]);
+  const { g, calls } = gh([['pulls?state=open', [{ number: 7, head: { ref: 'of/b-cd4a8a25abc2' } }, { number: 8, head: { ref: 'feature/x' } }]]]);
+  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/b-cd4a8a25abc2' }]);
   await g.closePr(7, 'no live run');
   assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
 });
@@ -659,8 +647,8 @@ test('a merge waits until every check of the head has reported and passed, from 
   // any `gh pr merge`, so the engine must hold it. The head holds a workflow that runs on pull requests.
   const gate = (status, conclusion = '') => ({ __typename: 'CheckRun', name: 'gate', status, conclusion });
   const at = (rollup, opts) => gh([
-    ['--json mergeStateStatus', { mergeStateStatus: 'CLEAN' }], // no branch protection: the host calls it ready
-    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    // no branch protection: the host calls it ready
+    ['headRefOid', { title: 't', state: 'OPEN', mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
     ['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/gate.yml\n'],
     ['show abc:.github/workflows/gate.yml', 'on:\n  pull_request:\njobs: {}\n'],
   ], opts);
@@ -683,7 +671,7 @@ test('a merge waits until every check of the head has reported and passed, from 
   assert.ok(green.calls.some(c => c.startsWith('gh pr merge 3 --auto')));
   // Auto-merge refused while the head read green, and a check registered before the direct merge: still held.
   let reads = 0;
-  const late = gh([['--auto', GH.autoOff()], ['--json statusCheckRollup', { statusCheckRollup: [gate('COMPLETED', 'SUCCESS')] }],
+  const late = gh([['--auto', GH.autoOff()], 
     ['headRefOid', () => JSON.stringify({ title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [gate('COMPLETED', 'SUCCESS'), ...(reads++ ? [{ __typename: 'CheckRun', name: 'late', status: 'QUEUED' }] : [])] })]]);
   assert.equal(await late.g.armMerge(3), 'merge-when-green');
   assert.ok(!late.calls.some(c => c.startsWith('gh pr merge 3 --squash')), 'no direct merge');
@@ -750,8 +738,8 @@ test('a pull request\'s changed paths are read, and the release workflow is star
 });
 
 test('every open pull request is listed with its head, base and status contexts, and its head is fetched by number', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 9, headRefName: 'desk/x', headRefOid: 'f'.repeat(40), baseRefName: 'main', statusCheckRollup: [{ name: 'test' }, { context: 'public-scan' }] }]]]);
-  assert.deepEqual(await g.prHeads(), [{ number: 9, branch: 'desk/x', commit: 'f'.repeat(40), base: 'main', contexts: ['test', 'public-scan'] }]);
+  const { g, calls } = gh([['pulls?state=open', [{ number: 9, head: { ref: 'desk/x', sha: 'f'.repeat(40) }, base: { ref: 'main' } }]], ['/status?', { statuses: [{ context: 'public-scan', state: 'success' }] }]]);
+  assert.deepEqual(await g.prHeads(), [{ number: 9, branch: 'desk/x', commit: 'f'.repeat(40), base: 'main', contexts: ['public-scan'] }]);
   await g.fetchPr(9);
   assert.ok(calls.includes('git fetch --quiet origin +refs/pull/9/head:refs/remotes/origin/pull/9'));
 });
@@ -780,7 +768,7 @@ test('a rerun of a check that already runs is a rerun that worked: the call and 
 test('archived reads whether GitHub keeps the repository read only', async () => {
   assert.equal(await gh([['api repos/o/r', { archived: true }]]).g.archived(), true);
   assert.equal(await gh([['api repos/o/r', { archived: false }]]).g.archived(), false);
-  assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
+  assert.equal(await github({ run: fake([]).run }).archived(), false, 'no repository: nothing to hold');
 });
 
 test('a check cancelled again after its rerun is run again, up to three times, before it counts as failed (replay of a run that ended in a checks-failed fault)', async () => {
@@ -796,8 +784,8 @@ test('a check cancelled again after its rerun is run again, up to three times, b
 });
 
 test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
-  const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
-  assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
+  const { g } = gh([['git/ref/heads/of/b-cd4a8a25abc2', { object: { sha: 'a1' } }], ['pr list --head of/b-cd4a8a25abc2 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
+  assert.deepEqual(await g.branchFacts('of/b-cd4a8a25abc2'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
 });
 
 test('a branch squash merged and then re-run opens no pull request when its merged files read the same as the base', async () => {
@@ -809,10 +797,10 @@ test('a branch squash merged and then re-run opens no pull request when its merg
       ['git diff --quiet', () => { if (diffFails) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
       ['pr create', 'https://github.com/o/r/pull/9\n'],
     ], { base: 'main' });
-    const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+    const got = await g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' });
     assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
     assert.equal(calls.some(c => c.includes('pr create')), opens);
-    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/T-1 -- :(literal)src/a.mjs')));
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/b-cd4a8a25abc2 -- :(literal)src/a.mjs')));
   }
 });
 
@@ -825,16 +813,16 @@ test('a pushed branch that differs from main opens a pull request though an earl
     ...extra,
     ['--state merged', merged],
     ['pr list', []],
-    ['diff --name-only old1...refs/remotes/origin/of/T-1', 'src/b.mjs\n'],
-    ['git diff --quiet', line => { if (remoteDiffers && line.includes('refs/remotes/origin/of/T-1')) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
+    ['diff --name-only old1...refs/remotes/origin/of/b-cd4a8a25abc2', 'src/b.mjs\n'],
+    ['git diff --quiet', line => { if (remoteDiffers && line.includes('refs/remotes/origin/of/b-cd4a8a25abc2')) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
     ['pr create', 'https://github.com/o/r/pull/9\n'],
   ], { base: 'main' });
   const differs = setup(true);
-  assert.equal(await differs.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
-  assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/T-1:refs/remotes/origin/of/T-1')));
+  assert.equal(await differs.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2:refs/remotes/origin/of/b-cd4a8a25abc2')));
   assert.ok(differs.calls.some(c => c.includes('-- :(literal)src/a.mjs :(literal)src/b.mjs')), 'the files after the merged head are compared too');
   const equal = setup(false);
-  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  assert.equal(await equal.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), NO_CHANGE);
   assert.ok(!equal.calls.some(c => c.includes('pr create')));
 });
 
@@ -856,30 +844,30 @@ test('a pushed branch of 20000 long paths is compared in batches that each fit a
       if (line.includes('pr create')) return 'https://github.com/o/r/pull/9\n';
       return '';
     };
-    return { g: github({ repo: 'o/r', run, guard: rateGuard(), base: 'main' }), calls };
+    return { g: github({ repo: 'o/r', run, base: 'main' }), calls };
   };
   const { NO_CHANGE } = await import('../adapters/github.mjs');
   const equal = setup(false);
-  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  assert.equal(await equal.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), NO_CHANGE);
   const diffs = equal.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet');
   assert.ok(diffs.length > 1);
   assert.equal(diffs.reduce((n, c) => n + c.slice(c.indexOf('--') + 1).length, 0), 20000, 'every path is compared once');
   const last = setup(true);
-  assert.equal(await last.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.equal(await last.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
   assert.equal(last.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet').length, diffs.length, 'the difference is in the last batch');
 });
 
 test('a path with a glob character is compared as a literal name', async () => {
   const { g, calls } = gh([['--state merged', [{ files: [{ path: 'src/*.mjs' }] }]], ['pr list', []]], { base: 'main' });
-  await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+  await g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' });
   assert.ok(calls.some(c => c.endsWith('-- :(literal)src/*.mjs')));
 });
 
 test('a branch compare that cannot be read tries again and never ends as no change', async () => {
-  const unreadable = gh([['--state merged', [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }]], ['pr list', []], ['git fetch --quiet origin +refs/heads/of/T-1', new Error('git exited 128: network')]], { base: 'main' });
-  await assert.rejects(unreadable.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
-  const nope = gh([['--state open', []], ['pr create', new Error('gh exited 1: No commits between main and of/T-1')], ['--state merged', [{ number: 4, files: [] }]], ['git fetch --quiet origin +refs/heads/of/T-1', Object.assign(new Error('git exited 128'), { code: 128 })]], { base: 'main' });
-  await assert.rejects(nope.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
+  const unreadable = gh([['--state merged', [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }]], ['pr list', []], ['git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2', new Error('git exited 128: network')]], { base: 'main' });
+  await assert.rejects(unreadable.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), e => e.kind === 'transient');
+  const nope = gh([['--state open', []], ['pr create', new Error('gh exited 1: No commits between main and of/b-cd4a8a25abc2')], ['--state merged', [{ number: 4, files: [] }]], ['git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2', Object.assign(new Error('git exited 128'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(nope.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), e => e.kind === 'transient');
 });
 
 // A used-up Actions budget (live, 2026-12-23): no step ran, and the annotation names the budget. No fault, no question per run.
@@ -1167,4 +1155,30 @@ test('a required check with no entry at the head is named as missing, and a pres
   const lint = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' };
   assert.deepEqual((await pr([lint], 'gate')).checks.missing, ['gate']);
   assert.equal('missing' in (await pr([lint, { ...lint, name: 'gate' }], 'gate')).checks, false);
+});
+
+// The aggregate `gate` job reports only after its test jobs end, so while they run it has no entry at the head. That is a wait on
+// the running jobs, not a check that never started: it is pending, and the alarm of an hour's wait names the running checks.
+test('a required aggregate with no entry while the other checks of the head still run is pending, not missing', async () => {
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'gate' }).g.pr(3);
+  const job = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion });
+  const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
+  assert.equal('missing' in running, false);
+  assert.deepEqual(running.pending, ['gate']);
+  const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
+  assert.deepEqual(none.missing, ['gate']);
+  assert.deepEqual(none.pending, []);
+});
+
+// A head with no workflow run at all has nothing to wake its checks: the pull request is closed and opened again, once the host
+// holds no run for the head; a head with a run is left alone.
+test('startChecks closes and reopens a pull request whose head has no workflow run, and leaves one with a run', async () => {
+  const view = [['pr view', { state: 'OPEN', headRefOid: 'abc' }]];
+  const none = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [] }]]);
+  assert.equal(await none.g.startChecks(3), true);
+  const at = c => none.calls.findIndex(x => x.startsWith(c));
+  assert.ok(at('gh pr close 3') > -1 && at('gh pr reopen 3') > at('gh pr close 3'));
+  const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
+  assert.equal(await some.g.startChecks(3), false);
+  assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
 });

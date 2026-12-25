@@ -122,6 +122,23 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
   } finally { await s.close(); }
 });
 
+test('a stop whose list read fails raises no leak alarm and asks again', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s);
+    await started(w, p, 1);
+    s.listFails = true; // Railway is unreachable for the list: nothing shows the cell is still there
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'an unread list is no leak');
+    assert.equal(burstCells(w.db)[0].state, 'leaked', 'the cell still counts against maxCells until confirmed gone');
+    s.listFails = false;
+    w.tick(2 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), [], 'confirmed gone on the next read');
+  } finally { await s.close(); }
+});
+
 test('a cell that dies with a run puts the run back in the queue', async () => {
   const s = await standIn();
   try {

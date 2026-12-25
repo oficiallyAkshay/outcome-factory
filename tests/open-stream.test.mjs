@@ -36,7 +36,9 @@ function fakeGithub(root, { protectionFails = false } = {}) {
   };
   // The seed's push is the first commit: the default branch exists from then on.
   const after = async () => { const r = hub.repos.get(SLUG); if (r && !r.branch) { try { r.branch = execFileSync('git', ['--git-dir', hub.remote, 'symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' }).trim(); } catch {} } };
-  return { hub, run: async (...a) => { const out = await run(...a); await after(); return out; } };
+  const both = async (...a) => { const out = await run(...a); await after(); return out; };
+  // The gh calls reach the same fake through the kernel's gh.
+  return { hub, run: both, kernel: { gh: (args, o) => both('gh', args, o) } };
 }
 
 // A fake Linear: the label queries and the label mutation, as the real adapter sends them.
@@ -71,7 +73,7 @@ const writeCalls = hub => hub.writes.length;
 
 test('one command opens a stream: the config gains only the repository, its lane and its remote-cell entry', async () => {
   const { root, file, config } = setup(), gh = fakeGithub(root), lin = fakeLinear();
-  const r = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run });
+  const r = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   assert.equal(r.ok, true, openStreamText(r));
   assert.deepEqual(r.rows.map(x => [x.step, x.status]), [['repository', 'done'], ['clone', 'done'], ['seed', 'done'], ['auto-merge', 'done'], ['protection', 'done'], ['labels', 'done'], ['config', 'done']]);
 
@@ -97,9 +99,9 @@ test('one command opens a stream: the config gains only the repository, its lane
 
 test('a second run changes nothing and writes nothing', async () => {
   const { root, file } = setup(), gh = fakeGithub(root), lin = fakeLinear();
-  await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run });
+  await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   const before = readFileSync(file, 'utf8'), writes = writeCalls(gh.hub), made = lin.made.length;
-  const again = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run });
+  const again = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   assert.equal(again.ok, true);
   assert.ok(again.rows.every(x => x.status === 'already'), openStreamText(again));
   assert.equal(readFileSync(file, 'utf8'), before);
@@ -123,7 +125,7 @@ test('a one-ticket filing plan into the new stream passes the filing check, and 
   };
   const before = await send();
   assert.notEqual(before.status, 'filed', 'the stream is not open yet');
-  await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run });
+  await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   const after = await send();
   assert.equal(after.status, 'filed', JSON.stringify(after.faults));
   assert.deepEqual(after.faults, []);
@@ -131,7 +133,7 @@ test('a one-ticket filing plan into the new stream passes the filing check, and 
 
 test('a step that fails is named, the rest still run, and the exit is not ok; a bad name or no owner is refused', async () => {
   const { root, file } = setup(), gh = fakeGithub(root, { protectionFails: true }), lin = fakeLinear();
-  const r = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run });
+  const r = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   assert.equal(r.ok, false);
   assert.match(r.rows.find(x => x.step === 'protection').text, /Upgrade to GitHub Pro/);
   assert.equal(r.rows.find(x => x.step === 'config').status, 'done');
@@ -143,7 +145,7 @@ test('a step that fails is named, the rest still run, and the exit is not ok; a 
 
 test('a tracker with no label call, a public repository and a lane by label are each handled', async () => {
   const { root, file } = setup(), gh = fakeGithub(root);
-  const r = await openStream({ name: NAME, config: file, tracker: null, run: gh.run, isPublic: true });
+  const r = await openStream({ name: NAME, config: file, tracker: null, run: gh.run, kernel: gh.kernel, isPublic: true, spillproof: { enabled: false } });
   assert.equal(r.rows.find(x => x.step === 'labels').status, 'skipped');
   assert.ok(!JSON.parse(readFileSync(file, 'utf8')).adapters.agent.remoteSlots.repos.includes(NAME), 'a public repository stays off the other machine');
   assert.equal(r.todo.length, 2);

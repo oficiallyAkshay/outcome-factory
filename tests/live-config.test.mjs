@@ -122,6 +122,7 @@ function edits(work) {
     pullBackoffMaxMinutes: () => 20,
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
+    spillproof: () => ({ enabled: false }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
     proxy: () => ({ logins: ['person@corp'] }),
