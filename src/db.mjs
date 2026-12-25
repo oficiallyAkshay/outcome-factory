@@ -2026,7 +2026,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
     },
     waitingStep(run) {
-      const h = st(`SELECT id, output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
+      const h = st(`SELECT id, output, at FROM steps WHERE run=? AND +state='waiting' ORDER BY rowid LIMIT 1`).get(run); // + : the run's own few steps are read, not every waiting step of the board
       return h && { id: h.id, output: h.output ? JSON.parse(h.output) : null, at: h.at };
     },
     accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
@@ -2053,6 +2053,21 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!m.has(key)) m.set(key, deep(build()));
     return m.get(key);
   };
+  // The waiting step of each run, as api.waitingStep gives it: one read of them all after a write of any step. A pass asks it for every
+  // waiting run, and a read for each took a fifth of the pass on a live board. A step that did not change keeps its parsed form.
+  const waitingAll = db.prepare(`SELECT run, id, output, at FROM steps WHERE state='waiting' ORDER BY rowid`);
+  let waitingWas = new Map();
+  const waitingSteps = () => memo('waitingSteps', ['steps'], () => {
+    const now = new Map(), out = new Map();
+    for (const h of waitingAll.all()) {
+      if (now.has(h.run)) continue;
+      const had = waitingWas.get(h.run), same = had && had.h.id === h.id && had.h.at === h.at && had.h.output === h.output;
+      const e = same ? had : { h, v: deep({ id: h.id, output: h.output ? JSON.parse(h.output) : null, at: h.at }) };
+      now.set(h.run, e); out.set(h.run, e.v);
+    }
+    waitingWas = now;
+    return out;
+  });
   const books = new Map(); // by runbook hash: a hash never changes what it holds
   const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
   // Every other verb is api's own, read at each call, so a verb replaced on api (a test's fault) is replaced here too.
@@ -2070,7 +2085,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     removedLines: () => kept('removedLines', ['lines'], '', () => api.removedLines()),
     checkIns: (outcome, line, opts) => (opts ? api.checkIns(outcome, line, opts) : [...kept('checkIns', ['lines', 'entries#sample'], `${outcome}\n${line}`, () => api.checkIns(outcome, line))]),
     entries: (ticket, kind) => { const e = entryRows(ticket, kind || ''); return [...(e.read ??= e.text.map(r => deep({ ...r, body: viewed(r) })))]; },
-    waitingStep: run => kept('waitingStep', ['steps'], run, () => api.waitingStep(run)),
+    waitingStep: run => waitingSteps().get(run),
     runSteps: run => [...kept('runSteps', ['steps'], run, () => api.runSteps(run))],
     runbookOf: id => {
       const h = st(RUNBOOK_HASH_SQL).one(id)?.h;
