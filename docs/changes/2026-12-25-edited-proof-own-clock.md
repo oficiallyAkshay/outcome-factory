@@ -1,0 +1,1 @@
+An edited proof is read on its own clock from its next check. Before, a proof whose old source could not be read had a long wait, up to a day, and the edited proof kept that wait, so a proof set to every 10 minutes gave no reading for hours. The count of unread reads that files a fix also starts again with the new source.
