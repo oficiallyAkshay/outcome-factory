@@ -145,6 +145,29 @@ const BILLING = /account payments have failed|spending limit|actions budget|budg
 const TIME_LIMIT = /exceeded the maximum execution time/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
+// The logs of failed jobs, read once: a job that ended never changes its log, and a rerun gives its job a new id. One read of a log
+// costs four or more requests, and a pull request with a failed check was read again at every look. Kept in order of last use,
+// at most LOGS_KEPT characters in all. A log that is empty or not there is not kept: GitHub may still be saving it.
+const LOGS_KEPT = 8_000_000;
+const MERGES_MS = 5 * 60_000;
+export function logStore(read, max = LOGS_KEPT) {
+  const kept = new Map(), asked = new Map();
+  let size = 0;
+  const drop = key => { size -= kept.get(key).length; kept.delete(key); };
+  return async (run, jobs) => {
+    const key = jobs.length ? `${run} ${[...jobs].sort().join(' ')}` : null;
+    if (key && kept.has(key)) { const text = kept.get(key); kept.delete(key); kept.set(key, text); return text; }
+    if (key && asked.has(key)) return asked.get(key);
+    const reading = (async () => String((await read(run)) ?? ''))();
+    if (!key) return reading;
+    asked.set(key, reading);
+    try {
+      const text = await reading;
+      if (text.trim() && text.length <= max) { kept.set(key, text); size += text.length; while (size > max) drop(kept.keys().next().value); }
+      return text;
+    } finally { asked.delete(key); }
+  };
+}
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 const runIdOf = url => /\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1];
 // The run a check belongs to, as one address for all its jobs and attempts: a rerun gives each job a new address, so a
@@ -498,6 +521,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     for (const r of await checkRunsAt(base, '', opts)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
     return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
+  };
+  let merges = null; // the last list of merged pull requests: { since, at, list }
+  const failedLogOf = logStore(run => gh('run', 'view', run, '--log-failed'));
+  // The runs of the failed checks with their failed jobs, as [[run id, [job id]]]: at most 3 runs.
+  const failedRuns = (rollup, failing) => {
+    const runs = new Map();
+    for (const c of rollup ?? []) {
+      const id = failing.includes(c.name ?? c.context) && runIdOf(c.detailsUrl);
+      if (!id) continue;
+      const job = checkRunId(c.detailsUrl);
+      runs.set(id, [...(runs.get(id) ?? []), ...(job && job !== id ? [job] : [])]);
+    }
+    return [...runs].slice(0, 3);
   };
   const rollupOf = async number => { const p = await prView(number, 'statusCheckRollup,baseRefName'); return gated(p?.statusCheckRollup, p?.baseRefName); };
   // The workflow files of the commit that run on a pull request: each starts a run for the head, unless its path filter leaves it out.
@@ -1214,9 +1250,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // Runs again the failed jobs of one run (the same call a pull request's checks use).
     async rerunMain(run) { await rerunRun(String(run)); },
     // The failing tests and the last lines of the log of one run, as { tests: [name], log }. A log that cannot be read gives less, never a fault.
-    async runFailures(run) {
+    // `check`: the id of the failed check, which a rerun changes; with it the log is read once.
+    async runFailures(run, check) {
       let text = '';
-      try { text = String(await gh('run', 'view', String(run), '--log-failed')); } catch { /* the log is not there */ }
+      try { text = await failedLogOf(String(run), check ? [String(check)] : []); } catch { /* the log is not there */ }
       return { tests: dedupeTests(failedTestsIn(text)).map(t => t.name).filter(Boolean).slice(0, 20), log: failedLogTail(text) };
     },
     // The newest commit before `from` on the base branch whose required check passed (null when none of the last 20 did).
@@ -1260,9 +1297,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async failedTests(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
-      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const runs = failedRuns(rollup, failing);
       const found = [];
-      for (const id of ids) { try { found.push(...failedTestsIn(await gh('run', 'view', id, '--log-failed'))); } catch { /* the log is not there: the redo goes without names */ } }
+      for (const [id, jobs] of runs) { try { found.push(...failedTestsIn(await failedLogOf(id, jobs))); } catch { /* the log is not there: the redo goes without names */ } }
       return dedupeTests(found);
     },
     // The last lines of each failed job's log, for the fix round's prompt (OSS-3372): at most 3 runs are read, a read that fails
@@ -1270,9 +1307,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async failedLog(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
-      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const runs = failedRuns(rollup, failing);
       const logs = [];
-      for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
+      for (const [id, jobs] of runs) { try { logs.push(await failedLogOf(id, jobs)); } catch { /* the log is not there: the round goes without it */ } }
       let text = failedLogTail(logs.join('\n'));
       // A job the host stopped at its time limit leaves no failed-step log: its annotation is then the only cause, and the round
       // is told that a command hangs, so it hunts the hang and never sends the same branch again.
@@ -1575,7 +1612,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];
       const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
-      const prs = await json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100');
+      // One list costs four requests and every build that starts asks for it: the same one serves for five minutes.
+      if (merges?.since !== since || now - merges.at >= MERGES_MS) {
+        const at = merges = { since, at: now, list: json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100') };
+        at.list.catch(() => { if (merges === at) merges = null; });
+      }
+      const prs = await merges.list;
       const hit = f => paths.some(p => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
       return (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
     },
