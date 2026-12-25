@@ -85,3 +85,16 @@ test('a title of 7 words and a sentence of 28 words are cut after the send-backs
   assert.equal(db.openQuestion('ABC-1'), null);
   assert.deepEqual(db.keyed(`unknown:${run}:`), []);
 });
+
+// OSS-5953 stopped on one sentence in the passive voice that no cut can mend.
+test('a one-sentence passive note after both send-backs opens the pull request with no note, with no fault and no question', async () => {
+  const { db, run, opened, go } = board(() => ({ ...feature, note: 'The old list can be cleared from its menu.' }));
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(opened.length, 1);
+  assert.equal(noteGap(opened[0].body), null, 'the gate check passes the body');
+  assert.equal(noteOf(opened[0].body).note, null);
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question to the owner');
+  assert.deepEqual(db.keyed(`unknown:${run}:`), []);
+});
