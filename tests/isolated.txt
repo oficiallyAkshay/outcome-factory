@@ -2,3 +2,4 @@
 # when it changes state the process shares (globals, the working folder, process.env it does not restore, process.exit)
 # or hangs when shared. One path a line, with "# why" after it. In CI on 2026-12-22 all 321 files passed shared, five
 # shuffled runs in a row on Linux (Node 22 and 24) and macOS (Node 24), with no hang, so the list is empty.
+tests/github-call-count.test.mjs # sets Date.now to its own clock

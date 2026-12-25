@@ -11,11 +11,11 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
-export const CHANGES = ['jobs', 'light-window', 'sleep', 'watcher', 'changes'];
+export const CHANGES = ['jobs', 'watcher', 'changes'];
 export const DAY_MS = 24 * 3600 * 1000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], 'light-window': [], sleep: [], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -32,8 +32,6 @@ export function versionOf(change, root, own = OWN_FILES) {
 // The live readings each change gives: a measurement in, { ok, detail } out.
 export const READERS = {
   jobs: m => ({ ok: m.leftOutServers === 0 && m.missingToolFailures === 0, detail: `${m.leftOutServers} job(s) lack the board's server, ${m.missingToolFailures} failed for a missing tool` }),
-  'light-window': m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the light read and a full read` }),
-  sleep: m => ({ ok: m.hiddenReads === 0 && m.draftSame === true, detail: `${m.hiddenReads} board read(s) while hidden, draft ${m.draftSame ? 'same' : 'changed'} on return` }),
   watcher: m => ({ ok: m.watchers === 1 && m.bytes < 50 * 1024 * 1024 && m.orphans === 0, detail: `${m.watchers} watcher(s), ${m.bytes} bytes, ${m.orphans} process(es) of ended jobs alive` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
 };

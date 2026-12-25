@@ -2987,6 +2987,36 @@
         }
       }
     },
+    "/api/spillproof/found": {
+      "post": {
+        "summary": "A job tells the engine that a repository it made public holds a leak by a second Spillproof audit and was made private again: the engine raises one alarm for the owner.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["slug"],
+                "properties": {
+                  "slug": { "type": "string" },
+                  "line": { "type": "string" }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Answered.",
+            "content": { "application/json": { "schema": { "type": "object" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
     "/api/statuses": {
       "get": {
         "summary": "Each status of the connected tracker with its meaning (open, held, closed, cancelled, or null when nothing maps it) now and by default, the status each write moves a ticket to, the saved overrides (own), and an ask for each write that two or more statuses fit in a team, with none picked. While an ask is open the engine moves no ticket to that write's status.",

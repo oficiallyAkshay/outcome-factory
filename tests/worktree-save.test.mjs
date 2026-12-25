@@ -101,6 +101,7 @@ test('save takes in a branch the other machine moved on, then pushes: the save i
 });
 
 test('save keeps its own lines when the other machine moved the branch and edited the same file', async () => {
+  const b7 = branchFor('T-7');
   const root = mkdtempSync(join(tmpdir(), 'of-save-clash-'));
   const b7 = branchFor('T-7');
   const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');

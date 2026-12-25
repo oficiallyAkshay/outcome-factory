@@ -4,6 +4,13 @@ import assert from 'node:assert/strict';
 import { builtins } from '../src/steps.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { open } from '../src/db.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const setup = (view = {}, arm = async () => 'armed') => {
   const db = open(':memory:', { now: () => 1_000_000 });
@@ -77,12 +84,12 @@ test('a branch GitHub cannot rebase goes back to its build with the refusal', as
 });
 
 test('the adapter reads the host\'s armed merge and its changed file count from the pull request view', async () => {
-  const { github } = await import('../adapters/github.mjs');
-  const view = extra => github({ repo: 'o/r', run: async (cmd, args) => (args.includes('rate_limit') ? '{}' : JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'h', statusCheckRollup: [], ...extra })) }).pr(131);
-  const off = await view({ autoMergeRequest: null, changedFiles: 0 });
+  const view = extra => github({ repo: 'o/r', run: async (cmd, args) => (args.includes('rate_limit') ? '{}' : args[2] === 'repos/o/r/pulls/131' || args[1] === 'repos/o/r/pulls/131'
+    ? JSON.stringify({ state: 'open', mergeable: true, mergeable_state: 'clean', head: { ref: 'b', sha: 'h' }, base: {}, ...extra }) : '{}') }).pr(131);
+  const off = await view({ auto_merge: null, changed_files: 0 });
   assert.equal(off.armed, false);
   assert.equal(off.changed, 0);
-  const on = await view({ autoMergeRequest: { mergeMethod: 'SQUASH' }, changedFiles: 6 });
+  const on = await view({ auto_merge: { merge_method: 'squash' }, changed_files: 6 });
   assert.equal(on.armed, true);
   assert.equal(on.changed, 6);
   const none = await view({});

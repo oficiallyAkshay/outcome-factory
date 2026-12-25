@@ -2,32 +2,36 @@
 // pushes and comments. A stand-in GitHub answers by the token it is called with.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github, rateGuard, lender } from '../adapters/github.mjs';
+import { github, lender, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
 
 const SECRET = 'ghs_merge_secret_value';
-const limits = (core, graphql) => JSON.stringify({ resources: { core: { remaining: core, reset: 9e9 }, graphql: { remaining: graphql, reset: 9e9 } } });
 const lease = () => JSON.stringify({ secret: SECRET, lease: 'M1', lease_ends_at: new Date(Date.now() + 3_600_000).toISOString() });
 const green = [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }];
 
 // mergeAnswer(args): what the stand-in says to `gh pr merge` made with the merge token; login budgets are { core, graphql }.
-function world({ lend = true, mergeAnswer, files = [], rollup = green, login = { core: 5000, graphql: 5000 }, head = 'abc' } = {}) {
+function world({ lend = true, mergeAnswer, files = [], rollup = green, login = {}, head = 'abc' } = {}) {
   const calls = [], envs = [];
-  const run = async (cmd, args, opts) => {
+  const standIn = async (cmd, args, opts) => {
     const token = opts?.env?.GH_TOKEN === SECRET ? 'merge' : 'login';
     calls.push({ token, line: `${cmd} ${args.join(' ')}` });
     envs.push({ cmd, args, env: opts?.env });
     if (cmd === 'pool') return args[0] === 'lend' ? (lend ? lease() : (() => { throw new Error('no app can lend'); })()) : '';
     if (cmd === 'git') return args[0] === 'rev-parse' || args[0] === 'rev-list' ? 'abc\n' : '';
-    if (args.includes('rate_limit')) return token === 'merge' ? limits(5000, 5000) : limits(login.core, login.graphql);
+    if (token === 'login' && args.includes(login.spent ?? 'nothing')) throw new Error('gh exited 1: API rate limit exceeded');
+    if (login.all && token === 'login' && cmd === 'gh') throw new Error('gh exited 1: API rate limit exceeded');
     if (args[0] === 'pr' && args[1] === 'merge' && token === 'merge' && mergeAnswer) return mergeAnswer(args);
-    if (args[0] === 'pr' && args[1] === 'view' && args.includes('mergeStateStatus')) return JSON.stringify({ mergeStateStatus: 'CLEAN' });
     if (args[0] === 'pr' && args[1] === 'view' && args.some(a => a === 'files')) return JSON.stringify({ files });
-    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ title: 'T', state: 'OPEN', headRefName: 'b', headRefOid: head, baseRefName: 'main', changedFiles: 1, files, statusCheckRollup: rollup, mergeable: 'MERGEABLE' });
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ title: 'T', state: 'OPEN', headRefName: 'b', headRefOid: head, baseRefName: 'main', changedFiles: 1, files, statusCheckRollup: rollup, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' });
     if (args[0] === 'api' && /^repos\/o\/r$/.test(args[1])) return JSON.stringify({ allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false });
     return '';
   };
+  const run = viaPrView(standIn);
   const mergeToken = lender({ lend: ['pool', 'lend', 'github-merges'], report: ['pool', 'report'], run });
-  return { calls, envs, run, g: github({ repo: 'o/r', run, guard: rateGuard(), mergeToken: lend === null ? undefined : mergeToken }) };
+  return { calls, envs, run, g: github({ repo: 'o/r', run, mergeToken: lend === null ? undefined : mergeToken }) };
 }
 const by = (calls, part) => calls.filter(c => c.line.includes(part)).map(c => c.token);
 
@@ -94,17 +98,18 @@ test('red checks, a moved head and a conflict are the answer and the login never
   }
 });
 
-test('with the login\'s REST budget spent, a green pull request still merges', async () => {
-  const { g, calls } = world({ login: { core: 0, graphql: 5000 } });
+test('a merge the app may not make and the login\'s GraphQL budget cannot is made over REST with the login', async () => {
+  const { g, calls } = world({ login: { spent: 'merge' }, mergeAnswer: () => { throw new Error('gh exited 1: Resource not accessible by integration'); } });
   assert.equal(await g.merge(7, { method: 'squash' }), 'merged');
-  assert.deepEqual(by(calls, 'pr merge 7'), ['merge']);
+  assert.deepEqual(by(calls, 'pr merge 7'), ['merge', 'login']);
+  assert.deepEqual(by(calls, '-X PUT repos/o/r/pulls/7/merge'), ['login']);
 });
 
-test('with the login\'s whole budget spent, an armed merge still goes with the merge token', async () => {
-  const { g, calls } = world({ login: { core: 0, graphql: 0 } });
-  await assert.rejects(g.pr(7), e => e.rateLimited); // the login cannot even read: it is spent
-  await g.disarmMerge(7).catch(() => {});
-  assert.ok(by(calls, '--disable-auto').includes('merge'));
+test('with every call of the login refused for a spent limit, a disarm still goes with the merge token', async () => {
+  const { g, calls } = world({ login: { all: true } });
+  await assert.rejects(g.pr(7), e => e.retryAt > 0 && e.github); // the login cannot even read: it is spent
+  await g.disarmMerge(7);
+  assert.deepEqual(by(calls, '--disable-auto'), ['merge']);
 });
 
 test('the token is in no log line, no error, no result and no environment but its own call', async () => {
@@ -112,7 +117,7 @@ test('the token is in no log line, no error, no result and no environment but it
   const out = [await g.merge(7, { method: 'squash' }), await g.armMerge(7, 'squash'), await g.pr(7)];
   assert.ok(!JSON.stringify(out).includes(SECRET));
   assert.ok(!calls.some(c => c.line.includes(SECRET)), 'no command line holds it');
-  for (const e of envs) if (e.env?.GH_TOKEN === SECRET) assert.ok(e.cmd === 'gh' && e.args[0] === 'pr' && ['merge', 'update-branch'].includes(e.args[1]) || e.args.includes('rate_limit'), `only a merge call or its budget read carries it: ${e.args.join(' ')}`);
+  for (const e of envs) if (e.env?.GH_TOKEN === SECRET) assert.ok(e.cmd === 'gh' && e.args[0] === 'pr' && ['merge', 'update-branch'].includes(e.args[1]), `only a merge call carries it: ${e.args.join(' ')}`);
   const g2 = world({ mergeAnswer: () => { throw new Error(`gh exited 1: Pull request is not mergeable (mergePullRequest) ${SECRET}`); } });
   await assert.rejects(g2.g.merge(7, { method: 'squash' }), e => { assert.ok(!String(e.message).includes(SECRET)); return true; });
 });

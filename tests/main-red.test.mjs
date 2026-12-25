@@ -4,8 +4,14 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { github, rateGuard, MERGE_LATER } from '../adapters/github.mjs';
+import { github as realGithub, MERGE_LATER, useKernel } from '../adapters/github.mjs';
 import { readMain, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const DAY = 86_400_000;
 // A fake hub: the newest required-check result on main is whatever `main` holds; it records the reruns.
@@ -151,7 +157,7 @@ const tail = [['rev-parse --verify refs/heads/b', 'abc\n']];
 test('the repair is the one pull request that merges while main is red', async () => {
   const red = ['commits/tip/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }], tipList = ['commits?sha=main', [{ sha: 'tip' }]];
   const f = fake([plenty, head, tipList, red, ...tail]);
-  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
+  const g = github({ repo: 'o/r', run: f.run, requiredCheck: 'gate' });
   assert.equal(await g.armMerge(3), MERGE_LATER, 'any other pull request waits');
   assert.equal(await g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair arms');
   assert.ok(f.calls.some(c => c.includes('pr merge 3 --auto')));
@@ -159,7 +165,7 @@ test('the repair is the one pull request that merges while main is red', async (
 
 // The commits of a branch, newest first, and the check runs of each (one reply per commit).
 const history = (shas, runsBy) => fake([plenty, ['commits?sha=main', shas.map(sha => ({ sha }))], ...shas.map(sha => [`commits/${sha}/check-runs`, { check_runs: runsBy[sha] ?? [] }])]);
-const mkg = f => github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate', base: 'main' });
+const mkg = f => github({ repo: 'o/r', run: f.run, requiredCheck: 'gate', base: 'main' });
 const bad = { id: 3, name: 'gate', status: 'completed', conclusion: 'failure', details_url: 'https://example.invalid/o/r/actions/runs/55/job/9', html_url: 'https://example.invalid/o/r/actions/runs/55' };
 const good = { ...bad, id: 9, conclusion: 'success' };
 const waiting = { ...bad, id: 8, status: 'in_progress', conclusion: null };
@@ -178,7 +184,7 @@ test('mainRun reads the newest finished result: newer commits that wait, run or 
 // The required checks come from GitHub when no setting names one (OSS-4365).
 const ruleOf = (...ctx) => ['rules/branches/main', [{ type: 'required_status_checks', parameters: { required_status_checks: ctx.map(context => ({ context })) } }]];
 const runOf = (id, conclusion, name) => [`check_name=${name}`, { check_runs: [{ id, status: 'completed', conclusion, details_url: `https://example.invalid/o/r/actions/runs/${id}/job/9`, html_url: `https://example.invalid/o/r/actions/runs/${id}` }] }];
-const noSetting = replies => { const f = fake([plenty, ...replies]); return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), base: 'main' }) }; };
+const noSetting = replies => { const f = fake([plenty, ...replies]); return { ...f, g: github({ repo: 'o/r', run: f.run, base: 'main' }) }; };
 
 test('a repository with a rule on GitHub and no setting gets the hold and the repair', async () => {
   const f = noSetting([ruleOf('gate'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'failure', 'gate'), head, ...tail]);
@@ -198,7 +204,7 @@ test('classic branch protection names the checks when the rules name none, and t
   const classic = noSetting([['rules/branches/main', []], ['protection/required_status_checks', { contexts: ['ci'], checks: [{ context: 'ci' }, { context: 'scan' }] }]]);
   assert.deepEqual(await classic.g.requiredChecks(), ['ci', 'scan']);
   const set = fake([plenty, ruleOf('other')]);
-  assert.deepEqual(await github({ repo: 'o/r', run: set.run, guard: rateGuard(), requiredCheck: 'mine', base: 'main' }).requiredChecks(), ['mine']);
+  assert.deepEqual(await github({ repo: 'o/r', run: set.run, requiredCheck: 'mine', base: 'main' }).requiredChecks(), ['mine']);
   assert.equal(set.calls.filter(c => c.includes('rules/')).length, 0, 'the setting is the whole answer');
 });
 
@@ -209,7 +215,7 @@ test('a repository with two required checks is red when either fails and passes 
   assert.equal((await at([2, 'success'], [3, 'success'])).conclusion, 'success');
   const unfinished = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), ['check_name=scan', { check_runs: [] }]]);
   assert.equal(await unfinished.g.mainRun(), null, 'one has not finished: no result');
-  const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), head, ...tail]);
+  const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'success', 'ci'), runOf(3, 'failure', 'scan'), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: ['ci', 'scan'].map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }], head, ...tail]);
   await assert.rejects(red.g.merge(3), e => e.mainRed && /scan is red on main/.test(e.message), 'a merge is held by the second check');
 });
 
@@ -275,7 +281,7 @@ test('a look is throttled, and a hand-filed ticket with the repair role is the r
 test('a green pull request of a hand-filed repair ticket merges while main is red, and one with no role does not', async () => {
   const red = ['commits/tip/check-runs', { check_runs: [{ id: 2, status: 'completed', conclusion: 'failure' }] }], tipList = ['commits?sha=main', [{ sha: 'tip' }]];
   const f = fake([plenty, head, tipList, red, ...tail]);
-  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard(), requiredCheck: 'gate' });
+  const g = github({ repo: 'o/r', run: f.run, requiredCheck: 'gate' });
   const db = open(':memory:');
   db.upsertTicket({ id: 'H-1', source: 'test', job: 'build', intent: 'open', roles: [REPAIR_ROLE] });
   db.upsertTicket({ id: 'H-2', source: 'test', job: 'build', intent: 'open', roles: [] });
@@ -481,7 +487,7 @@ test('the hub reads the culprit answer from the run named for the failed commit,
   const replies = (over = {}) => ({ runs, notes: [{ title: 'broken-by', message: JSON.stringify(body) }], missing: false, ...over });
   const hub = o => {
     const r = replies(o);
-    return github({ repo: 'o/r', guard: rateGuard(), base: 'main', run: async (_cmd, args) => {
+    return github({ repo: 'o/r', base: 'main', run: async (_cmd, args) => {
       const url = args.find(a => String(a).includes('/repos/') || String(a).startsWith('repos/')) ?? args.join(' ');
       if (url.includes('workflows/culprit.yml')) { if (r.missing) throw new Error('gh: Not Found (HTTP 404)'); return JSON.stringify({ workflow_runs: r.runs }); }
       if (url.includes('/jobs')) return JSON.stringify({ jobs: [{ id: 70, name: 'plan' }, { id: 71, name: 'culprit' }] });
@@ -588,4 +594,30 @@ test('a "repaired" answer is written as a repaired failure, never as a culprit',
   const t = answerText({ failed: SHA(1), culprit: 'repaired', url: 'https://example.test/run/9' });
   assert.match(t.text, /^The failure is repaired:/);
   assert.equal(withLead('Broken by: commit x.\n\nrest', t.text), `${t.text}\n\nrest`);
+});
+
+test('a red main or an unfinished tip is looked at again after 10 minutes though the tip stays, a finished green one after an hour', async () => {
+  let t = 1_000_000, reads = 0, result = { sha: 'c1', tip: 'c1', conclusion: 'success' };
+  const db = open(':memory:');
+  const hub = { slug: 'o/same-tip', requiredCheck: 'gate', mainRun: async () => { reads++; return result; }, runFailures: async () => ({ tests: [], log: '' }) };
+  const ctx = { db, hub, now: () => t };
+  db.kv('mainred:tip:o/same-tip', 'c1');
+  const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 11 * 60_000; await lookMain(ctx); return reads; };
+  assert.equal(await looks(), 1);
+  // An older commit's result is not the tip's own, and neither is no result.
+  for (result of [{ sha: 'c0', tip: 'c1', conclusion: 'success' }, { sha: 'c2', tip: 'c2', conclusion: 'success' }, null]) assert.equal(await looks(), 2, JSON.stringify(result));
+  result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
+  assert.equal(await looks(), 2);
+});
+
+test('a green main that turns red on the same tip after a look is seen by the next one', async () => {
+  let t = 1_000_000, result = { sha: 'c0', tip: 'c1', conclusion: 'success' };
+  const db = open(':memory:'), off = [];
+  const hub = { slug: 'o/late', requiredCheck: 'gate', mainRun: async () => result, runFailures: async () => ({ tests: [], log: '' }) };
+  const ctx = { db, hub, now: () => t, disarm: async slug => off.push(slug) };
+  db.kv('mainred:tip:o/late', 'c1');
+  await lookMain(ctx);
+  result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
+  t += 10 * 60_000; await lookMain(ctx);
+  assert.deepEqual(off, ['o/late']);
 });
