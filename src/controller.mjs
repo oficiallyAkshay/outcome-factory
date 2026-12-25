@@ -161,7 +161,6 @@ export function createController(db0, cfg) {
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
   // the one still running. The time of each read is logged once, with the first start or resume.
   const startedAt = Date.now(), reads = {}, slowOpen = new Map();
-  let auditAt = -Infinity; // when the hourly write audit was last asked for
   let passes = 0, firstLogged = false;
   const slow = (name, make) => {
     let p = slowOpen.get(name);
@@ -916,12 +915,9 @@ export function createController(db0, cfg) {
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
-    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so it runs
-    // beside the tick: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25). Asked once a minute.
-    if (db.now() >= auditAt + 60_000) {
-      auditAt = db.now();
-      beside('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix }));
-    }
+    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
+    // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
+    slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();

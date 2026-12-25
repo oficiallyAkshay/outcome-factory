@@ -64,15 +64,18 @@ test('a ready ticket starts while the hourly read of every repository still runs
   const ctl = createController(f.db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, minFreeGb: 0, disk: () => 1e12, adapters: { githubs: [hub] },
     runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'go' }] } }, code: { go: async ctx => { started.push(ctx.ticket.id); return { ok: true }; } } });
   const pass = () => { let timer; return Promise.race([ctl.tick().then(() => 'ended'), new Promise(ok => { timer = setTimeout(ok, 5_000, 'held'); })]).finally(() => clearTimeout(timer)); };
+  const recorded = () => JSON.parse(f.db.kv('writeaudit:last') ?? 'null')?.at;
+  const until = async at => { for (let i = 0; i < 400 && recorded() !== at; i++) await new Promise(ok => setTimeout(ok, 5)); assert.equal(recorded(), at, 'the read is recorded'); };
   await pass(); assert.equal(reads, 1);
-  answer.pop()(); await ctl.settle();
+  answer.pop()(); await until(f.now());
   f.at(EVERY + MIN); // the next hour, past the first pass and its own time limit
   f.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   assert.equal(await pass(), 'ended', 'the pass does not wait for the read');
   assert.equal(reads, 2, 'the hourly read runs');
+  const asked = f.now();
   f.at(2 * MIN); assert.equal(await pass(), 'ended');
   assert.equal(reads, 2, 'one read at a time');
-  answer.pop()(); await ctl.settle();
-  assert.deepEqual(started, ['T-1'], 'the ticket started');
-  assert.ok(f.db.kv('writeaudit:last'), 'the read is recorded');
+  await ctl.settle();
+  assert.deepEqual(started, ['T-1'], 'the ticket started before the read answered');
+  answer.pop()(); await until(asked);
 });
