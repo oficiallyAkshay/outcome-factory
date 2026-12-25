@@ -312,6 +312,15 @@ test('filingOwed: the same result a second time raises one alarm naming the goal
   assert.match(al[0].text, /goal G-1/);
 });
 
+test('filingOwed: a redo of the run opens the send-back once more and raises no alarm', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:1', body: { text: 'y' } });
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make:redo1');
+  assert.equal(db.alarms().filter(x => x.key === 'filing-owed:T-1').length, 0);
+});
+
 test('filingOwed: a result with a filing receipt closes as before', async () => {
   const { c } = owing({ filingReceipt: ['G-2'] });
   assert.deepEqual(await entry('filingOwed')(c), GO);
