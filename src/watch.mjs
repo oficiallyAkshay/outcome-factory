@@ -99,13 +99,15 @@ export function containsFix(state, fixedIn) {
 // work. A fix that covers several findings is not reverted for one of them: that finding goes back to new with no group, to be grouped again.
 // A finding with no cause place (no file and function) of an engine or Mac app fault kind: such a kind comes from more than one cause, so
 // a fix aimed at another cause says nothing about this one, and the fix is never reverted for it.
-const unplaced = (f, was) => /^(engine|app)_fault:[a-z_]+$/.test(String(f.fingerprint)) && !textOf(f.cause) && !textOf(was?.cause);
+const unplaced = (f, was) => /^(engine|app)_fault:[a-z_]+(~[a-z0-9_-]+)?$/.test(String(f.fingerprint)) && !textOf(f.cause) && !textOf(was?.cause);
 export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [], stillSeen = [] } = {}) {
   return db.tx(() => {
     const rows = db.findings(outcome), old = new Map(rows.map(f => [f.fingerprint, f])), due = [];
     const shared = fix => rows.filter(x => x.fix === fix).length > 1;
     for (const f of seen) {
-      const was = old.get(f.fingerprint);
+      // The first classed report of a finding takes over its state, fix and skip from the finding of the reports before it.
+      const took = !old.has(f.fingerprint) && f.was && f.was !== f.fingerprint ? f.was : null;
+      const was = old.get(f.fingerprint) ?? (took ? old.get(took) : undefined);
       // A look may judge itself whether its state holds the fix (`holdsFix`, from the fix's commit it was given); else the states compare.
       const holds = was?.state === 'fixed' && (typeof f.holdsFix === 'boolean' ? f.holdsFix : contains(f.state, was.fixedIn));
       const regroup = holds && !!was.fix && shared(was.fix);
@@ -119,6 +121,7 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
       const grp = regroup ? null : textOf(f.group) ?? was?.grp ?? null, cause = regroup ? null : textOf(f.cause) ?? was?.cause ?? null;
       const root = regroup ? null : was?.root ?? null;
       db.putFinding(outcome, { fingerprint: f.fingerprint, title: f.title ?? was?.title, detail: f.detail ?? was?.detail, measure: f.measure, seen: f.state ?? null, state, ...kept, looks: (was?.looks ?? 0) + 1, impact: impact ?? was?.impact ?? null, grp, cause, root });
+      if (took && was) db.dropFinding(outcome, took);
       if (state === 'new') due.push(f.fingerprint);
     }
     // A skip is kept per finding and comes back when its group, seen on this look, is at twice its size at the skip.

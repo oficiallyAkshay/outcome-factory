@@ -1281,6 +1281,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The findings the looks of an outcome saw, and one written whole (src/watch.mjs decides its state).
     findings: outcome => st('SELECT fingerprint, title, detail, measure, seen, state, skipMeasure, fix, fixedIn, looks, impact, skipImpact, grp, cause, root, at FROM watch_findings WHERE outcome=? ORDER BY fingerprint').all(outcome)
       .map(f => ({ ...f, impact: f.impact ? JSON.parse(f.impact) : null, skipImpact: f.skipImpact ? JSON.parse(f.skipImpact) : null, root: f.root ? JSON.parse(f.root) : null })),
+    dropFinding: (outcome, fingerprint) => st('DELETE FROM watch_findings WHERE outcome=? AND fingerprint=?').run(outcome, fingerprint).changes === 1,
     putFinding(outcome, f) {
       const COLS = ['fingerprint', 'title', 'detail', 'measure', 'seen', 'state', 'skipMeasure', 'fix', 'fixedIn', 'looks', 'impact', 'skipImpact', 'grp', 'cause', 'root'];
       const val = c => (['impact', 'skipImpact', 'root'].includes(c) ? (f[c] ? JSON.stringify(f[c]) : null) : f[c] ?? null);
