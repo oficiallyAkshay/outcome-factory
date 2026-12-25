@@ -81,9 +81,9 @@ test('a conflict between the saved work and main leaves the branch at the saved 
 
 test('a commit only on the remote ticket branch is in the worktree of the next run', async () => {
   const r = rig();
-  g(r.other, 'checkout', '-q', '-b', 'of/T-1');
+  g(r.other, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   writeFileSync(join(r.other, 'far.txt'), 'from another machine\n');
-  g(r.other, 'add', '.'); g(r.other, 'commit', '-q', '-m', 'far work'); g(r.other, 'push', '-q', 'origin', 'of/T-1');
+  g(r.other, 'add', '.'); g(r.other, 'commit', '-q', '-m', 'far work'); g(r.other, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const path = await r.wt.open('R-1', 'T-1');
   assert.equal(readFileSync(join(path, 'far.txt'), 'utf8'), 'from another machine\n');
 });
@@ -91,14 +91,14 @@ test('a commit only on the remote ticket branch is in the worktree of the next r
 test('both sides hold work: the side with the newest saved commit goes on and the other is kept under refs/parted', async () => {
   const r = rig();
   const saved = await stop(r, 'R-1', { 'mine.txt': 'mine\n' });
-  g(r.origin, 'branch', '-D', 'of/T-1'); // the save pushed its branch; the remote's own side is work from another machine
-  g(r.other, 'checkout', '-q', '-b', 'of/T-1');
+  g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2'); // the save pushed its branch; the remote's own side is work from another machine
+  g(r.other, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   writeFileSync(join(r.other, 'theirs.txt'), 'theirs\n');
-  g(r.other, 'add', '.'); g(r.other, 'commit', '-q', '-m', 'other work'); g(r.other, 'push', '-q', 'origin', 'of/T-1');
+  g(r.other, 'add', '.'); g(r.other, 'commit', '-q', '-m', 'other work'); g(r.other, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
   assert.ok(existsSync(join(got.path, 'mine.txt')) && !existsSync(join(got.path, 'theirs.txt')));
   assert.equal(r.wt.resumed('R-2').parted.length, 1);
-  assert.ok(g(r.repo, 'for-each-ref', 'refs/parted/').includes('refs/parted/of/T-1/'));
+  assert.ok(g(r.repo, 'for-each-ref', 'refs/parted/').includes('refs/parted/of/b-cd4a8a25abc2/'));
   assert.ok(await r.wt.ancestor('R-2', saved.head, 'HEAD'));
   assert.match(got.handover, /refs\/parted/);
 });
@@ -112,8 +112,8 @@ test('a remote that cannot be read makes the step wait and builds no worktree fr
 test('a saved commit that is on neither side raises one alarm that names it, and the run does not start', async () => {
   const r = rig();
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
-  g(r.origin, 'branch', '-D', 'of/T-1');
-  g(r.repo, 'branch', '-D', 'of/T-1');
+  g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
   await assert.rejects(() => resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket }), e => !!e.missingSaved);
   const alarm = r.db.alarms().find(a => a.key.startsWith('saved:missing:'));

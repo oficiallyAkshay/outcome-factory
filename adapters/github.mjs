@@ -777,6 +777,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return ((await json('pr', 'list', '--state', 'open', '--json', 'number,headRefName,headRefOid,baseRefName,statusCheckRollup', '--limit', '1000')) ?? [])
         .map(p => ({ number: p.number, branch: p.headRefName, commit: p.headRefOid, base: p.baseRefName, contexts: (p.statusCheckRollup ?? []).map(c => c.context ?? c.name) }));
     },
+    // One read of the pull requests of this repository (the open ones and the latest closed ones): for each number, a signature of
+    // what a merge wait reacts to (its state, whether it conflicts or is behind, its head and the state of each check). The engine's
+    // look compares it with the last one, so a wait that nothing changed starts no job (src/controller.mjs mergeLookTick).
+    async prStates() {
+      const list = (await json('pr', 'list', '--state', 'all', '--json', 'number,state,mergeable,mergeStateStatus,headRefOid,statusCheckRollup,autoMergeRequest', '--limit', '300')) ?? [];
+      return list.map(p => ({ number: p.number, signature: JSON.stringify([p.state, p.mergeable, p.mergeStateStatus, p.headRefOid, !!p.autoMergeRequest, (p.statusCheckRollup ?? []).map(c => [c.name ?? c.context, c.status ?? c.state, c.conclusion ?? null])]) }));
+    },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
     async fetchPr(number, { cwd: dir = cwd, remote = cfgRemote } = {}) {
       await run('git', ['fetch', '--quiet', remote, `+refs/pull/${number}/head:refs/remotes/${remote}/pull/${number}`], dir ? { cwd: dir } : undefined);
@@ -1412,6 +1419,7 @@ export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
   const at = rest.at(-1) && typeof rest.at(-1) === 'object' ? rest.pop() : null, texts = rest;
   const recorded = known && at ? known({ ...at, branch }) : null;
   if (recorded) return recorded;
+  if (branch?.startsWith(prefix) && /^b-[0-9a-f]{12}$/.test(branch.slice(prefix.length))) return null; // a digest, not a ticket: only the record reads it
   if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
   for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
   return null;
