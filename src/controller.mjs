@@ -573,7 +573,7 @@ export function createController(db0, cfg) {
   const noCell = new Set();
   function localCell(r, step) {
     const at = cellsOf(r);
-    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarms().some(a => a.key === `nolocal:${r.id}`)) db.clearAlarm(`nolocal:${r.id}`); return true; }
+    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarmed(`nolocal:${r.id}`).count) db.clearAlarm(`nolocal:${r.id}`); return true; }
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
@@ -612,16 +612,16 @@ export function createController(db0, cfg) {
     const key = `handoff:${r.id}`;
     try { await adapters.agent.handOff({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket }, db: db0 }); }
     catch (e) {
-      if (e?.stays) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
+      if (e?.stays) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
       const why = String(e?.message ?? e);
       // A short fault (no network, a busy server) ends by itself: the run stays here and the next tick tries again. That is no fault to raise.
-      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${why.slice(0, 200)}`); return 'kept'; }
+      if (isShortFault(e)) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${why.slice(0, 200)}`); return 'kept'; }
       // The worktree path is long and says nothing: without it the reason of the refusal fits in the text.
       const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${why.replace(/the worktree \S+ was kept: /, '').slice(0, 300)}), so it stays here and waits for a local slot.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
       return 'kept';
     }
-    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    if (db.alarmed(key).count) db.clearAlarm(key);
     leaveFar(db, r.id);
     log(`${r.id} has no local cell: its work is on its branch and it goes ${where}`);
     return where;
@@ -641,13 +641,13 @@ export function createController(db0, cfg) {
     catch (e) {
       // A lost network (a host that does not resolve, a timeout) ends by itself: the run stays and the next pass tries again, so it is
       // logged once and raised never (it raised on every offline spell, 3 tickets at once).
-      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
+      if (isShortFault(e)) { if (db.alarmed(key).count) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
       const text = `${r.ticket} waits for a free slot on the other machine: its work is only there (${String(e?.message ?? e).slice(0, 200)}), so it cannot go on ${where === 'local' ? 'here' : 'on Railway'} yet.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays on the other machine: ${text}`); }
       return null;
     }
     handBackWaits.delete(r.id);
-    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    if (db.alarmed(key).count) db.clearAlarm(key);
     leaveFar(db, r.id);
     log(`${r.id} finds no free slot on the other machine: its work is on its branch and it goes ${where}`);
     return where;
