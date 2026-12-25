@@ -6,6 +6,7 @@ import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
 import { choiceFaults, engineAct, promisesFact } from './choice-rules.mjs';
 import { time } from './until.mjs';
+import { chatLines } from './question-chat.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { pageUrl } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
@@ -743,7 +744,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) + chatLines(db, ticket) } });
     db.refreshStage(ticket);
     return true;
   });

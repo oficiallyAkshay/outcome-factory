@@ -2535,6 +2535,28 @@
         }
       }
     },
+    "/api/questions/{ticket}/chat": {
+      "get": {
+        "summary": "The chat of a ticket's questions, oldest message first, across its rounds. A closed question's chat reads the same.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Each message keeps who wrote it (owner or agent) and when. open tells whether a question is open now.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ticket": { "type": "string" }, "open": { "type": "boolean" }, "messages": { "type": "array", "items": { "type": "object", "required": ["id", "from", "text", "at"], "properties": { "id": { "type": "string" }, "from": { "type": "string", "enum": ["owner", "agent"] }, "text": { "type": "string" }, "at": { "type": "integer" }, "round": { "type": ["integer", "null"] }, "status": { "type": "string", "enum": ["waiting", "sent", "failed"], "description": "An owner message only: failed means its reply failed and it can be sent again." } } } } } } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "Send the owner's message to a read-only reply agent. It records no answer, starts no round and changes no work. With retry (the id of a failed message) it sends that message again.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string" }, "retry": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "The chat with the reply.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ticket": { "type": "string" }, "open": { "type": "boolean" }, "messages": { "type": "array", "items": { "type": "object", "required": ["id", "from", "text", "at"], "properties": { "id": { "type": "string" }, "from": { "type": "string", "enum": ["owner", "agent"] }, "text": { "type": "string" }, "at": { "type": "integer" }, "round": { "type": ["integer", "null"] }, "status": { "type": "string", "enum": ["waiting", "sent", "failed"], "description": "An owner message only: failed means its reply failed and it can be sent again." } } } } } } } } },
+          "400": { "description": "No text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket, or no such message to send again.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The question is closed, or the message already has its reply.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The reply failed. The message stays, marked failed, and can be sent again with retry.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/questions/{ticket}/{round}/preview": {
       "post": {
         "summary": "Start a preview of the question's commit from the repository's preview setting. A second start returns the running one.",
