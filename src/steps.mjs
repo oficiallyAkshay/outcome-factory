@@ -139,6 +139,19 @@ export function builtins(adapters, rules = {}) {
       return NO_CHANGE;
     }
   };
+  // The merge waits arm a pull request again too: one the host refuses as empty is closed there the same way and the wait ends as merged.
+  const EMPTY = Symbol('empty');
+  const armAgain = async (db, run, ticket, n) => {
+    try { return await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }); }
+    catch (e) {
+      if (e?.faultCause !== 'pr-empty') throw e;
+      const h = hub(ticket, run), branch = (await h.pr?.(n).catch(() => null))?.branch;
+      await h.closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+      if (branch) await h.deleteBranch?.(branch);
+      clearMergeStuck(db, ticket.id);
+      return EMPTY;
+    }
+  };
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -472,7 +485,8 @@ export function builtins(adapters, rules = {}) {
       }
       if (!clash && armedOn === false && db.meta(`clash:${run}`)) {
         db.meta(`clash:${run}`, null);
-        const armed = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+        const armed = await armAgain(db, run, ticket, n);
+        if (armed === EMPTY) return true;
         ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`)].filter(Boolean));
         return false;
       }
@@ -490,7 +504,8 @@ export function builtins(adapters, rules = {}) {
         else {
           offWhy = `GitHub turned the automatic merge of pull request ${n} off`;
           try {
-            const said = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+            const said = await armAgain(db, run, ticket, n);
+            if (said === EMPTY) return true;
             if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts'; }
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
@@ -544,7 +559,11 @@ export function builtins(adapters, rules = {}) {
         if (clash) ctx.said.why = clashWhy(clash, n);
         return false;
       }
-      if (Object.values(outputs).includes(MERGE_LATER) && await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }) === MERGE_LATER) later = true;
+      if (Object.values(outputs).includes(MERGE_LATER)) {
+        const said = await armAgain(db, run, ticket, n);
+        if (said === EMPTY) return true;
+        if (said === MERGE_LATER) later = true;
+      }
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
       let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
