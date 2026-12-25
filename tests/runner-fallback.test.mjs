@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runnerFallback, LABEL } from '../src/runner-fallback.mjs';
+import { kernelOn } from './fake-gh.mjs';
 
 const MIN = 60_000;
+const fallback = (db, { fetch, lend, now, ...o }) => runnerFallback(db, { kernel: kernelOn(fetch, { lend, now }), now, ...o });
 // A fake GitHub: queued runs with their jobs, a variable, and the calls made.
 function github({ jobs, variable = true }) {
   const calls = [], t = { now: 10 * MIN };
@@ -20,7 +22,7 @@ function github({ jobs, variable = true }) {
 }
 const alarms = [];
 const db = { alarm: a => alarms.push(a) };
-const make = (gh, extra = {}) => runnerFallback(db, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 't', now: () => gh.t.now, ...extra });
+const make = (gh, extra = {}) => fallback(db, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/a' } }), fetch: gh.fetch, now: () => gh.t.now, ...extra });
 
 test('a railway-ci job that waited over 3 minutes moves its run to GitHub with one alarm', async () => {
   alarms.length = 0;
@@ -70,28 +72,28 @@ function etagGithub({ repos = ['o/a'], variable = new Set(repos), workflows = {}
   return { fetch, calls, t, repos: () => Object.fromEntries(repos.map(r => [r, { github: r }])) };
 }
 
-test('with a pool, no read uses the login token, and the writes stay with the login', async () => {
+test('with a pool, only the read of the rights to write uses the login, and the writes stay with it', async () => {
   alarms.length = 0;
   const gh = etagGithub();
   gh.t.now = 12 * MIN;
-  const fb = runnerFallback(db, { repos: gh.repos, fetch: gh.fetch, token: async () => 'login', lend: async () => ({ token: 'lent' }), now: () => gh.t.now });
+  const fb = fallback(db, { repos: gh.repos, fetch: gh.fetch, lend: async () => ({ token: 'lent' }), now: () => gh.t.now });
   assert.equal(await fb.pass(), 1);
   const reads = gh.calls.filter(c => c.method === 'GET'), writes = gh.calls.filter(c => c.method !== 'GET');
   assert.ok(reads.length >= 3);
-  assert.ok(reads.every(c => c.auth === 'Bearer lent'));
+  assert.ok(reads.every(c => c.auth === (c.path === 'repos/o/a' ? 'Bearer login' : 'Bearer lent')));
   assert.ok(writes.length >= 3 && writes.every(c => c.auth === 'Bearer login'));
 });
 
 test('with no lent token the reads go with the login', async () => {
   const gh = etagGithub({ stuckRun: false });
-  await runnerFallback(db, { repos: gh.repos, fetch: gh.fetch, token: async () => 'login', lend: async () => null, now: () => gh.t.now }).pass();
+  await fallback(db, { repos: gh.repos, fetch: gh.fetch, lend: async () => null, now: () => gh.t.now }).pass();
   assert.ok(gh.calls.every(c => c.auth === 'Bearer login'));
 });
 
 test('an unchanged list is asked with its ETag, and a run queued past the limit is still moved', async () => {
   alarms.length = 0;
   const gh = etagGithub();
-  const fb = runnerFallback(db, { repos: gh.repos, fetch: gh.fetch, token: async () => 't', now: () => gh.t.now, waitMs: 5 * MIN });
+  const fb = fallback(db, { repos: gh.repos, fetch: gh.fetch, now: () => gh.t.now, waitMs: 5 * MIN });
   assert.equal(await fb.pass(), 0); // the job queued at minute 8 has waited 2 minutes
   gh.t.now = 14 * MIN; // 6 minutes now, the list unchanged
   assert.equal(await fb.pass(), 1);
@@ -103,7 +105,7 @@ test('an unchanged list is asked with its ETag, and a run queued past the limit 
 
 test('a repository with no runner variable and no railway-ci workflow is not read at each pass', async () => {
   const gh = etagGithub({ repos: ['o/a', 'o/b', 'o/c'], variable: new Set(['o/a']), workflows: { 'o/c': 'runs-on: [railway-ci]' } });
-  const fb = runnerFallback(db, { repos: gh.repos, fetch: gh.fetch, token: async () => 't', now: () => gh.t.now, waitMs: 60 * MIN });
+  const fb = fallback(db, { repos: gh.repos, fetch: gh.fetch, now: () => gh.t.now, waitMs: 60 * MIN });
   await fb.pass(); await fb.pass();
   const listed = repo => gh.calls.filter(c => c.path.startsWith(`repos/${repo}/actions/runs?`)).length;
   assert.equal(listed('o/a'), 2);
@@ -114,10 +116,10 @@ test('a repository with no runner variable and no railway-ci workflow is not rea
   assert.ok(gh.calls.filter(c => c.path.startsWith('repos/o/b/')).length > checks);
 });
 
-test('the pass stops while the token has fewer than 500 calls left', async () => {
+test('the pass stops while the sign-in has 100 calls or fewer left', async () => {
   const gh = etagGithub({ repos: ['o/a', 'o/b'] });
-  const low = async (...a) => { const r = await gh.fetch(...a); return new Response(r.body, { status: r.status, headers: { ...Object.fromEntries(r.headers), 'x-ratelimit-remaining': '499', 'x-ratelimit-reset': String(Math.floor(gh.t.now / 1000) + 600) } }); };
-  const fb = runnerFallback(db, { repos: gh.repos, fetch: low, token: async () => 't', now: () => gh.t.now });
+  const low = async (...a) => { const r = await gh.fetch(...a); return new Response(r.body, { status: r.status, headers: { ...Object.fromEntries(r.headers), 'x-ratelimit-remaining': '50', 'x-ratelimit-reset': String(Math.floor(gh.t.now / 1000) + 600) } }); };
+  const fb = fallback(db, { repos: gh.repos, fetch: low, now: () => gh.t.now });
   await fb.pass();
   const after = gh.calls.length;
   await fb.pass();
@@ -131,7 +133,7 @@ function refusing({ refuse = ['/actions/variables/'], headers = {}, loginRefuses
   const fetch = async (url, { method, headers: h }) => {
     const path = url.replace('https://api.github.com/', ''), auth = h.authorization;
     calls.push({ method, path, auth });
-    if (refuse.some(k => path.includes(k)) && (auth === 'Bearer lent' || loginRefuses)) return new Response('{}', { status: 403, headers });
+    if (refuse.some(k => path.includes(k)) && (auth === 'Bearer lent' || loginRefuses)) return new Response(JSON.stringify({ message: headers['retry-after'] || headers['x-ratelimit-remaining'] ? 'API rate limit exceeded' : 'Resource not accessible by integration' }), { status: 403, headers });
     if (path.includes('/actions/variables/')) return new Response('{}', { status: 200, headers: { etag: '"v1"' } });
     if (path.includes('/actions/runs?')) return new Response(JSON.stringify({ workflow_runs: [] }), { status: 200 });
     return new Response('{}', { status: 200 });
@@ -143,7 +145,7 @@ const lendOf = async () => ({ token: 'lent' });
 test('a variable the lent token is refused is read with the login, and the run lists stay on the lent token', async () => {
   const gh = refusing(), kv = new Map(), t = { now: 10 * MIN };
   const d = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
-  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => t.now });
+  const fb = fallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, lend: lendOf, now: () => t.now });
   await fb.pass();
   const v = gh.calls.filter(c => c.path.includes('/actions/variables/')), lists = gh.calls.filter(c => c.path.includes('/actions/runs?'));
   assert.deepEqual(v.map(c => c.auth), ['Bearer lent', 'Bearer login']); // refused once, then the login
@@ -155,23 +157,23 @@ test('a variable the lent token is refused is read with the login, and the run l
 
 test('a read of another kind the lent token is refused goes once to the login and stays there', async () => {
   const gh = refusing({ refuse: ['/actions/runs?'] }), t = { now: 10 * MIN };
-  const fb = runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => t.now });
+  const fb = fallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, lend: lendOf, now: () => t.now });
   await fb.pass(); t.now += 6 * MIN; await fb.pass();
   assert.deepEqual(gh.calls.filter(c => c.path.includes('/actions/runs?')).map(c => c.auth), ['Bearer lent', 'Bearer login', 'Bearer login']);
 });
 
 test('a 403 that carries a rate-limit sign is not a refusal of the token', async () => {
   for (const headers of [{ 'x-ratelimit-remaining': '0' }, { 'retry-after': '60' }]) {
-    const gh = refusing({ headers }), fb = runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, token: async () => 'login', lend: lendOf, now: () => 10 * MIN });
-    await assert.rejects(fb.pass(), e => e.status === 403);
-    assert.ok(gh.calls.every(c => c.auth === 'Bearer lent'));
+    const gh = refusing({ headers }), fb = fallback(db, { repos: () => ({ a: { github: 'o/a' } }), fetch: gh.fetch, lend: lendOf, now: () => 10 * MIN });
+    assert.equal(await fb.pass(), 0); // the spent limit ends the pass
+    assert.deepEqual(gh.calls.filter(c => c.auth !== 'Bearer lent').map(c => c.path), ['repos/o/a']); // only the read of the rights
   }
 });
 
 test('a repository refused by both sign-ins is held by the guard with its status, and the others are still read', async () => {
   const gh = refusing({ loginRefuses: true }), kv = new Map(), raised = [];
   const d = { alarm: a => raised.push(a), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v) };
-  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }), fetch: gh.fetch, token: async () => 'login', now: () => 10 * MIN });
+  const fb = fallback(d, { repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }), fetch: gh.fetch, now: () => 10 * MIN });
   await fb.pass(); // the refusal stops the call for o/a; it does not throw
   assert.ok(raised.some(a => a.key === 'engine:refused:runner-watch:o/a' && /403/.test(a.text)));
   assert.ok(gh.calls.some(c => c.path.startsWith('repos/o/b/')));
@@ -190,7 +192,7 @@ test('the variable is read again after 5 minutes with the ETag, for a repository
     if (path.includes('/actions/variables/')) return headers['if-none-match'] ? new Response(null, { status: 304 }) : new Response('{}', { status: 404 });
     return new Response('[]');
   };
-  const fb = runnerFallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch, token: async () => 'l', now: () => t.now });
+  const fb = fallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch, now: () => t.now });
   await fb.pass(); t.now += 4 * MIN; await fb.pass();
   assert.equal(calls.filter(c => c.path.includes('/variables/')).length, 1);
   assert.equal(kv.get('runner-read:o/a'), 10 * MIN); // the 404 of a variable not set is a read
@@ -226,7 +228,7 @@ test('a repository the sign-in cannot write to is not read for a variable, and c
     return new Response('{}', { status: 403 });
   };
   const store = { alarm() {}, kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), kvKeys: () => [], kvDelete: () => false, clearAlarm() {} };
-  const w = runnerFallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, token: async () => 't', now: () => 10 * MIN });
+  const w = fallback(store, { repos: () => ({ x: { github: 'o/x' } }), fetch, now: () => 10 * MIN });
   assert.equal(await w.pass(), 0);
   assert.deepEqual(calls, ['GET repos/o/x']);
   assert.equal(kv.get('runner-read:o/x'), 10 * MIN);
