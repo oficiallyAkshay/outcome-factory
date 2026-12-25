@@ -106,6 +106,13 @@ export function isStopFault(e, { named = false } = {}) {
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
+// The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
+// short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+export function mainUnread(branch, e) {
+  const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
+  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+}
+
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
 // runner and the GitHub adapter both call this, so a kind added here is read the same way by both.
 export const KINDS = ['transient', 'conflict', 'checks-failed', 'billing', 'refused', 'silent', 'fatal'];
