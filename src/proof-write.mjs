@@ -2,7 +2,7 @@
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';
-import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges, measureFault } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -81,7 +81,8 @@ export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.
 export function coverFaults(proofs, reasons, lines, opts = {}) {
-  return [...proofsFaults(proofs, lines, opts), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+  const unnamed = (Array.isArray(proofs) ? proofs : []).flatMap((p, i) => { const f = measureFault(p?.proof); return f ? [`proofs[${i}]: line ${p.line} proof is refused: ${f}`] : []; });
+  return [...proofsFaults(proofs, lines, opts), ...unnamed, ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
 }
 
 // A short repository name in a proof's source (or its evidence) becomes the full owner/name of the one repository of `info`
