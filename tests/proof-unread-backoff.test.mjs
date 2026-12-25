@@ -34,6 +34,19 @@ test('each next read of an unread proof waits twice as long, up to a day', () =>
   assert.ok(gaps.slice(8).every(g => g === 1440), 'and never waits past a day');
 });
 
+test('an edited proof is read on its own clock, not on the wait of the source it replaced', () => {
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10, 30, 70, 150]) unread(T0 + m * MIN, { code: 'checkout-behind' });
+  clock.now = T0 + 150 * MIN;
+  const next = () => (nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).at - clock.now) / MIN;
+  assert.equal(next(), 160, 'five unread reads of one source wait 32 times the clock');
+  db.setTypedProof('G', 1, { ...proof, source: { ...proof.source, command: 'echo 2' } });
+  assert.ok(next() <= 5, 'the new source is read at its next clock time');
+  clock.now += 5 * MIN;
+  unread(clock.now, { code: 'checkout-behind' });
+  assert.equal(next(), 10, 'its own first unread read waits twice the clock');
+});
+
 test('without the unread run the clock is the line\'s own', () => {
   const { db, l } = world();
   assert.equal(backoffAt(db.checkIns('G', 1), 5 * MIN), null);

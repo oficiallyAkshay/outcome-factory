@@ -32,6 +32,15 @@ test('a pool with no room answers null and says until when, and is not asked aga
   }
 });
 
+test('a pool that says on stderr alone that every app is spent has no room until that time', async () => {
+  const until = Date.parse('2026-01-01T10:10:00Z');
+  const p = pool((n, t) => (n === 1 ? Object.assign(new Error('node exited 3'), { code: 3, out: '', err: `[poolshark] no app can lend in reads: every app is spent until ${new Date(until).toISOString()} (until_epoch=${until / 1000})\n` }) : lease(n, t)));
+  assert.equal(await p.lent(), null);
+  assert.equal(p.lent.until, until);
+  p.advance(600_000);
+  assert.equal((await p.lent()).token, 'token-2');
+});
+
 test('a pool command that failed throws a transient error that names the command, and never repeats its output', async () => {
   for (const bad of [Object.assign(new Error('spawn poolshark ENOENT'), { code: 'ENOENT' }), 'secret-token not json', { secret: 'secret-token' }]) {
     const p = pool(() => bad);

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
-import { answerStore, isFixed, plainFault, readAnswer } from './kept-reads.mjs';
+import { answerStore, isFixed, isShared, plainFault, readAnswer } from './kept-reads.mjs';
 import { classify, isRateFault } from './error-kind.mjs';
 import { RateLimited, budgetOf } from '../adapters/github.mjs';
 export { RateLimited };
@@ -26,6 +26,7 @@ const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'r
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
 const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = HOUR, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
+const NO_ACCESS_KEY = 'github:no-access'; // kept, so an engine that starts again does not have each such read refused once more
 
 const defaultRun = (cmd, args, opts) => outboundRun({ call: 'gh', target: args.join(' ').match(/(?:repos\/|--repo )([\w.-]+\/[\w.-]+)/)?.[1] ?? 'local' }, cmd, args, opts);
 const pathOf = args => (args[0] === 'api' ? args.slice(1).find((a, i, all) => !a.startsWith('-') && !['-H', '--header', '-X', '--method', '-f', '-F', '--field', '--raw-field', '--input', '-q', '--jq', '-t', '--template'].includes(all[i - 1])) ?? '' : '');
@@ -36,6 +37,7 @@ const explain = (cmd, code, out, err) => {
   const body = /^HTTP\/\S+ \d{3}/.test(out) ? readAnswer(out).body : out;
   return `${cmd} exited ${code}: ${err.trim().slice(-500)}${body.trim() ? `\n${body.trim().slice(-2000)}` : ''}`;
 };
+const CUT_OFF = /unexpected end of JSON input/i;
 // What the answer's headers say of the budget it was counted on.
 function limitsOf(text) {
   if (!/^HTTP\/\S+ \d{3}/.test(String(text ?? ''))) return null;
@@ -60,6 +62,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const flights = new Map(); // one read in hand for each question
   const budgets = new Map(); // `<sign-in>:<budget>` -> { remaining, reset }, from the answers' headers
   const noAccess = new Map(); // a repository (or one of its paths) the lent sign-in may not read -> until
+  try { for (const [k, until] of JSON.parse(db?.kv?.(NO_ACCESS_KEY) ?? '[]')) if (until > now()) noAccess.set(k, until); } catch { /* none kept */ }
   const reached = new Set(); // repositories a lent sign-in has read
   const readBy = new Set(); // `<lent sign-in> <repository>` it has read
   const gone = new Map(); // `<repository> <path>` the login too answered 404 -> until
@@ -142,7 +145,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
 
   // ----- one call -----
   // lent: the pool's token, or null for the login. The answer is { text, status, etag, changed }.
-  async function once(args, o, lent, { action, kind, key }) {
+  async function once(args, o, lent, { action, kind, key }, bare = false) {
     const top = args[0], path = pathOf(args), res = budgetOf(args);
     const all = [...args, ...(o.repo && top !== 'api' && !args.includes('--repo') && !args.includes('-R') ? ['--repo', o.repo] : [])];
     const rest = all.slice(1), whole = rest.some(a => WHOLE.test(a));
@@ -150,8 +153,9 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const keep = get && !path.includes('{');
     const fixed = keep && isFixed(path);
     const sign = signOf(lent), who = fixed ? 'fixed' : sign, signIn = lent ? (o.merge ? 'merge' : 'lent') : 'login';
-    const entry = keep ? store.get(key) : null, was = entry?.by[who] ?? null;
+    const entry = keep ? store.get(key) : null;
     const last = entry && Object.values(entry.by).sort((a, b) => b.at - a.at)[0];
+    const was = bare ? null : entry?.by[who] ?? (isShared(path) && last?.etag ? last : null);
     let cmd = all;
     if (get) cmd = ['api', '-i', ...rest, ...(was?.etag ? ['-H', `If-None-Match: ${was.etag}`] : [])];
     else if (top === 'api' && path === 'graphql' && !whole) cmd = [...all, '-i'];
@@ -170,6 +174,10 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       note(sign, res, lim, free);
       count(action, signIn, free);
       if (free) { if (!held(sign)) paused.delete(sign); store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
+      // A read sent with its saved ETag that GitHub answers with a 5xx, or with an answer cut off, is asked once more without it: the
+      // same ETag would fail the same way at every try. A second fault is GitHub's and is thrown.
+      if (added && !bare && was?.etag && (Number(e?.status) >= 500 || CUT_OFF.test(`${e?.err ?? ''}\n${e?.message ?? ''}`))) return once(args, o, lent, { action, kind, key }, true);
+      if (bare && e && typeof e === 'object' && (Number(e.status) >= 500 || CUT_OFF.test(`${e.err ?? ''}\n${e.message ?? ''}`))) e.github = true;
       if (e && typeof e === 'object') {
         e.signIn = lent ? 'lent' : 'login';
         // A refusal that says no call is left is a spent limit, whatever its words. One with calls left that names a secondary
@@ -321,6 +329,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
         if (!reached.has(repo) && !/not accessible by integration/i.test(e.message)) noAccess.set(repo, now() + NO_ACCESS_MS);
         else noAccess.set(here, now() + NO_ACCESS_MS);
         if (noAccess.size > 500) noAccess.delete(noAccess.keys().next().value);
+        try { db?.kv?.(NO_ACCESS_KEY, JSON.stringify([...noAccess].filter(([, until]) => until > now()))); } catch { /* asked once more after a start */ }
         return got;
       }
     }

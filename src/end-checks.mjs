@@ -12,6 +12,7 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { keep, pictured, unpictured, unpaired, doubtful, dropCode, ASK_AGAIN, ASK_PAIR, ASK_SHOWS } from './pictures.mjs';
+import { noPick } from './roles.mjs';
 import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld } from './picks.mjs';
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf } from './documents.mjs';
@@ -258,7 +259,9 @@ async function heldList(c) {
   return GO;
 }
 // A redo of this run (a conflict or failed checks sends the build again) opens a send-back once more: the earlier round used it up.
-const redoTag = c => { const n = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length; return n ? `:redo${n}` : ''; };
+// A redo is kept under `redo:<run>:` or, when the engine diagnosed its cause (a conflict with main), under `diagnosed:<run>:`.
+export const redosOf = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key?.startsWith(`redo:${run}:`) || x.key?.startsWith(`diagnosed:${run}:`)).length;
+const redoTag = c => { const n = redosOf(c.db, c.ticket.id, c.run); return n ? `:redo${n}` : ''; };
 const bareGateFail = c => doneAgent(c) && !c.found.length && !c.carry && gateFailed(c.out);
 
 // A report that says its gate failed and gives no `findings` list goes back once for that list, open items only, before any
@@ -327,7 +330,7 @@ async function undoneBack(c) {
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
   // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
   // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
-  const redos = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length;
+  const redos = redosOf(c.db, c.ticket.id, c.run);
   return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 
@@ -398,6 +401,26 @@ async function capOut(c) {
   return GO;
 }
 
+// A read-only build of a ticket ruled no pick (src/roles.mjs noPick) never puts its findings to the owner as a pick. One that is his call is
+// still asked on its own (buildFindings); the others are filed as one fix outcome by the run itself, so a result with no filing plan goes
+// back once, and a second one with none fails the step. A ticket with the role audit-pick or owner-review asks as before.
+const NO_PICK_BACK = 'This ticket rules that the owner gets no pick of findings, and your findings need no ticket yet. File them as one fix outcome with `outcome-factory file` (on a cell with no such command, give the plan as "filing", docs/filing.md), then send the whole RESULT line again. A finding with "needsOwner": true is asked on its own and needs no filing.';
+async function noPickFindings(c) {
+  if (!doneAgent(c) || !c.readOnly || c.before || !c.found.length || c.runbook.id === 'audit') return GO;
+  const self = nowTicket(c);
+  if (!noPick(self, self.parent ? c.db.ticket(self.parent) : null)) return GO;
+  let roles = [];
+  try { roles = (await c.adapters?.tracker?.roles?.(c.ticket.id)) ?? []; } catch { /* a role read that fails leaves the ruling as it is */ }
+  if (roles.includes('audit-pick') || roles.includes('owner-review')) return GO;
+  const ordinary = c.found.filter(f => !needsOwner(f));
+  if (ordinary.length && !c.out.filingReceipt && !c.out.undoneFiled)
+    return back(`no-pick-file:${c.at}`, NO_PICK_BACK, { otherwise: fatal(`the findings of a ticket ruled no pick came back unfiled: ${ordinary.map(f => f.key).join(', ')}`, { shape: true }) });
+  c.ruled = true;
+  c.found = c.found.filter(needsOwner);
+  if (!c.found.length && !c.carry) c.out = { ...c.out, noChange: true };
+  return GO;
+}
+
 // A pick he made once on this ticket or in its review is not asked again (src/questions.mjs, pickedBefore).
 function pickedOnce(c) {
   const { db, ticket, found } = c;
@@ -433,7 +456,7 @@ function questionShape(c) {
 // picture or a change with no before and after goes back with the pictures asked for.
 async function pickPictures(c) {
   const { db, before } = c;
-  c.pick = !c.had && (c.found.length || c.carry) && !!(c.required || c.readOnly || before || await pickGated(c.adapters, c.ticket, c.runbook, c.gatedBy));
+  c.pick = !c.had && !c.ruled && (c.found.length || c.carry) && !!(c.required || c.readOnly || before || await pickGated(c.adapters, c.ticket, c.runbook, c.gatedBy));
   if (!c.pick) return GO;
   const doubt = doubtful(c.found), clean = dropCode(c.found);
   const gone = new Set(clean.dropped.map(d => basename(String(d))));
@@ -473,7 +496,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
-  filePlan, filingOwed, capOut, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

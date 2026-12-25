@@ -86,6 +86,8 @@ export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
 // The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
 export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
+// The words of a token pool command that failed (adapters/github.mjs lender).
+export const POOL_FAULT_TEXT = /^the GitHub token pool command /;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 // A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the
@@ -125,11 +127,11 @@ export function classify(e) {
   return isShortFault(e) ? 'transient' : 'fatal';
 }
 
-// A conflict instruction from before the merge change (a rewrites mark and no rebase mark) is read the new way: a merge of main, on any machine.
+// A conflict instruction from before the merge change (a rewrites mark: a rebase of main, also in a rebase-only repository) is read the new way: a merge of main, on any machine.
 export const REBASE_TEXT = 'Fetch origin, rebase this branch on origin/main';
 export const MERGE_TEXT = 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)';
 // The diagnosed send-back of before had no conflict mark: its text names the rebase.
-export const oldConflict = b => !!b?.rewrites && !b.rebase && (!!b.conflict || String(b.text ?? '').includes(REBASE_TEXT));
+export const oldConflict = b => !!b?.rewrites && (!!b.conflict || String(b.text ?? '').includes(REBASE_TEXT));
 
 // What a card says of a run whose checks GitHub started none of because the account's Actions budget is used up (src/actions-budget.mjs).
 export const BUDGET_WORDS = 'GitHub started no check: the Actions budget is used up.';
