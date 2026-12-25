@@ -118,7 +118,7 @@ async function boot() {
   try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
 async function bootOne(cfg) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo });
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true });
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
