@@ -724,6 +724,10 @@ const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
 
+// How long a read trusts that no other process wrote, inside one turn of the event loop; and the writes of all connections of this process.
+const LOOK_MS = 20;
+let writes = 0;
+
 // check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
@@ -745,6 +749,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (existed && [11, 26].includes(e.errcode & 255)) refuse(path, `cannot be read (${e.message})`, copyTo); // damaged, or no database at all
     throw e;
   }
+  // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
+  db.exec(`PRAGMA cache_size=${job ? -8_192 : -65_536}`);
   let ticketsCache = null, tracker;
   const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
@@ -763,11 +769,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // Whether this connection may have written since the view last looked: a statement that is no plain read, or an exec. A pass makes
   // tens of thousands of reads with no write between them, and the count of its own writes was half the check of each one.
   let wrote = true;
+  // Whether another process wrote costs two file locks to ask, so it is asked once for each turn of the event loop, and again after
+  // LOOK_MS in a long one. News of another process's write always comes in a later turn. A write by any connection of this process, and
+  // every BEGIN, makes the next read ask at once.
+  let looked = -Infinity, lookedAt = -1;
+  const turnEnds = () => { looked = -Infinity; };
   const prepare = db.prepare.bind(db), exec = db.exec.bind(db);
-  db.exec = sql => { wrote = true; return exec(sql); };
+  db.exec = sql => { wrote = true; writes++; try { return exec(sql); } finally { writes++; } };
   db.prepare = sql => {
     const p = prepare(sql);
-    if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; return f(...a); }; }
+    if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return f(...a); } finally { writes++; } }; }
     return p;
   };
   const stampRows = db.prepare('SELECT tbl, n FROM stamps');
@@ -818,8 +829,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
   };
   const fresh = () => {
+    if (!wrote && lookedAt === writes && performance.now() - looked < LOOK_MS) return;
     const t = wrote ? ownWrites.get()[0] : view.t, d = otherWrites.get()[0];
     wrote = false;
+    if (looked === -Infinity) setImmediate(turnEnds).unref();
+    looked = performance.now(); lookedAt = writes;
     if (t === view.t && d === view.d) return;
     try { moved(t, d); } catch (e) { dropView(); throw e; } // a read of what changed failed: the write is not counted as seen, so nothing kept before it is safe
   };
