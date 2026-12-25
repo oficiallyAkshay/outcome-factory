@@ -1047,7 +1047,7 @@ export function createController(db, cfg) {
       // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
