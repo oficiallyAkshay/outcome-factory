@@ -675,6 +675,16 @@ test('a proof check reads on the cheap model, and a judged-text source asks for 
   assert.deepEqual(seen.map(a => arg(a, '--model')), ['haiku', 'my-check', 'big', 'judge']);
 });
 
+test('a worktree the agent left on the branch named for its ticket (of/T-9) goes back to the run branch with its commits, and the run goes on', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  let head;
+  const named = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { if (c === 'git') return execFileSync(c, a).toString(); execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']); execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '--allow-empty', '-m', 'work']); head = execFileSync('git', ['-C', o.cwd, 'rev-parse', 'HEAD']).toString().trim(); return sample; } });
+  const out = await named.run({ run: 'T-9#1-2', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, 'of/b-f5d132d4bb1d');
+  assert.equal(execFileSync('git', ['-C', join(dir, 'T-9-1-2'), 'rev-parse', 'HEAD']).toString().trim(), head);
+});
+
 test('replay of run OSS-5112#1798163642917-19: an agent on of/OSS-5112 whose work conflicts with the run branch ends the run without the worktree-branch fault', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
