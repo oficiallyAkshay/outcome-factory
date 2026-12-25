@@ -37,6 +37,10 @@ for each part ([file](reference/file.md)).
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
   outcome's ticket could meet belongs on that later outcome.
+- **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
+  and `Looked up` (facts found). The door writes each one whole after the Done when list and before `Other outcomes`. A title of
+  `Done when` or `Other outcomes` is a fault. A plan with `into` takes none. A field the plan does not know (at the plan, `outcome`,
+  a ticket or a fate) is a fault that names it: nothing is filed, so no ruling is dropped in silence.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
   ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
