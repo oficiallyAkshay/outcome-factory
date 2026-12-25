@@ -641,7 +641,7 @@ async function applyRepoMove(db, { run, sid, ticket, to, reason, adapters }) {
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${reason ? `: ${String(reason).slice(0, 500)}` : ''}` } });
   db.setStep(run, sid, 'done', { movedTo: to });
-  db.meta(`lastmove:${ticket.id}`, JSON.stringify({ from: cur.repo ?? ticket.repo ?? null, to, mark: db.raw.prepare('SELECT coalesce(max(rowid),0) m FROM entries').get().m }));
+  db.meta(`lastmove:${ticket.id}`, JSON.stringify({ from: cur.repo ?? ticket.repo ?? null, to, said: said(db, ticket.id) }));
   return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
 }
 
@@ -651,9 +651,10 @@ function bounceOf(db, ticket, to) {
   let last;
   try { last = JSON.parse(db.meta(`lastmove:${ticket.id}`) ?? 'null'); } catch { last = null; }
   if (!last || last.from !== to || last.to !== (db.ticket(ticket.id)?.repo ?? ticket.repo)) return null;
-  const since = db.raw.prepare(`SELECT count(*) c FROM entries WHERE ticket=? AND kind IN ('answer','person') AND rowid>?`).get(ticket.id, last.mark ?? 0).c;
-  return since ? null : last;
+  return said(db, ticket.id) > (last.said ?? 0) ? null : last;
 }
+// How many answers and person entries the ticket holds: a move is allowed again once one is added after a move.
+const said = (db, id) => db.entries(id, 'answer').length + db.entries(id, 'person').length;
 
 // A wait step: done (null), or the run waits, goes back to an agent step or fails (the result).
 async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy }) {

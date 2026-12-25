@@ -69,7 +69,7 @@ test('a move straight back is refused, noted once, and asked as one question nam
   assert.equal((await w.go('r1')).moved, 'south');
   const back = mover(to('north'));
   back.db.upsertTicket({ id: 'T-1', source: 'local', repo: 'south' }, { by: 'engine' });
-  back.db.meta('lastmove:T-1', JSON.stringify({ from: 'north', to: 'south', mark: 0 }));
+  back.db.meta('lastmove:T-1', JSON.stringify({ from: 'north', to: 'south', said: 0 }));
   const res = await back.go('r2');
   assert.notEqual(res.state, 'withdrawn');
   assert.equal(back.db.ticket('T-1').repo, 'south', 'the label stays');
@@ -83,7 +83,7 @@ test('a move straight back is refused, noted once, and asked as one question nam
 test('after a person answers, the move back is allowed', async () => {
   const w = mover(to('north'));
   w.db.upsertTicket({ id: 'T-1', source: 'local', repo: 'south' }, { by: 'engine' });
-  w.db.meta('lastmove:T-1', JSON.stringify({ from: 'north', to: 'south', mark: 0 }));
+  w.db.meta('lastmove:T-1', JSON.stringify({ from: 'north', to: 'south', said: 0 }));
   w.db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, key: 'a:T-1:1', body: { choice: 'Move it', text: '' } });
   assert.equal((await w.go('r2')).moved, 'north');
 });
