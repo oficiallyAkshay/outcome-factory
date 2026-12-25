@@ -150,6 +150,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // A read step whose saved output an older engine cut runs again: the run goes on with the whole list (steps.mjs, reads).
     if (prior?.state === 'done' && isCut(prior.output) && step.kind === 'code' && code[step.run]?.reads) { db.setStep(run, sid, 'redo'); prior = db.step(run, sid); }
     if (prior?.state === 'done') { outputs[step.id] = prior.output; continue; }
+    // A move held back for an open pull request is applied once that pull request has merged (the wait before this step is done).
+    const mergeWaits = runbook.steps.filter(s => s.until === 'github.pr.merged');
+    if (!scope && db.meta(`moveto:${run}`) && mergeWaits.length && mergeWaits.every(s => db.step(run, `${runbook.id}/${s.id}`)?.state === 'done')) {
+      return applyRepoMove(db, { run, sid, ticket, to: db.meta(`moveto:${run}`), reason: 'its pull request has merged', adapters });
+    }
     // A pick question an earlier run of this ticket asked, and whose run was withdrawn or ended before the owner answered: this run
     // takes it over, so the owner's picks are filed and not handed to a new agent session as an instruction (OSS-2487, 2026-12-12).
     if (!prior && step.kind === 'agent') { const held = orphanPick(db, ticket.id, run); if (held) prior = { state: 'waiting', output: { picks: held } }; }
@@ -515,13 +520,22 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`move-to:${at}${redoTag()}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal', shape: true }), rules.classes);
           }
-          const cur = db.ticket(ticket.id);
-          if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
-          db.upsertTicket({ id: ticket.id, source: cur.source, repo: to }, { by: 'engine' });
-          db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
-          db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}` } });
-          db.setStep(run, sid, 'done', { movedTo: to });
-          return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
+          // An open pull request of this run is followed to its merge first (or closed, when the step says its work is not wanted):
+          // the move is applied once it has merged, so the ticket never leaves a pull request with nothing that arms it (OSS-5254).
+          const open = await openPull(db, { run, ticket, adapters, scope });
+          if (open) {
+            if (e.moved.notWanted) {
+              await open.hub.closePr(open.n, `Closed: the work of this pull request is not wanted. ${e.moved.notWanted}`);
+              db.addEntry({ ticket: ticket.id, kind: 'note', key: `pr-closed:${run}:${open.n}`, body: { text: `Pull request ${open.n} was closed, as the step said its work is not wanted: ${e.moved.notWanted}` } });
+            } else {
+              db.meta(`moveto:${run}`, to);
+              db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved-later:${run}:${sid}`, body: { text: `The work moves to ${to}${e.moved.reason ? `: ${String(e.moved.reason).slice(0, 500)}` : ''}. Pull request ${open.n} is open, so it is armed and followed to its merge first.` } });
+              db.setStep(run, sid, 'done', { movedLater: to, pr: open.n });
+              outputs[step.id] = { movedLater: to, pr: open.n };
+              break;
+            }
+          }
+          return applyRepoMove(db, { run, sid, ticket, to, reason: e.moved.reason, adapters });
         }
         // A question of how a version of a self-updating tool reaches its machine is no question: the step waits for the next
         // updater pass (src/release-wait.mjs), which reads the version back and resumes it. Nothing is posted.
@@ -561,7 +575,53 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       }
     }
   }
+  if (!scope) {
+    if (db.meta(`moveto:${run}`)) return applyRepoMove(db, { run, sid: `${runbook.id}/moved`, ticket, to: db.meta(`moveto:${run}`), reason: 'its pull request has merged', adapters });
+    const held = await earlierOpen(db, { run, ticket, adapters });
+    if (held) {
+      db.alarm({ key: `earlier-pr:${ticket.id}`, ticket: ticket.id, text: `${ticket.id} is not done: pull request ${held.n} of ${held.repo}, an earlier repository of this ticket, is still open.` });
+      const sid = `${runbook.id}/earlier-pr`;
+      db.setStep(run, sid, 'waiting', { until: time(db.now() + 60_000), earlier: held });
+      return { state: 'waiting', step: sid };
+    }
+  }
   return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
+}
+
+// The pull request of this run when it is still open: { n, hub }, else null. A read that fails counts as not open.
+async function openPull(db, { run, ticket, adapters, scope = '' }) {
+  const n = db.pr(run);
+  if (scope || !n) return null;
+  try {
+    const hub = adapters?.githubFor?.(ticket, run) ?? adapters?.github;
+    const p = await hub?.pr?.(n);
+    return p?.state === 'open' ? { n, hub } : null;
+  } catch { return null; }
+}
+
+// A pull request of an earlier repository of this ticket that is still open: the ticket is not done while it is.
+async function earlierOpen(db, { run, ticket, adapters }) {
+  for (const r of db.runsOf(ticket.id)) {
+    const n = db.pr(r.id), at = db.meta(`movedfrom:${r.id}`);
+    if (!n || !at || r.id === run) continue;
+    try {
+      const hub = adapters?.githubFor?.({ ...ticket, repo: at }, r.id) ?? adapters?.github;
+      if ((await hub?.pr?.(n))?.state === 'open') return { n, repo: at, run: r.id };
+    } catch { /* unread: not held */ }
+  }
+  return null;
+}
+
+// The ticket takes the new repository's label (here and in the tracker) and the run is withdrawn: it starts again there.
+async function applyRepoMove(db, { run, sid, ticket, to, reason, adapters }) {
+  const cur = db.ticket(ticket.id);
+  if (cur.source !== 'local') await adapters?.tracker?.setRepo?.(ticket.id, to);
+  db.meta(`movedfrom:${run}`, cur.repo ?? ticket.repo ?? '');
+  db.upsertTicket({ id: ticket.id, source: cur.source, repo: to }, { by: 'engine' });
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
+  db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${reason ? `: ${String(reason).slice(0, 500)}` : ''}` } });
+  db.setStep(run, sid, 'done', { movedTo: to });
+  return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
 }
 
 // A wait step: done (null), or the run waits, goes back to an agent step or fails (the result).
