@@ -1,0 +1,39 @@
+// A line that needs only the owner's answer drops its proof (owner ruling): the owner takes the proof off with a reason, and his
+// recorded answer on a ticket under the line meets it. A closed ticket with no answer of his never does.
+//   - removeLineProof: the one writer. Only the owner; a reason is required; a line with no proof, or already met, is refused.
+//   - closeAnswered: on each tick, meets each such line whose ticket holds an answer of his (src/inputs.mjs fromOwner, never one the
+//     engine decided for him), stored as a waived line with the answer named.
+import { fromOwner } from './inputs.mjs';
+import { ticketsUnder } from './proof-look.mjs';
+
+export const REASON_MAX = 200;
+
+// `pick` (default true): the line waits for the owner's pick or yes, so his recorded answer meets it. With `pick: false` only the
+// line review, or the outcome's review, judges it once its tickets are done.
+export function removeLineProof(db, outcome, l, { by, reason, pick = true }) {
+  const why = typeof reason === 'string' ? reason.trim() : '';
+  if (by !== 'owner') throw Object.assign(new Error('only the owner removes a proof'), { code: 'owner_only' });
+  if (!why) throw Object.assign(new Error('reason is required: why this line needs only the owner\'s answer'), { code: 'no_reason' });
+  if (why.length > REASON_MAX) throw Object.assign(new Error(`reason is at most ${REASON_MAX} characters`), { code: 'reason_long' });
+  if (!l.proof) throw Object.assign(new Error(`line ${l.line} has no proof to remove`), { code: 'no_proof' });
+  if (l.state === 'met') throw Object.assign(new Error(`line ${l.line} is already met`), { code: 'met' });
+  db.removeProof(outcome, l.line, { by, reason: why, pick: pick !== false });
+}
+
+// The owner's answers on the tickets under line `line`, oldest ticket first: { ticket, round }.
+const answersUnder = (db, outcome, line) => ticketsUnder(db, outcome, line).flatMap(t => {
+  const decided = new Set(db.entries(t.id, 'decision').map(d => d.round));
+  return db.entries(t.id, 'answer').filter(a => fromOwner(a) && !decided.has(a.round)).map(a => ({ ticket: t.id, round: a.round }));
+});
+
+// Meets the removed-proof lines of `outcome` that have an answer of his. Returns the met line numbers.
+export function closeAnswered(db, outcome) {
+  const t = db.ticket(outcome);
+  if (t?.intent !== 'open' || t.stage === 'done') return [];
+  const rows = (db.removedLines().get(outcome) ?? []).filter(l => l.removed.pick !== false).map(l => ({ l, a: answersUnder(db, outcome, l.line)[0] })).filter(x => x.a);
+  if (!rows.length) return [];
+  const at = db.now();
+  db.judgeLines(outcome, `${outcome}#answered-${at}`, rows.map(({ l, a }) => ({ line: l.line, state: 'met', value: 'waived',
+    evidence: `Met by the owner's answer on ${a.ticket}, round ${a.round}: its proof was removed (${l.removed.reason})`, method: null, settled: { kind: 'waived', ticket: a.ticket, round: a.round }, at })));
+  return rows.map(x => x.l.line);
+}

@@ -18,7 +18,7 @@ permissions:
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** .github/workflows/release.yml' # a merge that changes none of these is not released
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
@@ -63,6 +63,9 @@ jobs:
             prev="$(gh release view --json tagName -q .tagName 2>/dev/null || true)"
             if [ -n "$prev" ]; then gh release download "$prev" --pattern 'OutcomeFactory.*' --dir mac || true; fi; }
           gh release create "$v" ./*.tgz mac/* notes.json notes-assets/* held.json --target "$RELEASE_COMMIT" --title "$v" --notes-file release-notes.md --generate-notes --latest # the notes first, the generated list below
+          # The release `app` holds the pictures of What's new. If its tag was deleted, every link answers 404: put the tag back
+          # on this commit, and read each picture link of the new feed. A failure is a warning here (scripts/app-tag.mjs).
+          node scripts/app-tag.mjs --repo "$GITHUB_REPOSITORY" --commit "$RELEASE_COMMIT" notes.json held.json || true
           # The app workflow may have put a newer app on "app" while this ran (it uploads to the latest release it sees, which
           # was the one before this): carry the newer files over, so releases/latest/download never serves an older app.
           app="$(gh release view app --json assets -q '.assets[] | select(.name=="OutcomeFactory.dmg") | .digest' 2>/dev/null || true)"
