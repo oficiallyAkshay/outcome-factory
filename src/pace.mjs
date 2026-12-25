@@ -12,7 +12,8 @@ export function pace(run, { now = Date.now, later = setTimeout, stop = clearTime
     go,
     soon: () => {
       if (timer) return;
-      const left = began + Math.min(GAP_MS, 3 * took) - now();
+      // Never more than the gap, also when the clock stepped back since the last pass began.
+      const gap = Math.min(GAP_MS, 3 * took), left = Math.min(gap, began + gap - now());
       if (left <= 0) return go();
       timer = later(go, left); timer?.unref?.();
     },

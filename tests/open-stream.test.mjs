@@ -145,7 +145,7 @@ test('a step that fails is named, the rest still run, and the exit is not ok; a 
 
 test('a tracker with no label call, a public repository and a lane by label are each handled', async () => {
   const { root, file } = setup(), gh = fakeGithub(root);
-  const r = await openStream({ name: NAME, config: file, tracker: null, run: gh.run, kernel: gh.kernel, isPublic: true });
+  const r = await openStream({ name: NAME, config: file, tracker: null, run: gh.run, kernel: gh.kernel, isPublic: true, spillproof: { enabled: false } });
   assert.equal(r.rows.find(x => x.step === 'labels').status, 'skipped');
   assert.ok(!JSON.parse(readFileSync(file, 'utf8')).adapters.agent.remoteSlots.repos.includes(NAME), 'a public repository stays off the other machine');
   assert.equal(r.todo.length, 2);
