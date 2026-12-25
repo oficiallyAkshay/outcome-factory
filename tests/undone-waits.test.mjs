@@ -52,3 +52,14 @@ test('the update links an unbuilt leftover with an open source, once, and leaves
   assert.deepEqual(db.ticket('B-4').blockers ?? [], []);
   assert.deepEqual(await blockUnbuiltLeftovers(db, adapters), [], 'once');
 });
+
+test('the card of a leftover says so when its source stops without being done', async () => {
+  const { explainer } = await import('../src/router.mjs'), { layoutOf } = await import('../src/lanes.mjs');
+  const { db, add, adapters } = setup();
+  add('B-1', 'Build the desk');
+  const [f] = await fileUndone(db, adapters, db.ticket('B-1'), part('the exporter progress'));
+  db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' }); db.moveRun('B-1#1', ['running'], 'failed'); db.refreshStage('B-1');
+  assert.equal(db.ticket('B-1').stage, 'stopped');
+  const card = explainer(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }]))(db.ticket(f.id));
+  assert.match(card, /B-1 \(stopped\): B-1 stopped without being done, so this ticket does not start by itself/);
+});
