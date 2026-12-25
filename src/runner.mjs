@@ -407,12 +407,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             db.setStep(run, sid, 'waiting', { asked: round, question: q.text, until: question(ticket.id, round) });
             return { state: 'waiting', step: sid, asked: round };
           }
-          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch) && refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          if (timeOnly(db, db.ticket(ticket.id) ?? ticket, watch)) {
+            // Merged already: nothing is left to do but read the proof's number, so a repeat of the wait ends the step done (a look after the
+            // merge, a look resumed after a redo). Before the merge the send-back is once, and a second answer stands.
+            const merged = look?.merged || db.eventsOf([ticket.id]).some(x => x.type === 'pr.merged');
+            if (merged) { const o = { status: 'done', result: String(e.waiting.reason ?? '') }; db.setStep(run, sid, 'done', o); outputs[step.id] = o; break; }
+            if (refuse(`wait-time-proof:${at}${redoTag()}`, TIME_BACK)) continue;
+          }
           if (watch.gone) {
             const prs = watch.thing.type === 'ticket' ? db.eventsOf([watch.thing.id]).filter(x => x.type === 'pr.merged').map(x => x.payload?.number).filter(Boolean) : [];
             const where = prs.length ? `its result is in merged pull request ${prs.join(', ')}` : 'find its result on the main branch and in the repository';
             if (refuse(`wait-gone:${at}${redoTag()}`, `You ended with "waitsFor":"${LOOK}", but what you watch has ended: ${watch.gone}. A look would find nothing new. ${where}. Read that result and go on with the work, or end with the real fault. Send the whole RESULT line again.`)) continue;
-            return failStep(db, run, sid, Object.assign(new Error(`the agent waits to look again at something that has ended: ${watch.gone}`), { kind: 'fatal', shape: true }), rules.classes);
+            // The send-back is used (an earlier round, or this one) and the thing is still gone: the engine sets the time of the look itself, as for a
+            // bare or past look. What the agent waited for has ended, so the look finds its result. The run never stops on it.
+            const ms = lookMs(Number(e.waiting.lookIn), (look?.n ?? 0) + 1);
+            watch = { thing: { type: 'time', at: db.now() + ms }, ms };
           }
           if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
@@ -892,6 +901,8 @@ function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
   const step = runbook.steps.find(s => s.kind === 'agent' && outputs[s.id]?.lookAfter);
   if (!step) return null;
   const { lookIn, reason, n, thing } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
+  // Only time must pass and the line's proof reads the number: the merge ends the ticket, no look is set.
+  if (timeOnly(db, db.ticket(ticket.id) ?? ticket, { thing })) return null;
   const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
   db.tx(() => {
     for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo

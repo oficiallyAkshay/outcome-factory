@@ -10,7 +10,7 @@ import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
@@ -35,7 +35,7 @@ import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/sig
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
-import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
 
 export { PRESETS };
 
@@ -60,7 +60,7 @@ const lostIn = (root, paths) => (Array.isArray(paths) ? paths : []).filter(p => 
 const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
 
 // The branches a run may push: its own, review/<its ticket>, and a review branch of a ticket its text names.
-const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => branchFor(id, 'review/'))])];
+const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => ticketBranch(id, 'review/'))])];
 
 // The private words of a public repository, as the agent reads them (each a case-insensitive regular expression).
 export const privateWordsPart = words => 'This repository is public. Never write a text that one of these private word patterns matches ' +
@@ -437,6 +437,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository gets its kept files as its folder.
       if (own && !wt && db?.entries && ticket?.id) handover = (await resumeFolder({ db, run: runId, ticket, folder: own, saved: was, instructions, last, copy: cfg.copy })).handover;
       const folder = dir ?? own ?? cwd ?? repo;
+      // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
+      if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
       const composed = index ? indexOf(index) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
@@ -628,6 +630,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               if (e?.kind === 'fatal') { db.kvDelete(kept); throw e; }
               db.kv(kept, JSON.stringify({ text: got.text, before }));
+              if (e?.retryAt) throw e; // a turn of the write limiter names its own time and words: a wait of this run, no fault that holds the others
               throw Object.assign(new Error(`the work of the step on the other machine did not come back: ${String(e?.message ?? e).slice(0, 300)}`), { kind: 'transient', transfer: true });
             }
             moved = was && !('before' in was) ? was.moved ?? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim() !== before;
@@ -651,7 +654,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           if (left) {
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
-            if (prev && prev.body.saved === was.key) { if (!prev.body.why && prev.body.how !== 'session') patchResumed(db, prev.key, patch); }
+            if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev.key, patch); }
             else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
           }
         }
@@ -661,7 +664,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           const text = handover ?? handoverText({ saved: { cause: 'the step was cut off', at: db.now() }, changed: { instructions, ticket, ticketChanged: !!(ticket.updated && ticket.updated > (db.entries(ticket.id, 'session').find(e => e.body.sessionId === cutAt.sessionId)?.at ?? Infinity)) }, last: db.kv?.(`lastmsg:${runId}`) ?? null });
           let how = 'handover', why = away ? 'the step runs on another machine' : !spec.resume ? 'the agent preset has no resume flag' : null;
           const write = () => {
-            const patch = { how, session: cutAt.sessionId, ...(why && { why }) };
+            // A start stopped before the session began (a shutdown, a kill) says so: the cut session was not left unused by choice.
+            if (how !== 'session' && !why) why = UNBEGUN;
+            const patch = { how, session: cutAt.sessionId, why: how === 'session' ? undefined : why };
             if (fresh) patchResumed(db, prev.key, patch);
             else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was?.key ?? null, start: null, handover: text, holds: true, ...patch } });
           };

@@ -405,7 +405,10 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
   const move = async (id, status, owned = false, why = {}) => {
     if (await asked(id, status)) { if (!owned) owe(id); return false; }
     const now = read ? await read(id) : null;
-    if (now && held(id) && now.intent !== held(id)) {
+    // Done after a merge is the engine's own write: a tracker that already reads Done (its own link to the pull request closed it) is no
+    // owner move. The write is made and recorded all the same, so the engine's Done never depends on the tracker's.
+    const doneAgain = statusKey(status) === statusKey(out.done) && now?.intent === 'closed';
+    if (now && held(id) && now.intent !== held(id) && !doneAgain) {
       apply(id, now);
       db.addEntry({ ticket: id, kind: 'note', key: `kept:${id}:${status}:${Date.now()}:${n}`, body: { text: `The owner moved this ticket in the tracker since the last read. That status is kept: "${status}" is not written.` } });
       return true;
@@ -435,6 +438,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
       if (db.alarm({ key: `pf:${e.seq}` }) < PUSH_TRIES) throw err;
+      if (e.body?.stage === 'done') db.alarm({ key: `done-write:${e.ticket}`, ticket: db.ticket(e.ticket) ? e.ticket : null, text: `${e.ticket}: the engine could not write Done in ${name} after the merge, tried ${PUSH_TRIES} times: ${err.message ?? err}. It is owed and checked again.` });
       db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `${name}: could not write ${e.kind} back: ${err.message ?? err}` } });
       owe(e.ticket); // owed a level check against its derived stage
     }

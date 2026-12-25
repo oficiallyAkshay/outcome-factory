@@ -223,8 +223,11 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
   return { explained: out.sort((a, b) => a.line - b.line) };
 }
 
+// The one sentence the ticket body and template/index/proof-why.md both carry on how a proof treats an open ticket.
+export const PROOF_TICKET_RULE = 'The proof keeps counting while the ticket is open, and the line closes once the ticket is done and a good reading follows; a judged-text proof faster than a day waits for the ticket.';
+
 // One build ticket under the line, unless a ticket a proof filed under it is still open, or an open ticket of the outcome already
-// covers the cause: that one takes the line. Its proof locks until the ticket is done, and is checked again at once then.
+// covers the cause: that one takes the line. Its proof keeps counting while the ticket is open, and the line closes once the ticket is done and a good reading follows.
 // Returns { filed: the new ticket or null, linked?: the ticket that took the line, open?: the ticket still open under the line }.
 async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = null, gap = null) {
   const same = s => String(s ?? '').toLowerCase().replace(/^fix:\s*/, '').replace(/[^a-z0-9]+/g, ' ').trim();
@@ -235,13 +238,13 @@ async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = n
   const had = coveredBy(db, outcome, { title: t.title, covered }), on = had ? linkLine(db, outcome, had, l.line) : null;
   if (on) {
     recheckOn(db, outcome, l);
-    note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${had} is open in this outcome and already covers the cause, so nothing new is filed: line ${l.line} is linked to ${on}, and its proof is locked until ${on} is done.`);
+    note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${had} is open in this outcome and already covers the cause, so nothing new is filed: line ${l.line} is linked to ${on}. ${PROOF_TICKET_RULE}`);
     return { filed: null, linked: on };
   }
-  const { id, reused } = await writeFix(db, adapters, 'proof', { outcome, l, run, gap: gapKey, title: t.title, repo: t.repo ?? null, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). The proof of the line is locked until this ticket is done, then it is checked again.` });
+  const { id, reused } = await writeFix(db, adapters, 'proof', { outcome, l, run, gap: gapKey, title: t.title, repo: t.repo ?? null, body: `${t.body}\n\nThe proof check of ${outcome} filed this ticket: line ${l.line} is red (${r.reason}). ${PROOF_TICKET_RULE}` });
   if (reused) { note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} already holds this gap, so nothing more is filed.`); return { filed: null, open: id }; }
   recheckOn(db, outcome, l);
-  note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} is filed under the line, and its proof is locked until ${id} is done.`);
+  note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${id} is filed under the line. ${PROOF_TICKET_RULE}`);
   return { filed: id };
 }
 

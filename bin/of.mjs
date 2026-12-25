@@ -17,7 +17,7 @@ import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { checkSheets } from '../src/sheets.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos, canaryTarget, setCanary } from '../src/config.mjs';
+import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
@@ -31,7 +31,6 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
-import { runCanary, runLiveCanary, canaryWatch, canaryLines, lastCanary } from '../src/proof-canary.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
@@ -74,9 +73,9 @@ import { convertOldProofs } from '../src/proof-convert.mjs';
 import { auditProofs, judgedNumbers, noEvidence, auditLines, bareLines, reachOf } from '../src/proof-check.mjs';
 import { runScenarios, scenarioLines } from '../src/proof-scenarios.mjs';
 import { proofWaits } from '../src/proof-schedule.mjs';
-import { duplicatesCount, retryCount, unneededCount, openRows, rowsOfApi, formatRows } from '../src/question-counts.mjs';
-import { unsavedCount } from '../src/stops-unsaved.mjs';
-import { coldCount, stopsTable } from '../src/stops-cold.mjs';
+import { duplicatesCount, retryCount, retryTerms, formatTerms, unneededCount, openRows, rowsOfApi, formatRows } from '../src/question-counts.mjs';
+import { unsavedCount, selfTestSetting } from '../src/stops-unsaved.mjs';
+import { coldCount, coldRows, stopsTable } from '../src/stops-cold.mjs';
 import { mootCount } from '../src/stops-moot.mjs';
 import { oldWaitCount } from '../src/old-waits.mjs';
 import { repeats } from '../src/stops.mjs';
@@ -97,7 +96,7 @@ const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 // Every command that finds a config exports it, so a proof command run from the home folder (src/proof-code-read.mjs) reads this engine's config whichever command started the read.
 if (existsSync(resolve(o.config))) process.env.OF_CONFIG ??= resolve(o.config);
@@ -126,7 +125,7 @@ async function bootOne(cfg) {
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { repoMap: repos, selfTest: true, lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
+  const ctl = createController(db, { repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
@@ -218,23 +217,6 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-// A call of the serving engine, for the live canary: it finds the engine again after a restart.
-const servingApi = async (method, path, body) => {
-  // A busy or restarting engine misses the health probe: wait for it.
-  let engine = null;
-  for (let i = 0; !engine && i < 90; i++) if (!(engine = await running({ timeout: 10_000 }))) await new Promise(ok => setTimeout(ok, 2000));
-  if (!engine) throw new Error('no engine serves here');
-  // A call that never reached the engine (fetch failed: a restart, a busy moment) is tried again; an answer, even an error, is not.
-  let r = null;
-  for (let i = 0; !r; i++) {
-    try { r = await fetch(`${engine.url}${path}`, { method, headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, ...(body && { body: JSON.stringify(body) }) }); }
-    catch (e) { if (i >= 4) throw e; await new Promise(ok => setTimeout(ok, 3000 * (i + 1))); }
-  }
-  const answer = await r.json().catch(() => null);
-  if (!r.ok) throw new Error(`${method} ${path}: ${answer?.error ?? r.status}`);
-  return answer;
-};
-
 // The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
 // when an update left the switch on with a stale record).
 async function jobsTrial(cfg, g, switchOn = true) {
@@ -248,7 +230,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | proof canary --use <repo> | proof canary --repo <owner/name> | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -504,7 +486,7 @@ const commands = {
       const t = Date.now(), r = await guarded(b.db, { name: 'update', target: 'engine', settings: b.cfg.update ?? null, named: false }, async () => { const x = await runUpdate({ hold }); if (x.state === 'installed') b.db.kv('update:last', String(Date.now())); if (x.state === 'failed' && x.status) { const e = Object.assign(new Error(x.error), { status: x.status, limited: x.limited }); if (isStopFault(e)) throw e; } return x; }); // a refused check is made once (src/refused-call.mjs)
       if (r === SKIPPED) return;
       if (r.state === 'installed') console.log(new Date().toISOString(), `update ${r.version} installed and checked in ${Date.now() - t} ms`);
-      if (r.state === 'failed') fault(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
+      if (r.state === 'failed') faultSoon(b.db, 'update', r.error); else healed(b.db, 'update'); // a failed check or install is an engine alarm until a good one
       if (r.state === 'installed') return restartOnce(r.version);
       if (r.state !== 'current') console.log(new Date().toISOString(), `update ${r.state}${r.version ? ` ${r.version}` : ''}${r.error ? `: ${r.error}` : ''}`);
     });
@@ -529,17 +511,12 @@ const commands = {
     }));
     // The runner watch has its own chain: a slow GitHub poll never holds its reads back, and its first pass is 30 seconds after start.
     const runnerOne = serial(e => console.error(`runner watch: ${e.message}`))(work.track('runner-watch', async () => {
-      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { fault(b.db, 'ci-runner', e); }
+      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { faultSoon(b.db, 'ci-runner', e); }
     }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
     if (pollEvery > 0) { sched.interval(pollOne, pollEvery * 1000).unref(); sched.interval(runnerOne, pollEvery * 1000).unref(); sched.timeout(runnerOne, 30_000).unref(); }
-    // The live proof canary runs once after each update, a minute after start: "proofCanary" names its repository, or a repository
-    // of adapters.repos is marked "canary": true. With neither, the start log says it is off.
-    const target = canaryTarget(b.cfg), stamp = m => console.log(new Date().toISOString(), m);
-    if (!target) stamp('proof canary: off (no repository in adapters.repos is marked "canary": true, and the config has no proofCanary); recorded as a skip');
-    else if (!target.name) console.error(`proof canary: ${target.canary.repo} is not in adapters.repos; recorded as a skip`);
-    else stamp(`proof canary: scheduled for ${target.canary.repo} a minute after start, and tried again every 5 minutes until it has run`);
-    canaryWatch(b.db, target, VERSION, { api: servingApi, log: stamp, delay: Number(process.env.OF_CANARY_DELAY_MS) || 60_000 });
+    // The proof canary is gone: an alarm of its key that an older engine left open is cleared.
+    b.db.clearAlarm('proof-canary');
     // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
     const phoneOne = serial(e => console.error(`phone: ${e.message}`))(() => phone.watch(b.db, { run: phone.tailscale(), enginePort: b.cfg.port }));
     const due = periodic({
@@ -564,7 +541,9 @@ const commands = {
     copies();
     sched.interval(copies, 30_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
-    const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }))); } catch (e) { console.error(`memory log: ${e.message}`); } };
+    let lastCpu = { at: Date.now(), us: (u => u.user + u.system)(process.cpuUsage()) };
+    const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
+    const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
     sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
     const watch = {};
@@ -824,7 +803,7 @@ const commands = {
       const cfg = loadConfig(o.config);
       if (strict && !existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { console.log(o.unneeded ? unneededCount(db) : o.retry ? retryCount(db, hours, cfg.policy) : duplicatesCount(db, hours)); } finally { db.close(); }
+      try { console.log(o.unneeded ? unneededCount(db) : o.retry ? (o.terms ? formatTerms(retryTerms(db, hours, cfg.policy)) : retryCount(db, hours, cfg.policy)) : duplicatesCount(db, hours)); } finally { db.close(); }
     } catch (e) { if (!strict) throw e; console.error(`questions count: cannot read the database: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
   },
   // One number per flag. --repeats: the restart rule (src/stops.mjs). --unsaved: stops whose work is not known to be kept (src/stops-unsaved.mjs). --no-cause: stops that name no cause (docs/reference/stops.md). Read only.
@@ -839,6 +818,7 @@ const commands = {
       const cfg = loadConfig(o.config);
       db = open(cfg.db);
       if (o.canceled) return console.log(canceledCount(db, hours));
+      if (o.cold && o.list) return console.log(coldRows(db, hours).join('\n'));
       if (o.cold) return console.log(coldCount(db, hours));
       if (table) return console.log(stopsTable(db, hours));
       if (o.unsaved) return console.log(unsavedCount(db, hours));
@@ -853,33 +833,6 @@ const commands = {
   async proof([sub]) {
     if (sub === 'scenarios') {
       const lines = scenarioLines(await runScenarios());
-      console.log(lines.join('\n'));
-      if (lines.at(-1) !== 'yes') process.exitCode = 1;
-      return;
-    }
-    if (sub === 'canary') {
-      if (o.use) {
-        // The one writer of the canary setting: the engine reloads it at its next start, where the canary is scheduled.
-        const name = setCanary(o.config, o.use), g = loadConfig(o.config).adapters.repos[name].github;
-        return console.log(`canary set to ${name} (${g}); the mark is cleared on every other repository. It runs once after the next engine start.`);
-      }
-      if (!o.repo?.[0]) {
-        // With no repository: the last run after an update (a pass too), or that none has run.
-        const db = open(loadConfig(o.config).db), last = lastCanary(db);
-        db.close();
-        console.log(last ? `last run after the update to ${last.version} at ${last.at}: ${last.ok ? 'pass' : 'fail'}${last.results.map(r => `\n${r.result}\t${r.name}`).join('')}${last.error ? `\n${last.error}` : ''}` : 'no canary has run after an update yet');
-      }
-      if (!o.repo?.[0]) return console.log('usage: proof canary --repo <owner/name of a private throwaway repository> [--live [--stream <id>]]');
-      const log = m => console.log(m);
-      let results;
-      if (!o.live) results = await runCanary(o.repo[0], { log });
-      else {
-        const repoName = Object.entries(loadConfig(o.config).adapters?.repos ?? {}).find(([, r]) => r?.github === o.repo[0])?.[0];
-        if (!repoName) throw new Error(`${o.repo[0]} is not in adapters.repos: add it before the live canary`);
-        const api = servingApi;
-        results = await runLiveCanary(o.repo[0], { api, repoName, stream: o.stream, log });
-      }
-      const lines = canaryLines(results);
       console.log(lines.join('\n'));
       if (lines.at(-1) !== 'yes') process.exitCode = 1;
       return;
@@ -911,7 +864,7 @@ const commands = {
       try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}`); } finally { db.close(); }
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof canary | proof waits');
+    if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     if (o['no-evidence']) { try { const r = noEvidence(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}${x.hold ? '\thold' : ''}`).join('\n') : r.total); } finally { db.close(); } return; }
     if (o['judged-numbers']) { try { const r = judgedNumbers(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}\t${x.part}\t${x.type}`).join('\n') : r.total); } finally { db.close(); } return; }

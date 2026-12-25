@@ -15,7 +15,7 @@ Serve is the engine that `status` names; with none, the first `of.mjs serve` pro
 | `--mark <label>` | Record that a memory change went live. `--overhead` counts from then. |
 | `--json` | Print JSON: `{ parts, jobs, total }`, each part `{ part, pids, rss }` with `rss` in KiB, each job `{ run, pid, parts, rss }`. |
 
-The engine writes a reading every 5 minutes to `memory-log.jsonl` beside the database: the bytes of each part and the number of running jobs. It keeps 14 days, about 1 MB. `--window` and `--overhead` read that file. With under 20 hours of readings in their range, or for `--overhead` no reading with 8 or more jobs, each prints an error and exits 1, with no number.
+The engine writes a reading every 5 minutes to `memory-log.jsonl` beside the database: the bytes of each part, the number of running jobs and the engine's own CPU since the last reading (`cpu`, percent of one core). It keeps 14 days, about 1 MB. `--window` and `--overhead` read that file. With under 20 hours of readings in their range, or for `--overhead` no reading with 8 or more jobs, each prints an error and exits 1, with no number.
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

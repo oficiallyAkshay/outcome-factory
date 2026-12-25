@@ -130,3 +130,29 @@ test('a missing file and a path outside the worktree go back to the agent once, 
   const big = await build(({ dir }) => { put(dir, 'p/index.html', '<img src="a.png">'); put(dir, 'p/a.png', Buffer.alloc(200)); blocked({ path: 'p/index.html', title: 'T' }); });
   assert.equal(big.db.openQuestion('A').body.page.count, 2);
 });
+
+test('every read of the question gives the app the page address, and the tracker comment holds it', async () => {
+  const { db } = await build(({ dir }) => { make(dir); blocked({ path: 'site/index.html', title: 'The design' }); });
+  const { page } = db.openQuestion('A').body;
+  assert.equal(page.url, undefined, 'the address is never stored');
+  const { srv, port } = await serve(db);
+  try {
+    for (const state of ['open', 'all']) {
+      const rows = await (await fetch(`http://127.0.0.1:${port}/api/questions?state=${state}`, { headers: { authorization: 'Bearer sekret' } })).json();
+      assert.equal(rows[0].page.url, `http://${page.id}.page.localhost:${port}/site/index.html`);
+    }
+  } finally { srv.close(); }
+  const posted = [];
+  const { post, ask } = await import('../src/questions.mjs');
+  const db2 = open(':memory:');
+  db2.upsertTicket({ id: 'B', source: 's', title: 'T', job: 'build', intent: 'open' });
+  const round = ask(db2, 'B', { text: 'Judge the page. What should happen?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['x'], page, need: { kind: 'ticket' } });
+  await post(db2, 'B', round, { tracker: { comment: async (_t, text) => { posted.push(text); } } }, { base: 'http://127.0.0.1:4100' });
+  assert.match(posted[0], new RegExp(`Page: http://${page.id}\\.page\\.localhost:4100/site/index\\.html`));
+  const other = [];
+  const db3 = open(':memory:');
+  db3.upsertTicket({ id: 'C', source: 's', title: 'T', job: 'build', intent: 'open' });
+  const r3 = ask(db3, 'C', { text: 'Judge the page. What should happen?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['x'], page, need: { kind: 'ticket' } });
+  await post(db3, 'C', r3, { tracker: { comment: async (_t, text) => { other.push(text); } } }, { base: 'https://engine.example.org' });
+  assert.doesNotMatch(other[0], /Page:/);
+});

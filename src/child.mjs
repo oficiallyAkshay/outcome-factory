@@ -32,6 +32,16 @@ export function repoKeyOf(name, info) {
   return hit.length === 1 ? hit[0] : null;
 }
 
+// The repository a filed ticket carries, from a name and the repositories the engine has (keys: a list of keys, info: adapters.repoInfo):
+// a key stays; the GitHub name of one key becomes that key; any other name becomes `fallback` (the repository of the build that
+// left the part), or null when there is none. One function for the filing and for the hold of src/unstick.mjs.
+export function knownRepo(name, keys, info, fallback = null) {
+  if (!name) return fallback ?? null;
+  if (!Array.isArray(keys)) return name; // the engine has no list of repositories here: nothing to check against
+  if (keys.includes(name)) return name;
+  return repoKeyOf(name, info) ?? (fallback && keys.includes(fallback) ? fallback : null);
+}
+
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {
   const seen = new Set();

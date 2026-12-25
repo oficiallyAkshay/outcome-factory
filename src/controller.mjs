@@ -43,7 +43,7 @@ import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHold
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN } from './stage.mjs';
+import { intentOfStage, OPEN_RUN, churned } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
@@ -642,7 +642,7 @@ export function createController(db, cfg) {
   // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
-    const n = db.runsOf(ticket).filter(r => r.end_reason === 'withdrawn' && r.withdrawn_by !== 'pause').length, key = `withdrawn:${ticket}`;
+    const n = churned(db.runsOf(ticket)).length, key = `withdrawn:${ticket}`;
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
@@ -1034,6 +1034,7 @@ export function createController(db, cfg) {
     // lifts leaves a cell to a run only when that run is lifted too; else each left the cell to the other and it stayed empty (live, 2026-12-24).
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
+    await mergeLookTick();
     for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
@@ -1072,6 +1073,7 @@ export function createController(db, cfg) {
       if (again === 'burst') takeCell(db, r.id);
       db.kvDelete(`${SLOT_WAIT}${r.id}`); db.kvDelete(`${FAR_HELD}${r.id}`);
       saidResume(r, 'waiting');
+      db.kvDelete(`${MERGE_SIG}${r.id}`); db.kvDelete(`${MERGE_WAKE}${r.id}`);
       launch(r.id); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
@@ -1369,7 +1371,39 @@ export function createController(db, cfg) {
   function waitAt(held) {
     const u = held?.output?.until;
     if (!held) return db.now();
-    return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false ? held.at + recheck : Infinity) : Infinity;
+    return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false && !mergeLooked(held) ? held.at + recheck : Infinity) : Infinity;
+  }
+  // A merge wait on its checks or its merge is looked at by the engine itself (mergeLookTick): it neither rechecks on a timer nor wakes
+  // for a merge of another pull request, and starts no job process until its own pull request changed (OSS-5408).
+  const mergeLooked = held => held?.output?.until?.kind === 'event' && held.output.until.events?.includes('pr.merged') && !held.output.kind
+    && ['checks', 'merge'].includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr) && !!(adapters.githubFor || adapters.github?.prStates);
+  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_LOOK_MS = 30_000;
+  const lookedAt = new Map();
+  // One read for each repository of all its waiting pull requests, compared with the last answer: a run whose own pull request changed
+  // is marked, and only that run starts. A look that finds nothing writes nothing and sends nothing.
+  async function mergeLookTick() {
+    const groups = new Map();
+    for (const r of db.runsIn('waiting')) {
+      const held = db.waitingStep(r.id);
+      if (!held || !mergeLooked(held)) continue;
+      let hub; try { hub = adapters.githubFor?.(db.ticket(r.ticket), r.id) ?? adapters.github; } catch { db.kv(`${MERGE_WAKE}${r.id}`, '1'); continue; }
+      if (!hub?.prStates) continue;
+      const key = hub.slug ?? '';
+      if (!groups.has(key)) groups.set(key, { hub, runs: [] });
+      groups.get(key).runs.push({ r, n: held.output.said.pr });
+    }
+    for (const [key, { hub, runs }] of groups) {
+      if (db.now() - (lookedAt.get(key) ?? -Infinity) < MERGE_LOOK_MS) continue;
+      lookedAt.set(key, db.now());
+      let list; try { list = await bound(hub.prStates()); } catch (e) { log(`merge look of ${key || 'a repository'} not read: ${e.message ?? e}`); continue; }
+      const sigs = new Map((list ?? []).map(p => [p.number, p.signature]));
+      for (const { r, n } of runs) {
+        const sig = sigs.get(n), prev = db.kv(`${MERGE_SIG}${r.id}`);
+        if (sig === undefined) { db.kv(`${MERGE_WAKE}${r.id}`, '1'); continue; } // not in the answer: the wait itself reads it
+        if (prev === null) db.kv(`${MERGE_SIG}${r.id}`, sig);
+        else if (prev !== sig) { db.kv(`${MERGE_SIG}${r.id}`, sig); db.kv(`${MERGE_WAKE}${r.id}`, '1'); }
+      }
+    }
   }
   // Has what a held step waits for come? A question wait ends at its answer, or at the engine's decision (src/questions.mjs,
   // settleChoice); one without `answer` also when it closes (the same fault's question on another ticket). A failure's own question
@@ -1383,7 +1417,7 @@ export function createController(db, cfg) {
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
-    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || (u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
+    if (u?.kind === 'event') return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events)) || (mergeLooked(held) ? db.kv(`${MERGE_WAKE}${r.id}`) !== null : u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
       || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)
   }
@@ -1426,7 +1460,7 @@ export function createController(db, cfg) {
   function githubTick() {
     const key = 'engine:github-limit', said = db.alarms().find(a => a.key === key);
     const ends = db.runsIn('waiting').map(r => db.waitingStep(r.id)).filter(h => onGithub(h?.output) && h.output.retryAt > db.now()).map(h => h.output.retryAt);
-    if (!ends.length) { if (said) db.clearAlarm(key); return; }
+    if (!ends.length) { if (said) db.clearAlarm(key, { counted: false }); return; } // a limit that ends by itself is no recovery
     const text = `GitHub rate limit until ${new Date(Math.max(...ends)).toISOString().slice(11, 16)} UTC: steps that need GitHub wait, new builds start.`;
     if (said?.text !== text) db.alarm({ key, text, until: Math.max(...ends), cause: 'rate-limit' });
   }
@@ -1444,7 +1478,7 @@ export function createController(db, cfg) {
       const clock = new Date(st.until).toISOString().slice(11, 16) + ' UTC';
       const text = `${T.name ?? 'tracker'} rate limit until ${clock}: steps that need the tracker wait, new builds start.${top ? ` Most calls in the last hour: ${top.kind} (${top.count}).` : ''}`;
       if (!said || !said.text.startsWith(text.split(' Most calls')[0])) db.alarm({ key, text, until: st.until, cause: 'rate-limit' });
-    } else if (said) db.clearAlarm(key);
+    } else if (said) db.clearAlarm(key, { counted: false });
     return st?.until ? 0 : st?.okAt ?? 0;
   }
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.

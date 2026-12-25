@@ -1,0 +1,1 @@
+The done report of an outcome now runs even when its ticket names a repository the engine no longer lists, and any other run in that case stops with its own cause code, `unknown-repo`, instead of `unknown`.

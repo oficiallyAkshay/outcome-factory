@@ -3,7 +3,7 @@
 ```bash
 outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --hours <n> --unsaved [--config <file>]
-outcome-factory stops --hours <n> --cold [--config <file>]
+outcome-factory stops --hours <n> --cold [--list] [--config <file>]
 outcome-factory stops --hours <n> [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
@@ -60,6 +60,8 @@ The number adds two parts:
 
 Once a day the engine makes a throwaway repository and run folder in its scratch space. It writes a tracked edit, an untracked file, an ignored file, a `.proof/` file and a file that holds a key shape built at run time. It stops that run through the save a real stop calls, reads each file back, records the result with its time and removes the throwaway. It starts no agent and uses no run slot. A failed test stop raises one alarm. A test stop that cannot make its folder counts as not passed. A test stop that a restart cut runs again and leaves no folder behind. A day with no stops prints 0 only when the test stop passed.
 
+The test stop runs by default, within an hour of the engine's start and then once a day. Set `selfTest: false` in the engine config to turn it off; the number then keeps its 1 until the test stop runs again.
+
 ## The start from saved work
 
 A ticket that starts again uses the newest `saved:` entry of the ticket. This holds for a new run and for an interrupted run that goes on under the same id.
@@ -84,6 +86,8 @@ A remote branch that cannot be read is a passing fault: the step waits and tries
 ## stops --cold
 
 `stops --hours <n> --cold` prints one number. The goal is 0. It reads the database and changes nothing. It counts each `saved` entry in the window whose ticket started again with no `resumed` entry that names it with `holds: true` and a handover with all five parts. It also counts a saved entry whose stopped run left a cut-off session on its machine when the start neither continued it (`how: session`) nor gave a reason (`why`). It adds 1 when the test stop did not start again from its saved work whole in the last 24 hours. The test stop stops its throwaway run, moves main, starts the run again through the same path with no agent, and checks the commit, the kept files and the five parts. A failed check raises the same alarm as a failed save.
+
+`stops --hours <n> --cold --list` prints one row for each cold start in the window instead of the number: the ticket, the time of its saved entry, whether that entry is `before the fix` or `after the fix` (the whole-handover fix, pull request 1065), and what is missing: `no resumed record`, `handover part missing`, or `session dropped with no reason`. The test stop's 1 has no row. `--cold` alone still prints the one number.
 
 `stops --hours <n>` with no other flag prints a table: stops by cause, the build hours and tokens of the stopped runs, and how many stops were resumed by session, by handover, or not at all.
 
