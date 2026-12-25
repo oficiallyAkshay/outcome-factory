@@ -89,9 +89,14 @@ test('each kind fires at its threshold, not below, and its event passes the allo
     assert.ok(!text.includes(ROOT), `${ev.properties.kind}: holds the absolute source root`);
     assert.doesNotMatch(text, /leaked|Users|someone|private|"\//, `${ev.properties.kind}: holds a path or the message`);
     assert.equal(ev.properties.mac_version, '1.4.0');
-    assert.match(ev.properties.file, /^(src|bin|adapters)\/[\w/-]+\.mjs$/, ev.properties.kind);
-    assert.ok(Number.isInteger(ev.properties.line), ev.properties.kind);
+    // A place is sent only for an error thrown in our code (origin ours); a detector's own place is never sent.
+    if (ev.properties.origin === 'ours') {
+      assert.match(ev.properties.file, /^(src|bin|adapters)\/[\w/-]+\.mjs$/, ev.properties.kind);
+      assert.ok(Number.isInteger(ev.properties.line), ev.properties.kind);
+    } else assert.equal(ev.properties.file, undefined, ev.properties.kind);
   }
+  assert.deepEqual(got.filter(x => ['loop', 'stuck', 'idle', 'slow'].includes(x.properties.kind)).map(x => [x.properties.kind, x.properties.origin, x.properties.file]).sort(),
+    [['idle', 'none', undefined], ['loop', 'none', undefined], ['slow', 'none', undefined], ['stuck', 'none', undefined]]);
   const by = k => got.find(x => x.properties.kind === k).properties;
   assert.deepEqual([by('connect').connector, by('connect').file, by('connect').line, by('connect').function], ['linear', 'adapters/tracker/linear.mjs', 40, 'pull']);
   assert.deepEqual([by('uncaught').file, by('uncaught').function], ['src/controller.mjs', 'tick']);

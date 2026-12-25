@@ -18,13 +18,30 @@ export function leaveFar(db, runId) {
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
 // that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
 // machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
+//
+// The move takes no local cell by itself: the run holds the mark MOVED until the controller admits it (src/place.mjs goOn, which asks
+// roomHere as it does for a run that resumes). The runner makes a run with the mark wait before its next agent step, so it gives its
+// cell back and the card says what it waits for (live, 2026-12-25: three runs moved to a Mac in one second with 1 local slot and 5 jobs).
+export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved to this machine and has not been given a local cell
+export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 // why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
 export function stayHere(db, runId, why = null) {
   if (!isAway(db, runId)) return false;
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
   if (why) db.kv(`${STAYWHY}${runId}`, String(why).slice(0, 500));
+  db.kv(`${MOVED}${runId}`, db.now());
   return true;
+}
+
+// A step placed on the other machine or a Railway cell finds, before it starts, that it must run here (rule files, saved notes, a
+// branch or an archived repository that cannot go there). It gives up its place, and the error it returns sends the run to wait: the
+// run goes on by the check any run has for a local slot (src/place.mjs roomHere), so it starts here only while one is free, and
+// waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
+// null: the run held no place away, so it is local as it is and the step goes on.
+export function stayLocal(db, runId, why) {
+  if (!stayHere(db, runId, why)) return null;
+  return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
@@ -56,8 +73,8 @@ export function dropWrongStays(db) {
 // Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
 // machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
 // stop, a limit) has its own note or mark and stays.
-const LEFTOVER_STAYS = 'fixed:leftover-stays';
-const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes, over the/;
+const LEFTOVER_STAYS = 'fixed:leftover-stays-2';
+const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes( \(\d+ compressed\))?, over the/;
 // rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
 export function dropLeftoverStays(db, rewriteDue) {
   if (db.kv(LEFTOVER_STAYS) !== null) return 0;

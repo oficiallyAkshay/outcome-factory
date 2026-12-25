@@ -169,3 +169,18 @@ test('save keeps its own side when the other machine edited a file this run dele
   assert.equal(g(remote, 'rev-parse', `refs/heads/${b8}`).trim(), saved.head);
   assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim(), 'a.txt');
 });
+
+test('save held by the engine pace is a wait with no saved fault, so no alarm', async () => {
+  const { wt } = withRemote(async () => { throw new Error('GitHub writes go out at the engine pace, so GitHub does not refuse them: the next try is at 06:36 UTC.'); });
+  const path = await wt.open('T-9#1', 'T-9');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  await assert.rejects(() => wt.save('T-9#1', 'T-9'), e => !e.saved && !/could not be saved/.test(e.message) && /engine pace/.test(e.message));
+});
+
+test('save names the push fault, not the fetch of a branch the remote does not hold', async () => {
+  const { root, wt } = withRemote(async () => { throw new Error('remote hung up'); });
+  g(root, 'init', '-q', '--bare', join(root, 'remote.git'));
+  const path = await wt.open('T-10#1', 'T-10');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  await assert.rejects(() => wt.save('T-10#1', 'T-10'), e => e.saved?.whole === false && /remote hung up/.test(e.message) && !/couldn't find remote ref/.test(e.message));
+});
