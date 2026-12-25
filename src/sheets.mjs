@@ -48,7 +48,11 @@ export function fromRunner(body, machine, ctx) {
   if (Object.keys(known).length) throw new Error(`sheet field "${Object.keys(known)[0]}" is not a known field`);
   if (Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
   const mapped = Array.isArray(body.repos) ? [...new Set(body.repos.map(n => keyOfName(n, far, ctx.repoNames)).filter(Boolean))] : body.repos;
-  return checkSheet(shape({ ...body, repos: mapped }, machine, far), { repos: keysOf(ctx) });
+  // A runner that names no build, or an os that is no mac or linux (darwin, an empty text), is not refused: the engine knows what the
+  // machine is (the other Mac is a Mac, a cell is linux) and which runner it asked. Every other fault still refuses the whole sheet.
+  const os = ['mac', 'linux'].includes(body.os) ? body.os : (machine === OTHER ? 'mac' : 'linux');
+  const build = typeof body.build === 'string' && body.build.trim() ? body.build : String(ctx.runner || 'unknown');
+  return checkSheet(shape({ ...body, os, build, repos: mapped }, machine, far), { repos: keysOf(ctx) });
 }
 
 // A machine that never sent a sheet: the engine composes one and marks it not sent.

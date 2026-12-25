@@ -41,6 +41,14 @@ test('the sheet of the other Mac and of a cell is stored, names map to keys, a w
   assert.equal(sheetFor(db, OTHER, c).sheet.browser, true);
 });
 
+test('a sheet with an empty build or an os that is no mac or linux is taken with the engine\'s own values, not refused', async () => {
+  const db = mk(), c = ctx({ cells: [{ id: 'c1', state: 'up', url: 'https://c1.example.test' }] }); cell(db, 'c1');
+  await askSheets(db, c, async host => answer(good({ build: '', os: host ? '' : 'other' }))());
+  assert.deepEqual(db.alarms().filter(a => a.key.startsWith('sheet:')), []);
+  const o = sheetFor(db, OTHER, c).sheet, k = sheetFor(db, cellName('c1'), c).sheet;
+  assert.equal(o.os, 'mac'); assert.equal(k.os, 'linux'); assert.equal(o.build, 'runner 9');
+});
+
 test('a runner that does not know sheet gets a composed sheet marked as not sent; after one sent sheet it never gets one again', async () => {
   const db = mk(), c = ctx({ runnerNames: ['alpha'] });
   await askSheets(db, c, async () => ({ code: 2, out: '' }));
