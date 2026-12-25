@@ -27,6 +27,7 @@ import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isS
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
 import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
+import { watchFix } from './fault-watch.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
 import { keyless, CANCEL_CAUSES } from './stage.mjs';
@@ -594,6 +595,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'waiting', step: sid };
     }
   }
+  // A fault fix stays open after its merge and watches that the fault stays gone (src/fault-watch.mjs): a wait inside the engine, no agent.
+  const watching = !scope && await watchFix(db, { run, runbook, ticket, outputs, adapters, rules, policy: { ...DEFAULT_POLICY, ...policy } });
+  if (watching) return watching;
   return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
 }
 

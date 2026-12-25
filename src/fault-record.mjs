@@ -54,7 +54,7 @@ export function untypedRecord(b) {
 }
 
 let commit;
-function commitOf() {
+export function commitOf() {
   if (commit !== undefined) return commit;
   try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'], timeout: 2000 }).toString().trim() || null; } catch { commit = null; }
   return commit;

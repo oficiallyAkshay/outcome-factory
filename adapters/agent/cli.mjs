@@ -7,7 +7,8 @@ import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT, mainUnread } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
-import { parseResult, CONTRACT } from './result.mjs';
+import { parseResult, CONTRACT, faultTestFault } from './result.mjs';
+import { needsTest } from '../../src/fault-fix.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
@@ -709,7 +710,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             }
           }
           try {
-            try { r = parseResult(text, { build: isBuild }); }
+            try {
+              r = parseResult(text, { build: isBuild });
+              // A fix of an engine fault names its test, and the test is a file the change holds (the sent-back reasons are `invalid result: $.faultTest`).
+              if (isBuild && db && ticket?.id && needsTest(db, ticket.id) && r.status === 'done' && !r.noChange) {
+                const base = String(step.base ?? 'main'), files = dir ? String(await farGit(dir, 'diff', '--name-only', '-z', `origin/${base}...HEAD`).catch(() => '')).split('\0').filter(Boolean) : [];
+                const bad = faultTestFault(r, files.length ? files : null);
+                if (bad) throw new Error(`invalid result: ${bad}`);
+              }
+            }
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;

@@ -28,6 +28,8 @@ export const DEFAULT_LIMITS = {
   watchLooks: 12,          // at most this many watch looks per outcome in a day; the look at the date is not counted
   watchDays: 30,           // a Done-when line with no date in its text is watched this many days from when it was stored
   fixReleaseHours: 24,     // a watch's merged fix that no release holds this long after its merge comes back to the owner
+  faultQuietHours: 24,     // a fault fix is confirmed this long after the broken step passed on a version that holds it (src/fault-watch.mjs)
+  faultUnconfirmedDays: 7, // a fault fix with no such pass this long after its merge ends unconfirmed
   fixStopHours: 72,        // a fault not seen on its fix's version or a later one this long after that version came is confirmed stopped
 };
 

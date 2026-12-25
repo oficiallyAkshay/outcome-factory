@@ -11,6 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
+import { stepDone } from './step-hooks.mjs';
 import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
@@ -1861,7 +1862,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('step');
       if (failing) api.addEvent({ key: `engine:step.failed:${run}:${id}:${api.failCount(run, id) + 1}`, source: 'engine', type: 'step.failed', ticket: st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null, payload: { run, step: id } }, { handled: true });
       };
-      return failing ? api.tx(write) : write();
+      const out = failing ? api.tx(write) : write();
+      if (state === 'done') for (const hook of stepDone) { try { hook(api, run, id); } catch { /* a hook never fails the step */ } }
+      return out;
     },
     // How many times a step went from running to failed (the engine:step.failed events of the step).
     failCount: (run, id) => { const p = `engine:step.failed:${run}:${id}:`; return st('SELECT COUNT(*) n FROM events WHERE key >= ? AND key < ?').get(p, `${p}\uffff`).n; },

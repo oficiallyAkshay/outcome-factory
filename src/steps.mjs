@@ -1,3 +1,4 @@
+import { isFaultFix } from './fault-watch.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK } from './pages.mjs';
 import { previewLack } from './preview.mjs';
 import { resolve as resolvePath, join } from 'node:path';
@@ -223,6 +224,8 @@ export function builtins(adapters, rules = {}) {
         const lines = [...screenLines(screens), ...mockLines(mock)];
         if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
       }
+      // A fault fix stays open until the fault is confirmed gone: its pull request is part of that work and closes nothing (src/fault-watch.mjs).
+      if (isFaultFix(db, ticket.id)) pr.body += '\n\nPart of a fault fix that stays open until the fault is confirmed gone.';
       if (kind) pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).

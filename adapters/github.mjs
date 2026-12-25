@@ -1073,6 +1073,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return { commit, version };
     },
     releaseOf,
+    // The files a pull request changed, by path (the fault watch reads the named test among them).
+    mergedFiles: number => restFiles(number),
     mergeCommit,
     // Whether `ref` holds commit `sha` (it is that commit or comes after it), and the time a commit was made: the close step of page
     // work reads them (src/page-source.mjs).

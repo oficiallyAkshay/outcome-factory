@@ -2,6 +2,7 @@
 
 ```bash
 outcome-factory faults --hours <n> --untyped|--unknown [--config <file>]
+outcome-factory faults --closed-early [--config <file>]
 ```
 
 `faults --untyped` prints one number: how many records of broken steps, fix tickets and events lack their type or their evidence. The goal is 0. It reads the database and changes nothing. `--hours` is the window; with no number it is 24.
@@ -37,3 +38,25 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
+
+## faults --closed-early
+
+`faults --closed-early` prints one number: the fault fixes that closed before the fault was shown to be gone. The goal is 0. It reads the database and changes nothing.
+
+| Part | Adds |
+| --- | --- |
+| Done early | 1 for each fault fix done since the first confirmed one that the confirm check does not confirm and whose close reason is not reverted, duplicate or cancelled-by-owner. |
+| Back again | 1 for each confirmed fix whose same fault shows again on a version that holds the fix, with no fix open for it. |
+| Unconfirmed with a pass | 1 for each fix that ended unconfirmed and has a pass entry. |
+| Still waiting | 1 for each ticket that waits on a fault fix that is merged and held by the running engine. |
+| None confirmed | 1 when no fix is confirmed yet. |
+
+## A fault fix stays open
+
+A fault fix the engine filed is not done when its pull request merges. It stays open and watches, with no agent and no slot, and its pull request says "Part of", never "Closes". Its card says "Watching that the fault stays gone".
+
+- The broken ticket waits until the running engine holds the fix: the release that holds the merge commit or a later one, a checkout that holds the commit, or, for a fix in another repository, the merge and the deploy. It runs again as soon as the engine holds the fix, and not before. A merge that no release holds starts one, and one alarm follows after `fixReleaseHours`.
+- A pass is the broken step completing on a version that holds the fix.
+- The fix is confirmed when a pass on a holding version is `faultQuietHours` old (24), no record of the same fault on a holding version came since the merge, and the test its result names (`faultTest`) is among the merged files. One comment then closes it with the version, the hours and the count of passes. Silence alone confirms nothing.
+- With no pass within `faultUnconfirmedDays` (7) of the merge, the fix ends unconfirmed: cancelled, never done. A fix with no pull request ends at once, as a duplicate when its result names the ticket that holds the change, else unconfirmed.
+- A fault fix that ends without confirmation has one reason: reverted, duplicate, cancelled-by-owner or unconfirmed. A cancel or close by the owner ends the watch and reopens nothing.
