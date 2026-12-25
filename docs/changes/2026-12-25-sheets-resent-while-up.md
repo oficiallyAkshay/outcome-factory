@@ -1,0 +1,1 @@
+A machine that stays up now has a sent sheet no older than 30 minutes: the engine Mac sends its own sheet at every tick, and an ask of the other Mac or a cell that hangs is let go after one minute instead of holding every later ask.
