@@ -8,6 +8,7 @@ import { writeKind } from './github-write.mjs';
 import { answerStore, isFixed, plainFault, readAnswer } from './kept-reads.mjs';
 import { classify, isRateFault } from './error-kind.mjs';
 import { RateLimited, budgetOf } from '../adapters/github.mjs';
+import { onRelease } from './refused-call.mjs';
 export { RateLimited };
 
 const FIELD = /^(-X|--method|-f|-F|--field|--raw-field|--input)/;
@@ -24,7 +25,7 @@ const PAUSE_MS = 60_000, PAUSE_MAX_MS = 15 * 60_000;
 // another host are refused.
 const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'repo', 'label', 'search', 'ruleset', 'cache']);
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
-const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = HOUR, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
+const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = Infinity, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
 
 const defaultRun = (cmd, args, opts) => outboundRun({ call: 'gh', target: args.join(' ').match(/(?:repos\/|--repo )([\w.-]+\/[\w.-]+)/)?.[1] ?? 'local' }, cmd, args, opts);
@@ -67,6 +68,8 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const told = new Map(); // lent sign-in -> { at, calls } of the last report to the pool
   const dry = new Map(); // budget -> { until, reset }: the pool had no token with room
 
+  // A refusal of the lent sign-in is kept until the engine starts again, the settings change or Try again (src/refused-call.mjs), never on a timer.
+  onRelease(() => { noAccess.clear(); gone.clear(); });
   const refused = new Map(); // lent sign-in GitHub answered 401 -> the end of its lease: no call is made with it before then
   // The two lenders, each with its own fault and alarm. broken: it failed or lent a refused token; also at the start, so an alarm left
   // by the last engine is cleared. until: not asked again before then, because GitHub refused what it lent.
