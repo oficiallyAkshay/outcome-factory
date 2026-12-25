@@ -45,6 +45,9 @@ export function clearUnread(db, cause) {
   }
 }
 
+// The cause of a read an older engine copy stored when a command exited 1 with nothing printed: a copy that reads or names it clears it.
+export const OLD_SILENT_EXIT = faultOf('the source could not be read: /bin/sh exited 1: ');
+
 // The reason code that is one cause for the whole board: its fix covers every outcome and line (src/fixes.mjs unread).
 export const BOARD_CAUSE = 'no-selector';
 const COVERS = id => `proofunread:covers:${id}`;

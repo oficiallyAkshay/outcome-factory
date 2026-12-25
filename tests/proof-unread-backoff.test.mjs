@@ -86,3 +86,13 @@ test('when the cause clears the next read starts at once', () => {
   assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
   assert.deepEqual(scheduleProofs(db, clock.now).map(d => d.lines), [[1]]);
 });
+
+test('a read stored by an older engine copy for a silent exit 1 is read again at once when the cause is cleared', async () => {
+  const { OLD_SILENT_EXIT } = await import('../src/proof-unread.mjs');
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10, 30]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: ' });
+  clock.now = T0 + 31 * MIN;
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'clock', 'it waits while the cause stands');
+  clearUnread(db, OLD_SILENT_EXIT);
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
+});
