@@ -12,10 +12,11 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 
-// Counted 2026-12-24, the same in every run: 17,647 statements and 17,653 rows in the busiest tick of 15. A write that drops the view
-// (a ticket upsert between ticks) reads 21,747 rows, so the row bar sits between the two.
-const MAX_ROWS = Number(process.env.OF_LIVE_TICK_MAX_ROWS ?? 19500);
-const MAX_STATEMENTS = Number(process.env.OF_LIVE_TICK_MAX_STATEMENTS ?? 19500);
+// Counted 2026-12-24, the same in every run: 3,581 statements and 3,589 rows in the busiest tick of 15, since the pass reads the kept
+// rows with no copy (api.shared). A write that drops the view (a ticket upsert between ticks) reads 11,018 rows, so the row bar sits
+// between the two.
+const MAX_ROWS = Number(process.env.OF_LIVE_TICK_MAX_ROWS ?? 4500);
+const MAX_STATEMENTS = Number(process.env.OF_LIVE_TICK_MAX_STATEMENTS ?? 4500);
 const ROUNDS = 15;
 
 // 160 outcomes with 19 tickets under each: 3,200 tickets. 40 runs are open: 20 running, 20 waiting a day. 600 tickets have an open
