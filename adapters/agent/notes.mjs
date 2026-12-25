@@ -4,6 +4,7 @@
 // cannot be read, or notes past the budget keep the step on the engine machine, with the reason.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { inRunFolder } from '../../src/documents.mjs';
 import { PACK_MAX } from './pack.mjs';
 
@@ -26,9 +27,23 @@ export function keptNotes({ saved, dir, room = PACK_MAX }) {
     size += buf.length;
     files.push({ name: f.path, text: buf.toString('utf8') });
   }
-  if (size > room) return { how: 'on this machine', reason: `the saved notes are ${size} bytes, over the ${room} a job there takes` };
-  return { how: 'in prompt', files, text: notesText(files) };
+  if (size <= room) return { how: 'in prompt', files, text: notesText(files) };
+  // Over the room: the same files go whole, compressed (gzip, base64) with the one command that writes them back at their paths.
+  const packed = packedText(files);
+  if (Buffer.byteLength(packed) <= room) return { how: 'in prompt', files, text: packed, packed: true };
+  return { how: 'on this machine', reason: `the saved notes are ${size} bytes (${Buffer.byteLength(packed)} compressed), over the ${room} a job there takes` };
 }
+
+// The one command a step runs on the packed block: it writes each note at its path, under the checkout's top folder.
+export const UNPACK = `node -e 'const f=require("fs"),z=require("zlib"),p=require("path");for(const n of JSON.parse(z.gunzipSync(Buffer.from(f.readFileSync(process.argv[1],"utf8").replace(/\\s/g,""),"base64")))){f.mkdirSync(p.dirname(n.name),{recursive:true});f.writeFileSync(n.name,n.text)}'`;
+
+export const packedText = files => {
+  const b64 = gzipSync(JSON.stringify(files)).toString('base64').replace(/(.{100})/g, '$1\n');
+  return '\nThe notes of the run that stopped before this one are packed below (all of them, whole): JSON of {name,text} entries, gzip, base64. ' +
+    'They are not in your checkout. Save the block between the two marker lines to a file outside the checkout, such as /tmp/notes.b64, and run this once in the ' +
+    `checkout's top folder to write each note at its path: ${UNPACK} /tmp/notes.b64\nNever commit a file of .proof/ or .report/.\n` +
+    `\n=== packed notes ===\n${b64}\n=== end of packed notes ===\n`;
+};
 
 export const notesText = files => '\nThe notes of the run that stopped before this one are below, each under the path it had in its checkout. They are not in your checkout: ' +
   'write one at its path only if you need it, and never commit a file of .proof/ or .report/.\n' +
