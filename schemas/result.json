@@ -44,6 +44,7 @@
  "files":{"type":"array","items":{"$ref":"plan#/$defs/node"}},
  "fixOutcome":{"type":"string","description":"The outcome a watch files its findings under (src/watch.mjs)."},
  "seen":{"anyOf":[{"type":"boolean"},{"type":"array","items":{"type":"object","properties":{"fingerprint":{},"measure":{},"title":{},"detail":{},"state":{},"holdsFix":{"type":"boolean"},"group":{"type":"string"},"cause":{"type":"string"}}}}]},
+ "design":{"type":"object","description":"A design step's part of the method (src/design-gate.mjs): brief {rules, approved, platform} and board [{source, note}]; draw pictures [path] and direction; review pass, reviewed [path], faults [text]."},
  "seenWhy":{"type":"string","description":"With \"seen\": false: one line on why no changed file shows anything the owner sees (src/seen-build.mjs)."},
  "images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},
  "mock":{"type":"array","items":{"type":"string"}},
