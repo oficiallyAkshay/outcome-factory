@@ -111,8 +111,9 @@ function nowOf(db, label) {
 // behind than maxReplay gets a `reset`, so one client cannot make the engine read the whole database.
 // With the `changes` memory change on (`changes.on()`, src/held-rows.mjs), the `board` signal after a change is replaced by a `ticket`
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
-// reconnect that missed a change, and the moment the change turns on, get a `reset`: the moved rows of a gap are not kept.
-function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000 } = {}) {
+// reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
+// moved rows of a gap are not kept.
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 60_000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -129,7 +130,12 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const held = changes && heldRows(changes);
   const isOn = () => { try { return !!changes?.on(); } catch { return false; } };
-  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
+  // A row can move with no new change number (a clock time that fell due), and a restart may bring other settings with none. So the number
+  // a client comes back with does not say it holds those rows: up to `unsure`, it reads the whole list again.
+  let sentAt = 0, unsure = 0, checkedAt = -Infinity, list = null;
+  const numberNow = change => Math.max(change, Number(db.meta('change') ?? 0));
+  const hold = change => { held.reset(); list = null; sentAt = unsure = numberNow(change); };
+  const movedText = change => { const m = held.moved(), n = numberNow(change); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
   function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {
@@ -161,19 +167,26 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     const on = isOn();
     if (held && !on) held.stop();
     const texts = replay(kinds, from, now, on);
-    if (on && !held.holding) { held.reset(); const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'reset', { change: c })); }
-    else if (on) {
-      const c = Math.max(0, ...Object.values(now)), t = movedText(c);
-      if (t) texts.push(t);
-      // The live reading: the state a client holds after these messages against a full read. A difference switches the change off and
-      // sends the whole read once, so no window keeps a wrong row.
-      const d = held.differences();
-      changes.reading?.({ ok: d === 0, detail: `${d} difference(s) between the held board and a full read` });
-      if (d) { texts.push(frame(c, 'board', { change: c })); changes.fault?.(new Error(`${d} difference(s) between the held board and a full read`)); }
-    }
+    if (on && !held.holding) { const c = Math.max(0, ...Object.values(now)); hold(c); texts.push(frame(c, 'reset', { change: c })); }
+    else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
+    if (on && list) check(Math.max(0, ...Object.values(now)));
+  }
+  // The live reading: the rows as sent against the list they were read from, at most once in checkMs, since it writes the whole list to
+  // JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
+  function check(change) {
+    const at = Date.now(), all = list;
+    list = null; // the check holds no list between two reads
+    if (at - checkedAt < checkMs) return;
+    checkedAt = at;
+    try {
+      const d = held.differences(all), detail = `${d} difference(s) between the held board and a full read`;
+      if (d) for (const c of clients) send(c, frame(change, 'board', { change }));
+      changes.reading?.({ ok: d === 0, detail });
+      if (d) changes.fault?.(new Error(detail));
+    } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
   let catchup = null, scheduled = false;
   const schedule = () => {
@@ -203,13 +216,13 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
         catchup = setInterval(() => onChange(), catchupMs); catchup.unref();
-        if (held) { held.stop(); if (isOn()) held.reset(); }
+        if (held) { held.stop(); if (isOn()) hold(Math.max(0, ...Object.values(mark))); }
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null) {
         const kinds = Object.keys(sources);
         const behind = () => kinds.reduce((n, k) => n + db.countAfter(sources[k].table, from), 0);
-        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && from < latest)) send(res, frame(latest, 'reset', { change: latest }));
+        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && (from < latest || from <= unsure))) send(res, frame(latest, 'reset', { change: latest }));
         else for (const text of replay(kinds, Object.fromEntries(kinds.map(k => [k, from])), mark)) send(res, text);
       }
       clients.add(res);
@@ -259,7 +272,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
-  // `changes`: { on, fault } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
+  // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);

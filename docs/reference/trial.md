@@ -4,10 +4,10 @@
 outcome-factory trial check <change>
 outcome-factory trial check --unproved
 outcome-factory trial run jobs
-outcome-factory trial run changes
+outcome-factory trial run changes [--json]
 ```
 
-Each memory change ships off. The engine keeps one trial record for each change: the version (a hash of the change's own files), the checks run, the mismatches and the result. A change turns on only with a passed record that is still valid. An engine or app update that leaves the change's own files as they were keeps the record valid. An update that touches them runs the quick trial again before the new way takes over, and the old way runs while that trial runs or fails. The engine starts that trial by itself at its start, for the `jobs` and `changes` changes when they are on. When the trial fails, the change stays off until you run `trial run jobs`. The version is a hash of the files' bytes and their paths inside the engine folder, so it is the same from any root path. A fault after the switch puts the old way back with no restart and raises one alarm. An owner override can turn a change off, never on. The trial runs on a copy of the board and never writes the live one.
+Each memory change ships off. The engine keeps one trial record for each change: the version (a hash of the change's own files), the checks run, the mismatches and the result. A change turns on only with a passed record that is still valid. An engine or app update that leaves the change's own files as they were keeps the record valid. An update that touches them runs the quick trial again before the new way takes over, and the old way runs while that trial runs or fails. The engine starts that trial by itself at its start, for the `jobs` and `changes` changes when they are on. When the trial fails, the change stays off until you run its trial again (`trial run jobs` or `trial run changes`). The version is a hash of the files' bytes and their paths inside the engine folder, so it is the same from any root path. A fault after the switch puts the old way back with no restart and raises one alarm. An owner override can turn a change off, never on. The trial runs on a copy of the board and never writes the live one.
 
 The changes are `jobs`, `watcher` and `changes`. An unknown name prints an error and no number.
 
@@ -17,7 +17,11 @@ The changes are `jobs`, `watcher` and `changes`. An unknown name prints an error
 
 `trial run jobs` runs one real job of each runbook with the servers named in `adapters.agent.denyServers` left out. It records the memory the engine's processes hold before and after each job. The trial record names each job kind that ran and each tool server that answered. It passes only when every job did its work, no job started a left-out server and at least one other server answered. On a pass the guard switches `jobs` on. It prints the result, the kinds and the servers.
 
-`trial run changes` opens the real API on a copy of the board, with the `changes` switch forced on there, and a window that holds the full read and applies each stream message. It makes one real change of each kind (a new ticket, a held one, a comment, a closed blocker, a moved parent, a run, a proof, a removed ticket) and, after each, compares the window with a full read of `GET /api/tickets`. Each change is one check; each ticket that differs is one mismatch. Zero checks counts as failed. On a pass the guard switches `changes` on. With it on, the engine makes the same comparison after each change on the live board and gives it as a live reading; a difference or a fault turns `changes` off by itself, sends one `board` signal, and the old `board` signal returns with no restart.
+`trial run changes` opens the real API on a copy of the work database, with the `changes` switch forced on there, and a window that holds the full read and applies each stream message. It makes one real change of each kind: a new ticket, a held one, a comment, a closed blocker, a moved parent, a run, a proof, two more tickets and a removed ticket. After each change it compares the window with a full read of every page of `GET /api/tickets`. Each change is one check; each ticket that differs is one mismatch. Zero checks counts as failed. On a pass the guard switches `changes` on. `--json` prints the trial record.
+
+The copy lies in a folder beside the database, and the trial removes it at its end; the next trial removes what a killed one left. Where the disk can share blocks (APFS, Btrfs, XFS), the copy takes almost no room. Elsewhere it needs as much free disk as the database. The copy is never held in memory. When an update makes the engine run this trial at its start, the trial runs in a process of its own at low priority.
+
+With `changes` on, the engine compares the rows it sent with the list they came from, at the first change and then at most once a minute, and gives the result as a live reading. A difference sends one `board` signal and turns `changes` off by itself, and the old way returns with no restart.
 
 Each other command prints the number alone. Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

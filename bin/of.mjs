@@ -5,8 +5,8 @@ import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { execFileSync, spawn } from 'node:child_process';
-import { homedir } from 'node:os';
+import { execFile, execFileSync, spawn } from 'node:child_process';
+import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
 import { shapeReport, fixShape } from '../src/audit-shape.mjs';
@@ -223,14 +223,19 @@ async function reportBackfill(ask) {
   console.log(`${missing.length} outcome${missing.length === 1 ? '' : 's'} ${scope} with no report${invalid ? ` or an invalid one (${invalid} invalid)` : ''}${ask ? `; ${asked} asked for now` : ''}`);
 }
 
-// The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
-// when an update left the switch on with a stale record).
-// The changes trial: real changes on a copy of the board, the window's held rows against a full read after each (`trial run changes`,
-// and the engine at start when an update touched src/held-rows.mjs).
-async function changesTrial(cfg, g, switchOn = true) {
-  return runChangesTrial({ guard: g, boardDir: dirname(resolve(cfg.db)), dbFile: cfg.db, lanes: cfg.lanes, switchOn });
+// The changes trial at the engine's start, when an update touched src/held-rows.mjs: `trial run changes` in a process of its own at low
+// priority, as it reads the whole board many times, and each of those reads would hold the engine's one thread. Gives its record.
+function changesTrialApart(config) {
+  return new Promise((ok, no) => {
+    const kid = execFile(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'trial', 'run', 'changes', '--json', '--config', config], { timeout: 10 * 60_000 }, (e, out) => {
+      try { ok(JSON.parse(out)); } catch { no(e ?? new Error('the changes trial gave no result')); } // a failed trial exits 1 and still gives its record
+    });
+    try { setPriority(kid.pid, 19); } catch { /* it runs at the normal priority */ }
+  });
 }
 
+// The jobs trial: one real job of each runbook with the board's denied servers left out (`trial run jobs`, and the engine at start
+// when an update left the switch on with a stale record).
 async function jobsTrial(cfg, g, switchOn = true) {
   const agent = cliAgent({ ...(cfg.adapters?.agent ?? {}), repo: undefined, worktrees: undefined, denyOn: () => true }, { scratch: join(dirname(resolve(cfg.db)), 'trial-scratch') });
   const run = async kind => {
@@ -442,7 +447,7 @@ const commands = {
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      work.track('changes-trial', () => g.decide('changes', async () => (await changesTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); }
+      work.track('changes-trial', () => g.decide('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first
     // Every deadline arms its own wake-up: after each tick one timer is set for the earliest due time the controller
     // reports, never sooner than 1 s so no condition can spin the loop; the --every beat is only the safety net (and the intake pull).
@@ -722,6 +727,7 @@ const commands = {
     console.log(action === 'status' ? JSON.stringify(r) : `service ${action}: done`);
   },
   // `trial check <change>` prints 1 or 0 alone; `trial check --unproved` prints how many changes are on without a valid record.
+  // `trial run changes` tries the changes-only window stream on a copy of the work database (src/trial-changes.mjs).
   // `trial run jobs` runs one real job of each runbook with the board's denied servers left out, records the trial and lets the guard switch it on.
   async trial([sub, change]) {
     if (sub === 'run' && change === 'jobs') {
@@ -736,8 +742,8 @@ const commands = {
     if (sub === 'run' && change === 'changes') {
       const cfg = loadConfig(o.config), g = trialGuard({ file: trialFile(cfg.db), root });
       try {
-        const { record, on } = await changesTrial(cfg, g);
-        console.log(`${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s)${on ? '; on' : ''}`);
+        const { record, on } = await runChangesTrial({ guard: g, dbFile: cfg.db, lanes: cfg.lanes });
+        console.log(o.json ? JSON.stringify(record) : `${record.result}: ${record.checks} check(s), ${record.mismatches} difference(s)${on ? '; on' : ''}`);
         process.exitCode = record.result === 'passed' ? 0 : 1;
       } catch (e) { console.error(e.message); process.exit(1); }
       return;

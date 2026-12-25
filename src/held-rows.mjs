@@ -5,42 +5,50 @@
 // reads the list once (the read is shared with the list pages) and sends a `ticket` message for each row that is not the row it holds:
 // the ticket the change touched and each other ticket whose facts it moved. A row the list no longer has sends `board`, so a client
 // reads the list again. A client that holds the full read and applies these messages holds the full read.
+import { createHash } from 'node:crypto';
+
+const markOf = t => createHash('sha1').update(JSON.stringify(t)).digest('base64'); // short, so the held rows do not keep the whole list as text too
+
 export function heldRows({ rows }) {
-  let held = null; // id -> [row, its JSON], the rows as last sent
-  let client = null; // id -> row: what a client that applies each message to the full read it started with holds
+  let held = null; // id -> [row, the mark of its JSON as last sent, null until it is worked out]
   return {
     // Start holding the list as it is now: no message, since a client that starts reads the full list itself.
-    reset() { const all = rows(); held = new Map(all.map(t => [t.id, [t, null]])); client = new Map(all.map(t => [t.id, t])); },
+    reset() { held = new Map(rows().map(t => [t.id, [t, null]])); },
     get holding() { return held !== null; },
-    stop() { held = null; client = null; },
-    // How many tickets the client's state and a full read of the list now differ by. A row the list no longer has, or has and the
-    // client lacks or holds in another form, counts once.
-    differences() {
-      if (!client) return 0;
-      const all = rows(), ids = new Set(all.map(t => t.id));
-      let n = [...client.keys()].filter(id => !ids.has(id)).length;
-      for (const t of all) { const c = client.get(t.id); if (c !== t && JSON.stringify(c) !== JSON.stringify(t)) n++; }
+    stop() { held = null; },
+    // How many rows of the list `all` are not as they were last sent: what a client that applied each message has wrong. It trusts no
+    // object to be unchanged, as moved() does, so it writes every row to JSON: 0.1 s and more on a board of 6,000 tickets. Give it the
+    // list moved() read: a later read may hold a change that no message has carried yet, and that is no fault.
+    differences(all = rows()) {
+      if (!held) return 0;
+      const seen = new Set();
+      let n = 0;
+      for (const t of all) {
+        seen.add(t.id);
+        const h = held.get(t.id);
+        if (!h) { n++; continue; }
+        const j = markOf(t);
+        if ((h[1] ??= h[0] === t ? j : markOf(h[0])) !== j) n++;
+      }
+      for (const id of held.keys()) if (!seen.has(id)) n++;
       return n;
     },
-    // The rows that moved since the last call, and whether a row left the list.
+    // The rows that moved since the last call, whether a row left the list, and the list it read.
     moved() {
-      if (!held) { this.reset(); return { rows: [], gone: false }; }
-      if (!client) client = new Map([...held].map(([id, h]) => [id, h[0]]));
+      const all = rows();
+      if (!held) { held = new Map(all.map(t => [t.id, [t, null]])); return { rows: [], gone: false, all }; }
       const out = [], seen = new Set();
-      for (const t of rows()) {
+      for (const t of all) {
         seen.add(t.id);
         const h = held.get(t.id);
         if (h && h[0] === t) continue; // the same row object: the list memo kept it, so nothing in it moved
-        const j = JSON.stringify(t);
-        if (h && (h[1] ?? JSON.stringify(h[0])) === j) { held.set(t.id, [t, j]); continue; }
+        const j = markOf(t), same = h && (h[1] ?? markOf(h[0])) === j;
         held.set(t.id, [t, j]);
-        out.push(t);
+        if (!same) out.push(t);
       }
       let gone = false;
       for (const id of [...held.keys()]) if (!seen.has(id)) { held.delete(id); gone = true; }
-      for (const t of out) client.set(t.id, t);
-      if (gone) client = new Map(rows().map(t => [t.id, t])); // a `board` signal follows: the client reads the list again
-      return { rows: out, gone };
+      return { rows: out, gone, all };
     },
   };
 }
