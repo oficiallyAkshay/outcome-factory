@@ -74,7 +74,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
-import { readMain, lookMain, isRepair, redWhy, noteMain } from './main-red.mjs';
+import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, turnHolder } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
@@ -868,7 +868,7 @@ export function createController(db0, cfg) {
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, a look after a refused merge.
-  const mainCtx = (hub, more = {}) => ({ db, hub, tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix,
+  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix,
     disarm: slug => disarmArmed(OPEN_RUN, 'main is red', (r, t) => !isRepair(t) && (adapters.githubFor?.(t)?.slug ?? '').toLowerCase() === String(slug).toLowerCase()), ...more });
   // A look at a repository's main the events never told about: once for each repository at start, then when a merge is refused for a red main.
   const looked = new Set();
@@ -1468,8 +1468,9 @@ export function createController(db0, cfg) {
     const got = new Map(list.map(p => [p.number, p])), closed = new Set();
     for (const { id, n, on } of group.runs) {
       if (!asked.has(n)) continue; // it began to wait while this read ran: the next one reads it
-      const p = got.get(n), sig = p?.signature ?? 'unread';
-      const flags = FLAGS.filter(f => p?.[f] || (f === 'closed' && sig === 'closed'));
+      const p = got.get(n);
+      if (!p) continue; // it could not be read: no change
+      const sig = p.signature ?? 'unread', flags = FLAGS.filter(f => p[f] || (f === 'closed' && sig === 'closed'));
       if (flags.includes('closed')) closed.add(id);
       const now = JSON.stringify([sig, flags]);
       if (db.kv(`${MERGE_SIG}${id}`) === now) continue;
@@ -1511,11 +1512,16 @@ export function createController(db0, cfg) {
         if (due() > db.now() || !chores.has(name)) soon(due()); // while it reads, its end wakes the engine
       }
       // A red main may be fixed with no event to say so: it is looked at beside the tick (lookMain keeps its own gap).
-      if (runs.some(x => x.red)) {
-        if (redWhy(db, hub?.slug)) {
-          if (db.now() >= (redAt.get(key) ?? -Infinity) + MERGE_LOOK_MS) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
-          soon(redAt.get(key) + MERGE_LOOK_MS);
-        } else for (const x of runs) if (x.red) wakeMerge(x.id);
+      const held = runs.filter(x => x.red), red = held.length > 0 && !!redWhy(db, hub?.slug);
+      if (!red) for (const x of held) wakeMerge(x.id);
+      if (red) {
+        if (db.now() >= (redAt.get(key) ?? -Infinity) + MERGE_LOOK_MS) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
+        soon(redAt.get(key) + MERGE_LOOK_MS);
+      } else if (hub?.mainRun && !offRepos(db).includes(String(hub.slug))) {
+        // Main may turn red with no event to say so: its tip is looked at again until its own checks have ended, while a merge is armed or waits.
+        const due = () => Math.max(nextMainLook(db, hub.slug), (redAt.get(key) ?? -Infinity) + LOOK_GAP_MS);
+        if (db.now() >= due()) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
+        soon(due());
       }
       for (const xs of Map.groupBy(runs, x => x.ticket.repo ?? '').values()) {
         if (!xs.some(x => x.on === 'turn')) continue;

@@ -929,7 +929,7 @@ const commands = {
     const db = open(cfg.db);
     let r;
     try {
-      r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public, limiter: writeLimiter(db) });
+      r = await openStream({ name, stream: o.stream, github: o.github, dir: o.dir, config: o.config, tracker, slots: o.slots ? Number(o.slots) : 1, isPublic: !!o.public, limiter: writeLimiter(db), spillproof: cfg.spillproof });
     } finally { db.close(); }
     console.log(openStreamText(r));
     if (!r.ok) process.exitCode = 1;
