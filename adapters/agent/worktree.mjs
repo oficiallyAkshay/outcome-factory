@@ -146,6 +146,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     return made;
   }
 
+  // A worktree kept from before the engine branch left the ticket id sits on of/<ticket>: the step then ended "worktree is on a branch
+  // other than its own" on every retry. The old branch becomes the own branch (renamed), or is merged into it when that exists too.
+  async function ownBranch(path, b, ticket) {
+    const at = String(await run('git', ['-C', path, 'branch', '--show-current'])).trim();
+    if (!at || at === b || at !== ticketBranch(ticket ?? ticketOf(basename(path)), prefix)) return;
+    if (!(await has(b))) { await run('git', ['-C', path, 'branch', '-m', at, b]); return; }
+    await run('git', ['-C', path, 'checkout', '-q', b]);
+    const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
+    try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', at]); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); }
+  }
+
   // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
   // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
   async function ownSide(wip, path) {
@@ -228,7 +239,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         await dropIndexLock(path, 0);
         // git keeps a worktree locked as "initializing" until its add ends: an unlock that works means the add was killed.
         // A worktree kept from before the bare-clone repair gets it too: it is reused as it is, and git would refuse status there.
-        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
+        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); await ownBranch(path, b, ticket).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
