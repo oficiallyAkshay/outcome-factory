@@ -57,7 +57,7 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
       if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
       if (whole && cut) return settle(reject, Object.assign(new Error(`${cmd} printed more than ${KEEP} characters`), { code, out, err }));
-      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}));
+      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && code === 128 && /unknown revision or path not in the working tree/.test(err) ? { faultCause: 'unknown-revision' } : {}));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');
