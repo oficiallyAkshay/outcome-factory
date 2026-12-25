@@ -29,7 +29,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 }
 
 test('the four codes are listed and the list names each as an engine fault', () => {
-  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
+  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, c !== 'saved-commit-missing', c); // main's alarm already carries the lost saved commit, so it files no fix
   assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'unknown-revision', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'push-screen-refused']);
 });
 
