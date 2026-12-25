@@ -135,7 +135,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
           catch (e) { throw /couldn't find remote ref/.test(String(e?.message ?? e)) ? new Error(first) : e; }
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
-            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); await wip('merge', '-q', '--no-edit', '-s', 'ours', tip).catch(async () => { await ok(wip('merge', '--abort')); throw e; }); } } }
             made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
             made.commits = [made.head, ...made.commits];
           }
@@ -150,7 +150,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
   }
 
   // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
-  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
+  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left,
+  // and the caller records the other side's commits as merged with this run's tree (-s ours), so no conflict keeps a save open for good.
   async function ownSide(wip, path) {
     const left = String(await run('git', ['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
     if (!left.length) return false;

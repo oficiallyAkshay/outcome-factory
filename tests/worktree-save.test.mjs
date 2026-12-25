@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { exec } from '../adapters/exec.mjs';
@@ -215,6 +215,77 @@ test('save keeps its own side when the other machine committed a run-only file t
   g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b9}`);
   mkdirSync(join(path, '.proof'));
   writeFileSync(join(path, '.proof', 'progress.md'), 'mine\n');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-9#1', 'T-9');
+  assert.equal(saved.whole, true);
+  assert.equal(g(remote, 'rev-parse', `refs/heads/${b9}`).trim(), saved.head);
+});
+
+test('save keeps its own side when the other machine made a file where this run made a folder', async () => {
+  const b9 = branchFor('T-9');
+  const root = mkdtempSync(join(tmpdir(), 'of-save-dir-'));
+  const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');
+  mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'x.txt'), 'one\n');
+  g(repo, 'add', '.');
+  g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'start');
+  g(root, 'init', '-q', '--bare', remote);
+  g(repo, 'remote', 'add', 'origin', remote);
+  const run = async (cmd, args, o) => {
+    if (args.indexOf('push') >= 0) {
+      const dir = args[args.indexOf('-C') + 1], ref = args[args.length - 1].split(':')[1];
+      return exec('git', ['-C', remote, 'fetch', '-q', dir, `HEAD:${ref}`], o);
+    }
+    return exec(cmd, args, o);
+  };
+  const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
+  const path = await wt.open('T-9#1', 'T-9');
+  g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b9}`);
+  g(root, 'clone', '-q', remote, other);
+  g(other, 'checkout', '-q', b9);
+  writeFileSync(join(other, 'd'), 'theirs\n');
+  g(other, 'add', 'd');
+  g(other, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'of: pictures');
+  g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b9}`);
+  mkdirSync(join(path, 'd'));
+  writeFileSync(join(path, 'd', 'e.txt'), 'mine\n');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-9#1', 'T-9');
+  assert.equal(saved.whole, true);
+  assert.equal(g(remote, 'rev-parse', `refs/heads/${b9}`).trim(), saved.head);
+});
+
+test('save keeps its own side when the other machine committed a file its branch held and this run deleted', async () => {
+  const b9 = branchFor('T-9');
+  const root = mkdtempSync(join(tmpdir(), 'of-save-del-'));
+  const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');
+  mkdirSync(repo);
+  g(repo, 'init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'x.txt'), 'one\n');
+  mkdirSync(join(repo, '.proof'));
+  writeFileSync(join(repo, '.proof', 'progress.md'), 'base\n');
+  g(repo, 'add', '.');
+  g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'start');
+  g(root, 'init', '-q', '--bare', remote);
+  g(repo, 'remote', 'add', 'origin', remote);
+  const run = async (cmd, args, o) => {
+    if (args.indexOf('push') >= 0) {
+      const dir = args[args.indexOf('-C') + 1], ref = args[args.length - 1].split(':')[1];
+      return exec('git', ['-C', remote, 'fetch', '-q', dir, `HEAD:${ref}`], o);
+    }
+    return exec(cmd, args, o);
+  };
+  const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
+  const path = await wt.open('T-9#1', 'T-9');
+  g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b9}`);
+  g(root, 'clone', '-q', remote, other);
+  g(other, 'checkout', '-q', b9);
+  writeFileSync(join(other, '.proof', 'progress.md'), 'theirs\n');
+  g(other, 'add', '-f', '.proof/progress.md');
+  g(other, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'of: pictures');
+  g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b9}`);
+  rmSync(join(path, '.proof'), { recursive: true, force: true });
   writeFileSync(join(path, 'a.txt'), 'work\n');
   const saved = await wt.save('T-9#1', 'T-9');
   assert.equal(saved.whole, true);
