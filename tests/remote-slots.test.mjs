@@ -196,9 +196,10 @@ function world() {
   return { root, origin, repo, cmd, env, said };
 }
 
-test('remote slots are off without a command or with 0 slots, and the settings get their defaults', () => {
+test('remote slots are off without a command or a count, 0 slots are not off, and the settings get their defaults', () => {
   assert.equal(remoteOf(undefined), null);
-  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
+  assert.equal(remoteOf({ cmd: ['x'] }), null);
+  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
   assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
@@ -886,7 +887,10 @@ test('a run placed there for an archived repository runs its step here, asks nob
       return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
     } });
   try {
-    const out = await agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    const go = () => agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go(), e => e.lacks === true && e.blocked === undefined && /waits for a free local slot/.test(e.message));
+    assert.deepEqual(rig.here, [], 'no agent started before the local slot is asked for');
+    const out = await go();
     assert.equal(out.status, 'done', 'no fault and no question to the owner');
     assert.equal(out.result, 'ran here');
     assert.deepEqual(w.said(), [], 'no job went to the other machine');

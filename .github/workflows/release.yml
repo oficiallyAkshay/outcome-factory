@@ -18,7 +18,7 @@ permissions:
   checks: read # the gate result of a commit (scripts/release-scope.mjs)
 env:
   RELEASE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
-  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** docs/design/app-actions.json .github/workflows/release.yml' # a merge that changes none of these is not released
+  RELEASE_PATHS: 'src/** bin/** adapters/** template/** schemas/** package.json scripts/next-version.mjs scripts/release-scope.mjs scripts/pr-kind.mjs scripts/release-notes.mjs scripts/app-tag.mjs scripts/plain-note.mjs scripts/leak-scan.mjs scripts/note-rewrites.json docs/design/illustrations/** docs/design/app-actions.json docs/design/app-controls.html .github/workflows/release.yml' # a merge that changes none of these is not released
 jobs:
   release:
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' # a red or cancelled gate skips the release
