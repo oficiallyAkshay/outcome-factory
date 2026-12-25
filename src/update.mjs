@@ -8,6 +8,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
+import { checkDamage } from './db.mjs';
 
 const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
 import { http, run as outboundRun } from '../adapters/outbound.mjs';
@@ -151,6 +152,12 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
     const copy = join(tmp, 'work.db');
     const made = await runKid(process.execPath, ['--no-warnings', '-e', COPY_DB, db, copy], { encoding: 'utf8', timeout: copyTimeout });
     if (made.status !== 0) return `the work database could not be copied: ${made.error?.killed ? `no copy after ${copyTimeout / 1000} s` : why(made.stderr) || made.error?.message}`;
+    // The live file's damage check, before the switch: the new engine refuses to start on a damaged file. The copy cannot show all
+    // damage, as VACUUM INTO writes a new file.
+    try {
+      const damaged = await checkDamage(db, { timeout: copyTimeout, onChild: c => { kids.add(c); c.once('close', () => kids.delete(c)); } });
+      if (damaged) return `the work database ${damaged}`;
+    } catch (e) { return `the work database could not be checked: ${e.message}`; }
     const read = await runKid(process.execPath, [bin, 'probe-db', copy], { env, encoding: 'utf8', timeout });
     return read.status === 0 ? null : `the work database: ${why(read.stderr || read.stdout)}`;
   } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }

@@ -118,7 +118,7 @@ test('a missing or damaged file: the row serves it, else the snapshot folder, el
   assert.deepEqual(Buffer.from(db.blob(hash).data), picture(1));
   assert.equal(String(db.blob(other).data), text(1));
   db.emptyRows(); await db.tidyFiles({ pause: 0 });
-  db.snapshot();
+  await db.snapshot();
   unlinkSync(fileOf(path, hash));
   assert.deepEqual(Buffer.from(db.blob(hash).data), picture(1), 'from the snapshot folder');
   assert.ok(existsSync(fileOf(path, hash)), 'and put back');
@@ -212,17 +212,17 @@ test('a snapshot links the files its emptied rows need, keeps them after clean-u
   db.emptyRows(); await db.tidyFiles({ pause: 0 });
   const linked = filePath(join(`${path}.snapshots`, 'files'), hash);
   assert.ok(existsSync(linked), 'linked as the row was emptied, before any snapshot');
-  db.snapshot();
+  await db.snapshot();
   assert.equal(statSync(linked).ino, statSync(fileOf(path, hash)).ino, 'a hard link, not a copy');
   const second = filePath(join(away, 'files'), hash), written = () => { const s = statSync(second); return [s.ino, s.mtimeMs]; };
   const once = written();
-  db.snapshot();
+  await db.snapshot();
   assert.deepEqual(written(), once, 'nothing is copied twice, on the same disk too');
   writeFileSync(`${fileOf(path, hash)}`, 'damaged');
-  db.snapshot();
+  await db.snapshot();
   assert.deepEqual(written(), once, 'a damaged file never takes the place of a good copy');
   assert.equal(String(db.blob(hash).data), text(1), 'damaged in place, so the link too: it is taken from the second place');
-  db.snapshot();
+  await db.snapshot();
   assert.deepEqual(readFileSync(linked), readFileSync(fileOf(path, hash)), 'the next snapshot links the mended file');
   now = 15 * DAY;
   assert.equal(db.pruneRunInputs(), 1);
@@ -230,7 +230,7 @@ test('a snapshot links the files its emptied rows need, keeps them after clean-u
   assert.equal(existsSync(fileOf(path, hash)), false);
   assert.ok(existsSync(linked), 'the snapshot still needs it');
   const before = snapshots(path)[0];
-  for (let i = 0; i < 3; i++) { db.snapshot(); await new Promise(ok => setTimeout(ok, 3)); }
+  for (let i = 0; i < 3; i++) { await db.snapshot(); await new Promise(ok => setTimeout(ok, 3)); }
   assert.ok(existsSync(linked), 'while the copy that names it is kept');
   for (const from of [before, join(away, before.slice(before.lastIndexOf('/') + 1))]) {
     const to = join(mkdtempSync(join(dir, 'back-')), 'work.db');
@@ -240,7 +240,7 @@ test('a snapshot links the files its emptied rows need, keeps them after clean-u
     assert.equal(String(back.blob(hash).data), text(1));
     back.close();
   }
-  for (let i = 0; i < 6; i++) { db.snapshot(); await new Promise(ok => setTimeout(ok, 3)); }
+  for (let i = 0; i < 6; i++) { await db.snapshot(); await new Promise(ok => setTimeout(ok, 3)); }
   assert.ok(!snapshots(path).includes(before));
   // Still the newest copy of its day, or gone: the file goes exactly when no kept copy names it.
   const named = folder => readdirSync(folder).filter(f => f.endsWith('.db.files')).some(f => readFileSync(join(folder, f), 'utf8').includes(hash));
@@ -253,7 +253,7 @@ test('a snapshot the engine packs covers the second place off the loop, and rest
   const db = open(path, { copyTo: away, pack: true });
   const all = seed(db);
   db.emptyRows(); await db.tidyFiles({ pause: 0 });
-  db.snapshot(); await db.packed;
+  await db.snapshot(); await db.packed;
   const [copy] = snapshots(path);
   const to = join(mkdtempSync(join(dir, 'back-')), 'work.db');
   restore(join(away, copy.slice(copy.lastIndexOf('/') + 1)), to);
@@ -266,7 +266,7 @@ test('the refusal of a broken database names the copy, the files folder and the 
   const { dir, path } = board(t), away = join(dir, 'away');
   const db = open(path, { copyTo: away });
   seed(db, 1); db.emptyRows(); await db.tidyFiles({ pause: 0 });
-  db.snapshot(); db.close();
+  await db.snapshot(); db.close();
   rmSync(path); rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
   assert.throws(() => open(path, { copyTo: away }), e =>
     [snapshots(path)[0], join(`${path}.snapshots`, 'files'), filesDir(path), away, join(away, 'files')].every(p => e.message.includes(p)));
@@ -293,7 +293,7 @@ test('the update check\'s copy reads the live files, and writes no snapshot link
   execFileSync(process.execPath, ['--no-warnings', '-e', script, path, copy]);
   const probe = open(copy);
   readsAll(h => probe.blob(h).data, all);
-  probe.snapshot();
+  await probe.snapshot();
   assert.equal(existsSync(join(`${copy}.snapshots`, 'files')), false);
   probe.close(); db.close();
 });
@@ -347,7 +347,7 @@ test('a handle opened as a job opens it finds the second copy', async t => {
   const db = open(path, { copyTo: away });
   const hash = db.putBlob(picture(3), 'image/png');
   db.emptyRows(); await db.tidyFiles({ pause: 0 });
-  db.snapshot();
+  await db.snapshot();
   writeFileSync(fileOf(path, hash), 'cut'); // in place, so the snapshot's link is cut too
   const job = open(path);
   assert.deepEqual(Buffer.from(job.blob(hash).data), picture(3));
@@ -359,13 +359,13 @@ test('the pass finds a damaged file of an emptied row, and a snapshot mends a mi
   const db = open(path, { copyTo: away });
   const hash = db.putBlob(picture(4), 'image/png'), other = db.putBlob(picture(8), 'image/png');
   db.emptyRows(); await db.tidyFiles({ pause: 0 });
-  db.snapshot();
+  await db.snapshot();
   const gone = h => { unlinkSync(fileOf(path, h)); unlinkSync(filePath(join(`${path}.snapshots`, 'files'), h)); };
   gone(hash);
-  db.snapshot();
+  await db.snapshot();
   assert.ok(existsSync(fileOf(path, hash)) && existsSync(filePath(join(`${path}.snapshots`, 'files'), hash)), 'mended from the second copy');
   gone(other); rmSync(filePath(join(away, 'files'), other));
-  db.snapshot();
+  await db.snapshot();
   assert.match(alarmText(db), new RegExp(other), 'a copy that lacks a file is not listed as whole without a word');
   rmSync(`${path}.snapshots`, { recursive: true }); rmSync(away, { recursive: true });
   writeFileSync(fileOf(path, hash), 'cut');

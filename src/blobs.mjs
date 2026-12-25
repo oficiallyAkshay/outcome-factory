@@ -71,8 +71,8 @@ async function writeStoredAsync(dir, hash, stored) {
 
 // `select` reads a row { hash, type, data }; `tx` is the database's write transaction and `inTx` whether one is open: no file is
 // written inside one. `lost` raises the alarm of a stored file that no place holds; `full` that of a disk with no room for the
-// move, and with no text clears it.
-export function blobStore(db, { path, copyTo, now, select, tx, inTx, log, lost, full }) {
+// move, and with no text clears it. `copying` tells whether a snapshot is being made, by any process.
+export function blobStore(db, { path, copyTo, now, select, tx, inTx, log, lost, full, copying = () => false }) {
   const disk = path !== ':memory:', dir = disk ? filesDir(path) : null;
   const q = sql => { let p; return () => (p ??= db.prepare(sql)); };
   const has = q('SELECT 1 FROM blobs WHERE hash=?'), insert = q('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)');
@@ -198,11 +198,13 @@ export function blobStore(db, { path, copyTo, now, select, tx, inTx, log, lost, 
     tx(() => { if (dropping()) for (const h of ready) if (existsSync(filePath(dir, h))) done.emptied += Number(empty().run(h).changes); });
   }
 
-  // The files of rows that are gone (the trigger blobs_gone names them), and temp files that a killed write left.
+  // The files of rows that are gone (the trigger blobs_gone names them), and temp files that a killed write left. A snapshot being made
+  // may hold a row that went after it read the database, and has not linked its file yet: the files then wait for the next pass. The
+  // rows are read before that question, so a snapshot that starts later never held them.
   function sweep() {
     const gone = db.prepare('SELECT hash FROM blob_gone LIMIT 200'), forget = db.prepare('DELETE FROM blob_gone WHERE hash=?');
     let removed = 0;
-    for (let rows; (rows = gone.all()).length;) {
+    for (let rows; (rows = gone.all()).length && !copying();) {
       tx(() => {
         for (const { hash } of rows) {
           if (isHash(hash) && !has().get(hash) && existsSync(filePath(dir, hash))) { rmSync(filePath(dir, hash), { force: true }); removed++; }
@@ -318,7 +320,7 @@ export function blobStore(db, { path, copyTo, now, select, tx, inTx, log, lost, 
 // A copy of the database is <time>-v<schema>.db, or .db.gz once packed; <time>-v<schema>.db.files names the stored files its emptied
 // rows point to, and the folder's own `files` holds them. A file there is a hard link of the live one (a copy across disks), so
 // nothing is copied twice, and it goes only when no copy kept in that folder names it.
-const manifestOf = copy => `${copy.replace(/\.gz$/, '')}.files`;
+const manifestOf = copy => `${copy.replace(/\.(gz|held|bad)$/, '')}.files`;
 const namesIn = file => { try { return readFileSync(file, 'utf8').split('\n').filter(isHash); } catch { return null; } };
 
 // Does `to` need nothing from `from`? A link or a copy has the size and is no older. A file written anew since (or one cut short)
@@ -346,7 +348,8 @@ function linkInto(from, to) {
 // a file that no place holds. A link damaged in place is left to the hourly pass, which reads every file within a day.
 export function cover(path, copy, name, { copyTo = null, lost = () => {} } = {}) {
   const into = join(dirname(copy), 'files'), dir = filesDir(path);
-  const db = new DatabaseSync(copy);
+  statSync(copy);
+  const db = new DatabaseSync(copy, { readOnly: true }); // a copy that is gone fails here: an open that writes would make an empty file that then passes for a copy
   let names, second;
   try {
     const meta = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value;
@@ -387,13 +390,13 @@ export function copyWhole(from, to) { copyFileSync(from, `${to}.part`); renameSy
 export async function copyWholeAsync(from, to) { await copyFile(from, `${to}.part`); await rename(`${to}.part`, to); }
 
 // After copies were dropped from a folder: the lists with no copy go, and the files that no kept copy names. A copy with no list
-// that is as new as the listed ones may name any file, so then every file stays.
+// that is as new as the listed ones may name any file, so then every file stays. Not called while a copy is being made (prune, src/db.mjs).
 export function sweepCopies(dir, copies) {
   const into = join(dir, 'files');
   if (!existsSync(into)) return;
   const kept = new Set(copies.map(f => manifestOf(basename(f))));
   const lists = readdirSync(dir).filter(f => f.endsWith('.db.files'));
-  for (const f of lists) if (!kept.has(f) && !existsSync(join(dir, f.replace(/\.files$/, '.part')))) rmSync(join(dir, f), { force: true });
+  for (const f of lists) if (!kept.has(f)) rmSync(join(dir, f), { force: true });
   const stamp = f => Number(basename(f).split('-')[0]), listed = lists.filter(f => kept.has(f));
   if (!listed.length) return;
   const oldest = Math.min(...listed.map(stamp)), keep = new Set();

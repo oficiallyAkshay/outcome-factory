@@ -40,7 +40,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -110,14 +110,14 @@ async function standDown({ except = [] } = {}) {
   return null;
 }
 
-async function boot() {
+async function boot({ check = false } = {}) {
   process.env.OF_CONFIG = resolve(o.config); // every command that starts the engine (serve, tick, learn): a proof command run from the home folder (src/proof-code-read.mjs) finds this engine's config
   const cfg0 = loadConfig(o.config);
   mkdirSync(dirname(cfg0.db), { recursive: true });
-  try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
+  try { const b = await bootOne(cfg0, check); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
-async function bootOne(cfg) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true });
+async function bootOne(cfg, check) {
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check }); // check: the start of serve checks the whole file
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
@@ -378,7 +378,7 @@ const commands = {
     const fatal = e => { console.error(`serve failed: ${e?.message ?? e}`); faults.crashed(e); try { bootFailed(loadConfig(o.config).db, e); } catch {} release(); process.exit(1); };
     if (o.port) process.env.OF_PORT = String(o.port); // loadConfig reads it: the engine's own links and the job processes see the override
     let b;
-    try { b = await boot(); } catch (e) { faults.crashed(e); throw e; }
+    try { b = await boot({ check: true }); } catch (e) { faults.crashed(e); throw e; }
     b.faults = faults;
     faults.lastCrash();
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
@@ -533,12 +533,15 @@ const commands = {
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
+    // The hourly copy runs paused too, and counts from the last good copy kept in the database: a start more than an hour after it takes
+    // one now, so a copy that a stop cut is taken again. A failed one is tried again after 15 minutes.
     // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
-    const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: () => {
-      try { b.db.pruneRunInputs(); b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); }
-      b.db.tidyFiles({ reserve: (b.cfg.minFreeGb ?? 5) * 2 ** 30 }).catch(e => console.error(`stored files: ${e.message}`)); // rows to their files, batch by batch (src/blobs.mjs)
-    } } }, { db: b.db });
+    // Rows go to their files after the copy, whether it passed or not, batch by batch (src/blobs.mjs); `retry` reads only the copy's answer.
+    const copies = periodic({ snapshot: { hours: () => 1, first: 0, retry: 15 * 60_000, run: work.track('snapshot', async () => {
+      const ok = await snapshotPass(b.db);
+      b.db.tidyFiles({ reserve: (b.cfg.minFreeGb ?? 5) * 2 ** 30 }).catch(e => console.error(`stored files: ${e.message}`));
+      return ok;
+    }) } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).

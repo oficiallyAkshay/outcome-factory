@@ -68,7 +68,7 @@ export function serial(onError = () => {}) {
 }
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
-export { fault, faultChanged, faultSoon, healed, retired, RECUR } from './engine-alarm.mjs';
+export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } from './engine-alarm.mjs';
 import { fault, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
@@ -199,13 +199,15 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
 // it runs nothing. Call it from one timer. A change to an interval takes effect at the next call.
 // With `db`, each task's last run is kept in its kv (periodic:<name>) and counted from after a restart, so an engine that an update restarts
 // more often than the interval still runs the task; a task never seen before counts from this start (and its `first`) once.
+// With `retry` (ms), a run is kept only once it succeeds (resolves to anything but false): one that a stop cuts leaves the last
+// success, so the next start runs it at once, and one that fails runs again after `retry`.
 export function periodic(tasks, { paused = () => false, now = Date.now, db = null } = {}) {
   const start = now();
   const last = {}, fresh = {};
   for (const name of Object.keys(tasks)) {
     const kept = Number(db?.kv(`periodic:${name}`) ?? NaN);
     if (Number.isFinite(kept)) last[name] = kept;
-    else { fresh[name] = true; db?.kv(`periodic:${name}`, start); }
+    else { fresh[name] = true; if (!tasks[name].retry) db?.kv(`periodic:${name}`, start); }
   }
   return async function due() {
     if (paused()) return [];
@@ -216,10 +218,13 @@ export function periodic(tasks, { paused = () => false, now = Date.now, db = nul
       const since = last[name] ?? start;
       if (now() - since < (last[name] === undefined || fresh[name] ? (t.first ?? ms) : ms)) continue;
       last[name] = now(); delete fresh[name];
-      db?.kv(`periodic:${name}`, last[name]);
+      const at = last[name], keep = () => db?.kv(`periodic:${name}`, at);
+      if (!t.retry) keep();
+      const done = ok => { if (!t.retry) return; if (ok === false) last[name] = now() - ms + t.retry; else keep(); };
+      const failed = e => { done(false); console.error(`${name}: ${e?.message ?? e}`); };
       ran.push(name);
       // Not awaited: one slow task (a learning pass, a hung update) never holds the others. Each run has its own serial wrapper.
-      try { Promise.resolve(t.run()).catch(e => console.error(`${name}: ${e?.message ?? e}`)); } catch (e) { console.error(`${name}: ${e?.message ?? e}`); }
+      try { Promise.resolve(t.run()).then(done).catch(failed); } catch (e) { failed(e); }
     }
     return ran;
   };
