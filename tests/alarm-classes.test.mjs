@@ -240,3 +240,9 @@ test('a board database from before the change opens with a class and a cause on 
     again.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the alarms of the two GitHub token pools are the owner\'s', () => {
+  const keys = ['engine:config:github-pool', 'engine:config:github-merge-pool'];
+  assert.deepEqual(keys.map(k => classOf(k)), ['owner', 'owner']);
+  assert.ok(keys.every(k => ALL.includes('`engine:config:github-${from.pool}`') && isListed(k)));
+});

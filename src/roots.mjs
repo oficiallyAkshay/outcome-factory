@@ -27,7 +27,7 @@ export async function checkRoots(git, { branch, commit, main, own }) {
   if (ownRoot(branch, own)) return;
   let extra;
   try { extra = await foreignRoots(git, commit, main); }
-  catch (e) { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread' }); }
+  catch (e) { throw Object.assign(new Error(`push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`), { kind: 'refused', faultCause: 'remote-main-unread', cause: e }); }
   if (extra.length) throw Object.assign(new Error(`push of ${branch} refused: its history starts at ${extra.slice(0, 3).map(r => r.slice(0, 12)).join(', ')}, where ${short(main)} of the remote does not start (old history), so nothing was pushed; start again from the remote main`), { kind: 'refused', oldHistory: true });
 }
 

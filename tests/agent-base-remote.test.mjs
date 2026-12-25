@@ -4,14 +4,20 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { settleGenerated } from '../adapters/agent/worktree.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const plenty = { resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } };
 function hub(opts) {
   const calls = [];
   const run = async (cmd, args) => { calls.push([cmd, ...args].join(' ')); return args[0] === 'api' ? JSON.stringify(plenty) : args[0] === 'rev-parse' ? 'abc\n' : args[0] === 'rev-list' && args.includes('--max-parents=0') ? 'r0\n' : args[0] === 'pr' && args[1] === 'list' ? '[]' : ''; };
-  return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), ...opts }) };
+  return { calls, g: github({ repo: 'o/r', run, ...opts }) };
 }
 
 test('agent.base and agent.remote reach the GitHub adapter: the diff, the named check, the push and the pull request use them', async () => {

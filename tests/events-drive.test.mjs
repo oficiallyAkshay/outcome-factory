@@ -86,7 +86,7 @@ test('a wait that expects a merge soon is read again after a minute, not at the 
   assert.equal(reads, 2, 'read again after a minute');
 });
 
-test('the merge wait asks to be read soon once its pull request is armed and green', async () => {
+test('the merge wait of an armed and green pull request names its grace as the next deadline, with no timer that repeats', async () => {
   const db = open(':memory:');
   db.upsertTicket(T('A-1', { repo: 'app' }));
   db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'ship' });
@@ -96,11 +96,11 @@ test('the merge wait asks to be read soon once its pull request is armed and gre
   const { waits } = builtins({ github });
   const green = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
   assert.equal(await waits['github.pr.merged'](green), false);
-  assert.equal(green.soon, 60_000);
+  assert.ok(green.soon > 9 * 60_000 && green.soon <= 10 * 60_000, `${green.soon}`);
   const pending = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
   pr.checks = { pending: ['test'], failing: [], cancelled: [] };
   await waits['github.pr.merged'](pending);
-  assert.equal(pending.soon, undefined, 'checks that still run wake it by their own event');
+  assert.ok(pending.soon > 50 * 60_000, 'checks that still run wake it by their own event: only the hour is left');
 });
 
 test('a wait no event woke is checked again after the slow fallback', async () => {
