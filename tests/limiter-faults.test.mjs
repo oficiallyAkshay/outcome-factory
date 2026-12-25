@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { hold, settle, release, SERVICES } from '../src/limiter.mjs';
 import { writeLimiter, namedWait } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX, min: LEAST, carry: CARRY } = SERVICES.github.slow['pr.new'];
 // The n-th turn asked for together from a quiet start: the carried ones come the least gap apart, then one gap apart.
@@ -184,7 +190,8 @@ test('a write whose answer was lost looks on GitHub first: no second pull reques
   let lose = true;
   const run = async (cmd, args) => {
     calls.push(args.slice(0, 2).join(' '));
-    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs.filter(p => args.includes(p.head) && (args.includes('open') ? p.state === 'open' : true)).map(p => ({ number: p.number, url: p.url, body: p.body })));
+    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
+    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
     if (args[0] === 'pr' && args[1] === 'create') {
       prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
       if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost

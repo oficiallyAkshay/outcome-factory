@@ -11,13 +11,19 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
@@ -157,7 +163,7 @@ test('the branch\'s changed files are read against the base', async () => {
   execFileSync('mkdir', ['-p', join(work, 'site')]);
   writeFileSync(join(work, 'site/index.html'), '<p>'); git('add', 'site/index.html'); git('commit', '-q', '-m', 'page');
   const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
   assert.deepEqual(await g.changedFiles({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), ['site/index.html']);
 });
 
@@ -235,7 +241,7 @@ test('a file\'s text is read on the branch, and a file the branch lacks reads as
   git('init', '-q', '-b', 'of/b-4ed39c7bac26');
   writeFileSync(join(work, 'Reader.swift'), READER); git('add', 'Reader.swift'); git('commit', '-q', '-m', 'reader');
   const run = async (cmd, args, o) => execFileSync(cmd, args, { ...o, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
   assert.equal(await g.fileAt({ branch: 'of/b-4ed39c7bac26', path: 'Reader.swift' }), READER);
   assert.equal(await g.fileAt({ branch: 'of/b-4ed39c7bac26', path: 'Gone.swift' }), null);
 });
@@ -339,7 +345,7 @@ test('the changed lines of a Swift file are read against the base, a deletion in
   git('checkout', '-q', '-b', 'of/b-ad567e4e8cd1');
   writeFileSync(join(work, 'S.swift'), 'a\nB\nc\nx\ny\n'); git('add', 'S.swift'); git('commit', '-q', '-m', 'edit');
   const run = async (cmd, args, o) => (args[0] === 'fetch' ? '' : execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' }));
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
   assert.deepEqual(await g.changedLines({ branch: 'of/b-ad567e4e8cd1', base: 'main' }), { 'S.swift': [2, 4, 5] });
 });
 
