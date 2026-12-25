@@ -23,6 +23,7 @@ import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
+import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 
@@ -419,14 +420,15 @@ const said = { lost: [] }, told = e => ({ message: e.message, code: e.code, errc
 function inChild(args, what, { timeout, onChild = null, onExit = null }) {
   return new Promise((ok, no) => {
     const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
+    // First of all: with no free file handle the child has no pid, no stdout and no stderr, only this event.
+    child.on('error', e => { process.off('exit', end); no(Object.assign(new Error(`${what} could not start: ${e.message}`), { code: e.code, syscall: e.syscall })); });
     try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
     const end = () => { child.kill('SIGKILL'); onExit?.(); }; // a caller that exits takes the child, and its half file, with it
     process.once('exit', end);
     onChild?.(child);
     let out = '', err = '';
-    child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { err += d; });
-    child.on('error', e => { process.off('exit', end); no(e); });
+    child.stdout?.on('data', d => { out += d; });
+    child.stderr?.on('data', d => { err += d; });
     child.on('close', (code, signal) => {
       process.off('exit', end);
       if (code === 0 && out.trim()) return ok(JSON.parse(out));
@@ -443,9 +445,10 @@ const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
 const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+// The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
 function beingMade(dir, f) {
   const maker = /\.(\d+)\.part/.exec(f)?.[1];
-  return f.includes('.part') && (!maker || runs(+maker)) && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
+  return f.includes('.part') && (!maker || runs(+maker)) && Math.abs(Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs) < COPY_LIMIT;
 }
 // Is a copy being made in this folder, by any process? Its half file is there before it reads the database, and until its list of
 // stored files is whole and it has its name. Until then nobody else knows which files it needs, so none is removed.
@@ -534,16 +537,17 @@ export function restore(file, to) {
   return to;
 }
 // The second folder: each copy with the stored files it points to, those first. The steps are the file copies, run at once or
-// (by the engine) off its loop.
+// (by the engine) off its loop; a null is no copy but a pause, for the engine's loop.
 function* mirrored(path, dir) {
   mkdirSync(dir, { recursive: true });
-  for (const f of snapshots(path)) { if (busy.has(f)) continue; yield* mirrorSteps(snapDir(path), dir, f); const to = join(dir, basename(f)); if (!existsSync(to)) yield [f, to]; }
+  const seen = new Set();
+  for (const f of snapshots(path)) { if (busy.has(f)) continue; yield* mirrorSteps(snapDir(path), dir, f, seen); const to = join(dir, basename(f)); if (!existsSync(to)) yield [f, to]; }
   // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
   for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
-const mirror = (path, dir) => { for (const [from, to] of mirrored(path, dir)) copyWhole(from, to); };
-const mirrorAsync = async (path, dir) => { for (const [from, to] of mirrored(path, dir)) await copyWholeAsync(from, to); };
+const mirror = (path, dir) => { for (const step of mirrored(path, dir)) if (step) copyWhole(...step); };
+const mirrorAsync = async (path, dir) => { for (const step of mirrored(path, dir)) await (step ? copyWholeAsync(...step) : new Promise(ok => setImmediate(ok))); };
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why, copyTo = null) {
   const newest = snapshots(path)[0], held = heldIn(snapDir(path))[0], stored = join(snapDir(path), 'files');
@@ -705,13 +709,13 @@ function unheldFixes(db) {
   db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
 }
 
-// What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the engine
-// (the one that packs), that it reads them.
-function fileReaders(db, copyTo, engine) {
+// What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the serving
+// engine only, that it reads them. `tick` and `learn` pack too, and `learn` may run beside a serving engine: neither may take its place.
+function fileReaders(db, copyTo, engine, serving) {
   const set = db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value');
   if (copyTo) set.run('copy_to', copyTo);
   else if (engine) db.prepare(`DELETE FROM meta WHERE key='copy_to'`).run();
-  if (engine) set.run('files_engine', String(process.pid));
+  if (serving) set.run('files_engine', String(process.pid));
 }
 
 const WAKES = new Set(['event', 'run', 'ticket']);
@@ -730,7 +734,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (path !== ':memory:') { checkWhole(db, path, existed, check, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
     const done = job && metaOf(db, 'opened_by') === CODE;
     migrate(db, path !== ':memory:' ? path : null, done);
-    if (path !== ':memory:' && (copyTo || packCopies)) fileReaders(db, copyTo, packCopies);
+    if (path !== ':memory:' && (copyTo || packCopies)) fileReaders(db, copyTo, packCopies, packCopies && check);
     if (!done) { reportTitles(db); unheldFixes(db); }
     noPickRoles(db); // at every open: a parent's text can rule a ticket's role after the engine started
     if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== CODE) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(CODE);
@@ -889,6 +893,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (depth) queueMicrotask(raise); else raise();
     },
     full: text => { try { if (text) api.alarm({ key: 'engine:blob-disk', text }); else api.clearAlarm('engine:blob-disk'); } catch (e) { log(`alarm of the full disk: ${e.message}`); } } });
+  // The second copy of the packed copies. It ends after the snapshot was called good, so it raises and clears the snapshot alarm itself,
+  // with a cause of its own that snapshotPass (src/engine-alarm.mjs) leaves standing.
+  async function mirrorPacked() {
+    let failed = null;
+    if (copyTo) try { await mirrorAsync(path, copyTo); } catch (e) { failed = e; log(`the second copy of the snapshots failed: ${e.message}`); }
+    try {
+      if (failed) api.alarm({ key: 'engine:snapshot', cause: 'mirror', error: failed, text: `snapshot: the second copy in ${copyTo} failed: ${failed.message}` });
+      else if (api.alarms().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) api.clearAlarm('engine:snapshot');
+    } catch (e) { log(`alarm of the second copy: ${e.message}`); }
+  }
   // The intake rows whose name starts with the prefix, read as a range of names, so a read costs what it returns and not the table.
   const under = (cols, prefix, order) => (prefix
     ? st(`SELECT ${cols} FROM intake WHERE name>=? AND name<? ORDER BY ${order}`).all(prefix, pastPrefix(prefix))
@@ -905,7 +919,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const copy = await checkedSnapshot(path, SCHEMA_VERSION, copyTo, files.alarmLost); prune(snapDir(path));
       if (!packCopies) { if (copyTo) mirror(path, copyTo); return copy; }
       // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
-      api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); if (copyTo) await mirrorAsync(path, copyTo); }).catch(e => log(`snapshot pack failed: ${e.message}`));
+      api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); await mirrorPacked(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
       return copy;
     },
     on: (name, fn) => { listen(); return bus.on(name, fn); },

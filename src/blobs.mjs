@@ -373,11 +373,16 @@ export function cover(path, copy, name, { copyTo = null, lost = () => {} } = {})
   renameSync(`${manifest}.part`, manifest);
 }
 
-// The files of one copy that the second folder lacks, as [from, to] pairs; its list follows them.
-export function* mirrorSteps(snapDir, dir, copy) {
+// The files of one copy that the second folder lacks, as [from, to] pairs; its list follows them. `seen` holds the hashes this pass
+// already looked at for another copy. A null every few hundred files is a place for the caller to let its event loop run.
+const LOOKS = 200;
+export function* mirrorSteps(snapDir, dir, copy, seen = new Set()) {
   const list = manifestOf(basename(copy)), names = namesIn(join(snapDir, list));
   if (!names) return;
   for (const h of names) {
+    if (seen.has(h)) continue;
+    seen.add(h);
+    if (seen.size % LOOKS === 0) yield null;
     const from = filePath(join(snapDir, 'files'), h), to = filePath(join(dir, 'files'), h);
     if (!existsSync(from) || copied(from, to)) continue;
     makeDir(dirname(dirname(to))); makeDir(dirname(to));
