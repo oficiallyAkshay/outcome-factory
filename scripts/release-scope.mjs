@@ -19,7 +19,7 @@ const WALK = 300; // with no release tag, how far back a hand start looks for a 
 
 // The gate conclusion of a commit from GitHub: 'success', another conclusion, or null while no gate check finished. A gate that passed
 // without one Linux test leg passing is 'skipped': a push to main that a newer commit replaced skips its tests (.github/workflows/gate.yml,
-// job newest), and that commit is not tested, so it is never released.
+// step newest), and that commit is not tested, so it is never released.
 export function gateOf(rows) {
   const last = rows.filter(r => r.name === 'gate').sort((a, b) => b.id - a.id)[0];
   if (!last || last.status !== 'completed') return null;
