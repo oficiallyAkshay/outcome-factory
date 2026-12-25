@@ -459,7 +459,11 @@ export function createController(db0, cfg) {
       throw Object.assign(new Error(`the work of ${r.id} could not be saved whole${saved.kept ? `; its folder ${saved.kept} is kept` : ''}${left ? `: ${left}` : ''}`), { saved });
     }
     const sig = JSON.stringify([saved.head, saved.files, saved.leftOut, saved.job ?? null, saved.whole]);
-    if (db.kv(`savedSig:${r.id}`) === sig) return;
+    // The same work saved again is written once for each stop: a run saved, resumed and stopped again needs a whole save after that stop.
+    if (db.kv(`savedSig:${r.id}`) === sig) {
+      const cut = db.entries(r.ticket, 'stopped').filter(e => e.body?.run === r.id).reduce((m, e) => Math.max(m, e.at), -Infinity);
+      if (db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true && e.at >= cut)) return;
+    }
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
