@@ -23,7 +23,7 @@
 import { ENDED_RUN } from './stage.mjs';
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { dayGate } from './proof-print.mjs';
-import { backoffAt } from './proof-unread.mjs';
+import { backoffAt, ownReads } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
@@ -92,7 +92,7 @@ export const clockDue = (s, unlock, last = null, full = last) => {
 };
 
 // When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
-const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(db.checkIns(outcome, l.line), clock.every * MS[clock.unit]) ?? -Infinity);
+const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(ownReads(l, db.checkIns(outcome, l.line)), clock.every * MS[clock.unit]) ?? -Infinity);
 
 // A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When

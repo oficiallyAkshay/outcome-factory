@@ -863,8 +863,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const sha = commit ?? String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], dir ? { cwd: dir } : undefined)).trim();
       await put('status', `status:${sha}:${context}:${state}`, () => gh('api', `${api}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`));
     },
-    async tip({ branch, cwd: dir = cwd }) {
-      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
+    // A checkout of a run on another machine can hold the branch only as the remote's copy: that is read when no local branch is there.
+    async tip({ branch, cwd: dir = cwd, remote = cfgRemote }) {
+      const rev = ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], dir ? { cwd: dir } : undefined);
+      try { return String(await rev(`refs/heads/${branch}`)).trim(); }
+      catch (e) { try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { throw e; } }
     },
     // Every commit the branch adds to the base, message and patch, for the outbound screen: a push sends each commit, not
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch
@@ -1539,8 +1542,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (id) await rerunRun(id);
     },
     async disarmMerge(number) {
-      try { const state = (await prView(number, 'state'))?.state; if (state && state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
-      await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto']));
+      // A pull request GitHub cannot resolve (a number that was never one, or one removed) has no merge to disarm.
+      const gone = e => /Could not resolve to a PullRequest/i.test(String(e?.message ?? e));
+      // One GitHub says is not armed needs no write: GitHub refuses it, and the refused call counts as a write all the same.
+      try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch (e) { if (gone(e)) return; /* read failed: try the disarm itself */ }
+      try { await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto'])); } catch (e) { if (!gone(e)) throw e; }
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
     // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.

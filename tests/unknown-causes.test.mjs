@@ -147,3 +147,23 @@ test('a push the pre-push screen refuses ends as push-screen-refused, not unknow
   assert.equal(faults(db)[0].body.code, 'push-screen-refused');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
 });
+
+test('a push the screen refuses goes back to the agent once, and the run ends without a fault or a question', async () => {
+  const git = await exec('git', ['-c', 'alias.screen=!sh -c \'echo "spillproof pre-push: no settings file: private patterns not checked" >&2; echo "spillproof pre-push: refused: private-word x1" >&2; exit 1\'', 'screen']).then(() => null, x => x);
+  const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let pushes = 0;
+  const hub = { changed: async () => true, push: async () => { if (!pushes++) throw git; return 'pushed'; } };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => ({ status: 'done', result: 'Built.', prKind: 'fix' }), dir: async () => dir } };
+  const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
+  let res = await executeRun(db, 'ABC-1#1', engine);
+  for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
+  assert.deepEqual(faults(db), []);
+  assert.equal(pushes, 2);
+  assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /refused: private-word x1/);
+  assert.equal(db.keyed('ask:').length, 0);
+});
