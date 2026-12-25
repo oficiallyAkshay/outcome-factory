@@ -23,7 +23,7 @@ const setup = async () => {
   for (let i = 1; i <= COUNT; i++) { db.upsertTicket({ id: `A-${i}`, source: 'test', job: 'ship', outcome: 'A-1', intent: 'open', repo: 'rr' }); sigs.set(100 + i, 'same'); }
   for (let i = 0; i < COUNT + 2; i++) await turn(c);
   // Each run reads once after its first answer (its own read may be older), then nothing more.
-  for (let i = 0; i < 3; i++) { t += 60_000; await turn(c); }
+  for (let i = 0; i < 8; i++) { t += 60_000; await turn(c); } // the line of checking runs lets 8 start at a time
   // The look reads beside the tick: the run it marks starts at the next one.
   return { db, c, sigs, pr, reads, looks, later: ms => { t += ms; }, look: async () => { await turn(c); await turn(c); } };
 };
