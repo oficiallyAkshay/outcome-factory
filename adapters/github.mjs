@@ -48,6 +48,9 @@ const limited = e => !!(e?.rateLimited || e?.retryAt || isRateFault(e));
 // An open pull request GitHub has not yet said it can merge or not: it works that out after the first read.
 const unsettled = p => p?.state === 'open' && !p.merged && (p.mergeable_state === 'unknown' || p.mergeable_state === null);
 const redConclusion = c => !!c && !['success', 'neutral', 'skipped', 'cancelled'].includes(c);
+// The run of each workflow that decides, as newest() below picks it: the one started last (a run started again takes a new start
+// time and keeps its number), else the highest id. A cancelled run and one still going are red either way not.
+const deciding = runs => [...Map.groupBy(runs, r => r.flow).values()].map(rs => rs.toSorted((a, b) => (rs.every(r => r.started) ? b.started - a.started : 0) || b.id - a.id)[0]);
 // A few at a time, the answers in the order of the list.
 const fewAtOnce = async (list, work, size = 4) => {
   const out = [];
@@ -369,7 +372,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   // Whether merging `head` into `tip` conflicts, and a file both changed: { conflict, clash }, or null when it cannot be told now.
   // merge-tree also exits 1 for a commit that is not here, so both are looked for first. Without them the host says whether it
-  // merges, and the shared file is left to mainClash.
+  // merges, and the shared file is left to mainClash: `blind`, so the look wakes an armed one to ask it.
   const againstMain = async ({ number, tip, head }, here) => {
     if (here) {
       try {
@@ -380,7 +383,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       } catch { /* the host is asked */ }
     }
     const m = (await get(`${api}/pulls/${number}`))?.mergeable;
-    return typeof m === 'boolean' ? { conflict: !m, clash: null } : null;
+    return typeof m === 'boolean' ? { conflict: !m, clash: null, blind: true } : null;
   };
   // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
   const rerunRun = async id => {
@@ -814,8 +817,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         contexts: (await paged(`${api}/commits/${p.head?.sha}/status?per_page=100`, 'statuses')).map(c => c.context) }));
     },
     // For each wanted pull request { number, signature, main, closed, conflict, failed, clash }: main is the base branch's tip,
-    // signature holds what a merge wait reacts to (state, head, armed, the newest run of each workflow at the head, whether it
-    // conflicts, the other checks, and a file that both it and main changed). It does not change because main moved alone, or
+    // signature holds what a merge wait reacts to (state, head, armed, every workflow run of the head, whether it conflicts, the
+    // other checks, and a file that both it and main changed). It does not change because main moved alone (except for an armed
+    // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
     async prStates(numbers = []) {
@@ -832,7 +836,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) { known.delete(number); continue; }
         const head = p.head?.sha, base = p.base?.ref, tip = tips.get(base);
         let k = known.get(number);
-        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, at: null, others: [], otherFailed: false, otherAt: -Infinity });
+        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, others: [], otherFailed: false, otherAt: -Infinity });
         if (tip && k.at !== tip) moved.push({ number, base, tip, head });
       }
       const here = moved.length > 0 && await checkout();
@@ -846,10 +850,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // The newest 100 runs of the repository can have left this head behind: then its own runs are asked (free while unchanged).
         if (!runs.length || [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id)))
           runs = (await get(`${api}/actions/runs?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
-        for (const r of runs) if (!(k.runs.get(flowOf(r))?.id > r.id)) k.runs.set(flowOf(r), { id: r.id, status: r.status, conclusion: r.conclusion ?? null });
+        for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, started: Date.parse(r.run_started_at ?? '') || 0 });
         if (want) {
           const got = await againstMain(want, here);
-          if (got) Object.assign(k, got, { at: want.tip });
+          k.blind = !got || !!got.blind;
+          if (got) Object.assign(k, { conflict: got.conflict, clash: got.clash, at: want.tip });
         }
         // Checks that are no Actions run (another app's check runs, commit statuses) are in no list of runs. Their two reads are per
         // head and count whenever an Actions job of the head moves, so they are made at most every 5 minutes, not at each look.
@@ -862,9 +867,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             otherAt: Date.now() + (k.otherAt === -Infinity ? (number % 10) * OTHER_SPREAD_MS : 0),
           });
         }
-        const newestRuns = [...k.runs].sort(([a], [b]) => (a < b ? -1 : 1)).map(([flow, v]) => [flow, v.status, v.conclusion]);
-        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, newestRuns, k.conflict, k.others, k.clash]), main: at,
-          closed: false, conflict: k.conflict, failed: k.otherFailed || [...k.runs.values()].some(v => redConclusion(v.conclusion)), clash: k.clash };
+        const all = [...k.runs.values()].sort((a, b) => (a.flow === b.flow ? a.id - b.id : a.flow < b.flow ? -1 : 1));
+        const unseen = p.auto_merge && k.blind ? tips.get(p.base?.ref) : null;
+        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
+          closed: false, conflict: k.conflict, failed: k.otherFailed || deciding(all).some(v => redConclusion(v.conclusion)), clash: k.clash };
       });
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.

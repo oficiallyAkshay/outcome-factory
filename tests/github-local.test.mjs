@@ -102,7 +102,7 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   const [first, gone] = await look();
   assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main'), closed: true, conflict: false, failed: false, clash: null }]);
   assert.deepEqual([first.closed, first.conflict, first.failed, first.clash], [false, false, false, null]);
-  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 'in_progress', null]], false, ['["screen","success"]'], null]);
+  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'in_progress', null]], false, ['["screen","success"]'], null]);
   const tip = w.onMain({ 'b.txt': 'theirs' }, 'Change b (#3)');
   const [moved] = await look();
   assert.deepEqual([moved.signature, moved.main], [first.signature, tip]);
@@ -115,6 +115,48 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   assert.deepEqual([JSON.parse(clash.signature)[4], clash.conflict, clash.clash, JSON.parse(clash.signature)[6]], [true, true, 'a.txt', 'a.txt']);
   state.open[0].auto_merge = {};
   assert.equal(JSON.parse((await look())[0].signature)[2], true);
+});
+
+test('the look notices an older run of a workflow that was started again, and it decides', async t => {
+  const w = world(t);
+  const head = w.pull(7, { 'b.txt': 'mine' });
+  const run = (id, status, conclusion, minute) => ({ id, path: '.github/workflows/gate.yml', head_sha: head, status, conclusion, run_started_at: `2026-01-01T00:0${minute}:00Z` });
+  let runs = [run(101, 'completed', 'cancelled', 2), run(100, 'completed', 'success', 1)];
+  const { g } = hub(w.work, path => (/pulls\?state=open/.test(path) ? [{ number: 7, ...pr(head) }] : /actions\/runs/.test(path) ? { workflow_runs: runs }
+    : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {}));
+  const look = async () => (await g.prStates([7]))[0];
+  const first = await look();
+  runs = [runs[0], run(100, 'in_progress', null, 3)];
+  const again = await look();
+  assert.notEqual(again.signature, first.signature);
+  runs = [runs[0], run(100, 'completed', 'failure', 3)];
+  const red = await look();
+  assert.notEqual(red.signature, again.signature);
+  assert.equal(red.failed, true);
+  // A run started later that passes speaks for the workflow: the older failure is no verdict.
+  runs = [run(102, 'completed', 'success', 4), ...runs];
+  assert.equal((await look()).failed, false);
+});
+
+test('with no usable checkout, an armed pull request changes once for each new tip of main, and an unarmed one does not', async t => {
+  const w = world(t);
+  const head = w.pull(7, { 'a.txt': 'mine' }), other = w.pull(8, { 'b.txt': 'mine' });
+  let tip = w.git('rev-parse', 'main');
+  w.git('remote', 'set-url', 'origin', join(dirname(w.work), 'o', 'other.git')); // the repository's old name
+  const open = [{ number: 7, ...pr(head), auto_merge: {} }, { number: 8, ...pr(other), auto_merge: null }];
+  const { g, asked } = hub(w.work, path => (/pulls\?state=open/.test(path) ? open : /commits\?sha=main/.test(path) ? [{ sha: tip }]
+    : /pulls\/\d+$/.test(path) ? pr(head, { mergeable: true }) : /actions\/runs/.test(path) ? { workflow_runs: [] }
+    : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {}));
+  const look = async () => (await g.prStates([7, 8])).map(p => p.signature);
+  const first = await look();
+  assert.deepEqual(await look(), first, 'nothing repeats while main stands');
+  tip = 'd'.repeat(40);
+  const before = asked.length;
+  const moved = await look();
+  assert.notEqual(moved[0], first[0]);
+  assert.equal(moved[1], first[1]);
+  assert.ok(!asked.slice(before).some(p => /compare|files/.test(p)), asked.slice(before).join('\n'));
+  assert.deepEqual(await look(), moved);
 });
 
 test('a merge lists check runs past the first 100, so a red one is never missed', async () => {
