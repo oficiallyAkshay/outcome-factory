@@ -73,8 +73,8 @@ export function dropWrongStays(db) {
 // Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
 // machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
 // stop, a limit) has its own note or mark and stays.
-const LEFTOVER_STAYS = 'fixed:leftover-stays';
-const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes, over the/;
+const LEFTOVER_STAYS = 'fixed:leftover-stays-2';
+const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes( \(\d+ compressed\))?, over the/;
 // rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
 export function dropLeftoverStays(db, rewriteDue) {
   if (db.kv(LEFTOVER_STAYS) !== null) return 0;
