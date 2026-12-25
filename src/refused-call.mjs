@@ -15,11 +15,15 @@ export const START_ID = `${process.pid}-${Date.now().toString(36)}`;
 const STORE = 'refusal:', PARTS = 'refusalparts:', REFUSED = 'refused:';
 export const refusedKey = (name, target) => `engine:refused:${name}:${target}`;
 const digest = parts => createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 24);
+const releasers = new Set();
+// A holder of refusals the guard cannot see (the kernel's lent sign-in memory) is told when a refusal is allowed again.
+export const onRelease = fn => { releasers.add(fn); return () => releasers.delete(fn); };
+const release = () => { for (const f of releasers) try { f(); } catch {} };
 const inflight = new Map(); // name:target -> the call in hand: two passes at once make one call
 
 // Forget one refusal so the next pass calls once. True when one was held.
 export function forget(db, name, target, why = 'forgotten') {
-  try { const held = db.kvDelete(`${STORE}${name}:${target}`); db.kvDelete(`${PARTS}${name}:${target}`); if (held) allowed({ db, call: name, target }, why); return held; } catch { return false; }
+  try { const held = db.kvDelete(`${STORE}${name}:${target}`); db.kvDelete(`${PARTS}${name}:${target}`); release(); if (held) allowed({ db, call: name, target }, why); return held; } catch { return false; }
 }
 // A planted check's hold goes with no row: it is no refusal of a real call.
 export function drop(db, name, target) { try { db.kvDelete(`${STORE}${name}:${target}`); db.kvDelete(`${PARTS}${name}:${target}`); } catch {} }
@@ -31,11 +35,15 @@ export function retryRefused(db, key) {
   try { forget(db, id.slice(0, at), id.slice(at + 1), 'try again'); } catch {}
   return true;
 }
+// The closing row of a call that is no longer made: its last refusal in the log is closed.
+function close(db, name, target) {
+  try { if (db.outboundLogs({ call: name }).filter(r => r.target === target && ['refused', 'good'].includes(r.event)).at(-1)?.event === 'refused') db.outboundLog({ call: name, target, event: 'good', why: 'call stopped' }); } catch {}
+}
 // A target taken out of the settings has no refusal: its alarm and its stored inputs go.
 export function pruneRefused(db, name, targets) {
   const keep = new Set([...targets].map(t => `${name}:${t}`)), head = `${STORE}${name}:`;
   try {
-    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`, { force: true }); }
+    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`, { force: true }); close(db, name, k.slice(STORE.length + name.length + 1)); }
   } catch {}
 }
 
@@ -52,6 +60,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
     retried = held != null;
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
+      release();
       const was = JSON.parse(db.kv(`${PARTS}${id}`) ?? 'null');
       allowed({ db, call: name, target }, !was ? 'inputs changed' : was.start !== parts.start ? 'engine start' : was.settings !== parts.settings ? 'settings changed' : 'sign-in changed');
     }

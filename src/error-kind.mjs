@@ -51,8 +51,11 @@ export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMer
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there, or refuses one merge.
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !isMergeRefusal(e) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
+// GitHub's answer cut off half way (gh: "unexpected end of JSON input"): a short GitHub fault of that one call. It is no outage of the machine.
+const GITHUB_CUT_TEXT = /unexpected end of JSON input/i;
+
 // A refusal for an archived repository is never short: no try clears it (src/archived-wait.mjs holds the step).
-export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || GITHUB_CUT_TEXT.test(msg(e)) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // A git lock in one clone (a ref or config lock another git process holds) is that repository's own fault: it holds new
 // starts in that repository only, whatever words of the failed command surround it (live: a fetch's "cannot lock ref").
@@ -62,7 +65,8 @@ export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 // An agent that worked past its step's time limit (adapters/exec.mjs): the length of that one step, no outage, so it holds that run
 // alone (live, 2026-12-24: one build at its 60 minutes held every start on the board). A git or network command's timeout still holds all.
 const AGENT_TIMEOUT_TEXT = /^(?:\S*\/)?(?:claude|codex) timed out after \d+ ms\b/;
-export const isAgentTimeout = e => AGENT_TIMEOUT_TEXT.test(msg(e));
+// The runner's own limit marks its error (agentTimeout), so the rule reads the mark and no wording can break it; the adapter's words still count.
+export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(msg(e));
 
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
@@ -85,6 +89,8 @@ export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
 // The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
 export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
+// The words of a token pool command that failed (adapters/github.mjs lender).
+export const POOL_FAULT_TEXT = /^the GitHub token pool command /;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 // A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the
@@ -103,8 +109,22 @@ export function isStopFault(e, { named = false } = {}) {
   return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
 }
 
+// A fault known to hit every run of the machine: no network, a full disk or database, no sign-in or credit for the agent, Claude's plan
+// limit. Any other short fault is the fault of its own run until the same one shows on two tickets (src/controller.mjs).
+// A git or gh command that hung until its limit: a stall of the network, which every run meets.
+const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
+export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
+  && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
+
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
+
+// The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
+// short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+export function mainUnread(branch, e) {
+  const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
+  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+}
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
 // runner and the GitHub adapter both call this, so a kind added here is read the same way by both.
@@ -117,11 +137,11 @@ export function classify(e) {
   return isShortFault(e) ? 'transient' : 'fatal';
 }
 
-// A conflict instruction from before the merge change (a rewrites mark and no rebase mark) is read the new way: a merge of main, on any machine.
+// A conflict instruction from before the merge change (a rewrites mark: a rebase of main, also in a rebase-only repository) is read the new way: a merge of main, on any machine.
 export const REBASE_TEXT = 'Fetch origin, rebase this branch on origin/main';
 export const MERGE_TEXT = 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)';
 // The diagnosed send-back of before had no conflict mark: its text names the rebase.
-export const oldConflict = b => !!b?.rewrites && !b.rebase && (!!b.conflict || String(b.text ?? '').includes(REBASE_TEXT));
+export const oldConflict = b => !!b?.rewrites && (!!b.conflict || String(b.text ?? '').includes(REBASE_TEXT));
 
 // What a card says of a run whose checks GitHub started none of because the account's Actions budget is used up (src/actions-budget.mjs).
 export const BUDGET_WORDS = 'GitHub started no check: the Actions budget is used up.';

@@ -15,7 +15,7 @@ import { draftProblems, draftRepos, draftTeam } from '../scripts/check-filing.mj
 const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.url));
 
 const proof = (reason = 'readers come back over a weekend') => ({ target: { comparison: '>=', number: 10, unit: 'count' }, window: { count: 3, unit: 'days', reason },
-  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'daily readers', select: 'field:count' }, readOn: 'anywhere' });
+  trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'daily readers', select: 'field:count' }, readOn: 'anywhere', measure: 'people read the page' });
 const draft = ({ repo = 'web', reason, p = proof(reason) } = {}) => `Readers find the page.
 
 Team: WEB

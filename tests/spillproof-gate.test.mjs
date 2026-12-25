@@ -7,6 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { main } from '../adapters/agent/gh-shim.mjs';
 import { ghEnv, spillVars } from '../adapters/agent/job-gh.mjs';
 import { publicSwitch, audit, spillproofOn } from '../src/spillproof.mjs';
@@ -143,7 +144,7 @@ test('a new public repository is made private, audited with its first commit, an
       if (args[1] === 'view') throw new Error('Could not resolve to a Repository');
       return '';
     };
-    const r = await openStream({ name: 'demo', github: SLUG, dir: root, config: join(root, 'c.json'), run, isPublic: true,
+    const r = await openStream({ name: 'demo', github: SLUG, dir: root, config: join(root, 'c.json'), run, kernel: { gh: (args, o) => run('gh', args, o) }, isPublic: true,
       audited: async () => (clean ? { ok: true, sha: 'b'.repeat(40) } : { ok: false, line: 'Spillproof found a leak in commit bbbbbbbbbbbb: remove it.' }) });
     assert.ok(writes.some(w => w === `repo create ${SLUG} --private`));
     assert.ok(!writes.some(w => /--public/.test(w) && !/visibility public/.test(w)));
@@ -168,7 +169,7 @@ test('the audit and doctor give Spillproof only options it has, and the private 
   const command = calls[0].env.SPILLPROOF_PRIVATE_LIST_COMMAND;
   assert.equal(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }), 'word\n');
   const asked = [];
-  await doctor(new URL('../template/outcome-factory.json', import.meta.url).pathname, { run: async (cmd, args) => { if (cmd === 'spillproof') asked.push(args); return ''; }, env: {} }).catch(() => {});
+  await doctor(fileURLToPath(new URL('../template/outcome-factory.json', import.meta.url)), { run: async (cmd, args) => { if (cmd === 'spillproof') asked.push(args); return ''; }, env: {} }).catch(() => {});
   assert.equal(asked.length, 1);
   realArgs(asked[0]);
 });

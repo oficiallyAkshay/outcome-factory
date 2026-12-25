@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'unknown-revision', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -51,7 +51,7 @@ test('a process that exits with a code of its own is no agent-killed', async () 
   assert.equal(e.faultCause, undefined);
 });
 
-test('a release note that breaks the writing rules after every send-back ends as note-refused', async () => {
+test('a release note that breaks the writing rules after every send-back no longer ends as note-refused', async () => {
   const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
@@ -64,9 +64,10 @@ test('a release note that breaks the writing rules after every send-back ends as
   const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
   let res = await executeRun(db, 'ABC-1#1', engine);
   for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
-  const rec = faults(db).at(-1);
-  assert.equal(rec.body.code, 'note-refused', JSON.stringify(res));
-  assert.equal(rec.body.step, 'build/pr');
+  // The pull request opens with no note once the send-backs are spent, so the run ends with no fault record and no question.
+  assert.equal(faults(db).filter(f => f.body.code === 'note-refused').length, 0, JSON.stringify(res));
+  assert.notEqual(res.state, 'failed', JSON.stringify(res));
+  assert.ok(db.pr('ABC-1#1'), 'the pull request opened');
 });
 
 test('a pull request that keeps falling behind its base leaves a behind-base record, and the merge goes on', async () => {
@@ -135,4 +136,47 @@ test('the unknown count adds a code outside the list, leaves owner classes out, 
 test('a ticket whose repository adapters.repos does not list ends as unknown-repo, not unknown', () => {
   const agent = routedAgent({}, {});
   assert.throws(() => agent.dir({ ticket: { id: 'S-1', repo: 'made-up-repo' } }), e => e.faultCause === 'unknown-repo' && /no repo made-up-repo in adapters.repos/.test(e.message));
+});
+
+test('a push the pre-push screen refuses ends as push-screen-refused, not unknown', async () => {
+  const plain = await exec('sh', ['-c', 'echo "spillproof pre-push: refused: owner-remark x3" >&2; exit 1']).then(() => null, x => x);
+  assert.equal(plain.faultCause, undefined, 'a non-git command carries no cause');
+  const git = await exec('git', ['-c', 'alias.screen=!sh -c \'echo "spillproof pre-push: refused: owner-remark x3" >&2; exit 1\'', 'screen']).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-screen-refused');
+  const { db, engine } = board(() => { throw git; });
+  await executeRun(db, 'S-1#1', engine);
+  assert.equal(faults(db)[0].body.code, 'push-screen-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
+});
+
+test('the refusal of a push with no settings file, as the run record holds it, ends as push-screen-refused with no owner question', async () => {
+  const text = 'spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x1\nspillproof pre-push: the file and line of each finding are in the private findings record on this machine\nerror: failed to push some refs to \'https://example.invalid/org/repo.git\'';
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-screen-refused');
+  assert.match(git.message, /^git exited 1: .*spillproof pre-push: refused: owner-remark/s);
+  const { db, engine } = board(() => { throw git; });
+  await executeRun(db, 'S-1#1', engine);
+  assert.equal(faults(db)[0].body.code, 'push-screen-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
+});
+
+test('a push the screen refuses goes back to the agent once, and the run ends without a fault or a question', async () => {
+  const git = await exec('git', ['-c', 'alias.screen=!sh -c \'echo "spillproof pre-push: no settings file: private patterns not checked" >&2; echo "spillproof pre-push: refused: private-word x1" >&2; exit 1\'', 'screen']).then(() => null, x => x);
+  const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let pushes = 0;
+  const hub = { changed: async () => true, push: async () => { if (!pushes++) throw git; return 'pushed'; } };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => ({ status: 'done', result: 'Built.', prKind: 'fix' }), dir: async () => dir } };
+  const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
+  let res = await executeRun(db, 'ABC-1#1', engine);
+  for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
+  assert.deepEqual(faults(db), []);
+  assert.equal(pushes, 2);
+  assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /refused: private-word x1/);
+  assert.equal(db.keyed('ask:').length, 0);
 });

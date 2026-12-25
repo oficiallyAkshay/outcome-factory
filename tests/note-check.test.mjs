@@ -228,3 +228,16 @@ test('a test that needs no browser', () => {});
     assert.match(out, /^# fail 2$/m);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a step that waits for a click on Start preview is a control the app reports', async () => {
+  const steps = [{ target: '[data-act="previewstart"]', until: 'click' }];
+  const seen = await render(page([]), steps, { widths: [1440] });
+  assert.deepEqual(seen[1440].missing, []);
+  assert.deepEqual(seen[1440].unreported, []);
+});
+
+test('a step that points at the Open preview link is a control the app reports', async () => {
+  const steps = [{ target: '[data-open-preview]', text: 'This link leads to the running site in a new tab.' }];
+  const seen = await render(page([]), steps, { widths: [1440] });
+  assert.deepEqual(seen[1440].missing, []);
+});

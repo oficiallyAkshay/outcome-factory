@@ -97,13 +97,28 @@ test('a remote step gets every rule file its runbook names, in the job it is sen
   } finally { r.done(); }
 });
 
-test('a step whose files cannot be sent runs on this machine from the start, with no job sent there first', async () => {
+test('a step whose files cannot be sent gives up its place and waits for a local slot, sending no job there and starting no agent here', async () => {
+  for (const place of ['remote', 'burst:svc-1']) {
+    const w = world(), r = rig(w, home(w.root, { filler: false }));
+    try {
+      r.db.kv(`${PLACE}T-1#1`, place);
+      await assert.rejects(r.go(), e => e.kind === 'transient' && e.lacks === true && e.retryAt === r.db.now() && /waits for a free local slot/.test(e.message));
+      assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
+      assert.deepEqual(r.here, [], 'no agent started here: the local slot is asked for first');
+      assert.equal(r.db.kv(`${PLACE}T-1#1`), STAYS, 'the run holds no place away and stays here');
+      // With a free local slot the run goes on and the step runs here, from its saved work.
+      const out = await r.go();
+      assert.equal(out.status, 'done');
+      assert.deepEqual(r.here, ['claude'], 'the agent ran on this machine');
+    } finally { r.done(); }
+  }
+});
+
+test('a run that was never placed away is local as it is: its step starts at once', async () => {
   const w = world(), r = rig(w, home(w.root, { filler: false }));
   try {
-    const out = await r.go();
-    assert.equal(out.status, 'done');
-    assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
-    assert.deepEqual(r.here, ['claude'], 'the agent ran on this machine');
-    assert.equal(r.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    r.db.kvDelete(`${PLACE}T-1#1`);
+    assert.equal((await r.go()).status, 'done');
+    assert.deepEqual(r.here, ['claude']);
   } finally { r.done(); }
 });

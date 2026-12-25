@@ -11,6 +11,13 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { GH } from './fixtures/gh-errors.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 const echo = ({ updated, change, ...row }) => row; // a tracker's echo of a ticket carries no derived field
 const asTicket = ({ stage, ...t }) => ({ ...t, source: 'linear' }); // the tracker's stage hint is the controller's, not a ticket field
 
@@ -48,6 +55,7 @@ test('an agent step index path is made absolute against the config folder', () =
 test('a rate-limited step waits for the reset, then resumes there; earlier steps do not run again', async () => {
   const { createController } = await import('../src/controller.mjs');
   const { RateLimited } = await import('../adapters/github.mjs');
+  const { SPREAD_MS } = await import('../src/spread.mjs');
   let clock = 1_000_000;
   const db = open(':memory:', { now: () => clock });
   let made = 0, opened = 0;
@@ -59,7 +67,7 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
   assert.equal(db.ticket('X-1').stage, 'waiting');
   clock += 30_000; await c.tick(); await c.settle();
   assert.equal(opened, 1, 'no retry before the reset');
-  clock += 31_000; await c.tick(); await c.settle();
+  clock += 31_000 + SPREAD_MS; await c.tick(); await c.settle(); // runs that waited for one reset go on within the spread after it
   assert.equal(db.ticket('X-1').stage, 'done');
   assert.equal(made, 1);
   assert.equal(opened, 2);
@@ -67,7 +75,6 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
 
 test('push sends the run branch, not the HEAD of the checkout it runs in', async () => {
   const { execFileSync } = await import('node:child_process');
-  const { github } = await import('../adapters/github.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'of-push-'));
   const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim();
   git(dir, 'init', '-q', '--bare', '-b', 'main', 'remote.git');
@@ -77,12 +84,11 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   git(repo, 'push', '-q', 'origin', 'HEAD:refs/heads/main');
   git(repo, 'worktree', 'add', '-q', '-b', 'of/run-1', join(dir, 'wt'));
   git(join(dir, 'wt'), '-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-q', '--allow-empty', '-m', 'the work');
-  await github({ repo: 'o/r', cwd: repo, guard: { call: f => f() } }).push({ branch: 'of/run-1' });
+  await github({ repo: 'o/r', cwd: repo }).push({ branch: 'of/run-1' });
   assert.equal(git(join(dir, 'remote.git'), 'log', '-1', '--format=%s', 'of/run-1'), 'the work');
 });
 
 test('arming a merge in a repository that forbids squash arms again with a method it allows', async () => {
-  const { github } = await import('../adapters/github.mjs');
   const calls = [];
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
@@ -94,13 +100,12 @@ test('arming a merge in a repository that forbids squash arms again with a metho
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
-  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(9), 'armed');
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
   assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
   assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --match-head-commit abc --repo/.test(c)), 'never merges at once');
 });
 
 test('a pull request whose checks already passed also merges with a method the repository allows', async () => {
-  const { github } = await import('../adapters/github.mjs');
   const calls = [];
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
@@ -112,7 +117,7 @@ test('a pull request whose checks already passed also merges with a method the r
     if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
     return '';
   };
-  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(9), 'armed');
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
   assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
 });
 
@@ -298,7 +303,6 @@ test('doctor fails the config when a repo path in adapters.repos does not exist'
 });
 
 test('a build that changes nothing (main already holds the work) ends done, with no pull request', async () => {
-  const { github } = await import('../adapters/github.mjs');
   const { builtins } = await import('../src/steps.mjs');
   const run = async (cmd, args) => {
     if (cmd === 'git' && args[0] === 'ls-remote') return 'abc\trefs/heads/of/b-cd4a8a25abc2\n'; // the branch reached the repo
@@ -306,7 +310,7 @@ test('a build that changes nothing (main already holds the work) ends done, with
     if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     return '';
   };
-  const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
+  const hub = github({ repo: 'o/r', run });
   assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), 'no-change');
   const { code, waits } = builtins({ github: hub });
   const outputs = { make: { branch: 'of/b-cd4a8a25abc2' }, push: 'of/b-cd4a8a25abc2', pr: 'no-change' };
@@ -315,12 +319,12 @@ test('a build that changes nothing (main already holds the work) ends done, with
 });
 
 test('a repo without auto-merge: arming with pending checks waits, and the merged wait merges once checks pass', async () => {
-  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const { MERGE_LATER } = await import('../adapters/github.mjs');
   const { builtins } = await import('../src/steps.mjs');
   let checks = 'PENDING', merged = false;
   const rollup = () => [{ name: 'gate', status: checks === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checks === 'PENDING' ? '' : 'SUCCESS' }];
   const run = async (cmd, args) => {
-    if (args.some(a => a.startsWith('title,state,headRefName,headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc', statusCheckRollup: rollup() });
+    if (args.some(a => a.startsWith('title,state,'))) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', baseRefName: 'main', headRefName: 'b', headRefOid: 'abc', statusCheckRollup: rollup() });
     if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) {
       if (args.includes('--auto')) throw GH.autoOff();
@@ -332,7 +336,7 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
     if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', baseRefName: 'main' });
     return '[]';
   };
-  const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
+  const hub = github({ repo: 'o/r', run });
   assert.equal(await hub.armMerge(7), MERGE_LATER);
   const { waits } = builtins({ github: hub });
   const db = open();
@@ -347,7 +351,6 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
 });
 
 test('a repo without auto-merge and without squash: the direct merge uses a method the repo allows', async () => {
-  const { github } = await import('../adapters/github.mjs');
   let used = null;
   const run = async (cmd, args) => {
     if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
@@ -361,12 +364,11 @@ test('a repo without auto-merge and without squash: the direct merge uses a meth
     if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
     return '[]';
   };
-  await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(7);
+  await github({ repo: 'o/r', run }).armMerge(7);
   assert.equal(used, '--rebase');
 });
 
 test('a ruleset refuses squash though the repo flags allow it: arming tries the next method', async () => {
-  const { github } = await import('../adapters/github.mjs');
   let used = null;
   const run = async (cmd, args) => {
     if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
@@ -377,19 +379,19 @@ test('a ruleset refuses squash though the repo flags allow it: arming tries the 
     }
     return '[]';
   };
-  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(7), 'armed');
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(7), 'armed');
   assert.equal(used, '--auto --rebase --match-head-commit');
 });
 
 test('a conflicting pull request does not fail the arm step; the merged wait sends it back to rebase', async () => {
-  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const { MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
     if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
     if (args.includes('rev-parse')) return 'abc';
     if (args.includes('merge')) throw GH.notMergeable();
     return '[]';
   };
-  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(33), MERGE_LATER);
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(33), MERGE_LATER);
 });
 
 test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress, and a ticket whose run failed keeps its status with one stop comment', async () => {
@@ -429,7 +431,7 @@ test('the report step posts a readable line: the result and the pull request, no
 });
 
 test('a direct merge that loses a race with another merge waits and tries again, not fails', async () => {
-  const { github, MERGE_LATER } = await import('../adapters/github.mjs');
+  const { MERGE_LATER } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
     if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
     if (args.includes('rev-parse')) return 'abc';
@@ -437,7 +439,7 @@ test('a direct merge that loses a race with another merge waits and tries again,
     if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
     return '[]';
   };
-  assert.equal(await github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } }).armMerge(5), MERGE_LATER);
+  assert.equal(await github({ repo: 'o/r', run }).armMerge(5), MERGE_LATER);
 });
 
 test('the config takes a guard (maxLoad, minFree), which the CLI already reads', async () => {
@@ -448,28 +450,28 @@ test('the config takes a guard (maxLoad, minFree), which the CLI already reads',
 });
 
 test('a branch that never reached the pull request repo is an error, not "no change"', async () => {
-  const { github, NO_CHANGE } = await import('../adapters/github.mjs');
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
   let remote = '';
   const run = async (cmd, args) => {
     if (cmd === 'git' && args[0] === 'ls-remote') return remote;
     if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     return '[]';
   };
-  const hub = github({ repo: 'o/public', run, guard: { before: async () => {}, exhausted() {} } });
+  const hub = github({ repo: 'o/public', run });
   await assert.rejects(hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), /not in o\/public: the push went elsewhere/);
   remote = 'abc123\trefs/heads/of/b-cd4a8a25abc2\n';
   assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
 });
 
 test('a branch whose pull request merged and was deleted before the pull request step ran is "no change", not "went elsewhere"', async () => {
-  const { github, NO_CHANGE } = await import('../adapters/github.mjs');
+  const { NO_CHANGE } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
     if (cmd === 'git' && args[0] === 'ls-remote') return '';
     if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     if (args.includes('merged')) return '[{"number":127}]';
     return '[]';
   };
-  const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
+  const hub = github({ repo: 'o/r', run });
   assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
 });
 
