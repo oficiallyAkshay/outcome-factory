@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
-    'filePlan', 'filingOwed', 'capOut', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -355,4 +355,55 @@ test('unservedPass: a filing-owed alarm stands while its ticket owes filing, and
   db.alarm({ key: 'filing-owed:GONE-1', ticket: 'GONE-1', text: 'x' });
   unservedPass(db, opts);
   assert.ok(!db.alarms().some(a => a.key === 'filing-owed:GONE-1'));
+});
+
+// A read-only build of a ticket ruled no pick files its findings itself (src/end-checks.mjs noPickFindings).
+const RULED_AUDIT = 'Run the audit of the sample repository.\n\nThe owner gets no pick for this audit: fix every finding.';
+const ruledRun = (over = {}, body = RULED_AUDIT) => {
+  const m = mk({ readOnly: true, found: [{ key: 'a', title: 'A' }, { key: 'b', title: 'B' }, { key: 'c', title: 'C' }], out: { status: 'done', result: 'Three things.' }, ...over });
+  m.db.upsertTicket({ id: 'T-1', source: 'test', title: 'Sample Audit (round)', body, job: 'build', intent: 'open', repo: 'app' });
+  m.c.ticket = m.db.ticket('T-1');
+  return m;
+};
+const walkPick = c => walkEndChecks(c, [entry('noPickFindings'), entry('pickPictures'), entry('askPick'), entry('buildFindings')]);
+
+test('noPickFindings: three ordinary findings of a ruled read-only build ask nothing and go back to be filed, then fail', async () => {
+  const { c, asked } = ruledRun();
+  assert.deepEqual(await walkPick(c), { again: true });
+  const second = await walkPick(c);
+  assert.match(second.fail.message, /unfiled: a, b, c/);
+  assert.equal(asked.length, 0);
+});
+
+test('noPickFindings: a filed plan lets the run end with no question', async () => {
+  const { c, asked } = ruledRun({ out: { status: 'done', result: 'Filed.', filingReceipt: ['T-9'] } });
+  assert.deepEqual(await walkPick(c), { done: true });
+  assert.equal(asked.length, 0);
+  assert.equal(c.out.noChange, true);
+});
+
+test('noPickFindings: only a finding that needs the owner is kept to be asked on its own', async () => {
+  const { c, asked } = ruledRun({ found: [{ key: 'a', title: 'A', needsOwner: false }, { key: 'b', title: 'B', needsOwner: true }], out: { status: 'done', result: 'Filed.', filingReceipt: ['T-9'] } });
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.deepEqual(c.found.map(f => f.key), ['b']);
+  assert.deepEqual(await entry('pickPictures')(c), GO);
+  assert.equal(c.pick, false);
+  assert.equal(asked.length, 0);
+});
+
+test('noPickFindings: a read-only build with no such ruling still asks its pick', async () => {
+  const { c } = ruledRun({}, 'Run the audit of the sample repository.');
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.equal(c.found.length, 3);
+  await entry('pickPictures')(c);
+  assert.equal(c.pick, true);
+});
+
+test('noPickFindings: a ruled ticket with the role audit-pick asks as before', async () => {
+  const { c } = ruledRun();
+  c.adapters = { tracker: { roles: async () => ['audit-pick'] } };
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.equal(c.found.length, 3);
+  await entry('pickPictures')(c);
+  assert.equal(c.pick, true);
 });
