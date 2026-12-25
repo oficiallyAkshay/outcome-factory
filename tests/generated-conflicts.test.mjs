@@ -18,9 +18,9 @@ function conflicted(files) {
   git(root, 'clone', '-q', remote, other);
   for (const f of files) writeFileSync(join(other, f), 'base\nmain\n');
   git(other, 'commit', '-q', '-am', 'main'); git(other, 'push', '-q', 'origin', 'HEAD:main');
-  git(work, 'checkout', '-q', '-b', 'of/T-1');
+  git(work, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   for (const f of files) writeFileSync(join(work, f), 'base\nticket\n');
-  git(work, 'commit', '-q', '-am', 'ticket'); git(work, 'push', '-q', 'origin', 'of/T-1');
+  git(work, 'commit', '-q', '-am', 'ticket'); git(work, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   return { work, git };
 }
 const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...args] : args, { ...o, encoding: 'utf8' });
@@ -28,16 +28,16 @@ const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'us
 test('a conflict only in generated files is settled without a session: main\'s lock file, regenerated, and a union changelog', async () => {
   const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
   const generated = [{ name: 'package-lock.json', take: 'main', run: 'echo regenerated >> package-lock.json' }, { name: 'CHANGELOG.md', take: 'union' }];
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', generated, run }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', generated, run }), true);
   assert.equal(readFileSync(join(work, 'package-lock.json'), 'utf8'), 'base\nmain\nregenerated\n');
   assert.equal(readFileSync(join(work, 'CHANGELOG.md'), 'utf8'), 'base\nticket\nmain\n');
-  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1')); // pushed
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2')); // pushed
 });
 
 test('a conflict in any other file is left to the session: the merge is undone', async () => {
   const { work, git } = conflicted(['CHANGELOG.md', 'app.js']);
   const head = git(work, 'rev-parse', 'HEAD');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run }), false);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', run }), false);
   assert.equal(git(work, 'rev-parse', 'HEAD'), head);
   assert.equal(git(work, 'status', '--porcelain'), '');
 });
@@ -55,14 +55,14 @@ test('a run whose pull request conflicts only in generated files goes on waiting
   const r = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), code: { noop: () => 1 }, waits, adapters: { agent: { dir: async () => work }, github: { push: async ({ branch }) => git(work, 'push', 'origin', `refs/heads/${branch}`) } } });
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0);
-  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2'));
 }));
 
 test('a worktree the agent moved to another branch is not settled or pushed', async () => {
   const { work, git } = conflicted(['CHANGELOG.md']);
   git(work, 'checkout', '-q', '-b', 'production');
   const head = git(work, 'rev-parse', 'HEAD');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run }), false);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', run }), false);
   assert.equal(git(work, 'rev-parse', 'HEAD'), head);
   assert.throws(() => git(work, 'rev-parse', '--verify', 'origin/production'));
 });
@@ -97,7 +97,7 @@ test('a settled changelog conflict is pushed through the real screened push when
   assert.equal(db.entries('T-1', 'finding').filter(x => x.key.startsWith('settle-failed:')).length, 0);
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0);
-  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2'));
 });
 
 test('a settle whose push fails is recorded as a finding with the reason, not swallowed', async () => {
@@ -115,11 +115,11 @@ const subjects = (git, work) => git(work, 'log', '--format=%s', 'origin/main..HE
 test('only rebase merges allowed: a generated-file conflict is settled with no merge commit, on top of the newest main', async () => {
   const { work, git } = conflicted(['package-lock.json', 'CHANGELOG.md']);
   const generated = [{ name: 'package-lock.json', take: 'main', run: 'echo regenerated >> package-lock.json' }, { name: 'CHANGELOG.md', take: 'union' }];
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', generated, run, rebase: true }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', generated, run, rebase: true }), true);
   assert.equal(merges(git, work), '', 'no merge commit on the branch');
   assert.equal(git(work, 'rev-parse', 'HEAD~1'), git(work, 'rev-parse', 'origin/main'), 'the branch\'s commit sits on the newest main');
   assert.equal(readFileSync(join(work, 'package-lock.json'), 'utf8'), 'base\nmain\nregenerated\n');
-  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1')); // pushed over the old head
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2')); // pushed over the old head
 });
 
 test('only rebase merges allowed: both sides of a changelog conflict are kept, and no commit of the branch is lost', async () => {
@@ -130,8 +130,8 @@ test('only rebase merges allowed: both sides of a changelog conflict are kept, a
   assert.throws(() => git(work, 'merge', '-q', '--no-edit', 'origin/main'));
   writeFileSync(join(work, 'CHANGELOG.md'), 'base\nticket\nmain\n'); git(work, 'commit', '-q', '-am', 'merge main');
   writeFileSync(join(work, 'CHANGELOG.md'), 'base\nticket\nmain\nthird\n'); git(work, 'commit', '-q', '-am', 'third');
-  git(work, 'push', '-q', 'origin', 'of/T-1');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run, rebase: true }), true);
+  git(work, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', run, rebase: true }), true);
   assert.equal(merges(git, work), '');
   assert.deepEqual(subjects(git, work), ['third', 'second', 'ticket']);
   const log = readFileSync(join(work, 'CHANGELOG.md'), 'utf8');
@@ -145,19 +145,19 @@ test('only rebase merges allowed: the push leases the head it read, so a branch 
   const moved = async (cmd, args, o) => {
     if (cmd === 'git' && args[0] === '-c' && args.includes('rebase') && !args.includes('--continue')) {
       const other = join(work, '..', 'mover');
-      git(join(work, '..'), 'clone', '-q', '-b', 'of/T-1', remote, other);
-      writeFileSync(join(other, 'late.txt'), 'late\n'); git(other, 'add', '.'); git(other, 'commit', '-q', '-m', 'late'); git(other, 'push', '-q', 'origin', 'of/T-1');
+      git(join(work, '..'), 'clone', '-q', '-b', 'of/b-cd4a8a25abc2', remote, other);
+      writeFileSync(join(other, 'late.txt'), 'late\n'); git(other, 'add', '.'); git(other, 'commit', '-q', '-m', 'late'); git(other, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
     }
     return run(cmd, args, o);
   };
-  await assert.rejects(settleGenerated({ cwd: work, branch: 'of/T-1', run: moved, rebase: true }), /stale info|rejected/);
-  assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/of/T-1').split(/\s+/)[0], git(join(work, '..', 'mover'), 'rev-parse', 'HEAD').trim());
+  await assert.rejects(settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', run: moved, rebase: true }), /stale info|rejected/);
+  assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/of/b-cd4a8a25abc2').split(/\s+/)[0], git(join(work, '..', 'mover'), 'rev-parse', 'HEAD').trim());
 });
 
 test('a repository that allows merge commits settles with a merge as before, and the engine\'s merge commit is told', async () => {
   const { work, git } = conflicted(['CHANGELOG.md']);
   const told = [];
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', run, merged: c => told.push(c) }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', run, merged: c => told.push(c) }), true);
   assert.notEqual(merges(git, work), '');
   assert.deepEqual(told, [git(work, 'rev-parse', 'HEAD').trim()]);
 });
@@ -166,7 +166,7 @@ test('main moves after the one-commit send-back where only rebase merges are all
   const { work, git } = conflicted(['CHANGELOG.md']);
   const pushed = [];
   const hub = { rebaseOnly: async () => true, push: async ({ branch, lease }) => { pushed.push(lease); git(work, 'push', `--force-with-lease=refs/heads/${branch}:${lease ?? ''}`, 'origin', `HEAD:refs/heads/${branch}`); } };
-  const before = git(work, 'rev-parse', 'origin/of/T-1').trim();
+  const before = git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2').trim();
   const { db, r } = await conflictRun(work, { agent: { dir: async () => work }, github: hub });
   assert.equal(r.state, 'waiting');
   assert.equal(db.entries('T-1', 'instruction').length, 0, 'no send-back used');
@@ -174,5 +174,5 @@ test('main moves after the one-commit send-back where only rebase merges are all
   assert.deepEqual(pushed, [before], 'pushed with a lease on the head it read');
   assert.equal(merges(git, work), '');
   assert.equal(db.keyed('settled-merge:').length, 0);
-  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/T-1'));
+  assert.equal(git(work, 'rev-parse', 'HEAD'), git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2'));
 });

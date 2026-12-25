@@ -53,12 +53,12 @@ function go(w, cfg = {}) {
   return agent.run({ db: w.db, run: 'T-1#1', step: { id: 's1' }, ticket: w.db.ticket('T-1'), outputs: {} });
 }
 const onOrigin = (w, ...a) => execFileSync('git', ['--git-dir', w.origin, ...a], { encoding: 'utf8' });
-const branchSubjects = w => onOrigin(w, 'log', '--format=%s', 'main..of/T-1').split('\n').filter(Boolean);
+const branchSubjects = w => onOrigin(w, 'log', '--format=%s', 'main..of/b-cd4a8a25abc2').split('\n').filter(Boolean);
 
 test('a run stopped with edits goes to another machine: no WIP commit is pushed, the files are, the notes ride in the prompt', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'the work\n', '.proof/notes.md': 'NOTE-TEXT the plan so far\n' });
-  assert.ok(onOrigin(w, 'branch', '--list', 'of/T-1').trim() === '', 'the saved commit is not on the remote yet');
+  assert.ok(onOrigin(w, 'branch', '--list', 'of/b-cd4a8a25abc2').trim() === '', 'the saved commit is not on the remote yet');
   const out = await go(w);
   assert.equal(out.status, 'done');
   assert.deepEqual(w.here, [], 'no agent ran on this machine');
@@ -66,9 +66,9 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
   assert.match(w.jobs()[0], /NOTE-TEXT the plan so far/);
   assert.match(w.jobs()[0], /\.proof\/notes\.md/);
   assert.deepEqual(branchSubjects(w), ['Add the work file'], 'one commit, the ticket title as its message');
-  assert.equal(onOrigin(w, 'show', 'of/T-1:work.txt'), 'the work\n');
-  assert.equal(onOrigin(w, 'log', '--format=%s', 'main..of/T-1').includes('WIP:'), false);
-  const saved = w.db.entries('T-1', 'saved')[0].body, tip = onOrigin(w, 'rev-parse', 'of/T-1').trim();
+  assert.equal(onOrigin(w, 'show', 'of/b-cd4a8a25abc2:work.txt'), 'the work\n');
+  assert.equal(onOrigin(w, 'log', '--format=%s', 'main..of/b-cd4a8a25abc2').includes('WIP:'), false);
+  const saved = w.db.entries('T-1', 'saved')[0].body, tip = onOrigin(w, 'rev-parse', 'of/b-cd4a8a25abc2').trim();
   assert.equal(saved.head, tip, 'the entry names the commit that stands for the saved one');
   assert.deepEqual(saved.commits, [tip]);
   assert.equal(w.db.entries('T-1', 'resumed').at(-1).body.notes, 'in prompt');
@@ -82,7 +82,7 @@ test('a saved commit the outbound screen stops pushes nothing, and the step runs
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
-  assert.equal(onOrigin(w, 'branch', '--list', 'of/T-1').trim(), '', 'nothing was pushed');
+  assert.equal(onOrigin(w, 'branch', '--list', 'of/b-cd4a8a25abc2').trim(), '', 'nothing was pushed');
   assert.equal(w.db.kv(`${PLACE}T-1#1`), STAYS);
   const why = w.db.entries('T-1', 'note').map(e => e.body.text).join('\n');
   assert.match(why, /outbound screen stopped the saved work/);
@@ -118,15 +118,15 @@ test('notes past the budget, a note that is no text and a kept file outside the 
 test('a branch already on the remote is not folded again, and no saved work changes nothing', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'the work\n' });
-  sh(w.repo, 'push', '-q', 'origin', `of/T-1:refs/heads/of/T-1`);
-  const before = onOrigin(w, 'rev-parse', 'of/T-1').trim();
+  sh(w.repo, 'push', '-q', 'origin', `of/b-cd4a8a25abc2:refs/heads/of/b-cd4a8a25abc2`);
+  const before = onOrigin(w, 'rev-parse', 'of/b-cd4a8a25abc2').trim();
   await go(w);
-  assert.equal(onOrigin(w, 'rev-parse', 'of/T-1').trim(), before, 'the remote branch was not rewritten');
-  assert.equal(onOrigin(w, 'log', '--format=%s', 'main..of/T-1').includes(BOARD_WIP), true);
+  assert.equal(onOrigin(w, 'rev-parse', 'of/b-cd4a8a25abc2').trim(), before, 'the remote branch was not rewritten');
+  assert.equal(onOrigin(w, 'log', '--format=%s', 'main..of/b-cd4a8a25abc2').includes(BOARD_WIP), true);
   const w2 = world();
   await go(w2);
   assert.equal(w2.jobs().length, 1);
-  assert.equal(onOrigin(w2, 'branch', '--list', 'of/T-1').trim().length > 0, true, 'a plain step pushes its branch as before');
+  assert.equal(onOrigin(w2, 'branch', '--list', 'of/b-cd4a8a25abc2').trim().length > 0, true, 'a plain step pushes its branch as before');
 });
 
 test('foldSaved: a saved commit in the middle goes into the next one, the tip is written again, and the files are the same', async () => {
