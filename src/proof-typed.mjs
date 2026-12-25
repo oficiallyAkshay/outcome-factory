@@ -315,7 +315,7 @@ export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a pro
   + 'Count cases, not time. One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why no case can be counted>"}, '
   + 'only when no case can be counted, as short as the claim allows, and never beside a command that already looks back over hours or days. '
   + 'A proof measures from the day it is filed and never waits for a merge, a ticket or a release: before the work lands it reads the low number that is true now. '
-  + 'For a source code reads, use a clock of every 15 minutes or faster (every hour for a slow search), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
+  + 'For a source code reads, use a clock of every 15 minutes or faster, or every hour when it calls GitHub (every proof and build shares one GitHub limit), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
   + 'Use an event trigger, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
   + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof), only for a judged-text source. '
   + 'A line that needs only the owner\'s pick or yes takes no proof: its reason says that his answer meets it. A proof never checks that a ticket closed. '
