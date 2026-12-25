@@ -220,3 +220,13 @@ test('save keeps its own side when the other machine committed a run-only file t
   assert.equal(saved.whole, true);
   assert.equal(g(remote, 'rev-parse', `refs/heads/${b9}`).trim(), saved.head);
 });
+
+test('save sends the branch again when the first push only failed on a fetch of a branch the remote did not hold yet', async () => {
+  let n = 0;
+  const { wt } = withRemote(async () => { if (n++ === 0) throw new Error("git exited 128: fatal: couldn't find remote ref refs/heads/of/b-new"); });
+  const path = await wt.open('T-11#1', 'T-11');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-11#1', 'T-11');
+  assert.equal(saved.whole, true);
+  assert.equal(n, 2);
+});

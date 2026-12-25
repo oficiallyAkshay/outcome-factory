@@ -120,6 +120,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       let paced = null;
       const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
+      // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
+      // branch's first creation): it is tried once more before the branch is taken for moved apart.
+      if (sent && !paced && /couldn't find remote ref/.test(sent)) sent = await send().then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {
