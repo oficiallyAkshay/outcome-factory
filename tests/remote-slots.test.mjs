@@ -196,9 +196,10 @@ function world() {
   return { root, origin, repo, cmd, env, said };
 }
 
-test('remote slots are off without a command or with 0 slots, and the settings get their defaults', () => {
+test('remote slots are off without a command or a count, 0 slots are not off, and the settings get their defaults', () => {
   assert.equal(remoteOf(undefined), null);
-  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
+  assert.equal(remoteOf({ cmd: ['x'] }), null);
+  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
   assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
@@ -886,7 +887,10 @@ test('a run placed there for an archived repository runs its step here, asks nob
       return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
     } });
   try {
-    const out = await agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    const go = () => agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go(), e => e.lacks === true && e.blocked === undefined && /waits for a free local slot/.test(e.message));
+    assert.deepEqual(rig.here, [], 'no agent started before the local slot is asked for');
+    const out = await go();
     assert.equal(out.status, 'done', 'no fault and no question to the owner');
     assert.equal(out.result, 'ran here');
     assert.deepEqual(w.said(), [], 'no job went to the other machine');
@@ -894,6 +898,27 @@ test('a run placed there for an archived repository runs its step here, asks nob
     assert.match(rig.db.kv(`${HERE}T-1`), /archived/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
     assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'local', 'a later run of the ticket is placed here');
+  } finally { rig.done(); }
+});
+
+// Replays a run record: the branch push before a step goes to the other machine was refused by the push screen, and the step broke
+// 4 times alike (the send-back went to an agent that never started). The step now runs here, where the build can write the text another way.
+test('a run placed there whose first push the screen refuses runs its step here, asks nobody, and the ticket stays here', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const refused = 'git exited 1: spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: private-word x1\nspillproof pre-push: the file and line of each finding are in the private findings record on this machine\nerror: failed to push some refs';
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] },
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused', sendBack: 'The push screen refused the branch.' });
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = () => agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go(), e => e.lacks === true && e.blocked === undefined && /waits for a free local slot/.test(e.message));
+    const out = await go();
+    assert.equal(out.status, 'done', 'no fault and no question to the owner');
+    assert.deepEqual(w.said(), [], 'no job went to the other machine');
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
   } finally { rig.done(); }
 });
 

@@ -26,7 +26,7 @@
  "attachments":{"type":"array","items":{"type":"string"}},
  "noChange":{"type":"boolean"},
  "commit":{"type":["string","null"],"description":"A step on another machine: the id of the last commit it made, or null when it made none (adapters/agent/remote.mjs)."},
- "conflict":{"type":"string","description":"A step on another machine whose commits conflict with its branch, which moved while it ran: the conflicting files, the branch and both commits (adapters/agent/remote.mjs)."},
+ "conflict":{"type":["string","null"],"description":"A step on another machine whose commits conflict with its branch, which moved while it ran: the conflicting files, the branch and both commits (adapters/agent/remote.mjs)."},
  "prKind":{"type":"string","enum":["feature","fix"]},
  "title":{"type":"string"},
  "note":{"type":"string","maxLength":300},

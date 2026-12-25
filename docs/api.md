@@ -600,6 +600,8 @@ only its own files). Only a request from the engine machine with no proxy header
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
 A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`GET /api/questions/:ticket/chat` reads the chat of a ticket's questions: one chat across all its rounds, oldest message first, each with `from` (`owner` or `agent`), `text` and `at`. It reads the same after a restart and after a new round opens, and it reads when the question is closed. `POST /api/questions/:ticket/chat` with `{ text }` sends the owner's message to a read-only reply agent that uses the outcome chat's model setting. A message never goes through the answer: it records no answer, starts no round and changes no work. A closed question refuses a new message with 409. When the reply fails, the message stays and reads `status: "failed"`; send it again with `{ retry: "<message id>" }`. An answer sends the chat as it stands to the cell agent, the owner's words marked as his and the reply agent's as advice. A reply that comes after the answer shows in the chat and does not reach the cell agent.
+
 `POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
 the commit, runs the repository's setup (`install`), starts the server on a free port of 127.0.0.1 and answers `ready` with its `url` only when the page answers.
 The state is `starting`, `ready` (with `url`) or `failed` (with `error` and `output`, the last 20 lines of the server's output). A second `POST` returns the running
@@ -797,7 +799,7 @@ notification from stalling the stream.
 
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
-Preflight `OPTIONS` answers `204`. The `x-total-count` header is exposed.
+Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers are exposed. Every `/api/` answer carries `x-change`, the change number of the board when the answer was written.
 
 ## Lanes
 
@@ -962,3 +964,5 @@ A new event wakes the controller at once instead of at the next interval.
 The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a reverse proxy.
 
 `POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The `gh` a job finds first on its PATH (`adapters/agent/gh-shim.mjs`) calls them: a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A job with no limiter address has its write refused, and the error names the limiter.
+
+`POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` the route pattern or the page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or a space, is refused with 400 and nothing of its batch is saved. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.

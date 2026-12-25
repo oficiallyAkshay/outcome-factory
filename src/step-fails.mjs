@@ -72,11 +72,13 @@ const failingNow = (db, ticket, sid, since) => {
   const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
 };
+// One rule for when a ticket has ended: closed or cancelled, or Done or stopped, or gone. Both the stuck-step and the merge-wait alarms read it.
+export const ticketOver = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 export function clearStuckAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('engine:stuck:'))) {
     const t = db.ticket(a.ticket), sid = a.key.slice(`engine:stuck:${a.ticket}:`.length);
     const passed = !!t && lastPass(db, a.ticket, sid) > (a.first ?? 0);
-    const over = !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+    const over = ticketOver(t);
     // Only a pass of the step, or the ticket ending as Done, is a recovery. A step that only runs again, or a ticket that is stopped,
     // closed or cancelled with its step still failing, has not recovered: counting it filed a fix ticket for the alarm again and again.
     if (passed || t?.stage === 'done') db.clearAlarm(a.key);
@@ -104,6 +106,16 @@ export function releaseOldLookHolds(db) {
 export function clearEndedMergeAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('merge-stuck:'))) {
     const id = a.ticket ?? a.key.slice('merge-stuck:'.length), t = db.ticket(id);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage)) db.clearAlarm(a.key);
+    if (ticketOver(t)) db.clearAlarm(a.key);
   }
+}
+
+// The one place that raises a merge-stuck alarm. The cause names why the pull request waits; a cause not in MERGE_CAUSES is unknown.
+export const MERGE_CAUSES = ['held', 'merge-off', 'behind-base'];
+export const raiseMergeStuck = (db, ticket, cause, text) => db.alarm({ key: `merge-stuck:${ticket}`, ticket, text, cause });
+// The one rule for a step clearing a merge-stuck alarm: only an alarm whose cause is one of `causes` (default: every known cause) goes.
+// An alarm with an unknown cause stays until its ticket ends (clearEndedMergeAlarms).
+export function clearMergeStuck(db, ticket, causes = MERGE_CAUSES) {
+  const a = db.alarms(ticket).find(x => x.key === `merge-stuck:${ticket}`);
+  if (a && causes.some(c => a.cause === `merge-stuck:${c}`)) db.clearAlarm(a.key);
 }
