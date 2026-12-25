@@ -119,26 +119,26 @@ test('base-guard: a force-push or a deleted base is stray as a whole', async () 
 test('base-guard: a pull request behind main is brought up to date, then merged once the gate passes', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   commit(other, 'c.txt', '3\n', 'another merge'); // main moves on: the pull request is behind
   git(other, 'push', '-q', 'origin', 'HEAD:main');
   let phase = 'behind';
   const gate = { pending: { __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }, green: { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' } };
   const { g, calls } = adapter(engine, line => {
-    const head = tip('refs/heads/of/T-1');
+    const head = tip('refs/heads/of/b-cd4a8a25abc2');
     if (line.includes('/update-branch')) { // what GitHub does: merge the base into the head branch
       git(host, 'fetch', '-q', 'origin');
-      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
       git(host, 'merge', '-q', '--no-edit', 'origin/main');
-      git(host, 'push', '-q', 'origin', 'of/T-1');
+      git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
       phase = 'pending';
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
@@ -146,13 +146,13 @@ test('base-guard: a pull request behind main is brought up to date, then merged 
     if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false };
     return null;
   });
-  const before = tip('refs/heads/of/T-1');
+  const before = tip('refs/heads/of/b-cd4a8a25abc2');
   const wait = builtins({ github: g }, { requiredCheck: 'gate' }).waits['github.pr.merged'];
   const db = open(':memory:'); db.setPr('T-1#1', 9);
   db.upsertTicket({ id: 'T-1', source: 'test', intent: 'open' });
   const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { pr: { pr: 'https://github.com/o/r/pull/9' }, merge: MERGE_LATER }, step: {} };
   assert.equal(await wait(ctx), false, 'behind: updated, not merged');
-  const updated = tip('refs/heads/of/T-1');
+  const updated = tip('refs/heads/of/b-cd4a8a25abc2');
   assert.notEqual(updated, before);
   assert.equal(await wait(ctx), false, 'the gate still runs: not merged');
   assert.ok(!calls.some(c => c.includes('pr merge')));
@@ -170,28 +170,28 @@ test('base-guard: a pull request behind main is brought up to date, then merged 
 for (const times of [2, 3]) test(`base-guard: a pull request that fell behind main ${times} times is brought up to date each time, then merged with no fault`, async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
-  const pushed = tip('refs/heads/of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const pushed = tip('refs/heads/of/b-cd4a8a25abc2');
   let moves = 0;
   const moveMain = () => { git(other, 'pull', '-q', 'origin', 'main'); commit(other, `m${++moves}.txt`, `${moves}\n`, `another merge ${moves}`); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
   moveMain();
   let phase = 'behind';
   const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
   const { g, calls } = adapter(engine, line => {
-    const head = tip('refs/heads/of/T-1');
+    const head = tip('refs/heads/of/b-cd4a8a25abc2');
     if (line.includes('/update-branch')) {
       git(host, 'fetch', '-q', 'origin');
-      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
       git(host, 'merge', '-q', '--no-edit', 'origin/main');
-      git(host, 'push', '-q', 'origin', 'of/T-1');
+      git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
       phase = 'green';
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
@@ -207,8 +207,8 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
     assert.equal(await wait(ctx), false, `behind ${i}: updated, not merged`);
     if (i < times) { moveMain(); phase = 'behind'; } // main moves again before the merge
   }
-  const head = tip('refs/heads/of/T-1');
-  assert.equal(git(engine, 'rev-parse', 'refs/heads/of/T-1').trim(), pushed, 'the engine still holds its own push');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
+  assert.equal(git(engine, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), pushed, 'the engine still holds its own push');
   assert.equal(git(host, 'rev-list', '--merges', '--count', `${pushed}..${head}`).trim(), String(times), 'that many merges of main sit on the push');
   assert.equal(calls.filter(c => c.includes('/update-branch')).length, times);
   assert.equal(await wait(ctx), false, 'green: merged now, the next look sees it');
@@ -223,23 +223,23 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
 test('base-guard: a changed merge under a clean update of the branch is still refused', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   commit(other, 'c.txt', '3\n', 'another merge');
   git(other, 'push', '-q', 'origin', 'HEAD:main');
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   git(host, 'merge', '-q', '--no-commit', 'origin/main');
   writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
   commit(other, 'd.txt', '4\n', 'one more merge');
   git(other, 'push', '-q', 'origin', 'HEAD:main');
   git(host, 'fetch', '-q', 'origin');
   git(host, 'merge', '-q', '--no-edit', 'origin/main'); // a clean update on top of the changed one
-  git(host, 'push', '-q', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
-    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
@@ -250,11 +250,11 @@ for (const way of [
 ]) test(`base-guard: a head built as ${way.join(', ')} on the engine's push is still refused`, async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   way.forEach((step, i) => {
     if (step === 'foreign') return commit(host, `f${i}.txt`, 'x\n', 'not the engine\'s'); // a commit pushed on the branch
     commit(other, `m${i}.txt`, `${i}\n`, `another merge ${i}`);
@@ -264,10 +264,10 @@ for (const way of [
     git(host, 'merge', '-q', '--no-commit', 'origin/main'); // a merge of main with a change slipped in by hand
     writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
   });
-  git(host, 'push', '-q', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
-    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
   assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
 });
@@ -275,47 +275,47 @@ for (const way of [
 test('base-guard: a head that is no clean update of the engine\'s push is still refused', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   commit(other, 'c.txt', '3\n', 'another merge');
   git(other, 'push', '-q', 'origin', 'HEAD:main');
   // Someone merges main and slips a change into the merge commit.
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   git(host, 'merge', '-q', '--no-commit', 'origin/main');
   writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
-  git(host, 'push', '-q', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
-    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
 
 test('base-guard: where only rebase merges are allowed, a pull request behind main is rebased, never merged, and that head merges', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   commit(other, 'c.txt', '3\n', 'another merge');
   git(other, 'push', '-q', 'origin', 'HEAD:main');
   let phase = 'behind';
   const green = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' };
   const { g, calls } = adapter(engine, line => {
-    const head = tip('refs/heads/of/T-1');
+    const head = tip('refs/heads/of/b-cd4a8a25abc2');
     if (line.includes('/update-branch')) {
       if (!line.includes('update_method=rebase')) throw new Error('a merge update: GitHub could not rebase-merge this branch');
       git(host, 'fetch', '-q', 'origin');
-      git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+      git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
       git(host, 'rebase', '-q', 'origin/main');
-      git(host, 'push', '-q', '-f', 'origin', 'of/T-1');
+      git(host, 'push', '-q', '-f', 'origin', 'of/b-cd4a8a25abc2');
       phase = 'green';
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/T-1', headRefOid: head, statusCheckRollup: [green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
@@ -328,8 +328,8 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
   db.upsertTicket({ id: 'T-1', source: 'test', intent: 'open' });
   const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1', title: 'Do it' }, outputs: { pr: { pr: 'https://github.com/o/r/pull/9' }, merge: MERGE_LATER }, step: {} };
   assert.equal(await wait(ctx), false, 'behind: rebased, not merged');
-  const updated = tip('refs/heads/of/T-1');
-  assert.equal(git(host, 'rev-list', '--merges', 'origin/main..of/T-1').trim(), '', 'no merge commit');
+  const updated = tip('refs/heads/of/b-cd4a8a25abc2');
+  assert.equal(git(host, 'rev-list', '--merges', 'origin/main..of/b-cd4a8a25abc2').trim(), '', 'no merge commit');
   assert.equal(await wait(ctx), false, 'green: merged now');
   const merge = calls.find(c => c.includes('pr merge'));
   assert.ok(merge?.includes(`--rebase --match-head-commit ${updated}`), merge);
@@ -341,21 +341,21 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
 test('base-guard: a branch rebased onto main, then brought up to date by a merge of main, is the engine\'s and merges with no fault', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const moveMain = n => { git(other, 'pull', '-q', 'origin', 'main'); commit(other, `m${n}.txt`, `${n}\n`, `another merge ${n}`); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
   moveMain(1);
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   git(host, 'rebase', '-q', 'origin/main');
   moveMain(2);
   git(host, 'fetch', '-q', 'origin');
   git(host, 'merge', '-q', '--no-edit', 'origin/main');
-  git(host, 'push', '-q', '-f', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', '-f', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g, calls } = adapter(engine, line => {
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
@@ -456,20 +456,20 @@ test('base-guard: the earlier commits of a rebase-merged pull request are no fau
 test('base-guard: a head that is the engine\'s push plus a pictures commit is put back and the merge waits, with no fault', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
-  const pushed = tip('refs/heads/of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const pushed = tip('refs/heads/of/b-cd4a8a25abc2');
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   commit(host, 'shot.png', 'x\n', 'of: pictures');
-  git(host, 'push', '-q', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   assert.notEqual(head, pushed);
   const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
-    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
-  assert.equal(tip('refs/heads/of/T-1'), pushed, 'the branch is back on the engine\'s push');
+  assert.equal(tip('refs/heads/of/b-cd4a8a25abc2'), pushed, 'the branch is back on the engine\'s push');
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
 
@@ -501,19 +501,19 @@ test('base-guard: a head that is a clean update of the engine\'s push plus a pic
 test('base-guard: a head that is the engine\'s push plus a saver commit and a pictures commit is put back and the merge waits', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), host = clone('host');
-  git(engine, 'checkout', '-q', '-b', 'of/T-1');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   commit(engine, 'b.txt', '2\n', 'the work');
-  git(engine, 'push', '-q', 'origin', 'of/T-1');
-  const pushed = tip('refs/heads/of/T-1');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const pushed = tip('refs/heads/of/b-cd4a8a25abc2');
   git(host, 'fetch', '-q', 'origin');
-  git(host, 'checkout', '-q', '-B', 'of/T-1', 'origin/of/T-1');
+  git(host, 'checkout', '-q', '-B', 'of/b-cd4a8a25abc2', 'origin/of/b-cd4a8a25abc2');
   commit(host, 'late.txt', 'y\n', 'of: unfinished');
   commit(host, 'shot.png', 'x\n', 'of: pictures');
-  git(host, 'push', '-q', 'origin', 'of/T-1');
-  const head = tip('refs/heads/of/T-1');
+  git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
-    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 3, statusCheckRollup: [] } : null));
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 3, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
-  assert.equal(tip('refs/heads/of/T-1'), pushed);
+  assert.equal(tip('refs/heads/of/b-cd4a8a25abc2'), pushed);
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
