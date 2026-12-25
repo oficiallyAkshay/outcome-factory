@@ -1,10 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { browserVars } from '../adapters/agent/browser-turn.mjs';
 
 // The CHROME of a run is a launcher that waits for one of a few places on the machine (adapters/agent/browser-turn.mjs). Every
 // browser here is a small sh script: no real browser starts.
@@ -44,6 +45,17 @@ test('a run\'s CHROME holds 14 starts together to 3 at once, and each keeps its 
     ends.forEach((e, i) => { assert.equal(e.code, i); assert.equal(all[i].out, `${all[i].pid}|--a b|*\n`); assert.equal(all[i].err, ''); });
     assert.notEqual(chrome, fake);
   } finally { keep === undefined ? delete process.env.OF_RUN_TMP_ROOT : (process.env.OF_RUN_TMP_ROOT = keep); }
+});
+
+test('the browser that Puppeteer reads takes a turn too, from the same places', () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-browser-vars-'));
+  try {
+    const got = browserVars({ CHROME: '/b/chrome', PUPPETEER_EXECUTABLE_PATH: '/b/chrome', OTHER: 'x' }, root);
+    assert.equal(got.CHROME.startsWith(root), true);
+    assert.equal(got.PUPPETEER_EXECUTABLE_PATH, got.CHROME, 'one browser, one launcher, one count');
+    assert.equal(got.OTHER, 'x');
+    assert.equal('CHROME' in browserVars({ PUPPETEER_EXECUTABLE_PATH: '/b/chrome' }, root), false);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
 test('with no CHROME in the settings a run gets none', async () => {
