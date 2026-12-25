@@ -21,6 +21,10 @@ export function plainFault(e) {
 // The store (src/github-kernel.mjs): for each read, the last answer of each sign-in with its ETag, because GitHub takes an
 // ETag only from the sign-in that got it. A fact named by full commit ids never changes: it is kept once and not asked again.
 export const isFixed = path => /^repos\/[^/{}]+\/[^/{}]+\/(commits\/[0-9a-f]{40}|compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40})(\?[^#]*)?$/.test(path);
+// A file or folder of a repository (contents) has an ETag made from what it holds and not from who asks: the engine's kept answers held
+// 593 pairs of two sign-ins with the same one, of 603 (2026-12-25), and in every other list a different one for the same body. So only
+// here is the ETag of another sign-in sent. GitHub still answers in full when it differs, and refuses a sign-in with no access.
+export const isShared = path => /^repos\/[^/{}]+\/[^/{}]+\/contents\//.test(path);
 const SIGNS = 4; // the newest sign-ins kept for one read: a lent token changes every hour or so
 
 // dir: none keeps the answers in memory only. The folder holds at most `count` answers, none unused for longer than `age` ms.
