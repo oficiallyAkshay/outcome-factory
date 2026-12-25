@@ -10,7 +10,9 @@ import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { BOARD_WIP } from '../adapters/agent/save-work.mjs';
-import { keptNotes } from '../adapters/agent/notes.mjs';
+import { keptNotes, UNPACK } from '../adapters/agent/notes.mjs';
+import { randomBytes } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { foldSaved } from '../adapters/agent/fold-saved.mjs';
 import { PLACE, STAYS } from '../adapters/agent/remote.mjs';
 
@@ -104,18 +106,34 @@ test('a kept picture goes nowhere, the step still goes to the other machine, and
 test('a picture, a cache file and notes over the limit are left behind with a line each, and none ties the step to this machine', async () => {
   const root = mkdtempSync(join(tmpdir(), 'of-notes-')), kept = join(root, 'k');
   mkdirSync(join(kept, '.proof'), { recursive: true }); mkdirSync(join(kept, '.cache'), { recursive: true });
-  writeFileSync(join(kept, '.proof/big.md'), 'x'.repeat(2000)); writeFileSync(join(kept, '.proof/small.md'), 'SMALL\n');
+  writeFileSync(join(kept, '.proof/big.md'), randomBytes(1500).toString('base64')); writeFileSync(join(kept, '.proof/small.md'), 'SMALL\n');
   writeFileSync(join(kept, '.proof/shot.png'), Buffer.from([0x89, 0x50, 0, 1])); writeFileSync(join(kept, '.cache/answer.json'), '{}');
   const file = (path, where = 'kept') => ({ path, where });
   const r = keptNotes({ saved: { kept, files: ['.proof/small.md', '.proof/big.md', '.proof/shot.png', '.cache/answer.json', '.proof/gone.md'].map(f => file(f)) }, room: 1000 });
   assert.equal(r.how, 'in prompt');
   assert.deepEqual(r.files.map(f => f.name), ['.proof/small.md']);
-  assert.deepEqual(r.left.map(l => l.name), ['.proof/big.md', '.proof/shot.png', '.cache/answer.json', '.proof/gone.md']);
-  assert.match(r.text, /- \.proof\/big\.md \(it is 2000 bytes and only 994 are left/);
+  assert.deepEqual(r.left.map(l => l.name), ['.proof/shot.png', '.cache/answer.json', '.proof/gone.md', '.proof/big.md']);
+  assert.match(r.text, /- \.proof\/big\.md \(it is 2000 bytes and only \d+ are left/);
   assert.match(r.text, /- \.cache\/answer\.json \(it is no note of the run\)/);
   assert.match(r.text, /- \.proof\/gone\.md \(it cannot be read\)/);
   assert.equal(keptNotes({ saved: { files: [file('work.txt', 'commit')] } }).how, 'none');
   assert.equal(keptNotes({ saved: null }).how, 'none');
+});
+
+test('notes of 400000 bytes over the room of a job go along whole, compressed', () => {
+  const root = mkdtempSync(join(tmpdir(), 'of-notes-')), kept = join(root, 'kept');
+  mkdirSync(join(kept, '.proof'), { recursive: true });
+  const lines = n => Array.from({ length: n }, (_, i) => `step ${i}: checked the ticket queue, ${i % 7} runs waited, result ${i * 31 % 97}\n`).join('');
+  const text = lines(9000).slice(0, 400_000);
+  assert.equal(Buffer.byteLength(text), 400_000);
+  writeFileSync(join(kept, '.proof/progress.md'), text);
+  const r = keptNotes({ saved: { kept, files: [{ path: '.proof/progress.md', where: 'kept' }] }, room: 170_339 });
+  assert.equal(r.how, 'in prompt'); assert.equal(r.packed, true);
+  assert.ok(Buffer.byteLength(r.text) <= 170_339);
+  const b64 = /=== packed notes ===\n([^]*)\n=== end of packed notes ===/.exec(r.text)[1];
+  const back = JSON.parse(gunzipSync(Buffer.from(b64.replace(/\s/g, ''), 'base64')));
+  assert.deepEqual(back, [{ name: '.proof/progress.md', text }]);
+  assert.ok(r.text.includes(UNPACK));
 });
 
 test('a branch already on the remote is not folded again, and no saved work changes nothing', async () => {

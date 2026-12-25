@@ -5,6 +5,7 @@
 // reason, and the next step makes it again or goes without. None of them ties the run to the engine machine.
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { inRunFolder } from '../../src/documents.mjs';
 import { PACK_MAX } from './pack.mjs';
 
@@ -24,14 +25,38 @@ export function keptNotes({ saved, dir, room = PACK_MAX }) {
     try { buf = at ? readFileSync(at) : null; } catch { buf = null; }
     if (!buf) { left.push({ name: f.path, why: 'it cannot be read' }); continue; }
     if (!isText(buf)) { left.push({ name: f.path, why: 'it is not text' }); continue; }
-    if (size + buf.length > room) { left.push({ name: f.path, why: `it is ${buf.length} bytes and only ${Math.max(0, room - size)} are left in the job` }); continue; }
     size += buf.length;
     files.push({ name: f.path, text: buf.toString('utf8') });
   }
-  return { how: 'in prompt', files, left, text: notesText(files, left) };
+  if (size <= room) return { how: 'in prompt', files, left, text: notesText(files, left) };
+  // Over the room: the same files go whole, compressed (gzip, base64) with the one command that writes them back at their paths.
+  const packed = packedText(files, left);
+  if (Buffer.byteLength(packed) <= room) return { how: 'in prompt', files, left, text: packed, packed: true };
+  // Still over: the notes that fit go as they are, the rest stay in the saved copy with a line each.
+  const fit = [], more = [...left];
+  let used = 0;
+  for (const f of files) {
+    const n = Buffer.byteLength(f.text);
+    if (used + n > room) more.push({ name: f.name, why: `it is ${n} bytes and only ${Math.max(0, room - used)} are left in the job` });
+    else { used += n; fit.push(f); }
+  }
+  return { how: 'in prompt', files: fit, left: more, text: notesText(fit, more) };
 }
+
+// The one command a step runs on the packed block: it writes each note at its path, under the checkout's top folder.
+export const UNPACK = `node -e 'const f=require("fs"),z=require("zlib"),p=require("path");for(const n of JSON.parse(z.gunzipSync(Buffer.from(f.readFileSync(process.argv[1],"utf8").replace(/\\s/g,""),"base64")))){f.mkdirSync(p.dirname(n.name),{recursive:true});f.writeFileSync(n.name,n.text)}'`;
+
+const leftText = left => (left.length ? `\nThe run that stopped before this one left these files in its saved copy on the engine machine. They are not in your checkout and are not sent. Make one again if you need it:\n${left.map(l => `- ${l.name} (${l.why})`).join('\n')}\n` : '');
+
+export const packedText = (files, left = []) => {
+  const b64 = gzipSync(JSON.stringify(files)).toString('base64').replace(/(.{100})/g, '$1\n');
+  return '\nThe notes of the run that stopped before this one are packed below (all of them, whole): JSON of {name,text} entries, gzip, base64. ' +
+    'They are not in your checkout. Save the block between the two marker lines to a file outside the checkout, such as /tmp/notes.b64, and run this once in the ' +
+    `checkout's top folder to write each note at its path: ${UNPACK} /tmp/notes.b64\nNever commit a file of .proof/ or .report/.\n` +
+    `\n=== packed notes ===\n${b64}\n=== end of packed notes ===\n` + leftText(left);
+};
 
 export const notesText = (files, left = []) => (files.length ? '\nThe notes of the run that stopped before this one are below, each under the path it had in its checkout. They are not in your checkout: ' +
   'write one at its path only if you need it, and never commit a file of .proof/ or .report/.\n' +
   files.map(f => `\n=== note ${f.name} ===\n${f.text.replace(/\n$/, '')}\n=== end of ${f.name} ===\n`).join('') : '') +
-  (left.length ? `\nThe run that stopped before this one left these files in its saved copy on the engine machine. They are not in your checkout and are not sent. Make one again if you need it:\n${left.map(l => `- ${l.name} (${l.why})`).join('\n')}\n` : '');
+  leftText(left);

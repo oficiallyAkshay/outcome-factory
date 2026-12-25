@@ -7,6 +7,8 @@ import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
 import { screenDiff } from '../../src/screen.mjs';
 
+// Fewer deletions than this are a run's own, however small the repository.
+export const MIN_GONE = 5;
 export const BOARD_WIP = 'WIP: work of a run that ended before it finished';
 
 // The old copy goes first: a read-only one (a git object) cannot be written over, so the second save of a stop failed on it.
@@ -63,9 +65,18 @@ export async function saveWork({ path, git, words, kept, started = 0, copy = cop
 
   // Commit what may be committed.
   const nothing = !changed.length;
-  let stopped = new Set();
+  let stopped = new Set(), withheld = null, gone = 0;
   if (!nothing) {
     await git('add', '-A');
+    // A folder that is half removed (its git link gone, or most of its tracked files) is not a run's deletion: commit none of it.
+    const total = (await lines('ls-tree', '-r', '--name-only', '-z', 'HEAD')).length;
+    gone = (await lines('diff', '--cached', '--diff-filter=D', '--name-only', '-z', '--no-renames')).length;
+    const linked = existsSync(join(path, '.git'));
+    if (gone && (!linked || (gone >= MIN_GONE && gone * 2 > total))) {
+      withheld = { gone, total, linked };
+      await git('reset', '-q');
+      await git('add', '--ignore-removal', '.');
+    }
     await git('reset', '-q', '--', ...RUN_FOLDERS);
     const staged = await lines('diff', '--cached', '--name-status', '-z', '--no-renames');
     const adds = []; // staged files that are not deletions
@@ -94,8 +105,10 @@ export async function saveWork({ path, git, words, kept, started = 0, copy = cop
     put(rel, failed.has(rel) ? 'failed' : 'kept', { why });
   }
   const head = String(await git('rev-parse', 'HEAD')).trim();
+  if (withheld) put(`not whole: ${withheld.gone} of ${withheld.total} tracked files are gone${withheld.linked ? '' : ' and the git link is gone'}`, 'failed', { why: 'no deletion was committed; the folder is kept as it is' });
   for (const p of changed) {
     if (stopped.has(p)) continue;
+    if (withheld && !existsSync(join(path, p))) continue;
     let ok;
     if (existsSync(join(path, p))) {
       try { ok = await blobSame(git, path, p); } catch { ok = false; }

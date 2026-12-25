@@ -24,7 +24,7 @@ function world() {
 }
 const note = (db, ticket, text) => db.addEntry({ ticket, kind: 'note', key: `stays-here:${ticket}#1:1`, body: { text: `This step runs on the engine machine: ${text}.` } });
 
-// R-1 ran on the other machine and was sent back for a rebase while H-1 holds the one local slot: it waits for a slot here.
+// R-1 ran on the other machine and was sent back to rewrite its branch while H-1 holds the one local slot: it waits for a slot here.
 async function sentBack() {
   let t = 1000;
   const db = open(':memory:', { now: () => ++t }), blocks = new Map(), broke = new Set();
@@ -35,7 +35,7 @@ async function sentBack() {
   const waits = { merged: async ({ ticket }) => {
     if (!ticket.id.startsWith('R') || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('the branch conflicts with main'), { conflict: true });
+    throw Object.assign(new Error('checks failed'), { checksFailed: true, failedLog: 'spillproof ci: refused: a commit it holds' });
   } };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github: { rebaseOnly: async () => true } }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
   db.upsertTicket(T('H-1', 'other'));
