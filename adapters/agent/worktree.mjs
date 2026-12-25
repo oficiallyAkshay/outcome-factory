@@ -180,11 +180,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (at === own || !ticket || at !== `of/${ticket}`) return false;
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
       if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
-        // The agent's branch lacks commits the run's branch holds (an earlier try of the run): take them in with a plain merge, so none is dropped.
-        // A conflict is left as it was: the run stops as before.
-        const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
-        try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', tip]); }
-        catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+        // The run's branch holds commits the ticket branch lacks (a resumed run): join them, so none is dropped; a conflict leaves both as they are.
+        const g = ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid'];
+        if (!(await ok(run('git', [...g, 'merge', '-q', '--no-edit', tip])))) { await run('git', [...g, 'merge', '--abort']).catch(() => ''); return false; }
       }
       await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
       return true;
