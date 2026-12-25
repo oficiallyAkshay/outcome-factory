@@ -77,7 +77,7 @@ const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the eng
 const OUTAGE_WINDOW_MS = 5 * 60_000; // the same fault on two tickets within this long is an outage
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
-import { handTurn, handRepairs, turnHolder } from './merge-turn.mjs';
+import { handTurn, handRepairs, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
@@ -1109,7 +1109,15 @@ export function createController(db0, cfg) {
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
     mergeLookTick();
-    for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
+    // Work that goes back into a slot comes first. The looks follow in line: the holder of the merge turn or a repair of a red main, then an
+    // urgent ticket, then the wait that began first.
+    const isLook = r => { const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h); };
+    const lineRank = r => { const t = db.ticket(r.ticket); return turnHolder(db, t ?? { id: r.ticket }) === r.id || repairTicket(t) ? 0 : urgentByTree(db, t) ? 1 : 2; };
+    const looksIn = new Map(db.runsIn('waiting').filter(isLook).map(r => [r.id, { rank: lineRank(r), at: db.waitingStep(r.id).at }]));
+    const byWork = slotOrder(db);
+    const walk = db.runsIn('waiting').sort((a, b) => (looksIn.has(a.id) - looksIn.has(b.id))
+      || (looksIn.has(a.id) ? looksIn.get(a.id).rank - looksIn.get(b.id).rank || looksIn.get(a.id).at - looksIn.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
+    for (const r of walk) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // A fault of a job on the other machine (a job that failed, a refused push of its branch, a job not taken) holds that run alone: its words are
