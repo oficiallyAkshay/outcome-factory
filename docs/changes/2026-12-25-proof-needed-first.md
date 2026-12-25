@@ -1,0 +1,1 @@
+An agent that files an outcome now asks three questions of each line before it writes a proof. Does the line need one, or do its tests, its design review or your pick settle it? What live thing can be counted? Only when nothing can be counted does it ask a yes or no question once a day, and a time window comes last. A line that needs no proof gets a short reason in its place.
