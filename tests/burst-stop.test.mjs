@@ -122,6 +122,24 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
   } finally { await s.close(); }
 });
 
+test('a cell still listed on the first read after its stop raises no leak alarm', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s);
+    await started(w, p, 1);
+    s.keep = true; // Railway is slow to drop the instance
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(burstCells(w.db)[0].state, 'leaked', 'not confirmed gone yet');
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'one read that still shows it is lag, not a leak');
+    s.keep = false;
+    w.tick(2 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), []);
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0);
+  } finally { await s.close(); }
+});
+
 test('a stop whose list read fails raises no leak alarm and asks again', async () => {
   const s = await standIn();
   try {
