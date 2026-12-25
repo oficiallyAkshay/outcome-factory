@@ -240,7 +240,7 @@ test('a system entry in the temp folder is no leak, a test folder is', async () 
   const { leftBehind } = await import('../scripts/test.mjs');
   const dir = mkdtempSync(join(tmpdir(), 'sysname-'));
   try {
-    for (const n of ['com.apple.made-up', 'daemonfolder']) mkdirSync(join(dir, n));
+    for (const n of ['com.apple.made-up', 'daemonfolder', 'systemd-private-made-up-timedated.service-AbC123']) mkdirSync(join(dir, n));
     mkdirSync(join(dir, 'of-made-up-x'));
     assert.deepEqual(leftBehind([], dir), ['of-made-up-x']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
