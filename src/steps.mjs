@@ -462,8 +462,11 @@ export function builtins(adapters, rules = {}) {
           const red = redWhy(db, hub(ticket, run).slug);
           if (red) { if (/the repair ticket is /.test(red)) clearHeldAlarm(db, ticket); ctx.said = { pr: n, on: 'main', why: red }; return false; }
         }
-        const done = db.alarm({ key: `behind:${run}` });
-        if (done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
+        // Only a new head is a new fall: a look that reads the same behind head again (GitHub lags after an update) is no new move of main.
+        const seen = db.meta(`behind:head:${run}`);
+        if (seen !== head) db.meta(`behind:head:${run}`, head);
+        const done = seen !== head ? db.alarm({ key: `behind:${run}` }) : db.alarmed(`behind:${run}`).count;
+        if (seen !== head && done > (rules.policy?.transientTries ?? DEFAULT_POLICY.transientTries)) {
           const text = `pull request ${n} keeps falling behind its base: other merges keep moving it, and it is brought up to date each time`;
           db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text, cause: 'behind-base' });
           // One typed record for the run and step; the pull request goes on, so no step breaks and no fix is filed here.
