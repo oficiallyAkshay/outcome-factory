@@ -1213,6 +1213,7 @@ test('a required aggregate with no entry while the other checks of the head stil
   const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
   assert.equal('missing' in running, false);
   assert.deepEqual(running.pending, ['gate']);
+  assert.deepEqual(running.running, ['test (ubuntu-latest, 24, 1/5)']);
   const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);

@@ -495,7 +495,7 @@ export function builtins(adapters, rules = {}) {
       if (Object.values(outputs).includes(MERGE_LATER) && await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }) === MERGE_LATER) later = true;
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
-      let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
+      let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}${checks.running?.length ? ` (waiting for the running ${checks.running.join(', ')})` : ''}` : 'the host does not merge it');
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
       // Armed and green, the host merges in seconds and the engine's look sees it. The grace is the deadline for one that does not.
       const green = armed && !checks.pending.length && !checks.failing.length;
