@@ -100,13 +100,31 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
   const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
-  path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved);
-  const lost = saved && !empty ? wt.resumed?.(run)?.missingSaved : null;
-  // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.
-  if (lost && db) {
-    const text = `the saved commit ${lost} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
-    recordFault?.(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
-    db.alarm?.({ key: `saved:missing:${saved?.key ?? lost}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost} is on neither the local branch nor the remote branch. The run goes on from the branch without it. The work may be lost.` });
+  const newest = saved;
+  const alarmKey = k => `saved:missing:${k}`;
+  try { path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved); }
+  catch (e) {
+    if (!e?.missingSaved) throw e;
+    // The newest saved commit is on no branch: the run goes on from the newest older entry whose commit is reachable.
+    const lost = e;
+    for (const old of db?.entries ? db.entries(ticket.id, 'saved').filter(x => x.key !== saved?.key).reverse() : []) {
+      const older = { key: old.key, at: old.at, ...old.body };
+      if (!older.head) continue;
+      try { path = await wt.open(run, ticket.id, note, older); saved = older; break; }
+      catch (again) { if (!again?.missingSaved) throw again; }
+    }
+    if (path) {
+      if (db?.clearAlarm && lost.missingSaved) db.clearAlarm(alarmKey(newest?.key ?? lost.missingSaved));
+    } else {
+      // No older entry is reachable: the lost commit cannot be found again, so the run goes on from the branch or main and the loss is named.
+      path = await wt.open(run, ticket.id, note, { ...saved, head: null });
+      if (db) {
+        const text = `the saved commit ${lost.missingSaved} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
+        // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.
+        recordFault?.(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
+        db.alarm?.({ key: alarmKey(saved?.key ?? lost.missingSaved), ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost.missingSaved} is on neither the local branch nor the remote branch, and no older saved entry is reachable. The run goes on from the branch without it. The work may be lost.` });
+      }
+    }
   }
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};

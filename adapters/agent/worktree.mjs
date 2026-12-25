@@ -278,9 +278,10 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         info.parted.push(`refs/parted/${b}/${other.slice(0, 12)}`);
         if (!keepMine) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
       } else if (theirs && mine !== theirs && (!mine || await anc(mine, theirs))) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
-      // A saved commit that is on neither side (nor in main) is lost: it cannot be found again, so the run goes on from the branch or main
-      // and the loss is named on `info.missingSaved` (adapters/agent/resume.mjs records it and raises one alarm). Stopping would never bring it back.
-      if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) info.missingSaved = String(saved.head);
+      // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
+      if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
+        throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head) });
+      }
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0 && await own()) {
         await git('worktree', 'add', path, b);
         await identify(path);
