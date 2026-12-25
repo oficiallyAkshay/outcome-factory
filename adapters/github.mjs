@@ -70,7 +70,8 @@ const PATH_BATCH_BYTES = 60_000;
 // A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
 // GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
 // budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
-// { secret, lease, lease_ends_at }; with no app that has room it prints { reset_at } (or retry_at), the time one has. `report`
+// { secret, lease, lease_ends_at }; with no app that has room it prints { reset_at } (or retry_at), the time one has, or fails with
+// `until_epoch=<seconds>` on stderr. `report`
 // (optional) is a command that takes `<lease> --remaining <n> --reset-at <time>`, so the pool knows the budget and lends the token
 // with the most room. Returns lent(): the token in hand ({ token, ends, run, tell(), low(), spent(), dead() }), or null with lent.until
 // set while the pool has none with room. A command that failed throws a transient error that names it. Callers that ask at once
@@ -80,10 +81,12 @@ export function lender({ lend, report, run = outRun('lender'), now = Date.now, r
   // Nothing the command printed goes into the error: it may hold a token.
   const failure = () => Object.assign(new Error(`the GitHub token pool command \`${lend.join(' ')}\` failed (${broken})`), { kind: 'transient', github: true, retryAt });
   const parsed = text => { try { return JSON.parse(text); } catch { return null; } };
+  // Pool Shark says "every app is spent until <time> (until_epoch=<seconds>)" on stderr only, with exit 3: no room, not a broken command.
+  const spentUntil = text => { const m = /\buntil_epoch=(\d{9,11})\b/.exec(String(text ?? '')); return m ? { reset_at: new Date(Number(m[1]) * 1000).toISOString() } : null; };
   const ask = async () => {
     let j, how = null;
     try { j = parsed(await run(lend[0], lend.slice(1), { timeout: 60_000 })); }
-    catch (e) { j = parsed(e?.out); how = e?.timedOut ? 'timed out' : typeof e?.code === 'number' ? `exit ${e.code}` : String(e?.code ?? 'it did not run'); }
+    catch (e) { j = parsed(e?.out) ?? spentUntil(e?.err); how = e?.timedOut ? 'timed out' : typeof e?.code === 'number' ? `exit ${e.code}` : String(e?.code ?? 'it did not run'); }
     const end = Date.parse(j?.lease_ends_at), room = Date.parse(j?.reset_at ?? j?.retry_at);
     broken = null;
     if (!j?.secret && room > now()) { lent.until = retryAt = room; return null; }
@@ -232,6 +235,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const run = (cmd, args, opts) => guarded(cmd, args, { timeout: cmd === 'git' && args[0] === 'push' ? pushMs : callMs, ...(grace != null && { grace }), ...opts });
   // A base may come written as the worktree names it (`origin/main`, `refs/heads/main`); the remote knows the bare branch name.
   const bare = (base, remote) => (base === 'HEAD' ? base : String(base).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), ''));
+  // The head a branch diff reads: the commit given, else the local branch, else the branch as the remote holds it (a run on another
+  // machine pushes from there and leaves no local branch). A branch found nowhere is a typed fault, never a bare git error.
+  const headOf = async (branch, commit, dir, remote) => {
+    if (commit) return commit;
+    for (const ref of [`refs/heads/${branch}`, `refs/remotes/${remote}/${branch}`]) {
+      try { return String(await run('git', ['rev-parse', '--verify', `${ref}^{commit}`], dir ? { cwd: dir } : undefined)).trim(); } catch (e) { if (e?.code !== 128) throw e; }
+    }
+    throw Object.assign(new Error(`the branch ${branch} is in neither refs/heads nor refs/remotes/${remote}, so its changes cannot be read`), { kind: 'refused', faultCause: 'branch-unread' });
+  };
   const fetchBase = (base, dir, remote) => run('git', ['fetch', '--quiet', remote, `+${base === 'HEAD' ? 'HEAD' : `refs/heads/${base}`}:refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined);
   let own = more.kernel ?? null;
   const kernel = () => own ??= newKernel({ run: runWith, lend: lenderOf(readToken), lendMerge: lenderOf(mergeToken), keepDir, callMs, ...(grace != null && { grace }) });
@@ -739,7 +751,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
       const files = range => run('git', ['diff', '--name-only', range], dir ? { cwd: dir } : undefined).then(o => String(o).trim() !== '');
-      const head = commit ?? `refs/heads/${branch}`, tip = `refs/remotes/${remote}/${base}`;
+      const head = await headOf(branch, commit, dir, remote), tip = `refs/remotes/${remote}/${base}`;
       if (!(await files(`${tip}...${head}`)) || !(await files(`${tip}..${head}`))) return false;
       // A commit whose change the base already holds is no change of this branch: a branch cut before the base's history was
       // rewritten carries the old copies of the base's own commits, under other ids. Only a commit with a change of its own counts.
@@ -750,19 +762,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async changedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+      return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${await headOf(branch, commit, dir, remote)}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
     // The paths the branch adds against the base (no changed or removed file): the build check that keeps review pictures out of the repository.
     async addedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', ['diff', '--name-only', '--diff-filter=A', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+      return String(await run('git', ['diff', '--name-only', '--diff-filter=A', `refs/remotes/${remote}/${base}...${await headOf(branch, commit, dir, remote)}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
     // The new line numbers the branch changes in each Swift file ({ path: [n] }), for the build check that reads whether they are in a view.
     async changedLines({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      const out = String(await run('git', ['diff', '-U0', '--no-color', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`, '--', '*.swift'], dir ? { cwd: dir } : undefined)), by = {};
+      const out = String(await run('git', ['diff', '-U0', '--no-color', `refs/remotes/${remote}/${base}...${await headOf(branch, commit, dir, remote)}`, '--', '*.swift'], dir ? { cwd: dir } : undefined)), by = {};
       let at = null;
       for (const l of out.split('\n')) {
         if (l.startsWith('+++ ')) { at = l.startsWith('+++ b/') ? l.slice(6) : null; if (at) by[at] ??= []; continue; }

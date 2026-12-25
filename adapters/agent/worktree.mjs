@@ -125,7 +125,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
           await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
-            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { await ok(wip('merge', '--abort')); throw e; } }
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
             made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
             made.commits = [made.head, ...made.commits];
           }
@@ -136,6 +136,21 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;
+  }
+
+  // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
+  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
+  async function ownSide(wip, path) {
+    const left = String(await run('git', ['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+    if (!left.length) return false;
+    try {
+      for (const f of left) {
+        if (await ok(run('git', ['-C', path, 'cat-file', '-e', `HEAD:${f}`]))) { await wip('checkout', '--ours', '--', f); await wip('add', '--', f); }
+        else await wip('rm', '-q', '-f', '--', f);
+      }
+      await wip('commit', '-q', '--no-edit');
+      return true;
+    } catch { return false; }
   }
 
   async function release(b, keep) {
@@ -158,23 +173,19 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
-    // An agent that renamed or re-made the worktree branch under an engine-prefixed name (of/<ticket>) keeps its commits: the run's own
-    // branch is moved to them when it only lags behind, and the worktree goes back to it. Any other branch name is left alone.
-    // Returns true when the worktree is on its own branch afterwards.
+    // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
+    // and the worktree goes back to it. The run's branch commits the agent's branch lacks (a resumed run, a branch re-made from the base)
+    // join it by a plain merge, never a force; a merge that conflicts is left out and the run stops. Returns true when moved.
     async adopt(id, ticket) {
-      const path = join(root, name(id)), own = branch(id, ticket);
-      const at = await this.branchAt(id, ticket);
-      if (at === own) return true;
-      if (!at.startsWith(prefix)) return false;
-      try {
-        // The run's own branch holds commits the agent's branch lacks (a resumed run, an agent that re-made its branch from the base): they join it by a plain merge, never a force.
-        if (await has(own) && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', own, 'HEAD'])))) {
-          try { await run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', own]); }
-          catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
-        }
-        await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
-        return true;
-      } catch { return false; }
+      const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
+      if (at === own || !ticket || at !== `of/${ticket}`) return false;
+      const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
+      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
+        try { await run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', tip]); }
+        catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+      }
+      await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
+      return true;
     },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
