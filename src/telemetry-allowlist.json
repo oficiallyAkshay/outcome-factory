@@ -132,7 +132,7 @@
       "mac_version": { "type": "version", "summary": "The version of the Mac app that runs the engine." }
     } },
     "app_fault": { "kind": "error", "sender": "app", "summary": "The Mac app or its pages met a fault.", "fields": {
-      "kind": { "type": "word", "values": ["crash", "uncaught", "shown", "onboarding", "slow", "engine_crash", "engine_exit", "node", "start", "port", "missing"], "summary": "The kind of fault." },
+      "kind": { "type": "word", "values": ["crash", "uncaught", "shown", "onboarding", "slow", "engine_crash", "engine_exit", "node", "start", "port", "missing", "update"], "summary": "The kind of fault." },
       "file": { "type": "app_source", "summary": "The file of the app's own code where the fault was met." },
       "line": { "type": "number", "summary": "The line in that file." },
       "function": { "type": "symbol", "summary": "The function of the app's own code where the fault was met." },
