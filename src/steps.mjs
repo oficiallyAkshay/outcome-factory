@@ -342,7 +342,16 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
-      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal' });
+      if (state === 'closed') {
+        // Someone closed the pull request with no merge (the engine's own stray closer, or a person). Its branch still holds the work, so it
+        // is opened again once per run and pull request, and the wait goes on. A host that cannot, or a second close, is an engine fault with its own code.
+        const key = `reopen-closed:${run}:${n}`;
+        if (typeof hub(ticket, run).reopenPr === 'function' && !db.alarmed(key).count) {
+          db.alarm({ key });
+          try { await hub(ticket, run).reopenPr(n); ctx.said.on = 'checks'; return false; } catch { /* the fault below says it */ }
+        }
+        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed' });
+      }
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
