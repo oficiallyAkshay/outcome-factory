@@ -8,6 +8,7 @@ import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { remoteOf, PLACE, STAYS, STAYWHY } from '../adapters/agent/remote.mjs';
 import { dropLeftoverStays } from '../adapters/agent/cells.mjs';
+import { rewriteDue } from '../src/rewrite-due.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['x'] }), total = 2;
 const lanes = [{ id: 'm', catchAll: true, slots: total }];
@@ -64,11 +65,11 @@ test('once at the update, a run tied only for a left-over file or long notes is 
   note(db, 'A-1', 'the saved file .proof/shot.png is not text, so it cannot go to the other machine');
   note(db, 'B-1', 'the saved notes are 229893 bytes, over the 170339 a job there takes');
   note(db, 'C-1', 'the outbound screen stopped the saved work');
-  assert.equal(dropLeftoverStays(db), 2);
+  assert.equal(dropLeftoverStays(db, rewriteDue), 2);
   assert.equal(db.kv(`${PLACE}A-1#1`), null);
   assert.equal(db.kv(`${PLACE}B-1#1`), null);
   assert.equal(db.kv(`${PLACE}C-1#1`), STAYS);
   db.kv(`${PLACE}A-1#1`, STAYS);
-  assert.equal(dropLeftoverStays(db), 0, 'it runs once');
+  assert.equal(dropLeftoverStays(db, rewriteDue), 0, 'it runs once');
   assert.equal(db.kv(`${PLACE}A-1#1`), STAYS);
 });

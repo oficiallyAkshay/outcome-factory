@@ -1,7 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { markHere } from './here.mjs';
-import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
@@ -59,7 +58,8 @@ export function dropWrongStays(db) {
 // stop, a limit) has its own note or mark and stays.
 const LEFTOVER_STAYS = 'fixed:leftover-stays';
 const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes, over the/;
-export function dropLeftoverStays(db) {
+// rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
+export function dropLeftoverStays(db, rewriteDue) {
   if (db.kv(LEFTOVER_STAYS) !== null) return 0;
   let n = 0;
   for (const key of db.kvKeys(PLACE)) {
