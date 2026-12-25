@@ -534,15 +534,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       await git('fetch', '--quiet', cfgRemote, p.headRefOid);
       // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent). The chain ends on ours, or
       // on GitHub's update of it (a merge or a replay of the base): the branch goes back to that commit, and the merge waits for its checks.
-      let at = p.headRefOid, steps = 0;
+      let at = p.headRefOid, steps = 0, lifted = 0;
       for (; at !== ours && steps < 10; steps++) {
+        // GitHub's clean updates of the branch can sit on top of the pictures commit (the update came after the push of the pictures).
+        const low = await updatedFrom(ours, at, p.baseRefName, true);
+        if (low && low !== at && low !== ours) { at = low; continue; }
         const pics = await picturesCommit(a => run('git', a), cwd ?? '.', at);
-        if (pics) { at = pics.parent; continue; }
+        if (pics) { at = pics.parent; lifted++; continue; }
         const [subject, parents = ''] = String(await git('log', '-1', '--format=%s%x00%P', at)).replace(/\n$/, '').split('\0');
         if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) break;
-        at = parents.trim();
+        at = parents.trim(); lifted++;
       }
-      if (!steps || at === p.headRefOid) return false;
+      if (!lifted || at === p.headRefOid) return false;
       if (at !== ours && !(await updatedFrom(ours, at, p.baseRefName) || await rebasedFrom(ours, at, p.baseRefName) || await updatedAfterRebase(ours, at, p.baseRefName))) return false;
       await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${at}:refs/heads/${p.headRefName}`));
       return true;
