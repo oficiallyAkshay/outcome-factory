@@ -105,7 +105,7 @@ test('ci-gate: the test job runs the legs the scope job printed, each in its sha
   assert.match(block(gate, 'scope'), /run: node scripts\/gate-legs\.mjs >> "\$GITHUB_OUTPUT"/);
   assert.match(block(gate, 'scope'), /fetch-depth: 2/, 'the diff needs the base commit');
   const t = block(gate, 'test');
-  assert.match(t, /needs: scope/);
+  assert.match(t, /needs: \[scope, newest\]/);
   assert.match(t, /include: \$\{\{ fromJSON\(needs\.scope\.outputs\.legs\) \}\}/);
   assert.match(t, /run: node scripts\/test\.mjs --shard=\$\{\{ matrix\.shard \}\}/, 'the shared-process runner, one shard a leg');
   assert.doesNotMatch(t, /--test-concurrency/, 'a test file on every core fails the tick budgets measured in wall time');
@@ -132,7 +132,7 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
 test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
   const mac = block(gate, 'test-mac');
   assert.match(mac, /needs: \[scope, test, newest\]/, 'macOS waits for the Linux job and the newest check');
-  assert.match(mac, /if: needs\.test\.result == 'success' && needs\.newest\.outputs\.run == 'true'/, 'a failed Linux leg or an older main commit leaves macOS unstarted');
+  assert.match(mac, /if: needs\.test\.result == 'success'/, 'a failed or skipped Linux job leaves macOS unstarted');
   assert.match(mac, /fromJSON\(needs\.scope\.outputs\.mac\)/);
   assert.match(block(gate, 'test'), /fromJSON\(needs\.scope\.outputs\.legs\)/);
   assert.match(block(gate, 'scope'), /mac: \$\{\{ steps\.legs\.outputs\.mac \}\}/);
@@ -147,16 +147,24 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   assert.deepEqual(names(push.after), ['macos-latest 22 1/1']);
 });
 
-test('ci-gate: an older main commit skips its macOS test and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
+test('ci-gate: an older main commit skips its tests and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
   const n = block(gate, 'newest');
-  assert.match(n, /needs: \[scope, test\]/);
+  assert.match(n, /needs: \[scope\]/, 'it decides before any test starts');
   assert.match(n, /commits\/main/);
   assert.match(n, /\$head" = "\$GITHUB_SHA"/, 'compares main\'s head with this run\'s commit');
   assert.match(n, /\$EVENT" != push \]; then echo run=true/, 'a pull request always runs it');
-  assert.match(n, /unreadable: the macOS test runs/, 'an unreadable main runs it');
+  assert.match(n, /main unreadable: the tests run/, 'an unreadable main runs it');
   assert.doesNotMatch(n, /cancel/i);
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
   assert.match(g, /needs: \[[^\]]*newest[^\]]*\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
+});
+
+test('ci-gate: an older main commit skips its Linux tests too, never cancels them; the gate reads the skip as passed', () => {
+  const t = block(gate, 'test');
+  assert.match(t, /needs: \[scope, newest\]/);
+  assert.match(t, /if: needs\.newest\.outputs\.run == 'true'/, 'only the newest main commit runs the Linux tests');
+  assert.doesNotMatch(gate, /cancel-in-progress: true/);
+  assert.match(block(gate, 'gate'), /needs\.test\.result }}" = skipped/, 'a skipped Linux test passes the gate');
 });
