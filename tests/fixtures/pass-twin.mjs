@@ -49,16 +49,19 @@ const RUNBOOKS = {
 
 // The jobs. They run in this process. Some leave their run to a job outside the engine, which holds its slot until a change ends it.
 function jobs(world) {
-  const work = ({ db, run, ticket }) => {
+  // A job answers only when its pass has ended, so a gap in the pass (src/controller.mjs `gap`) never changes which job ends first.
+  const work = async ({ db, run, ticket }) => {
+    await world.hold;
     const n = hash(world.seed, run, world.n) % 20;
     if (n < 9) { db.moveRun(run, ['running', 'interrupted'], 'running', { owner: JOB, claimUntil: db.now() + TTL }); return {}; } // taken over: its next write is refused
     if (n === 9) throw Object.assign(new Error('fetch failed: connection reset'), { kind: 'transient', retryAt: db.now() + 2 * MIN });
     if (n === 10) throw new Error(`the build of ${ticket.id} broke`);
     return { ok: true };
   };
-  const gate = ({ run }) => hash(world.seed, 'gate', run, world.n) % 2 === 0;
+  const gate = async ({ run }) => { await world.hold; return hash(world.seed, 'gate', run, world.n) % 2 === 0; };
   gate.wake = 'check.finished';
-  const merge = ctx => {
+  const merge = async ctx => {
+    await world.hold;
     const pr = 1 + hash(ctx.run) % 40;
     if (hash(world.seed, 'merge', ctx.run, world.n) % 2 === 0) return true;
     ctx.db.setPr(ctx.run, pr);
@@ -66,7 +69,7 @@ function jobs(world) {
     return false;
   };
   merge.wake = 'pr.merged';
-  return { code: { work, read: () => ({ read: true }) }, waits: { gate, merge } };
+  return { code: { work, read: async () => { await world.hold; return { read: true }; } }, waits: { gate, merge } };
 }
 
 // Stub adapters that record each call, in order.
@@ -221,12 +224,14 @@ export async function twin({ seed = 1, changes = 300, left = {}, right = {} } = 
   // The tick as the engine runs it (src/intake.mjs tickOnce), then what the loop reads to set its timer.
   const tick = async side => {
     try {
+      world.hold = new Promise(ok => { world.release = ok; });
       const started = await side.ctl.tick();
+      world.release();
       tellStuckProofs(side.handle, world.t);
       tellHomeless(side.handle, LANES);
       await side.ctl.settle();
       return `started ${started}, next ${side.ctl.nextDue()}`;
-    } catch (e) { return `the tick threw: ${e.stack}`; }
+    } catch (e) { world.release?.(); return `the tick threw: ${e.stack}`; }
   };
   try {
     for (let n = 0; n <= changes && !diff; n++) {

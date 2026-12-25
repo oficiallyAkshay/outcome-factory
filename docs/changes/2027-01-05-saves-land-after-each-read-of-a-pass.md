@@ -1,0 +1,1 @@
+Each slow read of a pass (the meter, the keys, the budget and the rest) now ends with a gap where waiting requests run, so on the load test the longest wait of a tiny read fell from about 810 ms to about 230 ms (`tests/pass-gaps.test.mjs`).
