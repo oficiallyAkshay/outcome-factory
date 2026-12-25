@@ -350,7 +350,7 @@ export function builtins(adapters, rules = {}) {
           db.alarm({ key });
           try { await hub(ticket, run).reopenPr(n); ctx.said.on = 'checks'; return false; } catch { /* the fault below says it */ }
         }
-        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed' });
+        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
       }
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).

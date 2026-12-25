@@ -182,7 +182,7 @@ test('the github wait fails on a merge conflict', async () => {
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
   const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'closed' }) }) }).waits['github.pr.merged'];
-  await assert.rejects(w(ctx()), /closed without merging/);
+  await assert.rejects(w(ctx()), e => /closed without merging/.test(e.message) && e.faultCause === 'pr-closed' && e.closed === true);
   const m = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged' }) }) }).waits['github.pr.merged'];
   assert.equal(await m(ctx()), true);
 });
@@ -1195,4 +1195,15 @@ test('a pull request closed unmerged is opened again once; a second close is the
   assert.deepEqual(reopened, [9], 'only once');
   state = 'merged';
   assert.equal(await w(c), true);
+});
+
+// A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
+test('a not-ok test marked TODO is no failing test in a CI log', async () => {
+  const { failedTestsIn } = await import('../adapters/github.mjs');
+  const log = [
+    'not ok 22 - the check has run on every extra case',
+    'not ok 23 - the bar of the pool # TODO the search budget ran out with 24 cases done',
+    'not ok 24 - lower case todo # todo later',
+  ].join('\n');
+  assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
 });
