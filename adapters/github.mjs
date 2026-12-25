@@ -758,7 +758,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       await put('status', `status:${sha}:${context}:${state}`, () => gh('api', `${api}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`));
     },
     async tip({ branch, cwd: dir = cwd }) {
-      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
+      return headOf(branch, undefined, dir, cfgRemote);
     },
     // Every commit the branch adds to the base, message and patch, for the outbound screen: a push sends each commit, not
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch

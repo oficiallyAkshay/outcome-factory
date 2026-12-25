@@ -42,3 +42,10 @@ test('a branch found nowhere ends as branch-unread, not unknown', async t => {
   const g = world(t);
   await assert.rejects(g.changedFiles({ branch: 'of/made-up' }), e => e.faultCause === 'branch-unread' && e.kind === 'refused' && /neither refs\/heads nor refs\/remotes\/origin/.test(e.message));
 });
+
+// Replays the stop of a push on another machine (build/push: diff cannot be read, "Needed a single revision"): tip() read refs/heads only.
+test('tip reads a branch held only as a remote ref, and names a missing one', async t => {
+  const g = world(t);
+  assert.match(await g.tip({ branch: 'of/b-1' }), /^[0-9a-f]{40}$/);
+  await assert.rejects(g.tip({ branch: 'of/made-up' }), e => e.faultCause === 'branch-unread');
+});
