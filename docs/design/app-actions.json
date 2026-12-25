@@ -25,6 +25,7 @@
     { "name": "hover or focus a Done when line with a fingerprint, so its proof card shows", "control": ".oc-row[data-line]", "shows": "[data-did~=\"line-card\"]" },
     { "name": "click the mic in the answer box or the new-goal box, so it listens", "control": ".qmic", "shows": ".qmic.on" },
     { "name": "open the work stream menu on the graph", "control": ".wsdd > summary", "shows": ".wsdd[open]" },
-    { "name": "press Open page on a question, so its page opens in the browser", "control": "[data-open-page]" }
+    { "name": "press Open page on a question, so its page opens in the browser", "control": "[data-open-page]" },
+    { "name": "start a preview of the site from a question", "control": "[data-act=\"previewstart\"]", "shows": "[data-did~=\"preview-start\"]" }
   ]
 }
