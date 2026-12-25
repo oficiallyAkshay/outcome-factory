@@ -791,6 +791,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
+    if (sp?.railwayOnly?.(t)) return `waits for a Railway cell: its repository can only run on one and none is free${noCell(t)}${note}`;
     if (sp && !sp.far(t) && sp.localSlots <= 0) {
       const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
       const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
