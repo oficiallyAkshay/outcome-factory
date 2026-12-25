@@ -45,7 +45,7 @@ export const ALARM_CLASSES = {
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
   'disarm': FIX, 'disarmfail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
   'merge-stuck': FIX, 'done-write': FIX, 'rearm': FIX, 'behind': FIX, 'held': FIX, 'clonometer': FIX, 'ci-runner': FIX, 'question': FIX,
-  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
+  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX, 'fixrelease': FIX,
 };
 
 export const CLASSES = ['owner', 'wait', 'fix'];
