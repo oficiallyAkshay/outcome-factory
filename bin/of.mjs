@@ -38,9 +38,9 @@ import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
 import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
-import { plantedRefusal, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
+import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -432,8 +432,8 @@ const commands = {
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
     const timed = async opts => { const t0 = Date.now(); await pullAndTick(b, opts); faults.slow(Date.now() - t0); };
-    const loop = one(async () => { try { platform.rotateLog(); await timed(); tickFinished(b.db); } finally { arm(); } });
-    const wake = one(async () => { try { await timed({ pull: false }); tickFinished(b.db); } finally { arm(); } });
+    const loop = one(async () => { try { platform.rotateLog(); await endingTick(b.db, timed); } finally { arm(); } });
+    const wake = one(async () => { try { await endingTick(b.db, () => timed({ pull: false })); } finally { arm(); } });
     sched.listen(b.db, 'event', wake);
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
@@ -530,7 +530,7 @@ const commands = {
       clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
-      planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(() => plantedRefusal(b.db))) },
+      planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
