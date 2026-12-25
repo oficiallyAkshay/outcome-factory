@@ -1255,3 +1255,10 @@ test('a not-ok test marked TODO is no failing test in a CI log', async () => {
   ].join('\n');
   assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
 });
+
+test('a runner that prints "FAIL line N: words" names each failed test by its words, not by "line"', async () => {
+  const { failedTestsIn } = await import('../adapters/github.mjs');
+  const log = ['mac\tt\t== core-tests', 'mac\tt\tFAIL line 1236: engine_crash is sent', 'mac\tt\tFAIL line 1237: engine_crash says its kind: got nil, want Optional("engine_crash")', 'mac\tt\t7602 passed, 16 failed'].join('\n');
+  const names = failedTestsIn(log).map(t => t.name);
+  assert.deepEqual(names, ['engine_crash is sent (line 1236)', 'engine_crash says its kind: got nil, want Optional("engine_crash") (line 1237)']);
+});
