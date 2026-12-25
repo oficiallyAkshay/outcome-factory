@@ -9,8 +9,6 @@ on:
 permissions:
   contents: read
   packages: write
-env:
-  IMAGE: ghcr.io/${{ github.repository_owner }}/outcome-factory-cell
 jobs:
   image:
     runs-on: ubuntu-latest
@@ -21,6 +19,7 @@ jobs:
       - name: Read the versions
         id: v
         run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/outcome-factory-cell" >> "$GITHUB_ENV"
           echo "cell=$(tr -d '[:space:]' < cell/VERSION)" >> "$GITHUB_OUTPUT"
           j() { node -e "const t=require('./cell/tools.json');console.log($1)"; }
           {
