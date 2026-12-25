@@ -289,6 +289,16 @@ test('the agent output names the branch of its run worktree, so the push finds t
   await agent.finish({ run: 'T-9#1796702574813-3' });
 });
 
+test('a worktree the agent left on the old ticket-named branch moves to its own branch and the run goes on', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const agent = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']); return sample; } });
+  const out = await agent.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(out.branch, 'of/b-f5d132d4bb1d');
+  assert.equal(execFileSync('git', ['-C', join(dir, 'T-9-1-1'), 'branch', '--show-current']).toString().trim(), out.branch);
+  await agent.finish({ run: 'T-9#1-1' });
+});
+
 test('a worktree the agent moved to another branch stops the run, and with no worktree only the engine branch name stands', async () => {
   const { repo } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
