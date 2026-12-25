@@ -113,3 +113,29 @@ test('the card names why the run waits once the host turned the merge off for go
   await c.tick(); await c.settle();
   assert.match(explainer(db, layoutOf(lanes, 1, []))(db.ticket('A-1')), /waits for pull request 78 to merge: GitHub turned the automatic merge of pull request 78 off, so it was armed again \(1 of 3\)/);
 });
+
+test('arming a pull request the host refuses as empty (pr-empty) closes it and ends the step as no pull request, with no fault', async () => {
+  const s = setup();
+  const refuse = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  const { waits, code } = builtins({ github: { pr: async () => ({ branch: 'b' }), closePr: async (n, t) => s.calls.closed.push([n, t]), deleteBranch: async b => s.calls.deleted.push(b), armMerge: async () => { throw refuse; }, merge: async () => { throw refuse; } } });
+  const ctx = { db: s.db, run: 'r', ticket: s.db.ticket('T'), outputs: {}, step: {} };
+  for (const key of ['github.pr.arm', 'github.pr.merge']) {
+    const out = await code[key](ctx).catch(e => e);
+    assert.ok(!(out instanceof Error), `${key}: ${out?.message}`);
+    assert.equal(await waits['github.pr.merged']({ ...ctx, outputs: { arm: out } }), true);
+  }
+  assert.equal(s.calls.closed.length, 2);
+  assert.deepEqual(s.calls.deleted, ['b', 'b']);
+});
+
+test('the merged wait arming a pull request the host refuses as empty (pr-empty) closes it and ends as merged, with no fault', async () => {
+  const empty = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  for (const [view, output] of [[{ checks: { failing: [], pending: [], cancelled: [] } }, MERGE_LATER], [{ armed: false }, 'armed']]) {
+    const s = setup({ changed: 6, ...view }, async () => { throw empty; });
+    s.db.meta('clash:r', '1');
+    const { done } = await s.look(output);
+    assert.equal(done, true, String(output));
+    assert.equal(s.calls.closed.length, 1);
+    assert.deepEqual(s.calls.deleted, ['b']);
+  }
+});

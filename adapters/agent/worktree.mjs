@@ -3,7 +3,7 @@
 // work while its pull request is open.
 import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { saveWork, dropKept } from './save-work.mjs';
+import { saveWork, dropKept, MIN_GONE } from './save-work.mjs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -174,16 +174,36 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
     // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
-    // and the worktree goes back to it. Only when the run's branch tip is already in them, so no commit is dropped. Returns true when moved.
+    // and the worktree goes back to it. The run's branch commits the agent's branch lacks (a resumed run, a branch re-made from the base)
+    // join it by a merge, never a force; a conflict keeps the agent's side of the hunk. Returns true when moved.
     async adopt(id, ticket) {
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
       if (at === own || !ticket || at !== `of/${ticket}`) return false;
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
-      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) return false;
+      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
+        const merge = (...x) => run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', ...x, tip]);
+        // A merge that conflicts keeps the agent's side of each conflicting hunk: its work is the newer, and the run branch's commits still join the history.
+        try { await merge(); }
+        catch {
+          await ok(run('git', ['-C', path, 'merge', '--abort']));
+          try { await merge('-X', 'ours'); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+        }
+      }
       await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
       return true;
     },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
+    // An agent that went on from the branch an older engine named for the ticket (<prefix><ticket>) moves its commits to the run's own branch:
+    // the work is the run's, only the name is old. Any other branch is left as it is. Returns whether the worktree moved.
+    async adoptLegacy(id, ticket) {
+      const path = join(root, name(id));
+      if (!existsSync(path) || !ticket) return false;
+      const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+      if (!at || at !== ticketBranch(ticket, prefix) || at === branch(id, ticket)) return false;
+      await release(branch(id, ticket), path);
+      await run('git', ['-C', path, 'checkout', '-q', '-B', branch(id, ticket)]);
+      return true;
+    },
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
     dropKept(ticket) { dropKept(join(dirname(root), 'kept', name(ticket))); },
@@ -194,7 +214,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     async open(id, ticket, note, saved = null) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
-      const info = { head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null };
+      const info = { head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null, dropped: [] };
       infos.set(name(id), info);
       if (existsSync(path)) {
         await dropIndexLock(path, 0);
@@ -266,6 +286,18 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
       if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
         throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head) });
+      }
+      // A commit at the tip that only deletes most of the files of its parent is a save of a half removed folder, never work: it is dropped.
+      for (let n = 0; n < 5 && mine; n++) {
+        const parent = String(await git('rev-parse', '-q', '--verify', `${mine}^`).catch(() => '')).trim();
+        if (!parent || await anc(mine, start)) break;
+        const diff = String(await git('diff-tree', '-r', '--no-renames', '--name-status', '-z', parent, mine).catch(() => '')).split('\0').filter(Boolean);
+        const gone = diff.filter((x, i) => i % 2 === 0 && x === 'D').length;
+        const total = String(await git('ls-tree', '-r', '--name-only', '-z', parent).catch(() => '')).split('\0').filter(Boolean).length;
+        if (!(diff.length / 2 === gone && gone >= MIN_GONE && gone * 2 > total)) break;
+        info.dropped.push({ commit: mine, why: `a saved commit that only deleted ${gone} of ${total} files was dropped` });
+        await git('update-ref', `refs/heads/${b}`, parent);
+        mine = parent;
       }
       if (await has(b) && Number(String(await git('rev-list', '--count', `${start}..refs/heads/${b}`).catch(() => '0')).trim()) > 0 && await own()) {
         await git('worktree', 'add', path, b);

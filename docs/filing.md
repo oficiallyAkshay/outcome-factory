@@ -37,6 +37,10 @@ for each part ([file](reference/file.md)).
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
   outcome's ticket could meet belongs on that later outcome.
+- **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
+  and `Looked up` (facts found). The door writes each one whole after the Done when list and before `Other outcomes`. A title of
+  `Done when` or `Other outcomes` is a fault. A plan with `into` takes none. A field the plan does not know (at the plan, `outcome`,
+  a ticket or a fate) is a fault that names it: nothing is filed, so no ruling is dropped in silence.
 - **Its tickets.** Every line has at least one ticket, and every ticket serves exactly one line (`line`, 1 is the first). One
   ticket, one repository (`repo`, a key of `adapters.repos` in the config, or the GitHub name of one repository, which the engine turns into its key), one line: split anything else. A name that is no key and matches no single GitHub name is refused with the known keys. Order is a
   `blockers` entry (the key of a ticket in the plan, or the id of an open ticket), never a sentence in the text. Two tickets
@@ -66,11 +70,27 @@ for each part ([file](reference/file.md)).
   `outcome.parent` names an open ticket. A blocker is an open ticket, or one that failed and still holds. Each rule is checked
   before any write, and the fault says which rule failed.
 - **Every line has a proof or a reason.** A new outcome gives each line a typed proof in `outcome.proofs`, or a short reason in
-  `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says why merged
-  code alone shows it. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
+  `outcome.reasons` (one `{ "line": <its number>, "reason": "<one sentence, at most 200 characters>" }` each) that says
+  what settles it with no proof. The plan check, the filing door, a goal, the planner and the draft check (a fenced ` ```reasons ` block)
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
+- **Proof or reason: three questions, in this order.**
+  1. **Does the line need a proof?** Ask if the claim could still be false after its tickets merged and passed their tests and
+     review. If not, give a reason that names what settles it. A screen that matches its design, a feature its tests cover, a
+     one-time move, a release and the owner's pick need no proof.
+  2. **What live thing can code count?** Count real cases or things left, as they happen. When nothing records the cases yet, a
+     ticket of the line writes one record for each case. The proof counts those records, and reads 0 until then.
+  3. **Can nothing be counted?** Then ask a yes or no question once a day, or on an event. A clock faster than a day holds such a
+     proof until its tickets are done. A time window comes last.
+
+  | The line says | Give it |
+  |---|---|
+  | The page matches the design you picked | A reason: the design review settles it |
+  | Old repositories are archived | A count: old repositories still open or still used |
+  | Updates reach your app within half an hour | A count: updates in a row that arrived in time, 50 |
+  | One real pilot round worked | A yes or no question, once a day |
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
@@ -91,7 +111,6 @@ for each part ([file](reference/file.md)).
   - "Never goes wrong" is met by 50 real cases in a row with no fault. Replay recorded cases when live ones are few.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
-  - A line that needs only the owner's pick or yes takes a reason and no proof.
 
   | Poor | Good |
   |---|---|

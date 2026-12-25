@@ -48,12 +48,39 @@ export const CODE_TIMEOUT = 60_000;
 const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 // The folder can outlive its files (the system sweeps old temporary files): a missing shim means the older copy on the PATH answers.
 const NAMES = ['outcome-factory', 'of'];
+const TAR_SHIM = `#!/bin/sh
+me=$(dirname "$0")
+real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v tar)
+if "$real" --version 2>/dev/null | grep -q bsdtar; then
+  for a in "$@"; do shift; case "$a" in --wildcards|--no-wildcards) ;; *) set -- "$@" "$a" ;; esac; done
+fi
+exec "$real" "$@"
+`;
+// A command runs from the home folder, which is no repository: a bare git command there ends "not a git repository". The shim runs git in a
+// checkout of this engine then, and only then, so a command that changes into another repository first still reads that one. The engine
+// installed from its package holds no .git, so the first of these that is a repository answers: its own folder, then the managed checkout.
+const ENGINE_ROOT = fileURLToPath(new URL('..', import.meta.url));
+export const engineCheckouts = (home = homedir()) => [ENGINE_ROOT, join(home, '.outcome-factory', 'repos', 'outcome-factory')];
+export const managedRepos = (home = homedir()) => join(home, '.outcome-factory', 'repos');
+// After the named folders, any other managed checkout answers: a repository that is not the engine's still beats "not a git repository".
+export const GIT_SHIM = (roots, managed = managedRepos()) => `#!/bin/sh
+me=$(dirname "$0")
+real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v git)
+if "$real" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" "$@"; fi
+for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')} '${managed.replace(/'/g, `'\\''`)}'/*; do
+  if "$real" -C "$d" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" -C "$d" "$@"; fi
+done
+exec "$real" "$@"
+`;
 let shims;
 export function ownCommandDir() {
-  if (shims && NAMES.every(n => existsSync(join(shims, n)))) return shims;
+  if (shims && [...NAMES, 'tar', 'git'].every(n => existsSync(join(shims, n)))) return shims;
   shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
   for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
+  writeFileSync(join(shims, 'tar'), TAR_SHIM, { mode: 0o755 });
+  writeFileSync(join(shims, 'git'), GIT_SHIM(engineCheckouts()), { mode: 0o755 });
   return shims;
 }
 
@@ -61,7 +88,9 @@ export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
-  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } }),
+  // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
+  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } })
+    .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; }),
   ...extra,
 });
 
@@ -74,6 +103,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
 }

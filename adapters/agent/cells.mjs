@@ -1,7 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { markHere } from './here.mjs';
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -18,11 +18,30 @@ export function leaveFar(db, runId) {
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
 // that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
 // machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
-export function stayHere(db, runId) {
+//
+// The move takes no local cell by itself: the run holds the mark MOVED until the controller admits it (src/place.mjs goOn, which asks
+// roomHere as it does for a run that resumes). The runner makes a run with the mark wait before its next agent step, so it gives its
+// cell back and the card says what it waits for (live, 2026-12-25: three runs moved to a Mac in one second with 1 local slot and 5 jobs).
+export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved to this machine and has not been given a local cell
+export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
+// why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
+export function stayHere(db, runId, why = null) {
   if (!isAway(db, runId)) return false;
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
+  if (why) db.kv(`${STAYWHY}${runId}`, String(why).slice(0, 500));
+  db.kv(`${MOVED}${runId}`, db.now());
   return true;
+}
+
+// A step placed on the other machine or a Railway cell finds, before it starts, that it must run here (rule files, saved notes, a
+// branch or an archived repository that cannot go there). It gives up its place, and the error it returns sends the run to wait: the
+// run goes on by the check any run has for a local slot (src/place.mjs roomHere), so it starts here only while one is free, and
+// waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
+// null: the run held no place away, so it is local as it is and the step goes on.
+export function stayLocal(db, runId, why) {
+  if (!stayHere(db, runId, why)) return null;
+  return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
@@ -48,6 +67,27 @@ export function dropWrongStays(db) {
     for (const r of db.runsOf(a.ticket)) if (db.kv(`${PLACE}${r.id}`) === STAYS) { db.kvDelete(`${PLACE}${r.id}`); n++; }
   }
   db.kv(WRONG_STAYS, String(db.now()));
+  return n;
+}
+
+// Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
+// machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
+// stop, a limit) has its own note or mark and stays.
+const LEFTOVER_STAYS = 'fixed:leftover-stays-2';
+const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes( \(\d+ compressed\))?, over the/;
+// rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
+export function dropLeftoverStays(db, rewriteDue) {
+  if (db.kv(LEFTOVER_STAYS) !== null) return 0;
+  let n = 0;
+  for (const key of db.kvKeys(PLACE)) {
+    if (db.kv(key) !== STAYS) continue;
+    const run = key.slice(PLACE.length), ticket = db.run(run)?.ticket;
+    if (!ticket || db.kv(`${HERE}${ticket}`) !== null || rewriteDue(db, ticket)) continue;
+    const notes = db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`stays-here:${run}:`));
+    if (!notes.length || !notes.every(e => LEFTOVER.test(String(e.body?.text ?? '')))) continue;
+    db.kvDelete(key); n++;
+  }
+  db.kv(LEFTOVER_STAYS, String(db.now()));
   return n;
 }
 
@@ -87,13 +127,14 @@ export function cellStopped(db, runId, why) {
   if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
   return true;
 }
+// The keys of the runs placed on a burst cell, from one read of every place.
+const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
 // The runs that wait for their own background work on a cell (the step's look says `background`, src/runner.mjs lookLater) and whose
 // look is not yet due: the cell holds that work, so it is not stopped by the idle rule, not given to another run, and counts as in
 // use. The wait is at most 2 hours (src/look-again.mjs BACKGROUND_MAX_MS). Each is { run, step, look, at }.
 export function backgroundOn(db, cellId) {
   const out = [];
-  for (const key of db.kvKeys(PLACE)) {
-    if (db.kv(key) !== `burst:${cellId}`) continue;
+  for (const key of placedOn(db, cellId)) {
     const id = key.slice(PLACE.length);
     if (db.run(id)?.state !== 'waiting') continue;
     const s = db.runSteps(id).findLast(x => x.state === 'waiting' && x.output?.look?.background);
@@ -126,7 +167,7 @@ export function cellGone(db, runId) {
   if (backgroundOn(db, id).some(b => b.run !== runId)) return true;
   if (c.run) return c.run !== runId;
   if (jobLeft(db, id, runId)) return true;
-  return db.kvKeys(PLACE).some(k => k !== `${PLACE}${runId}` && db.kv(k) === `burst:${id}` && db.run(k.slice(PLACE.length))?.state === 'running');
+  return placedOn(db, id).some(k => k !== `${PLACE}${runId}` && db.run(k.slice(PLACE.length))?.state === 'running');
 }
 
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job

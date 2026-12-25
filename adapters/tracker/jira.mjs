@@ -32,11 +32,11 @@ export const adfText = doc => (doc == null ? null : typeof doc === 'string' ? do
 export function jira({
   apiKey = process.env.JIRA_API_KEY, email = process.env.JIRA_EMAIL, site, team, // site: "<name>.atlassian.net"; team: the project key
   fetchImpl = fetch, issueType = 'Task', subtaskType = 'Subtask', linkType = 'Blocks',
-  jobLabels = {}, defaultJob = 'build', parentJob = 'review',
+  jobLabels = {}, defaultJob = 'build', designJob = null, parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
 } = {}) {
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
   const base = `${/^https?:\/\//.test(site ?? '') ? site : `https://${site}`}`.replace(/\/+$/, '');
   // A Cloud API token signs in with the account's email (basic); with no email the key is sent as a bearer token.

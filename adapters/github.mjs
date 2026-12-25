@@ -65,6 +65,9 @@ const OTHER_CHECKS_MS = 5 * 60_000;
 // The first such read of a head moves its next one by up to 9 of these, so they do not all fall due at the same look.
 const OTHER_SPREAD_MS = 30_000;
 
+// How long the head and base of a pull request just read serve the next question of the same look (prView near).
+const NEAR_MS = 10_000;
+
 // The most bytes of paths one compare command takes: far under the limit of a command line.
 const PATH_BATCH_BYTES = 60_000;
 
@@ -91,6 +94,7 @@ export function lender({ lend, report, run = outRun('lender'), now = Date.now, r
     const end = Date.parse(j?.lease_ends_at), room = Date.parse(j?.reset_at ?? j?.retry_at);
     broken = null;
     if (!j?.secret && room > now()) { lent.until = retryAt = room; return null; }
+    if (!j?.secret && how === 'exit 3') { lent.until = retryAt = now() + retryMs; return null; } // exit 3: no lane has room, a wait like a spent limit
     if (how || !j?.secret || !Number.isFinite(end)) { broken = how ?? 'it lent no token'; retryAt = now() + retryMs; throw failure(); }
     const token = j.secret, lease = j.lease;
     const tell = (remaining, at) => {
@@ -145,6 +149,29 @@ const BILLING = /account payments have failed|spending limit|actions budget|budg
 const TIME_LIMIT = /exceeded the maximum execution time/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
+// The logs of failed jobs, read once: a job that ended never changes its log, and a rerun gives its job a new id. One read of a log
+// costs four or more requests, and a pull request with a failed check was read again at every look. Kept in order of last use,
+// at most LOGS_KEPT characters in all. A log that is empty or not there is not kept: GitHub may still be saving it.
+const LOGS_KEPT = 8_000_000;
+const MERGES_MS = 5 * 60_000;
+export function logStore(read, max = LOGS_KEPT) {
+  const kept = new Map(), asked = new Map();
+  let size = 0;
+  const drop = key => { size -= kept.get(key).length; kept.delete(key); };
+  return async (run, jobs) => {
+    const key = jobs.length ? `${run} ${[...jobs].sort().join(' ')}` : null;
+    if (key && kept.has(key)) { const text = kept.get(key); kept.delete(key); kept.set(key, text); return text; }
+    if (key && asked.has(key)) return asked.get(key);
+    const reading = (async () => String((await read(run)) ?? ''))();
+    if (!key) return reading;
+    asked.set(key, reading);
+    try {
+      const text = await reading;
+      if (text.trim() && text.length <= max) { kept.set(key, text); size += text.length; while (size > max) drop(kept.keys().next().value); }
+      return text;
+    } finally { asked.delete(key); }
+  };
+}
 const checkRunId = url => /\/(?:job|runs)\/(\d+)\/?$/.exec(url ?? '')?.[1];
 const runIdOf = url => /\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1];
 // The run a check belongs to, as one address for all its jobs and attempts: a rerun gives each job a new address, so a
@@ -223,7 +250,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // more.kernel: the engine's kernel. None: one is made here from run, the lenders and keepDir (the folder of the kept answers).
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
-  const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o);
+  const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o).finally(() => near.clear());
   const guarded = refuseSkipped(runWith);
   // onNote(text): told once, for this adapter, when the merge token is refused for access and the login goes on in its place.
   let noted = false;
@@ -279,15 +306,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const spentAsNone = async read => { try { return await read(); } catch (e) { if (e?.rateLimited) return null; throw e; } };
   // A pull request in the words of `gh pr view --json`, read over REST only: the pull request, and its check runs, statuses and files
   // only when a wanted field needs them. Only the fields asked for are returned.
+  // near: the answer this same object got for the pull request a moment ago will do. One look at a waiting pull request reads it, then asks
+  // whether main changed one of its files, which needs only its head and base: that second read counted every time, because GitHub's
+  // answer for a pull request changes with each push to its repository. Any write by this object ends what is kept.
+  const near = new Map(); // number -> { at, p }
   const prView = async (number, fields, opts) => {
-    const { settle, ...how } = opts ?? {}, wanted = fields.split(',');
-    let p = await get(`${api}/pulls/${number}`, how);
+    const { settle, near: reuse, ...how } = opts ?? {}, wanted = fields.split(',');
+    const had = reuse && near.get(String(number));
+    let p = had && Date.now() - had.at < NEAR_MS ? had.p : await get(`${api}/pulls/${number}`, how);
     // settle: a second and a third look while GitHub has not worked out whether it merges.
     for (let again = 0; settle && again < 2 && unsettled(p); again++) {
       await new Promise(r => setTimeout(r, unknownMs));
       p = await get(`${api}/pulls/${number}`, how);
     }
     if (!p) return p;
+    if (p !== had?.p) { if (near.size > 200) near.clear(); near.set(String(number), { at: Date.now(), p }); }
     opts = how;
     const files = wanted.includes('files') ? (await restFiles(number)).map(path => ({ path })) : undefined;
     const sha = p.head?.sha, checks = wanted.includes('statusCheckRollup') && sha;
@@ -440,14 +473,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
   const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
+  // The runs of one named check at a commit, for a caller that asks for each of `names` in turn: with more than one name the commit's
+  // whole list is read, once, not one read for each name.
+  const runsByName = (sha, names, opts) => {
+    let whole;
+    return async name => (names.length > 1 ? (await (whole ??= checkRunsAt(sha, '', opts))).filter(r => r.name === name) : checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts));
+  };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
   const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
-    const out = [];
+    const out = [], read = runsByName(sha, names, opts);
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null }); keep(name, k); continue; }
-      const runs = await checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts), run = finishedOf(runs);
+      const runs = await read(name), run = finishedOf(runs);
       out.push({ name, run });
       if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
@@ -498,6 +537,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     for (const r of await checkRunsAt(base, '', opts)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
     return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
+  };
+  let merges = null; // the last list of merged pull requests: { since, at, list }
+  const failedLogOf = logStore(run => gh('run', 'view', run, '--log-failed'));
+  // The runs of the failed checks with their failed jobs, as [[run id, [job id]]]: at most 3 runs.
+  const failedRuns = (rollup, failing) => {
+    const runs = new Map();
+    for (const c of rollup ?? []) {
+      const id = failing.includes(c.name ?? c.context) && runIdOf(c.detailsUrl);
+      if (!id) continue;
+      const job = checkRunId(c.detailsUrl);
+      runs.set(id, [...(runs.get(id) ?? []), ...(job && job !== id ? [job] : [])]);
+    }
+    return [...runs].slice(0, 3);
   };
   const rollupOf = async number => { const p = await prView(number, 'statusCheckRollup,baseRefName'); return gated(p?.statusCheckRollup, p?.baseRefName); };
   // The workflow files of the commit that run on a pull request: each starts a run for the head, unless its path filter leaves it out.
@@ -752,13 +804,80 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       await git(['update-ref', ref, tip, old]);
       return tip;
     },
+    // The unpushed commits of the branch written again without the changes they make to `paths` (the owner picked "Take them out" for
+    // lines in those paths, and the branch's last state no longer holds them). Done only when the branch's final files already match
+    // the base at each path, so no file of the final change moves; a commit that the remote branch holds is never rewritten, and one
+    // that touches a path is reported in `pushed`. A commit left empty is dropped; a signature is dropped. The local branch moves to the new
+    // tip when its tree is the old tip's; nothing is pushed here. Returns { tip, pushed: [commit ids] }.
+    async dropPaths({ branch, commit, paths = [], base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      const git = (args, opts) => run('git', ['--no-replace-objects', ...args], { ...(dir && { cwd: dir }), ...opts });
+      const ref = `refs/heads/${branch}`, old = commit ?? String(await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
+      const b = bare(base, remote), main = `refs/remotes/${remote}/${b}`;
+      await fetchBase(b, dir, remote);
+      const same = { tip: old, pushed: [] };
+      const at = async (c, p) => String(await git(['ls-tree', c, '--', p])).trim().split('\t')[0];
+      for (const p of paths) if (await at(old, p) !== await at(main, p)) return same; // the final change still holds the path
+      const list = String(await git(['rev-list', '--reverse', '--topo-order', `${main}..${old}`])).split('\n').filter(Boolean);
+      if (String(await git(['rev-list', '--merges', `${main}..${old}`])).trim()) return same; // a merge is left as it is
+      await git(['fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`]).catch(() => {});
+      const theirs = await git(['rev-parse', '--verify', `refs/remotes/${remote}/${branch}^{commit}`]).then(o => String(o).trim(), () => null);
+      const onRemote = new Set(theirs ? String(await git(['rev-list', `${main}..${theirs}`])).split('\n').filter(Boolean) : []);
+      const touched = async id => {
+        const kids = String(await git(['rev-list', '--parents', '-n', '1', id])).trim().split(/\s+/).slice(1);
+        const out = await git(['diff-tree', '-r', '--root', '--name-only', '-z', ...(kids.length ? [kids[0]] : []), id]);
+        return String(out).split('\0').filter(Boolean).some(f => paths.some(p => f === p || f.startsWith(`${p}/`)));
+      };
+      const pushed = [];
+      for (const id of list) if (onRemote.has(id) && await touched(id)) pushed.push(id);
+      if (pushed.length) return { tip: old, pushed };
+      const index = String(await git(['rev-parse', '--git-path', 'of-drop-index'])).trim(), env = { GIT_INDEX_FILE: index };
+      const made = new Map();
+      try {
+        for (const id of list) {
+          const raw = String(await git(['cat-file', 'commit', id], { whole: true })), cut = raw.indexOf('\n\n');
+          const parents = [], head = [];
+          let signed = false;
+          for (const line of raw.slice(0, cut).split('\n')) {
+            if (signed && line.startsWith(' ')) continue;
+            signed = /^gpgsig(-sha256)? /.test(line);
+            if (signed) continue;
+            const parent = /^parent ([0-9a-f]+)$/.exec(line);
+            if (parent) parents.push(made.get(parent[1]) ?? parent[1]);
+            else head.push(line);
+          }
+          let tree = String(await git(['rev-parse', `${id}^{tree}`])).trim();
+          if (!onRemote.has(id) && await touched(id)) {
+            await git(['read-tree', id], { env });
+            for (const p of paths) {
+              await git(['rm', '-r', '-q', '--cached', '--ignore-unmatch', '--', p], { env });
+              const there = String(await git(['ls-tree', '-r', main, '--', p])).split('\n').filter(Boolean);
+              for (const l of there) { const [meta, file] = l.split('\t'), [mode, , sha] = meta.split(' '); await git(['update-index', '--add', '--cacheinfo', `${mode},${sha},${file}`], { env }); }
+            }
+            tree = String(await git(['write-tree'], { env })).trim();
+          }
+          const before = parents[0] ? String(await git(['rev-parse', `${parents[0]}^{tree}`])).trim() : null;
+          if (parents.length === 1 && tree === before && !onRemote.has(id)) { made.set(id, parents[0]); continue; } // nothing left of this commit
+          const text = [...head.map(l => (l.startsWith('tree ') ? `tree ${tree}` : l)).filter(l => !/^parent /.test(l)).flatMap((l, i) => (i === 0 ? [l, ...parents.map(x => `parent ${x}`)] : [l]))].join('\n') + raw.slice(cut);
+          made.set(id, String(await git(['hash-object', '-t', 'commit', '-w', '--stdin'], { input: text })).trim());
+        }
+      } finally { await run('rm', ['-f', index]).catch(() => {}); }
+      const tip = made.get(old) ?? old;
+      if (tip === old) return same;
+      const tree = async c => String(await git(['rev-parse', '--verify', `${c}^{tree}`])).trim();
+      if (await tree(tip) !== await tree(old)) throw new Error(`the commits of ${branch} written again do not hold the same files`);
+      await git(['update-ref', ref, tip, old]);
+      return { tip, pushed: [] };
+    },
     // A commit status on the pushed head: { branch, commit?, context, state, description }.
     async status({ branch, commit, cwd: dir = cwd, context, state = 'success', description = '' }) {
       const sha = commit ?? String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}`], dir ? { cwd: dir } : undefined)).trim();
       await put('status', `status:${sha}:${context}:${state}`, () => gh('api', `${api}/statuses/${sha}`, '-f', `state=${state}`, '-f', `context=${context}`, '-f', `description=${description}`));
     },
-    async tip({ branch, cwd: dir = cwd }) {
-      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined)).trim();
+    // A checkout of a run on another machine can hold the branch only as the remote's copy: that is read when no local branch is there.
+    async tip({ branch, cwd: dir = cwd, remote = cfgRemote }) {
+      const rev = ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], dir ? { cwd: dir } : undefined);
+      try { return String(await rev(`refs/heads/${branch}`)).trim(); }
+      catch (e) { try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { throw e; } }
     },
     // Every commit the branch adds to the base, message and patch, for the outbound screen: a push sends each commit, not
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch
@@ -766,7 +885,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
+      return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${await headOf(branch, commit, dir, remote)}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     // The same text as diff, in pieces of at most about `limit` characters cut at line boundaries (src/screen.mjs diffSplitter), for a
     // diff too long to read whole: the whole of it is read, never a tail. Each piece reads as a diff of its own.
@@ -774,7 +893,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
       const pieces = [], split = diffSplitter(limit, p => pieces.push(p)), text = new StringDecoder('utf8');
-      await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), onStdout: d => split.write(text.write(d)) });
+      await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${await headOf(branch, commit, dir, remote)}`], { ...(dir && { cwd: dir }), onStdout: d => split.write(text.write(d)) });
       split.write(text.end());
       split.end();
       return pieces;
@@ -874,7 +993,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // For each wanted pull request { number, signature, main, closed, conflict, failed, clash }: main is the base branch's tip,
     // signature holds what a merge wait reacts to (state, head, armed, every workflow run of the head, whether it conflicts, the
-    // other checks, and a file that both it and main changed). It does not change because main moved alone (except for an armed
+    // other checks, and a file that both it and main changed). A run that goes from queued to started is no change: nothing can be
+    // done with it, and each change starts a job that reads the pull request again. It does not change because main moved alone (except for an armed
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
@@ -927,7 +1047,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         }
         const all = [...k.runs.values()].sort((a, b) => (a.flow === b.flow ? a.id - b.id : a.flow < b.flow ? -1 : 1));
         const unseen = p.auto_merge && k.blind ? tips.get(p.base?.ref) : null;
-        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion, v.attempt]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
+        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status === 'completed' ? 'completed' : 'open', v.conclusion, v.attempt]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
           closed: false, conflict: k.conflict, failed: k.otherFailed || deciding(all).some(v => redConclusion(v.conclusion)), clash: k.clash };
       };
       // One that cannot be read is left out, so the others are still told; a spent limit stops the look, and so does a fault of every one.
@@ -971,6 +1091,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         return false;
       } catch (e) { throw Object.assign(new Error(`the pushed branch ${branch} could not be compared with ${b}: ${String(e?.message ?? e).slice(0, 200)}`), { kind: 'transient' }); }
     },
+    async reopenPr(number) { await put('pr.reopen', `reopen:${number}`, () => gh('pr', 'reopen', String(number))); },
     async closePr(number, comment) { await put('pr.close', `close:${number}`, () => gh('pr', 'close', String(number), '--comment', comment)); },
     // turnTaken: the caller took the turn for the new pull request already (src/steps.mjs holds it before its note work).
     async openPr({ branch, title, body, base, turnTaken = false }) {
@@ -1026,7 +1147,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // latest): { file, pr } with pr the number of the pull request that changed it (null when the commit names none), or null when
     // no file is shared. Files under docs/changes/ never count: each change adds its own. A compare that cannot be read throws.
     async mainClash(number) {
-      const p = await prView(number, 'baseRefName,headRefOid,state');
+      const p = await prView(number, 'baseRefName,headRefOid,state', { near: true });
       if (!p?.headRefOid) throw new Error(`pull request ${number} could not be read`);
       const prOf = message => Number(/\(#(\d+)\)/.exec(String(message ?? '').split('\n')[0])?.[1]) || null;
       const touches = (files, name) => files.some(f => f.filename === name || f.previous_filename === name);
@@ -1055,7 +1176,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // True when the pull request's branch lacks commits of its base: a red check on it may be one the base has fixed since.
     async behindBase(number) {
-      const p = await prView(number, 'baseRefName,headRefOid,state');
+      const p = await prView(number, 'baseRefName,headRefOid,state', { near: true });
       if (!p) return false;
       const here = await pullHere(number, p);
       if (here) try { return String(await git('rev-list', '-n', '1', `${here.head}..${here.base}`)).trim() !== ''; } catch { /* the host is asked */ }
@@ -1083,7 +1204,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async commitTime(sha) { return (await json('api', `${api}/commits/${sha}`))?.commit?.committer?.date ?? null; },
     // The paths a pull request changes: a watch's fix that changes a screen waits for the owner's look (src/steps.mjs).
     async files(number) {
-      return filesOf(number, await checkout() ? await prView(number, 'baseRefName,headRefOid,state') : null);
+      return filesOf(number, await checkout() ? await prView(number, 'baseRefName,headRefOid,state', { near: true }) : null);
     },
     // Start the release workflow on the base branch now (releaseWorkflow, else release.yml): a watch's merged fix that no release
     // holds yet (src/watch.mjs).
@@ -1150,9 +1271,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // Runs again the failed jobs of one run (the same call a pull request's checks use).
     async rerunMain(run) { await rerunRun(String(run)); },
     // The failing tests and the last lines of the log of one run, as { tests: [name], log }. A log that cannot be read gives less, never a fault.
-    async runFailures(run) {
+    // `check`: the id of the failed check, which a rerun changes; with it the log is read once.
+    async runFailures(run, check) {
       let text = '';
-      try { text = String(await gh('run', 'view', String(run), '--log-failed')); } catch { /* the log is not there */ }
+      try { text = await failedLogOf(String(run), check ? [String(check)] : []); } catch { /* the log is not there */ }
       return { tests: dedupeTests(failedTestsIn(text)).map(t => t.name).filter(Boolean).slice(0, 20), log: failedLogTail(text) };
     },
     // The newest commit before `from` on the base branch whose required check passed (null when none of the last 20 did).
@@ -1162,8 +1284,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const list = (await json('api', `${api}/commits?sha=${from}&per_page=20`)) ?? [];
       for (const c of list.slice(1)) {
         let all = true;
+        const read = runsByName(c.sha, names);
         for (const name of names) {
-          const runs = await checkRunsAt(c.sha, `check_name=${encodeURIComponent(name)}&`);
+          const runs = await read(name);
           if (!runs.some(r => String(r.conclusion).toLowerCase() === 'success')) { all = false; break; }
         }
         if (all) return c.sha;
@@ -1196,9 +1319,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async failedTests(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
-      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const runs = failedRuns(rollup, failing);
       const found = [];
-      for (const id of ids) { try { found.push(...failedTestsIn(await gh('run', 'view', id, '--log-failed'))); } catch { /* the log is not there: the redo goes without names */ } }
+      for (const [id, jobs] of runs) { try { found.push(...failedTestsIn(await failedLogOf(id, jobs))); } catch { /* the log is not there: the redo goes without names */ } }
       return dedupeTests(found);
     },
     // The last lines of each failed job's log, for the fix round's prompt (OSS-3372): at most 3 runs are read, a read that fails
@@ -1206,9 +1329,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async failedLog(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
-      const ids = [...new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean))].slice(0, 3);
+      const runs = failedRuns(rollup, failing);
       const logs = [];
-      for (const id of ids) { try { logs.push(await gh('run', 'view', id, '--log-failed')); } catch { /* the log is not there: the round goes without it */ } }
+      for (const [id, jobs] of runs) { try { logs.push(await failedLogOf(id, jobs)); } catch { /* the log is not there: the round goes without it */ } }
       let text = failedLogTail(logs.join('\n'));
       // A job the host stopped at its time limit leaves no failed-step log: its annotation is then the only cause, and the round
       // is told that a command hangs, so it hunts the hang and never sends the same branch again.
@@ -1266,16 +1389,25 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // Merges only the head the engine pushed: never a fork's pull request, never a head that moved past the local
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
-    async merge(number, { auto = false, method, repair = false } = {}) {
+    // `at`: the head commit a group check read (src/merge-group.mjs); a pull request with another head is refused.
+    async merge(number, { auto = false, method, repair = false, at } = {}) {
       method ??= (await allowed())[0];
       const p = await prView(number, 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,statusCheckRollup', { fresh: true });
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
+      if (at && p?.headRefOid !== at) refuse(`its head ${p?.headRefOid} is not the one its group check read (${at})`, { kind: 'refused', faultCause: 'head-moved' });
       // A pull request with no changed file merges nothing: it repeats work main already holds.
-      if (p?.changedFiles === 0) refuse('it changes no files');
-      let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
+      if (p?.changedFiles === 0) refuse('it changes no files', { kind: 'refused', faultCause: 'pr-empty' });
+      // A run on another machine leaves the branch here only as the remote's copy (refs/remotes), which the engine fetched after the push.
+      const tipOf = ref => run('git', ['rev-parse', '--verify', ref], cwd ? { cwd } : undefined).then(t => String(t).trim(), () => '');
+      let ours = await tipOf(`refs/heads/${p?.headRefName}`) || await tipOf(`refs/remotes/${cfgRemote}/${p?.headRefName}`);
+      // No copy at all (the engine's fetch after the push was lost or came late): read the branch from the remote once, as that fetch does.
+      if (!ours && p?.headRefName) {
+        await git('fetch', '--quiet', cfgRemote, `+refs/heads/${p.headRefName}:refs/remotes/${cfgRemote}/${p.headRefName}`).catch(() => {});
+        ours = await tipOf(`refs/remotes/${cfgRemote}/${p.headRefName}`);
+      }
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
       // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One
@@ -1431,8 +1563,65 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (id) await rerunRun(id);
     },
     async disarmMerge(number) {
-      try { const state = (await prView(number, 'state'))?.state; if (state && state !== 'OPEN') return; } catch { /* read failed: try the disarm itself */ }
-      await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto']));
+      // A pull request GitHub cannot resolve (a number that was never one, or one removed) has no merge to disarm.
+      const gone = e => /Could not resolve to a PullRequest/i.test(String(e?.message ?? e));
+      // One GitHub says is not armed needs no write: GitHub refuses it, and the refused call counts as a write all the same.
+      try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch (e) { if (gone(e)) return; /* read failed: try the disarm itself */ }
+      try { await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto'])); } catch (e) { if (!gone(e)) throw e; }
+    },
+    // The group check of src/merge-group.mjs. groupOpen makes one branch with the base and each pull request as its own squash commit
+    // (its title and number, its head commit's author), in the order given, and opens a draft pull request on it for the checks. A
+    // pull request that is not the engine's own head, comes from a fork, changes no file or conflicts is left out (`left`).
+    async groupOpen(list) {
+      const git = (a, o) => run('git', a, { ...(cwd ? { cwd } : {}), ...o });
+      const views = [];
+      for (const n of list) views.push({ n, ...(await json('pr', 'view', String(n), '--json', 'title,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,files')) });
+      const ref = views[0].baseRefName;
+      await git(['fetch', '--quiet', cfgRemote, `+refs/heads/${ref}:refs/remotes/${cfgRemote}/${ref}`]);
+      const base = String(await git(['rev-parse', `refs/remotes/${cfgRemote}/${ref}`])).trim();
+      const left = [], included = [], heads = {};
+      let tip = base, workflows = false;
+      for (const v of views) {
+        const ours = String(await git(['rev-parse', '--verify', `refs/heads/${v.headRefName}`]).catch(() => '')).trim();
+        const mine = ours && (ours === v.headRefOid || await updatedFrom(ours, v.headRefOid, ref) || await rebasedFrom(ours, v.headRefOid, ref));
+        if (!mine || v.isCrossRepository || !v.changedFiles || v.baseRefName !== ref) { left.push(v.n); continue; }
+        try {
+          await git(['fetch', '--quiet', cfgRemote, v.headRefOid]);
+          const from = String(await git(['merge-base', base, v.headRefOid])).trim();
+          const tree = String(await git(['merge-tree', '--write-tree', `--merge-base=${from}`, tip, v.headRefOid])).trim().split('\n')[0];
+          if (!tree || tree === String(await git(['rev-parse', `${tip}^{tree}`])).trim()) throw new Error('no change');
+          const [name, email, date] = String(await git(['log', '-1', '--format=%an%n%ae%n%aI', v.headRefOid])).trim().split('\n');
+          tip = String(await git(['commit-tree', tree, '-p', tip, '-m', v.title ? `${v.title} (#${v.n})` : `Pull request #${v.n}`], { env: { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date } })).trim();
+          included.push(v.n); heads[v.n] = v.headRefOid;
+          workflows ||= touchesWorkflows(v.files);
+        } catch { left.push(v.n); } // a conflict with the group, or nothing left to change
+      }
+      if (!included.length) return { pr: null, included, left };
+      const branch = `of-group/${tip.slice(0, 12)}`;
+      await put('git.push', `group:${branch}`, () => git(['push', '--quiet', cfgRemote, `${tip}:refs/heads/${branch}`]));
+      const url = String(await put('pr.new', `group:${branch}`, () => gh('pr', 'create', '--draft', '--head', branch, '--base', ref, '--title', `Group check of ${included.map(n => `#${n}`).join(' ')}`, '--body', 'One check of the base branch with these pull requests together. It closes when the group lands or splits.\n\nKind: fix'))).trim();
+      return { pr: Number(/(\d+)\s*$/.exec(url)?.[1]), head: tip, base, ref, branch, included, heads, left, workflows };
+    },
+    // The group's check: state 'pass', 'fail', 'pending' or 'none' (nothing reported yet); a cancelled check is listed apart from the failing ones.
+    async groupState(number) {
+      const p = await json('pr', 'view', String(number), '--json', 'statusCheckRollup,baseRefName');
+      const rollup = await gated(p?.statusCheckRollup, p?.baseRefName);
+      const cancel = c => c.conclusion === 'CANCELLED';
+      const { state, failing, pending } = summarizeChecks(rollup);
+      const cancelled = (rollup ?? []).filter(c => cancel(c) && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
+      const failed = failing.filter(name => !(rollup ?? []).some(c => (c.name ?? c.context) === name && cancel(c)));
+      return { state: pending.length ? 'pending' : failed.length ? 'fail' : cancelled.length ? 'cancelled' : state, failing: failed, pending, cancelled: [...new Set(cancelled)] };
+    },
+    // Moves the base to the checked head (a move forward only, so main holds exactly the files the group check read) and closes each
+    // pull request of the group with the commit that holds it. Returns that commit.
+    async groupLand(g) {
+      await put('api.patch', `group-land:${g.head}`, () => ghMerge(['api', '-X', 'PATCH', `${api}/git/refs/heads/${g.ref}`, '-f', `sha=${g.head}`, '-F', 'force=false'], { workflows: g.workflows }));
+      for (const n of g.included) await put('pr.close', `group-close:${n}:${g.head}`, () => gh('pr', 'close', String(n), '--comment', `Merged into ${g.ref} as its own commit in the group checked in pull request ${g.pr} (${g.head}).`)).catch(() => {});
+      await this.groupClose(g);
+      return g.head;
+    },
+    async groupClose(g) {
+      if (g?.pr) await put('pr.close', `group-end:${g.pr}`, () => gh('pr', 'close', String(g.pr), '--delete-branch')).catch(() => {});
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
     // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.
@@ -1506,12 +1695,24 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
     async ownCommits(dir, from) {
-      try { return String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean); } catch { return []; }
+      // A step that rebased or fast-forwarded onto a moved base holds the other writers' commits above `from` too: those are no
+      // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge.
+      try {
+        const above = String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean);
+        const made = new Set(String(await run('git', ['reflog', '--format=%H %gs', 'HEAD'], { cwd: dir })).split('\n')
+          .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l)).map(l => l.split(' ')[0]));
+        return above.filter(sha => made.has(sha));
+      } catch { return []; }
     },
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];
       const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
-      const prs = await json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100');
+      // One list costs four requests and every build that starts asks for it: the same one serves for five minutes.
+      if (merges?.since !== since || now - merges.at >= MERGES_MS) {
+        const at = merges = { since, at: now, list: json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100') };
+        at.list.catch(() => { if (merges === at) merges = null; });
+      }
+      const prs = await merges.list;
       const hit = f => paths.some(p => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
       return (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
     },
@@ -1534,6 +1735,7 @@ export function failedTestsIn(log) {
   const out = [];
   lines.forEach((l, i) => {
     const t = l.trim();
+    if (/^not ok \d+ .*#\s*todo\b/i.test(t)) return; // a TAP todo that fails does not fail the suite
     let name = /^✖\s+(.+?)(?:\s+\([\d.]+m?s\))?$/.exec(t)?.[1] ?? /^not ok \d+ - (.+?)(?:\s+#.*)?$/.exec(t)?.[1];
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
