@@ -100,6 +100,10 @@ test('a remote step gets every rule file its runbook names, in the job it is sen
 test('a step whose files cannot be sent runs on this machine from the start, with no job sent there first', async () => {
   const w = world(), r = rig(w, home(w.root, { filler: false }));
   try {
+    const waits = await r.go().catch(e => e);
+    assert.equal(waits.movedHere, true, 'the move to this machine waits for a free local cell first');
+    assert.deepEqual(r.here, [], 'nothing ran while it waited');
+    r.db.kvDelete(`cell:moved:T-1#1`); // the controller admits it (src/place.mjs goOn)
     const out = await r.go();
     assert.equal(out.status, 'done');
     assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
