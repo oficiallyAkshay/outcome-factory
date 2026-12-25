@@ -139,6 +139,8 @@ export function builtins(adapters, rules = {}) {
       return NO_CHANGE;
     }
   };
+  // The merged wait arms and merges too: an empty pull request there ends the wait as merged, never as a broken step.
+  const inWait = look => ctx => emptyIsDone(ctx.db, ctx.run, ctx.ticket, () => look(ctx)).then(r => r === NO_CHANGE ? true : r);
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -357,7 +359,7 @@ export function builtins(adapters, rules = {}) {
   const waits = {
     // While it waits, ctx.said names the pull request and what it waits for (checks that run, or the merge): the runner keeps it
     // on the waiting step, and the explainer says it on the card in place of the bare stage.
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ctx => {
+    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], inWait(async ctx => {
       const { db, run, ticket, outputs } = ctx;
       if (noPr(outputs)) return true;
       const n = pullOf(db, run);
@@ -494,7 +496,7 @@ export function builtins(adapters, rules = {}) {
             if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts'; }
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
-            if (e.kind === 'transient' || e.noRebase) throw e; // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+            if (e.kind === 'transient' || e.noRebase || e.faultCause === 'pr-empty') throw e; // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
             db.alarm({ key }); offWhy += `, and arming it again failed: ${e.message}`;
           }
         }
@@ -553,7 +555,7 @@ export function builtins(adapters, rules = {}) {
       const green = armed && !checks.pending.length && !checks.failing.length;
       if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); } }
-        catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+        catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed || e.faultCause === 'pr-empty') throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
       if (checks.missing?.length) {
@@ -581,7 +583,7 @@ export function builtins(adapters, rules = {}) {
       const named = [green && `green:${run}:${head}`, checks.missing?.length && `nostart:${run}:${head}`, !repairFiled && `hour:${run}:${head}`];
       ctx.soon = soonest([rearmAt, passAt, ...named.filter(Boolean).map(dueAt)]);
       return false;
-    }),
+    })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       if (noPr(outputs)) return true;
       const state = await hub(ticket, run).deploy?.(pullOf(db, run));

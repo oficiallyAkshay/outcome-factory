@@ -1,0 +1,1 @@
+A pull request that changes no files no longer stops a run while it waits to merge. When the host refuses the re-arm or the merge there with the cause code pr-empty, the engine closes the pull request, deletes its branch and ends the wait as merged. Before, only the arm and merge steps did this, so the wait broke the step four times.
