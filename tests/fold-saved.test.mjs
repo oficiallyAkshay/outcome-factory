@@ -80,7 +80,10 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
 test('a saved commit the outbound screen stops pushes nothing, and the step runs on this machine', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
-  const out = await go(w, { words: async () => [/bluefalcon/i] });
+  const words = async () => [/bluefalcon/i];
+  await assert.rejects(go(w, { words }), e => e.lacks === true && /waits for a free local slot/.test(e.message));
+  assert.deepEqual(w.here, [], 'no agent started here before the local slot is asked for');
+  const out = await go(w, { words });
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
