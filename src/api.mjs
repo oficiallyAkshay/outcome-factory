@@ -602,18 +602,40 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       db.wake();
       json(res, 200, proofLine(params));
     } },
-    // The owner takes a line's proof off: DELETE { by: "owner", reason }. The line keeps the reason, its check-ins stay as history, no
-    // check is scheduled, and his recorded answer on a ticket under the line meets it (src/proof-remove.mjs). 403 from a build session
-    // or any `by` but the owner, 400 with no reason, 409 for no proof, a met line or a closed outcome.
+    // The owner takes a line's proof off: DELETE { by: "owner", reason, pick? }. The line keeps the reason (at most 200 characters), its
+    // check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it unless `pick` is
+    // false: then its line review, or the outcome's review, judges it once its tickets are done (src/proof-remove.mjs). 403 from a
+    // build session or any `by` but the owner, 400 with no reason or one over 200 characters, 409 for no proof, a met line or a closed outcome.
     { method: 'DELETE', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const c = await caller(req);
       if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
       if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
-      try { removeLineProof(db, params.id, l, { by: b.by, reason: b.reason }); }
-      catch (e) { if (e.code) throw httpError({ owner_only: 403, no_reason: 400 }[e.code] ?? 409, e.message, { code: e.code }); throw e; }
+      try { removeLineProof(db, params.id, l, { by: b.by, reason: b.reason, pick: b.pick }); }
+      catch (e) { if (e.code) throw httpError({ owner_only: 403, no_reason: 400, reason_long: 400 }[e.code] ?? 409, e.message, { code: e.code }); throw e; }
       db.wake();
       json(res, 200, { line: l.line, proof: null, removed: db.lines(params.id).find(x => x.line === l.line).removed });
+    } },
+    // Many lines in one call: DELETE { by: "owner", lines: [{ line, reason, pick? }] }. Each line is taken or refused on its own:
+    // 200 with `results: [{ line, taken, code?, why? }]`. A build session or any `by` but the owner is refused whole (403).
+    { method: 'DELETE', path: '/api/tickets/:id/proofs', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (b.by !== 'owner') throw httpError(403, 'only the owner removes a proof', { code: 'owner_only' });
+      if (!Array.isArray(b.lines) || !b.lines.length) throw httpError(400, 'lines is a list of { line, reason }');
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      const results = b.lines.map(x => {
+        const key = x?.line;
+        try {
+          const { l } = lineOf({ id: params.id, line: String(key) });
+          removeLineProof(db, params.id, l, { by: b.by, reason: x.reason, pick: x.pick });
+          return { line: l.line, taken: true };
+        } catch (e) { return { line: key, taken: false, code: e.code ?? (e.status === 404 ? 'no_line' : 'refused'), why: e.message }; }
+      });
+      db.wake();
+      json(res, 200, { results });
     } },
     // The owner marks one line met by hand: POST { reason } stores it met as a waived line (the record a review's waiver uses: `settled`),
     // with who, when and why. The proof, its target, hold and source stay as they were. A build session, or any `by` but the owner, is

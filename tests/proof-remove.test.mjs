@@ -7,6 +7,7 @@ import { createApi } from '../src/api.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
 import { scheduleProofs, nextCheckOf } from '../src/proof-schedule.mjs';
 import { proofLooks } from '../src/proof-watch.mjs';
+import { finishedLines } from '../src/router.mjs';
 
 const T0 = Date.UTC(2026, 11, 24, 0);
 const BODY = '## Done when\n- The desk reads 3 posts [desk-reads]\n- Ship the editor';
@@ -81,4 +82,52 @@ test('only the owner can remove a proof', async t => {
   assert.equal((await w2.del({ by: 'owner', reason: '  ' })).status, 400);
   assert.ok(w2.db.lines('G')[0].proof, 'the proof is still there');
   assert.ok(w.db.lines('G')[0].proof);
+});
+
+test('a reason over 200 characters is refused, and 200 is taken', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  const r = await w.del({ by: 'owner', reason: 'x'.repeat(201) });
+  assert.equal(r.status, 400);
+  assert.equal(r.body.code, 'reason_long');
+  assert.ok(w.db.lines('G')[0].proof);
+  assert.equal((await w.del({ by: 'owner', reason: 'x'.repeat(200) })).status, 200);
+});
+
+test('a list takes each line or refuses it on its own, with why', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  const url = `http://127.0.0.1:${w.srv.address().port}/api/tickets/G/proofs`;
+  const call = body => fetch(url, { method: 'DELETE', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).then(async r => ({ status: r.status, body: await r.json() }));
+  const r = await call({ by: 'owner', lines: [{ line: 1, reason: 'the tests settle it', pick: false }, { line: 2, reason: 'no proof here' }, { line: 9, reason: 'x' }, { line: 1, reason: '' }] });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.results.map(x => [x.line, x.taken, x.code ?? null]), [[1, true, null], [2, false, 'no_proof'], [9, false, 'not_found'], [1, false, 'no_reason']]);
+  assert.ok(r.body.results.every(x => x.taken || x.why));
+  assert.equal(w.db.lines('G')[0].removed.reason, 'the tests settle it');
+  assert.equal((await call({ by: 'agent-7', lines: [{ line: 1, reason: 'x' }] })).status, 403);
+});
+
+test('a line whose reason is not his pick is judged by the review once its tickets are done, also when they were done before', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  askTicket(w.db);
+  w.db.addEntry({ ticket: 'Q', kind: 'answer', round: 1, key: 'a:Q:1', body: { choice: 'Yes', text: '' } });
+  assert.equal((await w.del({ by: 'owner', reason: 'the design review settles it', pick: false })).status, 200);
+  await proofLooks(w.db, {});
+  const l = w.db.lines('G')[0];
+  assert.equal(l.state, 'open', "an owner's answer on its ticket does not meet a line that is not his pick");
+  assert.equal(l.at ?? null, null, 'no judged time: the review judges it again');
+  w.db.upsertTicket({ id: 'Q', source: 's', job: 'build', intent: 'closed', title: 'Ask the owner', body: 'x', parent: 'G', line: 1 });
+  w.db.upsertTicket({ id: 'B', source: 's', job: 'build', intent: 'open', title: 'Build it', body: 'x', parent: 'G', line: 2 });
+  assert.deepEqual(finishedLines(w.db, w.db.ticket('G')), [1], 'line 1 is judged by a line review, though its ticket finished before');
+});
+
+test('a line that is already met stays met', async t => {
+  const w = await world();
+  t.after(() => w.srv.close());
+  w.db.judgeLines('G', 'G#m', [{ line: 1, state: 'met', value: 'x', evidence: 'e', method: null, at: T0 }]);
+  const r = await w.del({ by: 'owner', reason: 'late' });
+  assert.equal(r.status, 409);
+  assert.equal(w.db.lines('G')[0].state, 'met');
+  assert.ok(w.db.lines('G')[0].proof, 'a met line keeps its proof');
 });

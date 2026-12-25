@@ -1,1 +1,1 @@
-The owner can take a proof off a line that only his answer can meet, with `DELETE /api/tickets/:id/lines/:line/proof`; the line keeps his reason and its check-ins, no check runs, and his recorded answer on a ticket under the line meets it.
+The owner can take a proof off a line that needs none, one line or a list at once, with a reason of at most 200 characters; the line keeps the reason and its check-ins, no check runs, and his recorded answer or the review meets it.

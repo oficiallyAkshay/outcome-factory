@@ -1252,12 +1252,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     proofLines: () => linesBy('WHERE proof IS NOT NULL'),
     // The lines whose proof the owner removed and that no answer has met yet, by outcome (src/proof-remove.mjs).
     removedLines: () => linesBy("WHERE removed IS NOT NULL AND state != 'met'"),
-    // Takes the proof off line `line`: its reason is kept ({ by, at, reason }), its check-ins stay as history, nothing is scheduled.
-    removeProof(outcome, line, { by, reason }) {
+    // Takes the proof off line `line`: its reason is kept ({ by, at, reason, pick }), and its judged time is cleared so a review judges it again, its check-ins stay as history, nothing is scheduled.
+    removeProof(outcome, line, { by, reason, pick = true }) {
       api.tx(() => {
         const l = api.lines(outcome).find(x => x.line === line);
         if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
-        st('UPDATE lines SET proof=NULL, mark=NULL, next=NULL, removed=? WHERE outcome=? AND line=?').run(JSON.stringify({ by, at: now(), reason }), outcome, line);
+        st('UPDATE lines SET proof=NULL, mark=NULL, next=NULL, at=NULL, removed=? WHERE outcome=? AND line=?').run(JSON.stringify({ by, at: now(), reason, pick }), outcome, line);
         changed('line');
       });
     },
