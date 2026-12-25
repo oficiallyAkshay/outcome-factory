@@ -53,3 +53,13 @@ test('a refused token is dropped with no pause, and only when it is still the on
   second.dead();
   assert.equal((await p.lent()).token, 'token-3');
 });
+
+test('a pool command that exits 3 with no answer means no room: null for a minute, not a failure', async () => {
+  const p = pool((n, t) => (n === 1 ? Object.assign(new Error('gh exited 3'), { code: 3, out: '' }) : lease(n, t)));
+  assert.equal(await p.lent(), null);
+  assert.equal(p.lent.until, p.now() + 60_000);
+  assert.equal(await p.lent(), null);
+  assert.equal(p.asked(), 1);
+  p.advance(60_000);
+  assert.equal((await p.lent()).token, 'token-2');
+});
