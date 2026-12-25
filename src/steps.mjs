@@ -27,7 +27,7 @@ import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
-import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
+import { kindOf, noteGap, noteOf, stepsOf, mendSteps, OUTCOME } from '../scripts/pr-kind.mjs';
 import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
@@ -126,6 +126,19 @@ const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled che
 
 export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
+  // A pull request that changes no file repeats work main already holds: the host refuses it (cause code pr-empty). It is closed
+  // and the run goes on as one with no pull request, so the refusal never stops the run or asks the owner.
+  const emptyIsDone = async (db, run, ticket, go) => {
+    try { return await go(); }
+    catch (e) {
+      if (e?.faultCause !== 'pr-empty') throw e;
+      const h = hub(ticket, run), n = pullOf(db, run);
+      const branch = (await h.pr?.(n).catch(() => null))?.branch;
+      await h.closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+      if (branch) await h.deleteBranch?.(branch);
+      return NO_CHANGE;
+    }
+  };
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -228,7 +241,8 @@ export function builtins(adapters, rules = {}) {
       if (kind) pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
-      let gap = kind === 'feature' ? noteGap(pr.body) : null;
+      const checkSteps = step.with?.checkSteps !== false; // on unless a runbook turns it off: a board whose copy of the runbook lacks the line must not open a pull request the gate refuses
+      let gap = kind === 'feature' ? noteGap(pr.body, { checkSteps }) : null;
       // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
       const spent = gap && sent >= (step.maxRedo ?? 2), held0 = spent ? noteOf(pr.body) : {};
@@ -236,7 +250,21 @@ export function builtins(adapters, rules = {}) {
       let fixed = pr.body;
       if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
-      if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      // A walkthrough still on no control, or asking for an action with no until, loses those steps; with none left the note goes and
+      // the pull request says why (a feature with no walkthrough has no note to draw).
+      const steps = spent && checkSteps && held0.steps && stepsOf(held0.steps), mendedSteps = steps && mendSteps(steps);
+      if (mendedSteps && JSON.stringify(mendedSteps) !== JSON.stringify(steps)) {
+        fixed = mendedSteps.length ? fixed.replace(`Steps: ${held0.steps}`, `Steps: ${JSON.stringify(mendedSteps)}`)
+          : fixed.split('\n').filter(l => !/^\s*(Title|Note|Picture|Steps):/.test(l)).join('\n').replace(/\n*$/, '\nNo note: its walkthrough named no control of the app.\n');
+      }
+      if (fixed !== pr.body && !noteGap(fixed, { checkSteps })) { pr.body = fixed; gap = null; }
+      // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
+      // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
+      if (spent && gap && fixed === pr.body) {
+        const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
+        const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
+        if (!noteGap(none, { checkSteps })) { pr.body = none; gap = null; }
+      }
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
@@ -259,9 +287,9 @@ export function builtins(adapters, rules = {}) {
       // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
       // it up to date, arms it and merges it once its checks pass again (OSS-5217).
       if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
-      return hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }));
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) })),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
@@ -366,7 +394,16 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
-      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      if (state === 'closed') {
+        // Someone closed the pull request with no merge (the engine's own stray closer, or a person). Its branch still holds the work, so it
+        // is opened again once per run and pull request, and the wait goes on. A host that cannot, or a second close, is an engine fault with its own code.
+        const key = `reopen-closed:${run}:${n}`;
+        if (typeof hub(ticket, run).reopenPr === 'function' && db.kv(key) === null) {
+          db.kv(key, '1');
+          try { await hub(ticket, run).reopenPr(n); ctx.said.on = 'checks'; return false; } catch { /* the fault below says it */ }
+        }
+        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      }
       // In conflict again after a round that settled it: it waits for one of the few places (src/merge-turn.mjs repairTurn).
       if (!conflicting) dropRepair(db, run);
       else if (!repairTurn(db, run, ticket)) {

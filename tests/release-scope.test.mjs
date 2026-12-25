@@ -161,6 +161,9 @@ test('a gate that passed with its tests skipped is not released; a tested one is
   const ran = [gate, { id: 6, name: 'test (ubuntu-latest, 22, 1/5)', status: 'completed', conclusion: 'success' }];
   assert.equal(gateOf(skipped), 'skipped');
   assert.equal(gateOf(ran), 'success');
+  const mac = conclusion => ({ id: 7, name: 'test-mac (macos-latest, 22, 1/1, 25)', status: 'completed', conclusion });
+  assert.equal(gateOf([...ran, mac('success')]), 'success');
+  assert.equal(gateOf([...ran, mac('cancelled')]), 'skipped', 'a macOS test that a newer commit replaced leaves the commit untested');
   assert.equal(gateOf([{ ...gate, conclusion: 'failure' }]), 'failure');
   assert.equal(gateOf([{ ...gate, status: 'in_progress', conclusion: null }]), null);
   assert.equal(gateOf([]), null);

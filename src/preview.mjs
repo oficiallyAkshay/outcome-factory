@@ -114,6 +114,9 @@ export function createPreviews({ repos, ticketRepo, answered = () => false, hot 
   return {
     sweep,
     count: () => live.size,
+    // The view of each running preview, by `${ticket}:${round}`, with no touch: what the engine writes to its record.
+    views() { sweep(); return Object.fromEntries([...live].map(([k, p]) => [k, view(p)])); },
+    keep(ticket, round) { touch(ticket, round); },
     read(ticket, round) { const p = touch(ticket, round); if (!p) throw httpError(404, 'no preview is running for this question'); return view(p); },
     async start(ticket, round, commit) {
       sweep();

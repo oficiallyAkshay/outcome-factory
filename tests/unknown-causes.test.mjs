@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, c !== 'saved-commit-missing', c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'unknown-revision', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'push-screen-refused']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -51,22 +51,23 @@ test('a process that exits with a code of its own is no agent-killed', async () 
   assert.equal(e.faultCause, undefined);
 });
 
-test('a release note that breaks the writing rules after every send-back ends as note-refused', async () => {
+test('a release note that breaks the writing rules after every send-back no longer ends as note-refused', async () => {
   const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
   db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
-  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
+  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-card', text: 'See each match on the card.' }] };
   const hub = { changed: async () => true, changedFiles: async () => ['src/search.mjs'], push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' };
   const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => feature, dir: async () => dir } };
   const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
   let res = await executeRun(db, 'ABC-1#1', engine);
   for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
-  const rec = faults(db).at(-1);
-  assert.equal(rec.body.code, 'note-refused', JSON.stringify(res));
-  assert.equal(rec.body.step, 'build/pr');
+  // The pull request opens with no note once the send-backs are spent, so the run ends with no fault record and no question.
+  assert.equal(faults(db).filter(f => f.body.code === 'note-refused').length, 0, JSON.stringify(res));
+  assert.notEqual(res.state, 'failed', JSON.stringify(res));
+  assert.ok(db.pr('ABC-1#1'), 'the pull request opened');
 });
 
 test('a pull request that keeps falling behind its base leaves a behind-base record, and the merge goes on', async () => {

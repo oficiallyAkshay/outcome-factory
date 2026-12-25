@@ -235,3 +235,9 @@ test('a step that waits for a click on Start preview is a control the app report
   assert.deepEqual(seen[1440].missing, []);
   assert.deepEqual(seen[1440].unreported, []);
 });
+
+test('a step that points at the Open preview link is a control the app reports', async () => {
+  const steps = [{ target: '[data-open-preview]', text: 'This link leads to the running site in a new tab.' }];
+  const seen = await render(page([]), steps, { widths: [1440] });
+  assert.deepEqual(seen[1440].missing, []);
+});

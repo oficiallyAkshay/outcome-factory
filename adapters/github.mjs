@@ -1091,6 +1091,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         return false;
       } catch (e) { throw Object.assign(new Error(`the pushed branch ${branch} could not be compared with ${b}: ${String(e?.message ?? e).slice(0, 200)}`), { kind: 'transient' }); }
     },
+    async reopenPr(number) { await put('pr.reopen', `reopen:${number}`, () => gh('pr', 'reopen', String(number))); },
     async closePr(number, comment) { await put('pr.close', `close:${number}`, () => gh('pr', 'close', String(number), '--comment', comment)); },
     // turnTaken: the caller took the turn for the new pull request already (src/steps.mjs holds it before its note work).
     async openPr({ branch, title, body, base, turnTaken = false }) {
@@ -1396,7 +1397,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
       // A pull request with no changed file merges nothing: it repeats work main already holds.
-      if (p?.changedFiles === 0) refuse('it changes no files');
+      if (p?.changedFiles === 0) refuse('it changes no files', { kind: 'refused', faultCause: 'pr-empty' });
       let ours = String(await run('git', ['rev-parse', '--verify', `refs/heads/${p?.headRefName}`], cwd ? { cwd } : undefined).catch(() => '')).trim();
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
