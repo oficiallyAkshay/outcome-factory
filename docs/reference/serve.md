@@ -12,6 +12,21 @@ Updates: a minute after start and then every 5 minutes, `serve` checks the lates
 
 The engine makes its GitHub calls in one place, the kernel (`src/github-kernel.mjs`): the GitHub poll, the runner watch, the Clonometer check, the proof reads and report measures, `webhooks register` and `open-stream`. A job of a serving engine asks that engine's kernel over `github.sock` beside the database; a command run by hand makes its own. The kernel asks a REST read again with its ETag (a "not modified" answer costs nothing), reads with the token `adapters.github.readToken` lends, and counts each call by hour (the database key `github:calls:<UTC hour>`, the last 48 hours kept, and one log line an hour). A read whose answer differs with who asks (a user's or a search's list, releases with their drafts, the right to write to a repository) goes with the login, and so does every write, after its turn from the limiter. What stays outside the kernel: the gh a job's agent runs, the GitHub Issues tracker (its own token and limit), the release check for updates (no sign-in) and `doctor`'s `gh auth status`.
 
+A pool lends a new token at each lease and at each start of the engine, and GitHub gives each token its own ETag, so the first read of an address with a new token costs a call though nothing changed. Only a file or a folder of a repository has the same ETag for every token, so its free answer lives on. To ask less, the engine keeps in its database what rarely changes:
+
+| Kept | For how long | Always read |
+| --- | --- | --- |
+| The rules of the base branch (required checks) | A day | Right before a merge |
+| The default branch, whether the repository is private, a fork or archived (the Clonometer check) | A day | |
+| When GitHub made the repository | An hour | |
+| A passed required check of a commit that is no longer the newest on main | While the commit is among the newest 20 | The newest commit, a check that failed or runs, the commit an event names, and every commit right before a merge |
+| That an older commit has no result of a required check | An hour | The same |
+| Whether a workflow names the Railway runner | A day, or until main moves | |
+| Whether the login may write to a repository | A day; an hour when it may not | |
+| That the lent token may not read an address | An hour | |
+
+A start of the engine looks at each main that is red or that it has not looked at for an hour. The GitHub poll asks a quiet repository less often ([proof](proof.md#how-events-arrive)).
+
 Limits: a spent hourly budget waits for its reset, and a read never goes to the login for it. GitHub's secondary limit (too much at once) pauses only the sign-in that got it, for the time GitHub names, else one minute, doubling up to 15 minutes. The `lend` command prints `{ "secret", "lease", "lease_ends_at" }`, or `{ "reset_at" }` (or `{ "retry_at" }`) when no app has room. A `lend` command that fails is its own fault, with an alarm until GitHub takes a token that pool lent: `engine:config:github-pool` for `readToken` (reads wait) and `engine:config:github-merge-pool` for `mergeToken` (the login merges). A lent token that GitHub refuses (401) is dropped, never used again before its lease ends, and a new one asked for once. When the pool has no other, that is a fault of the pool too: its alarm says so, reads wait and never go to the login, and the pool is asked again after a minute. The login reads when no pool is set or the lent token has no access to the repository, always with `GH_POOL=off`, so a `gh` wrapper never answers it with an app's token.
 
 A pull request that waits for its merge has no timer that repeats. The engine reads each repository's waiting pull requests together, about every 30 seconds, and starts a run when its own pull request changed, closed, conflicts, fails or clashes with main, when its turn to be brought up to date comes, when a red main ends (a red main, or one whose newest commit has no finished checks yet, is read again every minute while a merge waits), or once at a named deadline. A refusal that passes by itself (a mergeable state GitHub has not worked out yet, a race with another merge) is tried again after 30 seconds, then later each time, up to 10 minutes, for about 45 minutes in all.

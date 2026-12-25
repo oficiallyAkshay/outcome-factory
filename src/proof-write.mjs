@@ -38,7 +38,7 @@ export function proofsFaults(proofs, lines, { machines, repos, repoInfo } = {}) 
   return out;
 }
 
-// A line's other way to be covered (owner, 2026-12-23): a short reason why merged code alone shows it, given in `reasons`
+// A line's other way to be covered: a short reason that names what settles it with no proof, given in `reasons`
 // ([{ line, reason }], line the 1-based number or the key of a line). Every line of a new outcome has a typed proof or a reason; the
 // engine never guesses from a line's words which one it needs.
 export const REASON_MAX = 200;
@@ -54,7 +54,7 @@ export function reasonsFaults(reasons, lines) {
     if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a reason already in this list`);
     seen.add(l.line);
     if (!why) out.push(`${at}: line ${l.line} has an empty reason`);
-    else if (why.length > REASON_MAX) out.push(`${at}: line ${l.line} reason is longer than ${REASON_MAX} characters; say in one short sentence why merged code alone shows it`);
+    else if (why.length > REASON_MAX) out.push(`${at}: line ${l.line} reason is longer than ${REASON_MAX} characters; say in one short sentence what settles it with no proof`);
   });
   return out;
 }
@@ -65,7 +65,7 @@ export function uncoveredFaults(proofs, reasons, lines) {
   const have = haveOf(lines), covered = new Set();
   for (const p of Array.isArray(proofs) ? proofs : []) covered.add(lineOf(have, p?.line)?.line);
   for (const r of Array.isArray(reasons) ? reasons : []) covered.add(lineOf(have, r?.line)?.line);
-  return have.filter(l => !covered.has(l.line)).map(l => `line ${l.line}${l.text ? ` ("${String(l.text).split('\n')[0].slice(0, 60)}")` : ''} has no proof and no reason: give a typed proof for it in outcome.proofs, or a short reason in outcome.reasons why merged code alone shows it`);
+  return have.filter(l => !covered.has(l.line)).map(l => `line ${l.line}${l.text ? ` ("${String(l.text).split('\n')[0].slice(0, 60)}")` : ''} has no proof and no reason: give a typed proof for it in outcome.proofs, or a short reason in outcome.reasons that names what settles it with no proof`);
 }
 
 // The reasons kept by the engine, by the outcome and the line's title (a line's number moves when lines are added, its title does not):

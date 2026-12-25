@@ -725,6 +725,12 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
         return { state: 'waiting', step: sid };
       }
     }
+    // A pull request closed without merging (by hand, or by a stray sweep) is no question and no engine fault: the build runs again
+    // on its branch and the push opens a new pull request, up to the step's redo rounds. Once they are spent, pr-closed stops the run.
+    if (e?.closed && step.onConflict) {
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, text: `The pull request of this run was closed without merging, so its work did not land. Check that the branch still holds the work the ticket asks for, fix what is missing, commit and push it: the engine opens a new pull request. This is your work, never a question to the owner. ${String(e.message ?? e)}` });
+      if (r) return r;
+    }
     // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
     // the check redos, so a run that spent its check redos still resolves a conflict with main.
     if ((e?.conflict || e?.checksFailed) && step.onConflict) {
