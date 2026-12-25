@@ -1,0 +1,1 @@
+A run whose agent committed on the ticket's own branch name no longer stops with the worktree-branch fault when the run's branch held a commit the agent's branch lacked. Before, the engine gave up and pushed nothing. Now it joins the two branches so no commit is dropped, and leaves both as they were when they conflict.

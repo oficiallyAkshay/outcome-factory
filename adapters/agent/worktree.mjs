@@ -179,7 +179,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
       if (at === own || !ticket || at !== `of/${ticket}`) return false;
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
-      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) return false;
+      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
+        // The two branches diverged: join them so no commit is dropped. A conflict leaves everything as it was.
+        const joined = await ok(run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', tip]));
+        if (!joined) { await run('git', ['-C', path, 'merge', '--abort']).catch(() => {}); return false; }
+      }
       await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
       return true;
     },
