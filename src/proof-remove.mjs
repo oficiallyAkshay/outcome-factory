@@ -1,7 +1,7 @@
 // A line that needs only the owner's answer drops its proof (owner ruling): the owner takes the proof off with a reason, and his
 // recorded answer on a ticket under the line meets it. A closed ticket with no answer of his never does.
 //   - removeLineProof: the one writer. Only the owner; a reason is required; a line with no proof, or already met, is refused.
-//   - closeAnswered: on each tick, meets each such line whose ticket holds an answer of his (src/inputs.mjs fromOwner, never one the
+//   - closeAnswered: on each tick, meets each such line whose done ticket ends on an answer of his (src/inputs.mjs fromOwner, never one the
 //     engine decided for him), stored as a waived line with the answer named.
 import { fromOwner } from './inputs.mjs';
 import { ticketsUnder } from './proof-look.mjs';
@@ -20,10 +20,12 @@ export function removeLineProof(db, outcome, l, { by, reason, pick = true }) {
   db.removeProof(outcome, l.line, { by, reason: why, pick: pick !== false });
 }
 
-// The owner's answers on the tickets under line `line`, oldest ticket first: { ticket, round }.
-const answersUnder = (db, outcome, line) => ticketsUnder(db, outcome, line).flatMap(t => {
+// The owner's answer on each done ticket under line `line`, oldest ticket first: { ticket, round }. Only the last answer of a ticket
+// counts, and only once the ticket is done: an answer on an open or cancelled ticket (a round turned down, a side question) is no pick.
+const answersUnder = (db, outcome, line) => ticketsUnder(db, outcome, line).filter(t => t.stage === 'done' && t.intent !== 'cancelled').flatMap(t => {
   const decided = new Set(db.entries(t.id, 'decision').map(d => d.round));
-  return db.entries(t.id, 'answer').filter(a => fromOwner(a) && !decided.has(a.round)).map(a => ({ ticket: t.id, round: a.round }));
+  const last = db.entries(t.id, 'answer').filter(a => fromOwner(a) && !decided.has(a.round)).at(-1);
+  return last ? [{ ticket: t.id, round: last.round }] : [];
 });
 
 // Meets the removed-proof lines of `outcome` that have an answer of his. Returns the met line numbers.

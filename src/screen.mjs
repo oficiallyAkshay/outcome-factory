@@ -90,6 +90,14 @@ function changes(diff) {
     if (!hunk && line.startsWith('+++ ')) { const to = unquote(line.slice(4)).replace(/^b\//, ''); path = to === '/dev/null' ? from : to; if (path) paths.add(path); continue; }
     if (path && /^[+-]/.test(line)) push({ path, sign: line[0], text: line.slice(1) });
   }
+  // gone: a line a commit adds and a later commit of the same log removes (the same path and text), so the last state of the branch does not hold it.
+  const open = new Map();
+  for (const l of lines) {
+    if (!l.commit || (l.sign !== '+' && l.sign !== '-')) continue;
+    const k = `${l.path}\0${l.text}`;
+    if (l.sign === '+') open.set(k, [...(open.get(k) ?? []), l]);
+    else { const from = (open.get(k) ?? []).find(x => x.commit !== l.commit); if (from) { from.gone = true; l.gone = true; open.set(k, open.get(k).filter(x => x !== from)); } }
+  }
   return { lines, paths: [...paths], added: [...added] };
 }
 
