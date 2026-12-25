@@ -12,26 +12,40 @@ const lanes = [{ id: 'main', catchAll: true, slots: 5 }];
 const turn = async c => { await c.tick(); await c.settle(); };
 
 // A fake host: each pull request adds one file; a group is a list of pull requests whose check reads main's files plus theirs.
-function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {}, slow = 0 } = {}) {
+function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {}, slow = 0, strict = true, refuse = () => null, onPoll = () => {} } = {}) {
   let t = 1000;
   const db = open(':memory:', { now: () => (t += 10) });
-  const prs = {}, groups = {}, main = { files: ['base.txt'], sha: 'm0' }, log = { opened: [], checked: [], landed: [], updated: [], rerun: 0 };
-  ids.forEach((id, i) => { prs[100 + i] = { state: 'open', conflicting: false, behind: true, checks: { failing: [], pending: [], cancelled: [] }, branch: `b${i}`, head: `h${i}`, file: `f${i}.txt` }; });
+  const prs = {}, groups = {}, main = { files: ['base.txt'], sha: 'm0' }, log = { opened: [], checked: [], landed: [], updated: [], rerun: 0, merged: [], disarmed: [], armed: [] };
+  ids.forEach((id, i) => { prs[100 + i] = { state: 'open', conflicting: false, behind: strict, armed: true, checks: { failing: [], pending: [], cancelled: [] }, branch: `b${i}`, head: `h${i}`, file: `f${i}.txt` }; });
   let next = 900;
+  const shared = new Set(Object.keys(prs).map(Number)); // the pull requests, and group checks, that main changed a file of
   const github = {
     pr: async n => prs[n],
     checks: async () => ({}),
-    updateBranch: async n => { log.updated.push(n); },
+    updateBranch: async n => { log.updated.push(n); if (!strict) { shared.delete(n); prs[n].armed = false; } },
+    // A repository that does not ask for branches up to date: GitHub never says behind, and main changed a file of each pull request.
+    ...(!strict && {
+      mainClash: async n => (shared.has(n) ? { file: 'shared.txt', pr: null } : null),
+      disarmMerge: async n => { log.disarmed.push(n); prs[n].armed = false; },
+      armMerge: async n => { log.armed.push(n); prs[n].armed = true; return 'armed'; },
+      merge: async (n, { at } = {}) => {
+        const no = refuse(n, log);
+        if (no) throw no;
+        assert.equal(at, prs[n].head, 'the head its group check read');
+        prs[n].state = 'merged'; main.files.push(prs[n].file); main.sha = `s${n}`; log.merged.push(n); return 'merged';
+      },
+    }),
     baseHead: async () => main.sha,
     groupOpen: async list => {
       const included = list.filter(n => !conflict.includes(n)), left = list.filter(n => conflict.includes(n));
       const pr = next++;
-      groups[pr] = { included, files: [...main.files, ...included.map(n => prs[n].file)], polls: 0, cancelled: cancelFirst && !log.rerun };
+      groups[pr] = { included, base: main.sha, files: [...main.files, ...included.map(n => prs[n].file)], polls: 0, cancelled: cancelFirst && !log.rerun };
       log.opened.push(included);
-      return { pr, head: `g${pr}`, base: main.sha, ref: 'main', branch: `of-group/${pr}`, included, left };
+      return { pr, head: `g${pr}`, base: main.sha, ref: 'main', branch: `of-group/${pr}`, included, left, heads: Object.fromEntries(included.map(n => [n, prs[n].head])) };
     },
     groupState: async n => {
       const g = groups[n];
+      onPoll({ n, g, main, shared, prs });
       if (g.polls++ <= slow) return { state: 'pending', failing: [], pending: ['gate'], cancelled: [] };
       log.checked.push({ pr: n, files: g.files });
       if (g.cancelled) return { state: 'cancelled', failing: [], pending: [], cancelled: ['run/1'] };
@@ -41,6 +55,7 @@ function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {
     rerun: async () => { log.rerun++; for (const g of Object.values(groups)) g.cancelled = false; },
     failedLog: async n => `log of group ${n}`,
     groupLand: async g => {
+      assert.ok(strict, 'main is moved by hand only where branches must be up to date');
       main.files = groups[g.pr].files; main.sha = `m${log.landed.length + 1}`;
       log.landed.push(g.included);
       for (const n of g.included) prs[n].state = 'closed';
@@ -122,4 +137,52 @@ test('one armed pull request alone is not a group', async () => {
   await turn(s.c);
   assert.deepEqual(s.log.opened, []);
   assert.deepEqual(s.log.updated, [100]);
+});
+
+const IDS = ['A-1', 'A-2', 'A-3'];
+const passing = why => Object.assign(new Error(why), { kind: 'transient' });
+
+test('where branches need not be up to date, pull requests main changed a file of form a group and each merges on the host', async () => {
+  const s = setup(IDS, { strict: false, slow: 1 });
+  await settle(s);
+  assert.deepEqual(s.log.opened, [[100, 101, 102]]);
+  assert.equal(s.log.checked.length, 1, 'one check for all three');
+  assert.deepEqual(s.log.merged, [100, 101, 102]);
+  assert.deepEqual(s.log.landed, []);
+  assert.deepEqual(s.log.updated, [], 'no branch is brought up to date one by one');
+  assert.deepEqual([...new Set(s.log.disarmed)].sort(), [100, 101, 102], 'the automatic merge is off while the group is checked');
+  assert.deepEqual(s.log.armed, []);
+  for (const id of IDS) assert.notEqual(s.db.run(s.db.runsOf(id)[0].id).state, 'waiting', `${id} ended its wait`);
+});
+
+test('main moves while the group is checked: with no shared file the check stands, with one the group is checked again', async () => {
+  const quiet = setup(IDS, { strict: false, slow: 3, onPoll: ({ g, main }) => { if (g.polls === 1) main.sha = 'other'; } });
+  await settle(quiet);
+  assert.equal(quiet.log.opened.length, 1);
+  assert.deepEqual(quiet.log.merged, [100, 101, 102]);
+  const hit = setup(IDS, { strict: false, slow: 3, onPoll: ({ n, g, main, shared }) => { if (n === 900 && g.polls === 1) { main.sha = 'other'; shared.add(900); } } });
+  await settle(hit);
+  assert.deepEqual(hit.log.opened, [[100, 101, 102], [100, 101, 102]], 'the whole group again, on the newest main');
+  assert.deepEqual(hit.log.checked.map(c => c.pr), [901], 'the old check decides nothing');
+  assert.deepEqual(hit.log.merged, [100, 101, 102]);
+});
+
+test('a group main changes files of a second time is checked in halves', async () => {
+  let moves = 0;
+  const s = setup(IDS, { strict: false, slow: 3, onPoll: ({ n, g, main, shared }) => { if (g.polls === 1 && moves < 2) { main.sha = `other${++moves}`; shared.add(n); } } });
+  await settle(s);
+  assert.deepEqual(s.log.opened, [[100, 101, 102], [100, 101, 102], [100, 101], [102]]);
+  assert.deepEqual(s.log.merged, [100, 101, 102]);
+});
+
+test('a green group waits while main is red, and one refused pull request goes on alone', async () => {
+  let red = 3;
+  const wait = setup(IDS, { strict: false, refuse: () => (red-- > 0 ? passing('gate is red on main') : null) });
+  await settle(wait);
+  assert.equal(wait.log.opened.length, 1);
+  assert.deepEqual(wait.log.merged, [100, 101, 102]);
+  const alone = setup(IDS, { strict: false, refuse: n => (n === 101 ? Object.assign(new Error('its head moved'), { kind: 'refused' }) : null) });
+  await settle(alone);
+  assert.deepEqual(alone.log.merged, [100, 102]);
+  assert.deepEqual(alone.log.updated, [101], 'it is brought up to date in its turn');
 });

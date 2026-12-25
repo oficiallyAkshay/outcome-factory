@@ -128,19 +128,14 @@ test('arming a pull request the host refuses as empty (pr-empty) closes it and e
   assert.deepEqual(s.calls.deleted, ['b', 'b']);
 });
 
-test('a merge wait that arms again and meets pr-empty closes the pull request and ends as merged, with no fault', async () => {
-  const refuse = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
-  const cases = {
-    'armed off, changed files': [{ armed: false, changed: 6 }, 'armed', false],
-    'later arm': [{ armed: true }, MERGE_LATER, false],
-  };
-  for (const [name, [view, out]] of Object.entries(cases)) {
-    const s = setup(view, async () => { throw refuse; });
-    if (name.startsWith('armed off')) s.db.meta('clash:r', '1');
-    const r = await s.look(out).catch(e => e);
-    assert.ok(!(r instanceof Error), `${name}: ${r?.message}`);
-    assert.equal(r.done, true, name);
-    assert.equal(s.calls.closed.length, 1, name);
-    assert.deepEqual(s.calls.deleted, ['b'], name);
+test('the merged wait arming a pull request the host refuses as empty (pr-empty) closes it and ends as merged, with no fault', async () => {
+  const empty = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  for (const [view, output] of [[{ checks: { failing: [], pending: [], cancelled: [] } }, MERGE_LATER], [{ armed: false }, 'armed']]) {
+    const s = setup({ changed: 6, ...view }, async () => { throw empty; });
+    s.db.meta('clash:r', '1');
+    const { done } = await s.look(output);
+    assert.equal(done, true, String(output));
+    assert.equal(s.calls.closed.length, 1);
+    assert.deepEqual(s.calls.deleted, ['b']);
   }
 });
