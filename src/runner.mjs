@@ -700,12 +700,19 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // A red check on a branch that lacks the newest main is run again on the branch brought up to date, once for each head,
     // before any fix round: a test that main has fixed since (a timing flake) cannot be cured by a round on this branch (OSS-4744); main can fix it after the first update, so each failing head earns its own.
     // An update that fails (a conflict) goes on to the fix round, which resolves it.
-    if (e?.checksFailed && e.head && e.pr) {
+    // A test that failed before an update of this run and fails again is the branch's own: it goes to its fix round at once, with no
+    // more update and no rerun (OSS-5955: each update makes a new head, so "once for each head" never ended while main moved). Only other
+    // tests: two updates in a run; no test named in the log: one. An update recorded with no names (before names were kept) counts as that one.
+    const failedNames = (e?.failedTests ?? []).map(t => t?.name).filter(Boolean);
+    const updates = e?.checksFailed ? db.entries(ticket.id, 'finding').filter(x => x.key.startsWith(`catchup:${run}:${sid}:`)) : [];
+    const seen = new Set(updates.flatMap(x => x.body?.tests ?? []));
+    const ownFault = updates.length > 0 && (updates.some(x => !Array.isArray(x.body?.tests)) || failedNames.some(n => seen.has(n)));
+    if (e?.checksFailed && e.head && e.pr && !ownFault && updates.length < (failedNames.length ? 2 : 1)) {
       const gh = adapters.githubFor?.(ticket) ?? adapters.github, key = `catchup:${run}:${sid}:${e.head}`;
       if (!db.entrySeq(key) && await Promise.resolve(gh?.behindBase?.(e.pr)).catch(() => false)) {
         const moved = await Promise.resolve(gh.updateBranch?.(e.pr)).then(() => true, () => false);
         if (moved) {
-          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head } });
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head, tests: failedNames } });
           db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
           return { state: 'waiting', step: sid };
         }
@@ -722,7 +729,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       // The head the last fix round made fails once the rounds are spent: that failure runs again once before the engine files a
       // fault, since a timing-sensitive test of another change can fail the third head alone (OSS-4722, pull request 868).
       const spent = rounds.filter(x => !x.body?.conflict && !x.key.includes(':retry:')).length >= (step.maxRedo ?? 2) && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
-      if ((before === e.head || untouched || spent) && !db.entrySeq(key)) {
+      if ((before === e.head || untouched || spent) && !ownFault && !db.entrySeq(key)) {
         await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
         db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
         db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
