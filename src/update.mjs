@@ -110,7 +110,7 @@ const live = new DatabaseSync(db, { readOnly: true });
 try { live.exec('PRAGMA busy_timeout=5000'); live.exec("VACUUM INTO '" + copy.replaceAll("'", "''") + "'"); } finally { live.close(); }
 // The copy's emptied rows point to stored files, which stay where they are: the copy is told where (src/blobs.mjs).
 const made = new DatabaseSync(copy);
-try { made.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('files_from',?)").run(require('node:path').join(require('node:path').dirname(require('node:path').resolve(db)), 'files')); }
+try { made.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('files_from',?)").run(require('node:path').resolve(db) + '.files'); }
 catch (e) { if (!/no such table/.test(e.message)) throw e; } finally { made.close(); }`;
 async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 5 * 60_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');

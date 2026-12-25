@@ -537,7 +537,7 @@ const commands = {
     // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
     const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: () => {
       try { b.db.pruneRunInputs(); b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); }
-      b.db.tidyFiles().catch(e => console.error(`stored files: ${e.message}`)); // rows to their files, batch by batch (src/blobs.mjs)
+      b.db.tidyFiles({ reserve: (b.cfg.minFreeGb ?? 5) * 2 ** 30 }).catch(e => console.error(`stored files: ${e.message}`)); // rows to their files, batch by batch (src/blobs.mjs)
     } } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
@@ -592,15 +592,16 @@ const commands = {
     const cfg = loadConfig(o.config);
     if (sub && !['empty', 'keep', 'shrink'].includes(sub)) { console.error('usage: files [empty|keep|shrink]'); process.exitCode = 1; return; }
     if (sub === 'shrink' && await running()) { console.error('stop the engine first: shrinking holds the database for its whole run'); process.exitCode = 1; return; }
-    const db = open(cfg.db);
+    const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo }), room = { reserve: (cfg.minFreeGb ?? 5) * 2 ** 30 };
     try {
       if (sub === 'empty') {
-        db.emptyRows();
-        const done = await db.tidyFiles();
+        try { db.emptyRows({ engine: (await running())?.pid }); } catch (e) { console.error(e.message); process.exitCode = 1; return; }
+        const done = await db.tidyFiles(room);
+        if (done.full) { console.error('stopped: not enough free disk. Free some and run it again.'); process.exitCode = 1; }
         console.log(`rows are emptied from now: ${done.emptied} emptied, ${done.written} files written, ${done.bad + done.failed} left as they were, ${done.lost} lost. A release from before stored files cannot read an emptied row: run "outcome-factory files keep" before you go back to one.`);
       } else if (sub === 'keep') {
         const done = db.keepRows();
-        console.log(`rows keep their bytes: ${done.filled} filled again, ${done.lost} with no file to fill from`);
+        console.log(`rows keep their bytes: ${done.filled} filled again, ${done.lost} with no file to fill from${done.lost ? '. Older releases still refuse this database while such a row is empty: copy the files back and run it again' : ''}`);
         if (done.lost) process.exitCode = 1;
       } else if (sub === 'shrink') {
         const { before, after } = db.shrink();

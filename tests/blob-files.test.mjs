@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { open, snapshots, restore } from '../src/db.mjs';
+import { open, snapshots, restore, SCHEMA_VERSION } from '../src/db.mjs';
 import { filesDir, filePath } from '../src/blobs.mjs';
 
 const DAY = 86_400_000;
@@ -313,4 +313,96 @@ test('files: the command shows, empties, fills back and shrinks', t => {
   assert.match(of(), /0 still hold 0 MB .* emptied/);
   assert.match(of('keep'), /30 filled again, 0 with no file/);
   assert.match(of(), /30 still hold/);
+});
+
+const alarmText = db => db.alarms().map(a => a.text).join('\n');
+const version = db => Number(db.raw.prepare(`SELECT value FROM meta WHERE key='version'`).get().value);
+const runbook = { id: 'x', steps: Array.from({ length: 20 }, (_, i) => ({ id: `step-${i}`, kind: 'agent' })) };
+
+test('one content stored as JSON and as text survives files empty and files keep, and a garbled row is repaired', async t => {
+  const { path } = board(t), db = open(path);
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'r', ticket: 'T-1', job: 'build', runbook });
+  const hash = db.run('r').runbook_hash, json = JSON.stringify(runbook);
+  rmSync(filesDir(path), { recursive: true }); // the row is older than stored files
+  db.recordInputs('r', 'a', { runbook: json }); // the same content as text, whose file is gzipped
+  db.emptyRows(); await db.tidyFiles({ pause: 0 });
+  assert.deepEqual(db.runbookOf('r'), runbook);
+  assert.deepEqual(db.keepRows(), { filled: 1, lost: 0 });
+  assert.equal(oldRead(path, hash), json);
+  assert.deepEqual(db.runbookOf('r'), runbook);
+  // A row filled with the file's gzip bytes as text: a read and the pass each mend it from the file.
+  const garble = () => db.raw.prepare('UPDATE blobs SET data=CAST(?1 AS TEXT) WHERE hash=?2').run(readFileSync(fileOf(path, hash)), hash);
+  garble();
+  assert.equal(db.blob(hash).data, json);
+  assert.equal(oldRead(path, hash), json, 'mended by the read');
+  garble();
+  await db.tidyFiles({ pause: 0 });
+  assert.equal(oldRead(path, hash), json, 'mended by the pass');
+  db.close();
+});
+
+test('a handle opened as a job opens it finds the second copy', async t => {
+  const { dir, path } = board(t), away = join(dir, 'away');
+  const db = open(path, { copyTo: away });
+  const hash = db.putBlob(picture(3), 'image/png');
+  db.emptyRows(); await db.tidyFiles({ pause: 0 });
+  db.snapshot();
+  writeFileSync(fileOf(path, hash), 'cut'); // in place, so the snapshot's link is cut too
+  const job = open(path);
+  assert.deepEqual(Buffer.from(job.blob(hash).data), picture(3));
+  job.close(); db.close();
+});
+
+test('the pass finds a damaged file of an emptied row, and a snapshot mends a missing one or raises the alarm', async t => {
+  const { dir, path } = board(t), away = join(dir, 'away');
+  const db = open(path, { copyTo: away });
+  const hash = db.putBlob(picture(4), 'image/png'), other = db.putBlob(picture(8), 'image/png');
+  db.emptyRows(); await db.tidyFiles({ pause: 0 });
+  db.snapshot();
+  const gone = h => { unlinkSync(fileOf(path, h)); unlinkSync(filePath(join(`${path}.snapshots`, 'files'), h)); };
+  gone(hash);
+  db.snapshot();
+  assert.ok(existsSync(fileOf(path, hash)) && existsSync(filePath(join(`${path}.snapshots`, 'files'), hash)), 'mended from the second copy');
+  gone(other); rmSync(filePath(join(away, 'files'), other));
+  db.snapshot();
+  assert.match(alarmText(db), new RegExp(other), 'a copy that lacks a file is not listed as whole without a word');
+  rmSync(`${path}.snapshots`, { recursive: true }); rmSync(away, { recursive: true });
+  writeFileSync(fileOf(path, hash), 'cut');
+  assert.equal((await db.tidyFiles({ pause: 0 })).lost, 2);
+  assert.match(alarmText(db), new RegExp(hash));
+  db.close();
+});
+
+test('the move writes nothing without the free disk it needs, and goes on once there is room', async t => {
+  const { path } = board(t), db = open(path);
+  const all = oldRows(path, seed(db, 3));
+  const full = await db.tidyFiles({ pause: 0, reserve: 1000, free: () => 1000 });
+  assert.equal(full.written, 0);
+  assert.equal(full.full, true);
+  assert.match(alarmText(db), /free disk/);
+  assert.equal((await db.tidyFiles({ pause: 0 })).written, all.length);
+  assert.doesNotMatch(alarmText(db), /free disk/);
+  db.close();
+});
+
+test('emptied rows carry a mark that older releases refuse, and files empty waits for their jobs and engine', async t => {
+  const { path } = board(t), db = open(path);
+  seed(db, 1);
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  db.startRun({ id: 'r', ticket: 'T-1', job: 'build' });
+  db.raw.prepare(`UPDATE runs SET job_pid=4242 WHERE id='r'`).run(); // as an older release records its job
+  assert.throws(() => db.emptyRows(), /older release/);
+  db.setJob('r', 4343);
+  assert.throws(() => db.emptyRows({ engine: 99 }), /older release/, 'a serving engine that knows no stored files');
+  assert.equal(version(db), SCHEMA_VERSION);
+  db.emptyRows();
+  assert.ok(version(db) > SCHEMA_VERSION + 100, 'above the number of any release');
+  await db.tidyFiles({ pause: 0 });
+  db.close();
+  const again = open(path);
+  assert.ok(version(again) > SCHEMA_VERSION + 100);
+  again.keepRows();
+  assert.equal(version(again), SCHEMA_VERSION);
+  again.close();
 });

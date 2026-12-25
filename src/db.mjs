@@ -23,7 +23,7 @@ import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
 import { isShortFault } from './error-kind.mjs';
-import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir } from './blobs.mjs';
+import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -347,14 +347,14 @@ const copiesIn = dir => {
   } catch { return []; }
 };
 export const snapshots = path => copiesIn(snapDir(path));
-function snapshot(db, path, version, at = Date.now()) {
+function snapshot(db, path, version, spare = {}, at = Date.now()) {
   const dir = snapDir(path);
   mkdirSync(dir, { recursive: true });
   const name = `${String(at).padStart(15, '0')}-v${version}.db`;
   const tmp = join(dir, `${name}.part`);
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); cover(path, tmp, name); } catch (e) { drop(); throw e; }
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); cover(path, tmp, name, spare); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
 }
@@ -415,7 +415,7 @@ const mirrorAsync = async (path, dir) => { for (const [from, to] of mirrored(pat
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why, copyTo = null) {
   const newest = snapshots(path)[0], stored = join(snapDir(path), 'files');
-  const files = existsSync(stored) ? `, and copy the stored files with cp -R ${join(stored, '.')}/ ${filesDir(path)}/` : '';
+  const files = existsSync(stored) ? `, and copy the stored files with cp -R "${stored}/." "${filesDir(path)}/"` : '';
   const second = copyTo ? `; a second copy of both is in ${copyTo}${files ? ` and ${join(copyTo, 'files')}` : ''}` : '';
   throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm${files}${second}` : 'no snapshot exists'}`);
 }
@@ -499,7 +499,8 @@ export const freshShape = () => {
 };
 function climb(db, path) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
+  // The number above MARK says that rows are emptied (src/blobs.mjs): an older release then finds it newer and refuses.
+  const number = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0), at = () => number() % MARK;
   if (at() > SCHEMA_VERSION && !isReleased(at()))
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) {
@@ -521,7 +522,7 @@ function climb(db, path) {
     if (isReleased(at())) fromReleased(db);
     else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
-      .run(String(SCHEMA_VERSION));
+      .run(String(SCHEMA_VERSION + (number() >= MARK ? MARK : 0)));
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } if (copy) rmSync(copy, { force: true }); throw e; }
   if (copy) prune(snapDir(path));
@@ -562,6 +563,15 @@ function unheldFixes(db) {
   db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
 }
 
+// What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the engine
+// (the one that packs), that it reads them.
+function fileReaders(db, copyTo, engine) {
+  const set = db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value');
+  if (copyTo) set.run('copy_to', copyTo);
+  else if (engine) db.prepare(`DELETE FROM meta WHERE key='copy_to'`).run();
+  if (engine) set.run('files_engine', String(process.pid));
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
@@ -576,6 +586,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   try {
     if (path !== ':memory:') { checkWhole(db, path, existed, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
+    if (path !== ':memory:') fileReaders(db, copyTo, packCopies);
     reportTitles(db);
     noPickRoles(db);
     unheldFixes(db);
@@ -727,7 +738,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lost: hash => {
       const raise = () => { try { api.alarm({ key: `engine:blob-lost:${hash}`, text: `the stored file ${hash} is missing or damaged, and the database holds no other copy of it` }); } catch (e) { log(`alarm of the lost file ${hash}: ${e.message}`); } };
       if (depth) queueMicrotask(raise); else raise();
-    } });
+    },
+    full: text => { try { if (text) api.alarm({ key: 'engine:blob-disk', text }); else api.clearAlarm('engine:blob-disk'); } catch (e) { log(`alarm of the full disk: ${e.message}`); } } });
   const api = {
     // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
     viewMemo: (name, tables, build) => memo(name, tables, build),
@@ -736,7 +748,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // With pack on (the engine), the full copies are packed in the background; the packed ones are what the folders keep and mirror.
     snapshot: () => {
       if (path === ':memory:') return null;
-      const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path));
+      const copy = snapshot(db, path, SCHEMA_VERSION, { copyTo, lost: files.alarmLost }); prune(snapDir(path));
       if (!packCopies) { if (copyTo) mirror(path, copyTo); return copy; }
       // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
       api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); if (copyTo) await mirrorAsync(path, copyTo); }).catch(e => log(`snapshot pack failed: ${e.message}`));
@@ -1331,7 +1343,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     blob: hash => files.get(hash),
     // The background pass that moves rows to files and removes the files of gone rows; `files` empties, fills back and shrinks.
     tidyFiles: options => files.tidy(options),
-    emptyRows: () => files.drop(),
+    emptyRows: options => files.drop(options),
     keepRows: () => files.keep(),
     filesStatus: () => files.status(),
     shrink: () => files.shrink(),
@@ -1436,7 +1448,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
-    setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
+    // With its pid, a job of this release says that it reads stored files (src/blobs.mjs drop).
+    setJob: (id, pid, started) => api.tx(() => {
+      api.meta(`files_job:${id}`, pid);
+      return st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1;
+    }),
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     runbookOf(id) {
       const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
