@@ -185,6 +185,14 @@ export function createController(db0, cfg) {
   };
   let trackerUp = 0; // when the tracker last answered with no limit in force (trackerTick)
   const chores = new Map(); // event key -> the note being read
+  // At most NOTE_READS note reads run at once; the rest wait their turn in the order they came. A read's own time limit
+  // starts when the read starts (the adapter's call), never while it waits here, and a waiting read holds no tick.
+  const NOTE_READS = 2, readQueue = []; let readsNow = 0;
+  const readNote = (note, question) => new Promise((ok, no) => {
+    readQueue.push(() => { readsNow++; Promise.resolve().then(() => adapters.agent.interpret(note, question)).then(ok, no).finally(() => { readsNow--; nextRead(); }); });
+    nextRead();
+  });
+  const nextRead = () => { while (readsNow < NOTE_READS && readQueue.length) readQueue.shift()(); };
   const owner = cfg.owner ?? `controller:${process.pid}:${randomUUID().slice(0, 8)}`;
   let seq = 0;
   let stopping = false;
@@ -284,7 +292,7 @@ export function createController(db0, cfg) {
       return null;
     }
     return ev.type === 'note' && ev.ticket
-      ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret, reply: adapters })
+      ? takeNote(db, ev.ticket, { id: ev.key, text: p.text, source: ev.source, thread: p.thread ?? null }, { interpret: adapters.agent?.interpret && readNote, reply: adapters })
       : null;
   }
 
