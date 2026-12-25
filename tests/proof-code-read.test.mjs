@@ -224,3 +224,15 @@ test('the usage line of a release that knew only the wait form is option-unrelea
   const { causeOf } = await import('../src/proof-unread.mjs');
   assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
 });
+
+test('a command that gives tar the GNU option --wildcards still reads its source', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'tarw-'));
+  writeFileSync(join(d, 'a.txt'), 'x');
+  const command = `cd ${d} && tar -cf t.tar a.txt && tar -tf t.tar --wildcards '*.txt' | wc -l`;
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 1, got.reason);
+});
