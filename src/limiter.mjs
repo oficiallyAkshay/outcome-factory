@@ -17,7 +17,7 @@ export const SERVICES = {
   // all endpoints together, and less on some. Live, 2026-12-23: it refused after 44 in an hour, though 72 had passed before.
   // Live, 2026-12-25: it took 82 in an hour with no refusal.
   github: {
-    perMinute: 60, perHour: 400,
+    perMinute: 60, perHour: 450,
     // 60 s apart is 60 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 64, under the 82 it took. A refusal
     // slows it by half again by itself, so a day on which GitHub allows less costs one short wait.
     slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
