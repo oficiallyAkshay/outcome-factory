@@ -131,8 +131,8 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
 
 test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
   const mac = block(gate, 'test-mac');
-  assert.match(mac, /needs: \[scope, test, newest\]/, 'macOS waits for the Linux job and the newest check');
-  assert.match(mac, /if: needs\.test\.result == 'success' && needs\.newest\.outputs\.run == 'true'/, 'a failed Linux leg or an older main commit leaves macOS unstarted');
+  assert.match(mac, /needs: \[scope, test\]/, 'macOS waits for the Linux job');
+  assert.match(mac, /if: needs\.test\.result == 'success' && needs\.test\.outputs\.newest != 'false'/, 'a failed Linux leg or an older main commit leaves macOS unstarted');
   assert.match(mac, /fromJSON\(needs\.scope\.outputs\.mac\)/);
   assert.match(block(gate, 'test'), /fromJSON\(needs\.scope\.outputs\.legs\)/);
   assert.match(block(gate, 'scope'), /mac: \$\{\{ steps\.legs\.outputs\.mac \}\}/);
@@ -148,15 +148,15 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
 });
 
 test('ci-gate: an older main commit skips its macOS test and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
-  const n = block(gate, 'newest');
-  assert.match(n, /needs: \[scope, test\]/);
+  const n = block(gate, 'test');
+  assert.ok(!jobsOf(gate).includes('newest'), 'no job of its own: it would wait for a runner again');
+  assert.match(n, /newest: \$\{\{ steps\.newest\.outputs\.newest \}\}/);
+  assert.match(n, /if: github\.event_name == 'push' && strategy\.job-index == 0/, 'one leg asks, on main only');
   assert.match(n, /commits\/main/);
-  assert.match(n, /\$head" = "\$GITHUB_SHA"/, 'compares main\'s head with this run\'s commit');
-  assert.match(n, /\$EVENT" != push \]; then echo run=true/, 'a pull request always runs it');
-  assert.match(n, /unreadable: the macOS test runs/, 'an unreadable main runs it');
-  assert.doesNotMatch(n, /cancel/i);
+  assert.match(n, /\$head" != "\$GITHUB_SHA" \]; then .*echo newest=false/, 'only a newer main commit skips it');
+  assert.match(n, /unreadable: the macOS test runs"; exit 0/, 'an unreadable main runs it');
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
-  assert.match(g, /needs: \[[^\]]*newest[^\]]*\]/);
+  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
 });

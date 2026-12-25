@@ -70,7 +70,7 @@ export function legs(event, mac, tests = []) {
 
 // The legs in two stages. `first` is every Linux leg. `after` is the macOS legs: they start only when every Linux leg passed, so a pull
 // request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5). On a push to main they also start only when the
-// commit is still the newest on main (gate.yml, job newest): twelve main runs waited for a runner that day, and an older one adds nothing.
+// commit is still the newest on main (gate.yml, step newest): twelve main runs waited for a runner that day, and an older one adds nothing.
 export function stages(event, mac, tests = []) {
   const rows = legs(event, mac, tests), after = (r) => r.os === 'macos-latest';
   return { first: rows.filter((r) => !after(r)), after: rows.filter(after) };
