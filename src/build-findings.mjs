@@ -166,7 +166,15 @@ const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.
 export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
+// The tickets this ticket's builds already filed for parts left undone (id, part, state): a build ends more than once, and the agent may
+// word the same part differently each time. The engine never compares words: the send-back lists them and the agent names the same work.
+export function filedBefore(db, ticketId) {
+  return db.entries(ticketId, 'note').filter(e => e.key?.startsWith(`undone-filed:${ticketId}:`)).map(e => {
+    const id = e.key.slice(`undone-filed:${ticketId}:`.length);
+    return { id, part: String(e.body?.text ?? '').replace(/^Filed \S+ for the part left undone: /, ''), state: db.ticket(id)?.stage ?? 'unknown' };
+  });
+}
+export const UNDONE_BACK = (parts, before = []) => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.${before.length ? ` This ticket already filed: ${before.map(f => `${f.id} (${f.state}): "${f.part.slice(0, 200)}"`).join('; ')}. On each entry that is the same work as one of these, add "ticket": "<its id>" and the engine files nothing for it; this holds for a ticket that is stopped or cancelled too. An entry you still give as new is filed.` : ''}`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
