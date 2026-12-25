@@ -39,4 +39,4 @@ every(3000, async () => {
 every(3000, () => Promise.all(cards.map(id => call('GET /api/tickets/:id', 'GET', `/api/tickets/${id}`))));
 every(1000, () => call('POST /api/tickets/:id/notes', 'POST', `/api/tickets/${cards[saves % cards.length]}/notes`, JSON.stringify({ text: 'A note saved from the window.', key: `load:${saves++}` })));
 
-setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 2000);
+setTimeout(() => { console.log(JSON.stringify(samples)); agent.destroy(); process.exit(0); }, Number(windowMs) + 1000);
