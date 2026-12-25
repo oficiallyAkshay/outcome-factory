@@ -438,7 +438,7 @@ export function createController(db0, cfg) {
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
     try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
-    catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
+    catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e)) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
   async function sweep() {
