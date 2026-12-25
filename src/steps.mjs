@@ -523,6 +523,11 @@ export function builtins(adapters, rules = {}) {
       // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
       if (repairFiled) clearHeldAlarm(db, ticket);
       if (!repairFiled) hourAlarm(why);
+      // A check that still runs an hour on is stuck: its run is cancelled and started again, once for each head. The alarm stays until the merge.
+      if (!repairFiled && checks.running?.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
+        db.alarm({ key: `restuck:${run}:${head}`, until: db.now() + 86_400_000 });
+        try { await hub(ticket, run).restartStuck?.(n); } catch { /* the next look reads it again */ }
+      }
       // Green and refused for something that passes (a run not started yet, a race with another merge, a state not worked out): no
       // change of the pull request may say when, so it is tried again, later each time. The end of a red main wakes it by itself.
       const passAt = green && later && !ctx.said.red ? laterAt(db, `merge:${run}:${head}`) : 0;

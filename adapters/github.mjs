@@ -1280,6 +1280,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await rerunRun(id);
     },
+    // A check that still runs an hour after the merge was held (a lost runner): its run is cancelled and started again, once for each head.
+    async restartStuck(number) {
+      const { pending } = summarizeChecks(await rollupOf(number));
+      const ids = new Set((await rollupOf(number) ?? []).filter(c => pending.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
+      for (const id of ids) {
+        await put('run.cancel', `cancel:${id}`, () => gh('run', 'cancel', id));
+        try { await put('run.restart', `restart:${id}`, () => gh('run', 'rerun', id)); } catch (e) { if (!ALREADY_RUNNING.test(String(e?.message ?? e))) throw e; }
+      }
+      return ids.size;
+    },
     async ciUsage(number) {
       const head = (await prView(number, 'headRefOid'))?.headRefOid;
       const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
