@@ -148,3 +148,12 @@ test('a head whose screen status failed is not posted again at the next tick', a
   try { await out.screenOpen(); await out.screenOpen(); await out.screenOpen(); } finally { console.error = quiet; }
   assert.equal(posted.length, 1, 'one try for this head, not one a tick');
 });
+
+test('disarming a pull request GitHub cannot resolve is nothing to do, not a fault', async () => {
+  const f = mk(), msg = 'GraphQL: Could not resolve to a PullRequest with the number of 404. (repository.pullRequest)';
+  const run = async (cmd, args) => { if (args[0] === 'pr') throw new Error(`gh exited 1: ${msg}`); return ''; };
+  const hub = github({ repo: 'o/r', run, limiter: writeLimiter(f.db) });
+  await hub.disarmMerge(404);
+  const other = github({ repo: 'o/r', run: async (c, a) => { if (a[0] === 'pr' && a[1] === 'merge') throw new Error('gh exited 1: boom'); return '{"state":"OPEN"}'; }, limiter: writeLimiter(f.db) });
+  await assert.rejects(() => other.disarmMerge(5), /boom/);
+});
