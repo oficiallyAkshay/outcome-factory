@@ -68,7 +68,7 @@ Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a pl
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 
 `GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
-`parent`, `line`, `created`, `opened`, `updated` and `short: true`. Every ticket stays in the list at the same place, so the count,
+`parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,
 the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
 lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
 on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are

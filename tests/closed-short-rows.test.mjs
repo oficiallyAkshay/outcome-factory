@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 
-const SHORT = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'short'];
+const SHORT = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers', 'short'];
 const TEXT = 'What the ticket asks for, in the words of a board ticket.\n\n## Done when\n\n- The first thing is seen\n- The second thing is counted';
 
 async function serve(db) {
@@ -37,6 +37,7 @@ function board() {
   db.upsertTicket({ id: 'A-6', source: 't', title: 'cancelled', job: 'build', parent: 'G-1', outcome: 'G-1', line: 2, body: TEXT, intent: 'cancelled' });
   db.upsertTicket({ id: 'A-7', source: 't', title: 'open, waits on a closed and an open ticket', job: 'build', parent: 'G-1', outcome: 'G-1', line: 2, body: TEXT, blockers: ['A-0', 'A-8'] });
   db.upsertTicket({ id: 'A-8', source: 't', title: 'open', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1, body: TEXT });
+  db.upsertTicket({ id: 'A-9', source: 't', title: 'closed, waited on a closed ticket', job: 'build', parent: 'G-1', outcome: 'G-1', line: 1, body: TEXT, intent: 'closed', blockers: ['A-1'] });
   for (let i = 0; i < 3; i++) db.upsertTicket({ id: `B-${i}`, source: 't', title: `closed under closed ${i}`, job: 'build', parent: 'G-2', outcome: 'G-2', line: 1, body: TEXT, intent: 'closed' });
   return db;
 }
@@ -47,7 +48,7 @@ test('closed-short-rows: every closed ticket is in the short list at its place, 
     const full = await list(), short = await list('&closed=short');
     assert.deepEqual(short.rows.map(t => t.id), full.rows.map(t => t.id), 'the same tickets in the same order');
     const closed = full.rows.filter(t => ['done', 'stopped'].includes(t.stage));
-    assert.equal(closed.length, 11, 'the board holds 11 closed tickets: 9 done under two outcomes, 1 stopped, 1 closed outcome');
+    assert.equal(closed.length, 12, 'the board holds 12 closed tickets: 10 done under two outcomes, 1 stopped, 1 closed outcome');
     for (const t of full.rows) {
       const s = short.rows.find(x => x.id === t.id);
       if (!closed.includes(t)) { assert.deepEqual(s, t, `the open ticket ${t.id} keeps its whole row`); continue; }
@@ -60,6 +61,7 @@ test('closed-short-rows: every closed ticket is in the short list at its place, 
     // No blocker goes missing: each blocker an open ticket names is a row of the list, with its state.
     const byId = new Map(short.rows.map(t => [t.id, t]));
     assert.deepEqual(byId.get('A-7').blockers.map(b => byId.get(b)?.stage), ['done', byId.get('A-8').stage]);
+    assert.deepEqual(byId.get('A-9').blockers, ['A-1'], 'a closed ticket keeps the ids it waited on');
     assert.equal(byId.get('A-6').stage, 'stopped');
     assert.ok(short.bytes < full.bytes);
   } finally { srv.close(); }
