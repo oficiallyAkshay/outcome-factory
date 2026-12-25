@@ -3,14 +3,14 @@ import assert from 'node:assert/strict';
 import { builtins } from '../src/steps.mjs';
 import { open } from '../src/db.mjs';
 
-const setup = (view, answer = 'merged') => {
+const setup = (view, answer = 'merged', extra = {}) => {
   let t = 1_000_000, merged = 0;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T', source: 's', title: 'T', intent: 'open' });
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);
   const pr = { state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h', ...view };
-  const { waits } = builtins({ github: { armMerge: async () => {}, pr: async () => pr, checks: async () => ({}), mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
+  const { waits } = builtins({ github: { armMerge: async () => {}, pr: async () => pr, checks: async () => ({}), ...extra, mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
   const look = arm => waits['github.pr.merged'].check ? waits['github.pr.merged'].check({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } }) : waits['github.pr.merged']({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } });
   return { db, look, later: m => { t += m * 60000; }, merged: () => merged };
 };
@@ -119,4 +119,17 @@ test('a held alarm goes when the pull request now conflicts or fails its checks,
     await assert.rejects(s.look('armed'));
     assert.equal(s.db.alarms('T').length, 0, JSON.stringify(view));
   }
+});
+
+test('a required check with no run for the head is started again once after 5 minutes, and a restart is not repeated', async () => {
+  let starts = 0;
+  const s = setup({ checks: { failing: [], pending: [], missing: ['gate'], cancelled: [] } }, 'the host says blocked', { startChecks: async () => { starts++; return true; } });
+  await s.look('armed');
+  assert.equal(starts, 0);
+  s.later(6);
+  await s.look('armed');
+  assert.equal(starts, 1);
+  s.later(6);
+  await s.look('armed');
+  assert.equal(starts, 1);
 });
