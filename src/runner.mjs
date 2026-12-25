@@ -534,6 +534,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`move-to:${at}${redoTag()}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A move straight back to the repository the ticket just left is refused: noted once on the card, and one question names both.
+          if (bounceOf(db, ticket, to)) {
+            const here = db.ticket(ticket.id)?.repo ?? ticket.repo;
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `move-refused:${ticket.id}:${to}:${here}`, body: { text: `A move back to ${to} was refused: the ticket moved from ${to} to ${here} and nothing has changed since. It stays in ${here}.` } });
+            const q = { text: `Which repository owns this work: ${here} or ${to}?`, body: `The ticket moved from ${to} to ${here}, and the run there said ${to} owns the work. The two steps point at each other, so the move back was refused and the ticket stays in ${here}.\nMove it to ${to} and it starts again there. Keep it in ${here} and it starts again here.`,
+              choices: [{ label: `Keep it in ${here}`, description: `The ticket stays in ${here} and starts again there.` }, { label: `Move it to ${to}`, description: `The ticket moves to ${to} and starts again there; the move is allowed once.` }],
+              class: 'owner', suggestion: `Keep it in ${here}`, evidence: [`The ticket moved from ${to} to ${here}; the next run asked to move it back.`] };
+            const r = await askBlocked(db, Object.assign(new Error('the move back was refused'), { kind: 'fatal', blocked: true, question: q }), { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook, outputs });
+            if (r.again) continue;
+            return r;
+          }
           // An open pull request of this run is followed to its merge first (or closed, when the step says its work is not wanted):
           // the move is applied once it has merged, so the ticket never leaves a pull request with nothing that arms it (OSS-5254).
           const open = await openPull(db, { run, ticket, adapters, scope });
@@ -639,8 +650,20 @@ async function applyRepoMove(db, { run, sid, ticket, to, reason, adapters }) {
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${reason ? `: ${String(reason).slice(0, 500)}` : ''}` } });
   db.setStep(run, sid, 'done', { movedTo: to });
+  db.meta(`lastmove:${ticket.id}`, JSON.stringify({ from: cur.repo ?? ticket.repo ?? null, to, said: said(db, ticket.id) }));
   return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
 }
+
+// The ticket just moved from `to` into its repository and nothing since came from a person (an answer or a cancel): a move straight
+// back would bounce it between two repositories, one stop and one new run each time (OSS-5752: six bounces in 12 minutes).
+function bounceOf(db, ticket, to) {
+  let last;
+  try { last = JSON.parse(db.meta(`lastmove:${ticket.id}`) ?? 'null'); } catch { last = null; }
+  if (!last || last.from !== to || last.to !== (db.ticket(ticket.id)?.repo ?? ticket.repo)) return null;
+  return said(db, ticket.id) > (last.said ?? 0) ? null : last;
+}
+// How many answers and person entries the ticket holds: a move is allowed again once one is added after a move.
+const said = (db, id) => db.entries(id, 'answer').length + db.entries(id, 'person').length;
 
 // A wait step: done (null), or the run waits, goes back to an agent step or fails (the result).
 async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy }) {
@@ -1321,7 +1344,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
-    try { await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket }); }
+    try {
+      // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
+      const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });
+      if (saved && res.state !== 'done') db.kv(`finished:${runId}`, JSON.stringify(saved));
+    }
     catch (e) { log(`${runId} worktree not removed: ${e.message ?? e}`); }
   }
   log(`${ticket.id} ${res.state}`);
