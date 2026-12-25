@@ -75,7 +75,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
-import { handTurn, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
+import { handTurn, handRepairs, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
@@ -540,8 +540,8 @@ export function createController(db0, cfg) {
     step(there, far ? farVerdict(farMeter, db.now()) : null, machineSlots().remote);
     const m = machineSlots(), total = layoutOf(lanes, slots, pools).total;
     const machines = [...(here.hot ? [THIS_MACHINE] : []), ...(there.hot ? [farMeter?.name ?? OTHER_MACHINE] : [])];
-    db.setHeat(machines.length ? { total: Math.max(0, total - (m.local - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
-      slots: { local: { settings: m.local, total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
+    db.setHeat(machines.length ? { total: Math.max(0, total - (m["local"] - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
+      slots: { local: { settings: m["local"], total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
   }
   // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
@@ -550,9 +550,9 @@ export function createController(db0, cfg) {
   // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
 // slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
   const heated = L => {
-    const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap;
+    const m = machineSlots(), cut = m["local"] - m.localCap + m.remote - m.remoteCap;
     if (!(cut > 0)) return cooled(L);
-    const c = cells(db), spare = Math.max(0, c.local.length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
+    const c = cells(db), spare = Math.max(0, c["local"].length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
     return { ...cooled(L), total: Math.max(0, L.total - cut), spare };
   };
   const caps = () => { const m = machineSlots(); return { local: m.localCap, remote: m.remoteCap }; };
@@ -573,7 +573,7 @@ export function createController(db0, cfg) {
   const noCell = new Set();
   function localCell(r, step) {
     const at = cellsOf(r);
-    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarms().some(a => a.key === `nolocal:${r.id}`)) db.clearAlarm(`nolocal:${r.id}`); return true; }
+    if (!at.remote || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) { noCell.delete(r.id); if (db.alarmed(`nolocal:${r.id}`).count) db.clearAlarm(`nolocal:${r.id}`); return true; }
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
@@ -612,16 +612,16 @@ export function createController(db0, cfg) {
     const key = `handoff:${r.id}`;
     try { await adapters.agent.handOff({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket }, db: db0 }); }
     catch (e) {
-      if (e?.stays) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
+      if (e?.stays) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
       const why = String(e?.message ?? e);
       // A short fault (no network, a busy server) ends by itself: the run stays here and the next tick tries again. That is no fault to raise.
-      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${why.slice(0, 200)}`); return 'kept'; }
+      if (isShortFault(e)) { if (db.alarmed(key).count) db.clearAlarm(key); log(`${r.id} stays: ${why.slice(0, 200)}`); return 'kept'; }
       // The worktree path is long and says nothing: without it the reason of the refusal fits in the text.
       const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${why.replace(/the worktree \S+ was kept: /, '').slice(0, 300)}), so it stays here and waits for a local slot.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
       return 'kept';
     }
-    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    if (db.alarmed(key).count) db.clearAlarm(key);
     leaveFar(db, r.id);
     log(`${r.id} has no local cell: its work is on its branch and it goes ${where}`);
     return where;
@@ -641,13 +641,13 @@ export function createController(db0, cfg) {
     catch (e) {
       // A lost network (a host that does not resolve, a timeout) ends by itself: the run stays and the next pass tries again, so it is
       // logged once and raised never (it raised on every offline spell, 3 tickets at once).
-      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
+      if (isShortFault(e)) { if (db.alarmed(key).count) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
       const text = `${r.ticket} waits for a free slot on the other machine: its work is only there (${String(e?.message ?? e).slice(0, 200)}), so it cannot go on ${where === 'local' ? 'here' : 'on Railway'} yet.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays on the other machine: ${text}`); }
       return null;
     }
     handBackWaits.delete(r.id);
-    if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
+    if (db.alarmed(key).count) db.clearAlarm(key);
     leaveFar(db, r.id);
     log(`${r.id} finds no free slot on the other machine: its work is on its branch and it goes ${where}`);
     return where;
@@ -656,7 +656,7 @@ export function createController(db0, cfg) {
     const at = cellsOf();
     if (!at.remote) return;
     const c = cells(db);
-    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
+    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c["local"].length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
   }
 
   // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
@@ -1472,6 +1472,8 @@ export function createController(db0, cfg) {
   //   merge    | as checks
   //   turn     | the look handed it the turn (handTurn); its pull request closed, conflicts, fails or now clashes with main; a named
   //            | deadline; its own pr.merged event
+  //   repair   | the look gave it a place (handRepairs); its pull request closed or conflicts no more; its own pr.merged event
+  //   group    | the group's check moved on (the group code marks each run of the group); its pull request changed; its own events
   //   main     | the red main ended; its pull request changed; its own events
   //   files    | its pull request changed; its own events; deadlines: a growing wait, held alarm 60 min
   //   budget   | its own rule (src/actions-budget.mjs): no part of this look
@@ -1479,7 +1481,7 @@ export function createController(db0, cfg) {
   //            | safety look after 60 min
   // A step's error leaves no said: a transient fault waits for its time (notGreen and mainRed become checks and main: src/runner.mjs
   // holdMerge); any other fault goes back to its build or is held on its question or time (src/runner.mjs waitStep).
-  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files'];
+  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files', 'group', 'repair'];
   const mergeHold = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged') && !held.output.kind
     && MERGE_ON.includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr);
   const mergeLooked = held => mergeHold(held) && !!(adapters.githubFor || adapters.github?.prStates);
@@ -1539,7 +1541,7 @@ export function createController(db0, cfg) {
       continue;
     }
       // The wake and the seen mark are stored together: a stop between them never leaves a change seen and no run woken.
-      db.tx(() => { if (on !== 'turn' || flags.length) wakeMerge(id); db.kv(`${MERGE_SIG}${id}`, now); });
+      db.tx(() => { if (on === 'repair' ? flags.includes('closed') || !flags.includes('conflict') : on !== 'turn' || flags.length) wakeMerge(id); db.kv(`${MERGE_SIG}${id}`, now); });
     }
     if (db.kv(`${MERGE_DISAGREE}${group.hub.slug}`) !== String(disagree)) db.kv(`${MERGE_DISAGREE}${group.hub.slug}`, String(disagree));
     // A moved main changes no pull request's signature, yet may leave a green one behind: the holder of the turn reads, else one green one.
@@ -1589,6 +1591,7 @@ export function createController(db0, cfg) {
         soon(due());
       }
       for (const xs of Map.groupBy(runs, x => x.ticket.repo ?? '').values()) {
+        if (xs.some(x => x.on === 'repair')) for (const id of handRepairs(db, xs[0].ticket, may ??= mayStart())) wakeMerge(id);
         if (!xs.some(x => x.on === 'turn')) continue;
         const next = handTurn(db, xs[0].ticket, may ??= mayStart());
         if (xs.some(x => x.id === next && x.on === 'turn')) wakeMerge(next);
@@ -1609,7 +1612,7 @@ export function createController(db0, cfg) {
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
     if (u?.kind === 'event') {
-      const events = mergeHold(held) && held.output.said.on === 'turn' ? u.events.filter(e => e === 'pr.merged') : u.events;
+      const events = mergeHold(held) && ['turn', 'repair'].includes(held.output.said.on) ? u.events.filter(e => e === 'pr.merged') : u.events;
       return (events.length > 0 && db.eventSeen(r.ticket, held.at, events)) || (mergeHold(held) && db.kv(`${MERGE_WAKE}${r.id}`) !== null)
         || (!mergeLooked(held) && u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
         || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
