@@ -88,7 +88,11 @@ export const railwayOnly = (remote, ticket) => !!ticket?.repo && !!remote?.railw
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
-export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+export const burstOk = (db, ticket, remote, longestMs = 0) => {
+  if (!remote || noRoomHold(db) || !ticket?.repo) return false;
+  if (railwayOnly(remote, ticket)) return !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket.job) && !engineBound(ticket.body); // a mark that keeps a ticket here (HERE, NOCELL, a rewrite) never moves it off Railway
+  return farOk(db, ticket, remote, longestMs) && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+};
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
 // adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
