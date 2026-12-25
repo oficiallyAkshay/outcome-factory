@@ -106,11 +106,6 @@ export function readCheckIns(answer, proofs, now) {
 // is left to the agent read step. A source code cannot read at that moment gets an unread check-in with the reason, never an agent read.
 export const byCode = p => p.source?.type !== undefined && p.source.type !== 'judged-text';
 export { CODE_TIMEOUT };
-// A command's output as its one number ("42", "-1.5", "87%"), or null when it prints anything else.
-export function numberOf(out) {
-  const m = /^(-?\d+(?:\.\d+)?)%?$/.exec(String(out ?? '').trim());
-  return m ? Number(m[1]) : null;
-}
 const context = (run, extra = {}) => defaultContext({ machine: ENGINE_MACHINE, ...(run ? { shell: run } : {}), ...extra });
 // The check-in of one proof by code, with the checkout sync a command source needs first (src/repo-sync.mjs).
 export async function codeRead(p, { run, sync, ctx }) {
