@@ -24,7 +24,11 @@ const streaks = new Map();
 export function faultSoon(db, what, e, now = Date.now()) {
   const s = streaks.get(what) ?? { n: 0, since: now };
   s.n += 1; streaks.set(what, s);
-  if (s.n >= FAIL_STREAK && now - s.since >= FAIL_MS) fault(db, what, e);
+  if (s.n < FAIL_STREAK || now - s.since < FAIL_MS) return;
+  // Each further failed pass of the same fault would raise the standing alarm again and add one to its count: engine:ci-runner showed
+  // "raised 3 times" for one fault, three passes 30 seconds apart. The alarm is raised once, and again when its text changes.
+  try { if (db.alarms().some(a => a.key === `engine:${what}` && a.text === `${what}: ${e?.message ?? e}` && a.count > 0)) return; } catch {}
+  fault(db, what, e);
 }
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
 export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapshot alarm whose second copy failed (src/db.mjs)
