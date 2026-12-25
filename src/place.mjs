@@ -81,6 +81,9 @@ export function remoteHold(meter, guard, now) {
 }
 
 
+// A ticket of a repository only a Railway cell can host (remoteSlots.railwayOnly): it takes a free cell or waits, and never runs on the other machine or here.
+export const railwayOnly = (remote, ticket) => !!ticket?.repo && !!remote?.railwayOnly?.includes(ticket.repo);
+
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
