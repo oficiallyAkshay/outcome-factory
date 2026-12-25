@@ -19,3 +19,5 @@ At the first start the engine seeds the table from what is in force (a board ove
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+A repository in `adapters.agent.remoteSlots.railwayOnly` (also listed in `repos`) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
