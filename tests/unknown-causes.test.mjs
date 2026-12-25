@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'push-screen-refused']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'push-key-refused', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -179,4 +179,16 @@ test('a push the screen refuses goes back to the agent once, and the run ends wi
   assert.equal(pushes, 2);
   assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /refused: private-word x1/);
   assert.equal(db.keyed('ask:').length, 0);
+});
+
+test('a push the guard refuses for a key, as the run record holds it, ends as push-key-refused with no owner question', async () => {
+  const text = "push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)\nerror: failed to push some refs to 'https://example.invalid/org/repo.git'";
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-key-refused');
+  assert.match(git.sendBack, /one commit of the same tree/);
+  const { db, engine } = board(() => { throw git; });
+  await executeRun(db, 'S-1#1', engine);
+  assert.equal(faults(db)[0]?.body.code, 'push-key-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
 });

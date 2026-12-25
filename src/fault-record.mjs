@@ -33,6 +33,7 @@ export const RAISED = {
   'pr-closed': 'The pull request of the run was closed without merging, and opening it again did not hold',
   'pr-empty': 'The pull request changes no files, so there is nothing to merge',
   'unknown-revision': 'Git refused a revision or branch name that this checkout does not hold',
+  'push-key-refused': 'The push guard refused the branch because its new commits hold a key, and a key is never pushed',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
