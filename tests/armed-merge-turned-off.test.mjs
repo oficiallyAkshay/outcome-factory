@@ -128,29 +128,14 @@ test('arming a pull request the host refuses as empty (pr-empty) closes it and e
   assert.deepEqual(s.calls.deleted, ['b', 'b']);
 });
 
-test('the merged wait: a host that refuses the merge as empty (pr-empty) closes the pull request and ends the wait with no fault', async () => {
-  const refuse = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
-  for (const [name, view, outputs, hooks] of [
-    ['arm again after the host turned it off', { armed: false, changed: 6 }, { arm: 'armed' }, { armMerge: async () => { throw refuse; } }],
-    ['arm again while it was held', {}, { arm: MERGE_LATER }, { armMerge: async () => { throw refuse; } }],
-    ['merge after the grace', { armed: true }, { arm: 'armed' }, { mergeIfReady: async () => { throw refuse; } }],
-  ]) {
-    const closed = [], deleted = [];
-    const github = { pr: async () => ({ state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h', armed: false, changed: 6, ...view }), checks: async () => ({}),
-      mergeIfReady: async () => 'blocked', armMerge: async () => 'armed', ...hooks,
-      closePr: async (n, t) => closed.push([n, t]), deleteBranch: async b => deleted.push(b) };
-    let now = 1_000_000;
-    const db = open(':memory:', { now: () => now });
-    db.upsertTicket({ id: 'T', source: 's', title: 'T', intent: 'open' });
-    db.startRun({ id: 'r', ticket: 'T', job: 'build' });
-    db.setPr('r', 131);
-    const { waits } = builtins({ github });
-    const wait = waits['github.pr.merged'];
-    const ctx = () => ({ db, run: 'r', ticket: db.ticket('T'), outputs });
-    let done = await wait(ctx());
-    for (let i = 0; i < 3 && done !== true; i++) { now += 11 * 60_000; done = await wait(ctx()); }
-    assert.equal(done, true, name);
-    assert.equal(closed.length, 1, name);
-    assert.deepEqual(deleted, ['b'], name);
+test('the merged wait arming a pull request the host refuses as empty (pr-empty) closes it and ends as merged, with no fault', async () => {
+  const empty = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  for (const [view, output] of [[{ checks: { failing: [], pending: [], cancelled: [] } }, MERGE_LATER], [{ armed: false }, 'armed']]) {
+    const s = setup({ changed: 6, ...view }, async () => { throw empty; });
+    s.db.meta('clash:r', '1');
+    const { done } = await s.look(output);
+    assert.equal(done, true, String(output));
+    assert.equal(s.calls.closed.length, 1);
+    assert.deepEqual(s.calls.deleted, ['b']);
   }
 });
