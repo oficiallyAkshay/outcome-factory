@@ -190,9 +190,11 @@ test('a repository with a rule on GitHub and no setting gets the hold and the re
   const f = noSetting([ruleOf('gate'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'failure', 'gate'), head, ...tail]);
   assert.deepEqual(await f.g.requiredChecks(), ['gate']);
   assert.equal((await f.g.mainRun()).conclusion, 'failure', 'the repair reads main');
+  const rules = () => f.calls.filter(c => c.includes('rules/branches/main')).length;
+  assert.equal(rules(), 1, 'the answer is kept for a day');
   assert.equal(await f.g.armMerge(3), MERGE_LATER, 'the hold: a merge waits while main is red');
   assert.equal(await f.g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair passes');
-  assert.equal(f.calls.filter(c => c.includes('rules/branches/main')).length, 1, 'the answer is kept for a day');
+  assert.equal(rules(), 3, 'each merge reads the rules itself, never the kept ones');
   const t = rig(); // the controller side: a hub with no setting still feeds readMain
   t.h.requiredCheck = undefined; t.h.requiredChecks = async () => ['gate'];
   t.h.main = result('c1', 'failure');
@@ -596,13 +598,13 @@ test('a "repaired" answer is written as a repaired failure, never as a culprit',
   assert.equal(withLead('Broken by: commit x.\n\nrest', t.text), `${t.text}\n\nrest`);
 });
 
-test('a red main or an unfinished tip is looked at again after 10 minutes though the tip stays, a finished green one after an hour', async () => {
+test('a red main or an unfinished tip is looked at again after a minute though the tip stays, a finished green one after an hour', async () => {
   let t = 1_000_000, reads = 0, result = { sha: 'c1', tip: 'c1', conclusion: 'success' };
   const db = open(':memory:');
   const hub = { slug: 'o/same-tip', requiredCheck: 'gate', mainRun: async () => { reads++; return result; }, runFailures: async () => ({ tests: [], log: '' }) };
   const ctx = { db, hub, now: () => t };
   db.kv('mainred:tip:o/same-tip', 'c1');
-  const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 11 * 60_000; await lookMain(ctx); return reads; };
+  const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 59_000; await lookMain(ctx); assert.equal(reads, 1, 'no second look within the minute'); t += 1000; await lookMain(ctx); return reads; };
   assert.equal(await looks(), 1);
   // An older commit's result is not the tip's own, and neither is no result.
   for (result of [{ sha: 'c0', tip: 'c1', conclusion: 'success' }, { sha: 'c2', tip: 'c2', conclusion: 'success' }, null]) assert.equal(await looks(), 2, JSON.stringify(result));
@@ -618,6 +620,6 @@ test('a green main that turns red on the same tip after a look is seen by the ne
   db.kv('mainred:tip:o/late', 'c1');
   await lookMain(ctx);
   result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
-  t += 10 * 60_000; await lookMain(ctx);
+  t += 60_000; await lookMain(ctx);
   assert.deepEqual(off, ['o/late']);
 });

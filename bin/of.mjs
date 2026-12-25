@@ -32,6 +32,7 @@ import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { pace as joinPasses } from '../src/pace.mjs';
+import { FULL_MS } from '../src/pass-gate.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
@@ -441,8 +442,8 @@ const commands = {
     const arm = () => {
       clearTimeout(dueTimer); dueTimer = null;
       if (sched.closed) return;
-      const ms = b.ctl.nextDue?.();
-      if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
+      const ms = Math.min(b.ctl.nextDue?.() ?? Infinity, FULL_MS); // never later than the full check (src/pass-gate.mjs)
+      dueTimer = setTimeout(() => wake(), Math.max(ms + 5, 1000)); dueTimer.unref?.();
     };
     const p = sched.own(joinPasses(() => wake())); // wakes from other processes join the next pass
     const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); } faults.slow(Date.now() - t0); };
