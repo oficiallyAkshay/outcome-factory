@@ -1,0 +1,1 @@
+The engine asks once for each turn of its work whether another process wrote to the board, not before every read, and keeps more of the database in memory. A pass over a large board takes about 20 percent less processor time.
