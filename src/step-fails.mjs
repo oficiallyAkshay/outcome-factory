@@ -41,6 +41,11 @@ export function recordHandled(db, { ticket, sid }, how, extra = {}) {
   return n;
 }
 
+// The agent's own verdict on a failed step: the work cannot be done as written, is not reachable, or needs more sessions. A retry or a new
+// ticket cannot change it, so it is held on the ticket with its reason (src/runner.mjs unknownFault).
+const VERDICT = /cannot be (?:done|built|made|reached) as written|can ?not be done as written|not reachable|unreachable|needs? more (?:than one )?sessions?|more than one session|too (?:big|large) for one session/i;
+export const isVerdict = failed => !!failed && (failed.verdict === true || VERDICT.test(`${failed.reason ?? ''} ${failed.suggestion ?? ''}`));
+
 // The instruction an automatic retry gives the step: the try, the last reason, what was tried, what the agent suggested.
 export function retryText({ n, max, error, failed }) {
   const head = `This is try ${n + 1} of ${max + 1} of this step.`;

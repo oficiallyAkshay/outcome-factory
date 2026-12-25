@@ -34,7 +34,7 @@ import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
-import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -1143,6 +1143,7 @@ const ONE_COMMIT = 'Make this branch one commit on top of the newest main with t
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
 async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, adapters, rules) {
   if (found.where === 'owner') return null;
+  if (found.where === 'verdict') return holdFailure(db, { ticket, run, sid, error, failed }, found.cause, db, adapters);
   if (found.where === 'archived') return holdArchived(db, { ticket, run, sid, error });
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
@@ -1190,6 +1191,12 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
   // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
   if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
+  // The agent's own verdict that the work cannot be done as written: no retry and no unblock ticket; the reason goes on the ticket itself.
+  if (isVerdict(failed)) {
+    const cause = `The agent ended the step as failed and says the work cannot be done as written. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}`;
+    db.addEntry({ ticket, kind: 'note', key: `verdict:${run}:${sid}`, body: { text: `${cause}. What it tried: ${String(failed.tried ?? 'it did not say').slice(0, 500)}. What it suggested: ${String(failed.suggestion ?? 'nothing').slice(0, 500)}. No ticket was filed to unblock it.` } });
+    return { found: { where: 'verdict', kind: 'verdict', cause } };
+  }
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   if (n >= max) {
     return failed
