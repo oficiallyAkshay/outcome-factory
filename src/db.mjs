@@ -879,6 +879,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const eventsPast = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
     WHERE rowid > ? AND rowid <= ? AND NOT (type='pr.merged' AND source='engine') AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
       OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY rowid`);
+  // The same events of a few tickets only, read by the index on the ticket: for a process that has not read the list. Each job is its own
+  // process and asks once, as its run ends and with the database's write lock held: the whole list there read every event of the board
+  // (0.5 to 4 s on a live board, 2026-12-25), and the engine and every other job stood still for it.
+  const eventsNear = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
+    WHERE ticket IN (SELECT value FROM json_each(?)) AND at > ? AND NOT (type='pr.merged' AND source='engine') AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
+      OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY at, rowid`);
   const proofEventList = () => {
     const to = newestEvent.get().id ?? 0;
     if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(r => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
@@ -1681,6 +1687,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The stored events a proof can wait for, of these tickets (null: of every ticket), that arrived after `since`, oldest first (src/proof-schedule.mjs).
     eventsOf(tickets, since = -Infinity) {
       const want = tickets && new Set(tickets);
+      if (want && !proofEvents.to) return eventsNear.all(JSON.stringify([...want]), since === -Infinity ? Number.MIN_SAFE_INTEGER : since).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
       return proofEventList().filter(e => e.at > since && (!want || want.has(e.ticket)));
     },
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
