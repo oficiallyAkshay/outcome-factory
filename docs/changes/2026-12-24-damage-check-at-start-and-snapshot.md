@@ -1,0 +1,1 @@
+The engine now checks the work database for damage when it starts, before an update switches versions and on each new snapshot. It no longer checks in every job process and command, so they open a large database much faster. A snapshot that fails the check raises the `snapshot` alarm, and the older snapshots stay.

@@ -26,7 +26,7 @@ process.on('SIGINT', () => { stopping = true; });
 // a closed pipe must not end the job.
 for (const s of [process.stdout, process.stderr]) s.on('error', () => {});
 
-const db = open(o.db);
+const db = open(o.db, { job: true });
 // A cancel asked for while no engine holds this job (a job handed over by an update restart). On the first sight of it
 // the job stops the way a SIGTERM does (the runner ends the run as cancelled and records its steps), and its agents go
 // at once; the whole group is killed only after a grace. The controller that owns the job signals it directly.

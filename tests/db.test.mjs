@@ -253,7 +253,7 @@ test('tx keeps the original error when SQLite already rolled the transaction bac
   assert.equal(db.tx(() => 7), 7); // the connection stays usable and depth is reset
 });
 
-test('a snapshot is kept before a migration climb and the newest few are kept', () => {
+test('a snapshot is kept before a migration climb and the newest few are kept', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'old.db');
@@ -265,14 +265,14 @@ test('a snapshot is kept before a migration climb and the newest few are kept', 
     const copy = new DatabaseSync(snaps[0]);
     assert.equal(copy.prepare(`SELECT id FROM tickets`).get().id, 'kept');
     copy.close();
-    for (let i = 0; i < 8; i++) { db.snapshot(); }
+    for (let i = 0; i < 8; i++) { await db.snapshot(); }
     assert.equal(snapshots(path).length, 6, 'the newest 5 and the pre-migration copy');
     assert.ok(snapshots(path).includes(snaps[0]));
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('pruning keeps the newest 5, the newest pre-migration copy and the newest copy of each of the last 7 days', () => {
+test('pruning keeps the newest 5, the newest pre-migration copy and the newest copy of each of the last 7 days', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'work.db');
@@ -284,7 +284,7 @@ test('pruning keeps the newest 5, the newest pre-migration copy and the newest c
     const put = (t, v) => writeFileSync(join(folder, `${String(t).padStart(15, '0')}-v${v}.db`), 'x');
     put(at(40, 12), 3); put(at(30, 12), 4); // the later of the two is the newest pre-migration copy
     for (let d = 1; d <= 9; d++) { put(at(d, 12), SCHEMA_VERSION); put(at(d, 13), SCHEMA_VERSION); } // two a day
-    db.snapshot();
+    await db.snapshot();
     const kept = snapshots(path).map(f => f.slice(f.lastIndexOf('/') + 1).replace(/^0*(\d+)-v(\d+)\.db$/, '$1:$2'));
     const old = kept.filter(n => Number(n.split(':')[0]) < at(0, 0)); // the copy this call took is from today
     assert.equal(kept.length, old.length + 1);
@@ -293,12 +293,12 @@ test('pruning keeps the newest 5, the newest pre-migration copy and the newest c
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('with a copy folder set, a snapshot also lands there and the same prune rule applies; a failed second copy raises but leaves the copy beside the database', () => {
+test('with a copy folder set, a snapshot also lands there and the same prune rule applies; a failed second copy raises but leaves the copy beside the database', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'work.db'), away = join(dir, 'away');
     const db = open(path, { copyTo: away });
-    for (let i = 0; i < 8; i++) { db.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
+    for (let i = 0; i < 8; i++) { await db.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
     const names = d => readdirSync(d).filter(f => f.endsWith('.db')).sort();
     assert.equal(names(away).length, 5);
     assert.deepEqual(names(away), names(`${path}.snapshots`));
@@ -307,7 +307,7 @@ test('with a copy folder set, a snapshot also lands there and the same prune rul
     writeFileSync(file, 'x');
     const bad = open(path, { copyTo: join(file, 'under') }); // a folder cannot be made under a file
     const before = snapshots(path).length;
-    assert.throws(() => bad.snapshot());
+    await assert.rejects(bad.snapshot());
     assert.equal(snapshots(path).length, Math.min(before + 1, 5), 'the copy beside the database was still taken');
     bad.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -322,12 +322,12 @@ test('the tick reads only the cancelled runs that opened a pull request and are 
   assert.match(plan, /events_ticket_at/);
 });
 
-test('a boot whose migration fails again and again leaves the good snapshots as they were', () => {
+test('a boot whose migration fails again and again leaves the good snapshots as they were', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'bad.db');
     const first = open(path);
-    for (let i = 0; i < 3; i++) { first.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
+    for (let i = 0; i < 3; i++) { await first.snapshot(); Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 3); }
     first.raw.exec(`UPDATE meta SET value='6' WHERE key='version'`); // step 7 adds a column that is already there: it fails
     first.close();
     const before = snapshots(path);
@@ -337,11 +337,11 @@ test('a boot whose migration fails again and again leaves the good snapshots as 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a corrupt work database refuses to start and names the newest snapshot', () => {
+test('a corrupt work database refuses to start and names the newest snapshot', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'work.db');
-    const db = open(path); db.snapshot(); db.close();
+    const db = open(path); await db.snapshot(); db.close();
     const snap = snapshots(path)[0];
     const buf = readFileSync(path); for (let i = 100; i < buf.length; i++) buf[i] = 0xAB;
     writeFileSync(path, buf); rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
@@ -349,11 +349,11 @@ test('a corrupt work database refuses to start and names the newest snapshot', (
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a deleted or empty work database is never replaced by a fresh one while snapshots exist', () => {
+test('a deleted or empty work database is never replaced by a fresh one while snapshots exist', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'work.db');
-    const db = open(path); db.snapshot(); db.close();
+    const db = open(path); await db.snapshot(); db.close();
     rmSync(path); rmSync(`${path}-wal`, { force: true }); rmSync(`${path}-shm`, { force: true });
     assert.throws(() => open(path), /snapshots of it exist/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -389,16 +389,16 @@ test('a run that has not ended keeps its pull request across the climb from v0.3
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('a snapshot that was cut off leaves no half-written copy or journal behind: the next snapshot sweeps them', () => {
+test('a snapshot that was cut off leaves no half-written copy or journal behind: the next snapshot sweeps them', async () => {
   const dir = tmp();
   try {
     const path = join(dir, 'w.db');
     const db = open(path);
-    db.snapshot();
+    await db.snapshot();
     const folder = `${path}.snapshots`;
     writeFileSync(join(folder, '000000000000001-v1.db.part'), 'half');
     writeFileSync(join(folder, '000000000000001-v1.db.part-journal'), 'half');
-    db.snapshot();
+    await db.snapshot();
     assert.deepEqual(readdirSync(folder).filter(f => f.includes('.part')), []);
     assert.ok(snapshots(path).length >= 1);
     db.close();

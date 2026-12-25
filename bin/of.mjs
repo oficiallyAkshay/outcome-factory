@@ -40,7 +40,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -117,7 +117,7 @@ async function boot() {
   try { const b = await bootOne(cfg0); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
 async function bootOne(cfg) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true });
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check: true }); // the engine start checks the whole file
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
@@ -535,9 +535,7 @@ const commands = {
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
     // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
-    const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: () => {
-      try { b.db.pruneRunInputs(); b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); }
-    } } }, { db: b.db });
+    const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: work.track('snapshot', () => snapshotPass(b.db)) } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
