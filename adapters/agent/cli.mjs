@@ -498,9 +498,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
       const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
         if (e?.stayHere) { const wait = stayLocal(db, runId, e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
-        if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
-        const wait = stayLocal(db, runId, 'its repository is archived on GitHub');
-        if (ticket?.id) markHere(db, ticket.id, 'its repository is archived on GitHub, so its branch cannot go to the other machine', 'other');
+        // A branch the push screen refuses cannot go out either: the step runs here, where the build writes the text another way.
+        const screened = e?.faultCause === 'push-screen-refused';
+        if (!screened && !ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
+        const reason = screened ? 'the push screen refused its branch' : 'its repository is archived on GitHub';
+        const wait = stayLocal(db, runId, reason);
+        if (ticket?.id) markHere(db, ticket.id, `${reason}, so its branch cannot go to the other machine`, 'other');
         if (wait) throw wait;
         return false;
       });
