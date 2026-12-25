@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { watchingLabel } from './fault-watch.mjs';
 import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -103,7 +104,7 @@ function labeler(db) {
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
+    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 

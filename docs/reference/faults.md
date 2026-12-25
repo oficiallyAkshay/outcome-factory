@@ -37,3 +37,23 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
+
+## `faults --closed-early`
+
+```bash
+outcome-factory faults --closed-early [--config <file>]
+```
+
+Prints one number: how many engine fault fixes closed before the fault was shown gone. The goal is 0. It reads the database and changes nothing.
+
+| Part | Adds |
+| --- | --- |
+| Done, not confirmed | 1 for each fix done since the first confirmed one that is not confirmed and has no reason reverted, duplicate or cancelled-by-owner. |
+| Fault came again | 1 for each confirmed fix with the same fault on a version that holds the fix that is not open again. |
+| Unconfirmed with a pass | 1 for each fix that ended unconfirmed and has a pass entry. |
+| Still waiting | 1 for each ticket that waits on a fix that is merged and held by the running engine. |
+| No fix confirmed | 1 when no fix is confirmed yet. |
+
+## A fix stays open after its merge
+
+A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says "Part of", not "Closes". The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.

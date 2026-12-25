@@ -96,7 +96,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   }
   if (text.includes(SEEN_ERROR)) return { where: 'engine', kind: 'no-pictures', cause: `The build changes something the owner sees and gave no pictures after ${SEEN_TRIES} send-backs, the last a fresh try that only takes them: ${text.slice(0, 300)}. The runbook or the picture check does not get the build to its pictures.` };
   if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
-  if (/^invalid result: \$\.leftOut/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
+  if (/^invalid result: \$\.(leftOut|faultTest)/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
     const rounds = record(db, ticket, run, sid).redos.filter(r => r.text.startsWith("The pull request's checks failed")).length;

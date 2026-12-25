@@ -42,3 +42,7 @@ export function childRefusal(db, place, { kind = null, parentJob = 'review', clo
   if (!closedOk && ended(at) && !hasReview(at, parentJob)) return `${place} is closed and is no outcome, so a child under it has no open outcome above it`;
   return null;
 }
+
+// A fault fix that is merged and held by the running engine holds nothing: its broken ticket is free (src/fault-watch.mjs sets the flag
+// when the engine first holds the fix). The one test of it: the router, the planner and the card read holds through it.
+export const faultFree = (db, id) => db.kv(`faultfree:${id}`) === '1';

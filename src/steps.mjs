@@ -22,7 +22,7 @@ import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
-import { coveredBy, linkLine } from './fixes.mjs';
+import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
@@ -37,6 +37,8 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordPull } from './pull-record.mjs';
 import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
+import { isFaultFix, watchFix } from './fault-watch.mjs';
+import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
 import { readDue, countProofs, PROOF_SENDS } from './proof-read.mjs';
@@ -182,6 +184,13 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return none();
       const a = { branch: branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), base: step.base, cwd: step.cwd, ticket: ticket.id };
       if ((await hub(ticket).changed?.(a)) === false) return none();
+      // A fault fix names the test that reproduces the cause, in a file its change holds (src/fault-watch.mjs): sent back twice, then it fails.
+      if (db && isFaultFix(db, ticket.id)) {
+        const r = Object.values(outputs).findLast(v => v?.status === 'done' || v?.faultTest) ?? {};
+        const files = await Promise.resolve(hub(ticket).changedFiles?.(a)).catch(() => null);
+        const bad = files && faultTestFault(r, files);
+        if (bad) throw Object.assign(new Error(`invalid result: ${bad}`), { sendBack: `Your result is not taken: invalid result: ${bad} Fix it, commit, and send the whole RESULT line again with "faultTest".` });
+      }
       try { return await hub(ticket).push(a); }
       catch (e) {
         // A branch of old history is never pushed. The clone's old branches leave refs/heads and refs/remotes, the next try starts from the
@@ -225,6 +234,8 @@ export function builtins(adapters, rules = {}) {
         const lines = [...screenLines(screens), ...mockLines(mock)];
         if (lines.length) pr.body += `\n\n${lines.join('\n')}`;
       }
+      // A fault fix is only part of its ticket: the ticket stays open and watches until the fault is shown gone (src/fault-watch.mjs).
+      if (db && isFaultFix(db, ticket.id)) pr.body += '\n\nPart of an engine fault fix: its ticket stays open until the fault is shown gone.';
       if (kind) pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
@@ -540,10 +551,14 @@ export function builtins(adapters, rules = {}) {
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
-      if (noPr(outputs)) return true;
+      // A fault fix (or one that changed nothing) waits after its deploy until the fault is shown gone: no agent runs and no slot is held.
+      const watched = isFaultFix(db, ticket.id);
+      if (noPr(outputs)) return watched ? watchFix(db, { ticket, hub: hub(ticket, run), tracker: adapters.tracker, pr: null, outputs, policy: rules.policy }) : true;
       const state = await hub(ticket, run).deploy?.(pullOf(db, run));
       if (state === 'failure') throw Object.assign(new Error(`the deploy of pull request ${pullOf(db, run)} failed`), { kind: 'fatal' });
-      return state == null || state === 'success';
+      const deployed = state == null || state === 'success';
+      if (!deployed || !watched) return deployed;
+      return watchFix(db, { ticket, hub: hub(ticket, run), tracker: adapters.tracker, pr: pullOf(db, run), outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy });
     },
   };
   return { code, waits };
