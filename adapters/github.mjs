@@ -10,7 +10,7 @@ import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
 import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
-import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, NO_REBASE_TEXT } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -642,7 +642,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const b = bare(baseName ?? 'HEAD', remote);
       try { await fetchBase(b, dir, remote); } catch (e) { throw pushError(e, branch); }
       // Its root commits are read against the remote main's, fresh: a branch of old history is never pushed (src/roots.mjs).
-      await checkRoots(git, { branch, commit: ours, main: `refs/remotes/${remote}/${b}`, own: ownRootBranches });
+      await checkRoots(git, { branch, commit: ours, main: `refs/remotes/${remote}/${b}`, own: ownRootBranches }).catch(e => { throw e?.faultCause === 'remote-main-unread' ? mainUnread(branch, e.cause) : e; });
       if (!ownRoot(branch, ownRootBranches)) {
         try { await git('merge-base', '--is-ancestor', `refs/remotes/${remote}/${b}`, ours); }
         catch (e) {
