@@ -77,7 +77,7 @@ export const MAX_CHECKING = 8;
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
-import { handTurn, turnHolder, repairTicket, urgentTicket } from './merge-turn.mjs';
+import { handTurn, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
@@ -1097,7 +1097,7 @@ export function createController(db0, cfg) {
     // once and filled the memory). Work that goes back into a slot comes first and has no such limit; the checking runs follow in line:
     // the holder of the merge turn or a repair of a red main, then an urgent ticket, then the wait that began first.
     const checkOnly = r => { const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h); };
-    const lineRank = r => { const t = db.ticket(r.ticket); return turnHolder(db, t ?? { id: r.ticket }) === r.id || repairTicket(t) ? 0 : urgentTicket(db, t) ? 1 : 2; };
+    const lineRank = r => { const t = db.ticket(r.ticket); return turnHolder(db, t ?? { id: r.ticket }) === r.id || repairTicket(t) ? 0 : urgentByTree(db, t) ? 1 : 2; };
     const byWork = slotOrder(db), inLine = new Map(db.runsIn('waiting').filter(checkOnly).map(r => [r.id, { rank: lineRank(r), at: db.waitingStep(r.id).at }]));
     const walk = db.runsIn('waiting').sort((a, b) => (inLine.has(a.id) - inLine.has(b.id))
       || (inLine.has(a.id) ? inLine.get(a.id).rank - inLine.get(b.id).rank || inLine.get(a.id).at - inLine.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
