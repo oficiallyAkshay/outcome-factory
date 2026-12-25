@@ -28,8 +28,9 @@ import { buildJobOf, mendHung } from './hung-build.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
+import { passGate } from './pass-gate.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
-import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
+import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf, forgetMet } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -48,7 +49,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -133,7 +134,7 @@ export function createController(db0, cfg) {
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
   const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call'); } finally { try { const at = Number(db.meta('tick') ?? 0); if (!at || db.now() - at > 30_000) db.meta('tick', db.now()); } catch { /* the clock is a courtesy */ } } }; // a fresh mark is left alone, so a quiet tick writes nothing
-  const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
+  const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
   // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
@@ -183,6 +184,9 @@ export function createController(db0, cfg) {
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
+  // The parts that start nothing run when their tables change, and all of them on the full check (cfg.gates false: on every pass).
+  const fullCheck = passGate(db, { off: cfg.gates === false, log });
+  let reconfigured = false;
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
@@ -195,6 +199,10 @@ export function createController(db0, cfg) {
   let tmpSwept = false;
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
+  // A folder that could not be cleared is tried again after a minute, then after twice as long each time, up to an hour: each try saves the
+  // branch with a push, and a push that a hook refuses uses the turn of every other push. A restart of the engine tries once at once.
+  const SWEEP_AGAIN_MS = 60_000, SWEEP_AGAIN_MAX_MS = 3_600_000;
+  const sweepLater = new Map(); // run id -> { wait, at }: the last wait, and when the next try is due
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
@@ -445,8 +453,11 @@ export function createController(db0, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      if (db.now() < (sweepLater.get(r.id)?.at ?? 0)) { unswept.add(r.id); continue; }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); sweepLater.delete(r.id); }
       catch (e) {
+        const wait = Math.min(2 * (sweepLater.get(r.id)?.wait ?? SWEEP_AGAIN_MS / 2), SWEEP_AGAIN_MAX_MS);
+        sweepLater.set(r.id, { wait, at: db.now() + wait });
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
       }
@@ -672,7 +683,7 @@ export function createController(db0, cfg) {
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
     const stays = (r, t) => checking.has(r.id) || (t.stage === 'done' && db.pr(r.id) !== null)
-      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && holdReason(db, { ...t, stage: 'ready' })?.code === 'kids') || agentDone(db, r)));
+      || (moves(r) && (db.pr(r.id) !== null || r.job === FILING_JOB || r.job === REPORT_JOB || r.job === WATCH_JOB || r.job === PROOF_JOB || (db.children(t.id).length > 0 && readyHold(db, t)?.code === 'kids') || agentDone(db, r)));
     // A change of order stops a run only for an Urgent ticket that the start plan cannot seat (no free cell of any kind it may take)
     // and that may take this run's cell: a local cell goes to any ticket, a cell of the other machine to one that may run there. Each
     // such ticket stops one run, the lowest ranked first. Any other run the order drops finishes, and the new order applies to the
@@ -876,6 +887,9 @@ export function createController(db0, cfg) {
     mayAnswers.clear();
     if (!paused) disarmedHold.clear();
     sharedWatcher();
+    // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
+    if (fullCheck.begin(db.now(), reconfigured || (wasPaused && !paused))) forgetMet(db);
+    reconfigured = false;
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
@@ -919,7 +933,7 @@ export function createController(db0, cfg) {
     // A look that waits only for a slot is not late: the run found no free slot (its mark), so there is nothing to ask the owner. The
     // question comes only when a slot was free and the look still did not start (live, 2026-12-24).
     const waitsOnlyForSlot = id => db.kv(`${PICK_WAIT}${id}`) !== null || db.runsIn('waiting').some(r => r.ticket === id && db.kv(`${SLOT_WAIT}${r.id}`) !== null);
-    try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(holdReason(db, { ...t, stage: 'ready' })?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
+    try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(readyHold(db, t)?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
     try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
@@ -1004,10 +1018,10 @@ export function createController(db0, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
-    try { unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) }); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
+    try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], () => unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) })); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
-    await slow('old-waits', oldWaitTick);
+    await slow('old-waits', oldWaitTick); // on every pass: a wait let go frees its slot, so a run may start
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1061,7 +1075,7 @@ export function createController(db0, cfg) {
       // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -1141,8 +1155,9 @@ export function createController(db0, cfg) {
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
-      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
-      noteClears(db, [...SIDE_JOBS]);
+      let changed = false;
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
+      await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...SIDE_JOBS]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
@@ -1568,6 +1583,8 @@ export function createController(db0, cfg) {
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
   // time. The board line names the limit and its end (the latest retry time of the steps held on it) and goes with the last of them.
   const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
+  // A failed GitHub token pool (adapters/github.mjs lender) stops reads of GitHub alone: it holds the runs that need one, never a new start.
+  const onPool = o => o?.kind === 'transient' && !o.remote && POOL_FAULT_TEXT.test(String(o.error ?? ''));
   // The Actions budget hold (src/actions-budget.mjs): its own pass, so the ticket that carries the question needs no look.
   async function budgetTick() {
     const hubOf = id => adapters.githubFor?.(db.ticket(id), db.runsOf(id).findLast(r => db.pr(r.id))?.id) ?? adapters.github;
@@ -1693,5 +1710,5 @@ export function createController(db0, cfg) {
     return { handed: ids };
   }
 
-  return { settleExit, tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { settleExit, tick, nextDue, isPaused: () => paused, wasFull: fullCheck.wasFull, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }

@@ -1,1 +1,1 @@
-A run whose pull request is closed without merging now stops with its own cause code, `pr-closed`, instead of `unknown`.
+A pull request closed without merging now stops its run with its own cause code, `pr-closed`, instead of `unknown`, so it is no longer counted as `unknown`.

@@ -28,8 +28,11 @@ export const RAISED = {
   'worktree-branch': 'The run worktree is on a branch other than its own',
   'note-refused': 'The release note still broke the writing rules after every send-back',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
+  'branch-unread': 'The branch of a run is in neither the local branches nor the remote ones, so its changes cannot be read',
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
-  'pr-closed': 'The pull request of a run was closed without merging, so the merge wait has nothing left to wait for',
+  'pr-closed': 'The pull request of the run was closed without merging, so its work did not land',
+  'unknown-revision': 'Git refused a revision or branch name that this checkout does not hold',
+  'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.

@@ -19,6 +19,17 @@ test('streamTeam picks the team with most of the stream outcomes, the first on a
   assert.equal(streamTeam(db, null, { inStream }), null);
 });
 
+test('streamTeam counts open outcomes first; closed ones only when none is open', () => {
+  const db = open(':memory:');
+  const mk = (id, team, intent) => db.upsertTicket({ ...head(id, team), intent });
+  for (let i = 1; i <= 4; i++) mk(`A-${i}`, 'A', 'closed');
+  for (let i = 1; i <= 2; i++) mk(`B-${i}`, 'B', 'open');
+  mk('C-1', 'C', 'closed'); mk('C-2', 'C', 'closed'); mk('D-1', 'D', 'closed');
+  const inStream = s => (s === 'mixed' ? ['A-1', 'A-2', 'A-3', 'A-4', 'B-1', 'B-2'] : ['A-1', 'A-2', 'A-3', 'A-4', 'C-1', 'C-2', 'D-1']);
+  assert.equal(streamTeam(db, 'mixed', { inStream }), 'B');
+  assert.equal(streamTeam(db, 'closed', { inStream }), 'A');
+});
+
 function fake({ existing = [], dupOnCreate = false } = {}) {
   const calls = []; let n = 0;
   const fetchImpl = async (url, init) => {

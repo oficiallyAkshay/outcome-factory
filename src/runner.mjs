@@ -724,6 +724,12 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
         return { state: 'waiting', step: sid };
       }
     }
+    // A pull request closed without merging (by hand, or by a stray sweep) is no question and no engine fault: the build runs again
+    // on its branch and the push opens a new pull request, up to the step's redo rounds. Once they are spent, pr-closed stops the run.
+    if (e?.closed && step.onConflict) {
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, text: `The pull request of this run was closed without merging, so its work did not land. Check that the branch still holds the work the ticket asks for, fix what is missing, commit and push it: the engine opens a new pull request. This is your work, never a question to the owner. ${String(e.message ?? e)}` });
+      if (r) return r;
+    }
     // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
     // the check redos, so a run that spent its check redos still resolves a conflict with main.
     if ((e?.conflict || e?.checksFailed) && step.onConflict) {
@@ -739,12 +745,6 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
           ? `The pull request conflicts with main: other pull requests merged while this one ran. ${rebaseOnly ? REBASE_TEXT : MERGE_TEXT} and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
           : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}CI tests this branch together with the newest main, so a test that main changed can fail there and pass on a branch that lacks main: ${MERGE_TEXT} before you read the failing logs, and fix the cause in the merged tree. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${SCAN_REFUSED.test(String(e.failedLog ?? '')) ? `${SCAN_SQUASH} ` : ''}${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
       if (r) return r;
-    }
-    // A pull request closed without merging: the work is on its branch, so the build runs again, pushes it and opens a new pull request.
-    // The closed one is forgotten for this run. Once the rounds are spent, the step fails with its own cause as before.
-    if (e?.closedPr && step.onConflict) {
-      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, text: `Pull request ${e.closedPr} was closed without merging. Check that every commit of your work is on the branch and push it; the engine opens a new pull request from it. Do not ask the owner.` });
-      if (r) { db.setPr(run, null); return r; }
     }
     return failStep(db, run, sid, e, rules.classes);
   }
