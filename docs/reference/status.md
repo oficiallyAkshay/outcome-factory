@@ -18,7 +18,7 @@ Prints one number: the minutes that 9 in 10 new pull requests waited at most, fr
 
 It prints `999` when fewer than `--least` (default 180) new pull requests were asked for in the window, and when the record has a gap: a run that asked more than an hour ago and neither opened nor gave its turn back, or a turn of the window from before the first ask was recorded. `999` means there is no number to trust, never a wait of 999 minutes. A turn that is given back (the run ended or was lost) is not a wait, and a run that GitHub refused keeps the time of its first ask.
 
-The pace behind the number is the `github` row of `src/limiter.mjs`: new pull requests 96 seconds apart (37 an hour), with up to 3 turns of a quiet stretch carried over and never less than 10 seconds apart, so no hour holds more than 40. An urgent ticket (its own priority or that of an outcome above it) takes the first turn still ahead of a full queue. A ticket whose job has made 5 issues or more goes after the others that ask within 30 minutes of it, so it waits for them and never stops. After a refusal no turn is carried over.
+The pace behind the number is the `github` row of `src/limiter.mjs`: new pull requests 60 seconds apart (60 an hour), with up to 3 turns of a quiet stretch carried over and never less than 10 seconds apart, so no hour holds more than 64. An urgent ticket (its own priority or that of an outcome above it) takes the first turn still ahead of a full queue. A ticket whose job has made 5 issues or more goes after the others that ask within 30 minutes of it, so it waits for them and never stops. After a refusal no turn is carried over.
 
 ## status --github-limit refused
 
