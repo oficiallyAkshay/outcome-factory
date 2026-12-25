@@ -70,7 +70,8 @@ const PATH_BATCH_BYTES = 60_000;
 // A read token lent by a pool (config adapters.github.readToken; Pool Shark's `lend` and `report` commands fit). GitHub gives each
 // GitHub App installation its own hourly budget, apart from the login's: the engine's REST reads spend that one, and the login's
 // budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
-// { secret, lease, lease_ends_at }; with no app that has room it prints { reset_at } (or retry_at), the time one has. `report`
+// { secret, lease, lease_ends_at }; with no app that has room it prints { reset_at } (or retry_at), the time one has, or fails with
+// `until_epoch=<seconds>` on stderr. `report`
 // (optional) is a command that takes `<lease> --remaining <n> --reset-at <time>`, so the pool knows the budget and lends the token
 // with the most room. Returns lent(): the token in hand ({ token, ends, run, tell(), low(), spent(), dead() }), or null with lent.until
 // set while the pool has none with room. A command that failed throws a transient error that names it. Callers that ask at once
@@ -80,10 +81,12 @@ export function lender({ lend, report, run = outRun('lender'), now = Date.now, r
   // Nothing the command printed goes into the error: it may hold a token.
   const failure = () => Object.assign(new Error(`the GitHub token pool command \`${lend.join(' ')}\` failed (${broken})`), { kind: 'transient', github: true, retryAt });
   const parsed = text => { try { return JSON.parse(text); } catch { return null; } };
+  // Pool Shark says "every app is spent until <time> (until_epoch=<seconds>)" on stderr only, with exit 3: no room, not a broken command.
+  const spentUntil = text => { const m = /\buntil_epoch=(\d{9,11})\b/.exec(String(text ?? '')); return m ? { reset_at: new Date(Number(m[1]) * 1000).toISOString() } : null; };
   const ask = async () => {
     let j, how = null;
     try { j = parsed(await run(lend[0], lend.slice(1), { timeout: 60_000 })); }
-    catch (e) { j = parsed(e?.out); how = e?.timedOut ? 'timed out' : typeof e?.code === 'number' ? `exit ${e.code}` : String(e?.code ?? 'it did not run'); }
+    catch (e) { j = parsed(e?.out) ?? spentUntil(e?.err); how = e?.timedOut ? 'timed out' : typeof e?.code === 'number' ? `exit ${e.code}` : String(e?.code ?? 'it did not run'); }
     const end = Date.parse(j?.lease_ends_at), room = Date.parse(j?.reset_at ?? j?.retry_at);
     broken = null;
     if (!j?.secret && room > now()) { lent.until = retryAt = room; return null; }
