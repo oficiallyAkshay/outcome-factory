@@ -103,3 +103,25 @@ test('with the other machine set to 0 slots, waiting runs still wait for a local
   assert.deepEqual([b, c, d].map(r => db.run(r).state), ['interrupted', 'waiting', 'waiting']);
   assert.ok(w.logs.some(l => l.startsWith(`${b} waits for a free local cell: 1 of 1`)), w.logs.join('\n'));
 });
+
+test('a run whose turn to open its pull request came goes on with no free local cell, takes none and stops nothing', async () => {
+  const db = open(':memory:', { now: clock() });
+  const opened = [], blocks = [];
+  const runbook = { id: 'build', steps: [make, push, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+  const code = { make: () => new Promise(() => {}), push: () => ({ ok: true }), 'github.pr.open': ctx => { opened.push(ctx.ticket.id); return new Promise(ok => blocks.push(() => ok('https://example.test/pull/1'))); } };
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build: runbook }, code, adapters: { agent: { remoteSlots: remote } }, log: () => {} });
+  const start = id => { db.upsertTicket(T(id)); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook })); return `${id}#1`; };
+  const a = start('a1'); // holds the one local cell
+  const c = start('c1'), at = db.now() + 5;
+  db.setStep(c, 'build/make', 'done', { status: 'done' });
+  db.setStep(c, 'build/push', 'done', { ok: true });
+  db.setStep(c, 'build/pr', 'waiting', { retryAt: at, tries: 0, faults: 1, kind: 'transient', error: 'New pull requests go out one at a time', until: { kind: 'time', at } });
+  assert.ok(db.moveRun(c, ['running'], 'waiting'));
+  for (let i = 0; i < 20; i++) db.now(); // its turn comes
+  await ctl.tick();
+  assert.ok(await until(() => opened.includes('c1')), 'the pull request is opened in its turn');
+  assert.equal(db.run(a).state, 'running', 'the run in the cell goes on');
+  assert.equal(cellView(db, { remote, total }).local.filter(Boolean).length, 1, 'opening it takes no local cell');
+  blocks.forEach(f => f());
+  assert.ok(await until(() => db.run(c).state === 'done'));
+});
