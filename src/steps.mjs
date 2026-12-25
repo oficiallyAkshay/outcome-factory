@@ -366,7 +366,12 @@ export function builtins(adapters, rules = {}) {
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed, unknown } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       // Green pull requests of the repository merge as a group after one check of all of them together (src/merge-group.mjs).
-      const group = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length ? await groupTurn(db, hub(ticket), run, ticket, { behind }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
+      // Main changed one of its files since its checks ran: then it waits for the turn too, in a repository that does not ask for branches up to date.
+      let clash = null;
+      const settled = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length;
+      if (settled) clash = await clashOf(hub(ticket, run), n);
+      const mayStart = async () => { await adapters.lookMain?.(hub(ticket, run)); return !redWhy(db, hub(ticket, run).slug); };
+      const group = settled ? await groupTurn(db, hub(ticket), run, ticket, { behind, clash: !!clash?.file && !isRepair(ticket), ...(!behind && { mayStart }) }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
       if (group?.bad) throw Object.assign(new Error(`checks failed on pull request ${n} in the group check on pull request ${group.bad.check}: ${group.bad.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests: [], failedLog: group.bad.log });
       // The named deadlines of a merge wait. No timer repeats: each is set once for a head, and one that passed is not set again
       // (the engine wakes the run for every other change: src/controller.mjs mergeLookTick).
@@ -458,9 +463,17 @@ export function builtins(adapters, rules = {}) {
       let offWhy = null, rearmAt = 0, later = false; // later: an arm answered MERGE_LATER, so it is tried again
       // Main changed one of this pull request's files since its checks ran: GitHub's automatic merge is turned off (it would merge the
       // moment the checks pass), and the branch is brought up to date below, in its turn. It is armed again once no shared file is left.
-      const clash = state === 'open' ? await clashOf(hub(ticket, run), n) : null;
+      if (!settled && state === 'open') clash = await clashOf(hub(ticket, run), n);
       if (clash && armedOn !== false) await hub(ticket, run).disarmMerge?.(n).catch(() => {});
       if (clash) db.meta(`clash:${run}`, 1);
+      // Its group is checked: the automatic merge stays off (main may have moved so that no file is shared any more), or it would merge
+      // alone and leave the group. It is armed again below once it is in no group.
+      if (group?.on && !behind) {
+        if (!clash && armedOn !== false) { await hub(ticket, run).disarmMerge?.(n).catch(() => {}); db.meta(`clash:${run}`, 1); }
+        ctx.said = { pr: n, on: 'group', check: group.check, size: group.size };
+        ctx.soon = GROUP_LOOK_MS;
+        return false;
+      }
       // A spent limit waits for its reset (the merge is off by now). Any other fault is tried again, later each time.
       if (clash?.error && (clash.error.retryAt || clash.error.rateLimited)) throw clash.error;
       if (clash && !clash.file) {
