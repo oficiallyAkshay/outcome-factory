@@ -19,5 +19,6 @@
 	"spillproof": {
 		"repo": "spillproof",
 		"commit": "e9ce5c05350c7df8a448379735a9321af8be0bac"
-	}
+	},
+	"claudeSwap": "1.5.0"
 }

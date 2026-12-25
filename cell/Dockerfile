@@ -4,6 +4,7 @@
 FROM node:22-trixie-slim
 
 ARG CLAUDE_CODE_VERSION
+ARG CLAUDE_SWAP_VERSION
 ARG PLAYWRIGHT_VERSION
 ARG POOLSHARK_COMMIT
 ARG POOLSHARK_REPO
@@ -18,9 +19,11 @@ ARG CELL_VERSION
 
 # tini is process 1: node does not collect orphans. git and gh for the job's clone and push; procps for ps.
 RUN apt-get update \
-	&& apt-get install -y --no-install-recommends ca-certificates git gh procps tini curl gcc libc6-dev \
+	&& apt-get install -y --no-install-recommends ca-certificates git gh procps tini curl gcc libc6-dev python3 pipx \
 	&& rm -rf /var/lib/apt/lists/*
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
+# The account switcher Pool Shark reads: a cell can hold several logins.
+RUN PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "claude-swap==${CLAUDE_SWAP_VERSION}"
 # Pool Shark, pinned to one commit: it stays the part that picks the Claude account. The receiver starts it as a command.
 RUN git init -q /opt/poolshark \
 	&& git -C /opt/poolshark fetch -q --depth 1 https://github.com/${POOLSHARK_REPO}.git "${POOLSHARK_COMMIT}" \
