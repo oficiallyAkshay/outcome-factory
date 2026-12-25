@@ -28,6 +28,10 @@ const mine = (db, prefix, ticket) => db.keyed(prefix).filter(e => e.ticket === t
 export const failsSince = (db, ticket, sid) => { const p = lastPass(db, ticket, sid); return mine(db, failKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p); };
 export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, ticket, sid); return mine(db, handledKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p && (!how || e.body.how === how)); };
 
+// How many times the step failed with this same error since it last passed (the current failure counts: it is stored first).
+export const sameFails = (db, ticket, sid, error) => { const e = String(error ?? '').slice(0, 500); return failsSince(db, ticket, sid).filter(x => x.body?.error === e).length; };
+export const SAME_SHAPE_FAILS = 3;
+
 // Store the failed step, before anything handles it.
 export function recordFail(db, { ticket, run, sid, class: cls, error }) {
   const n = mine(db, failKey(ticket, sid), ticket).length + 1;
