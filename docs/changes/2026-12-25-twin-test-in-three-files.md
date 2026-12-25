@@ -1,0 +1,1 @@
+The test that runs two engines side by side is now three files, one for each random seed. As one file it took 111 of its 120 seconds on a slow machine, so it could fail any pull request that did nothing wrong. Every check in it stays.
