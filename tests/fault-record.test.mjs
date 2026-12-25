@@ -119,3 +119,15 @@ test('a record write that throws leaves the step failed with its event, no recor
   assert.equal(db.alarmed('fault-record').count, 1);
   assert.notEqual(db.runSteps('S-1#1').find(s => s.id === 'build/make')?.state, 'done');
 });
+
+test('a step that fails from waiting twice keeps a record of each cause, the newest last', () => {
+  const { db } = board(() => {});
+  db.setStep('S-1#1', 'build/merged', 'waiting', { until: { kind: 'time', at: db.now() + 60000 } });
+  db.setStep('S-1#1', 'build/merged', 'failed', { error: 'merge conflict on pull request 210' });
+  recordFailedStep(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/merged', e: new Error('merge conflict on pull request 210'), found: { where: 'rebase', kind: 'update-conflict' } });
+  db.setStep('S-1#1', 'build/merged', 'waiting', { until: { kind: 'time', at: db.now() + 60000 } });
+  db.setStep('S-1#1', 'build/merged', 'failed', { error: 'checks failed on pull request 210: ci' });
+  const e = Object.assign(new Error('checks failed on pull request 210: ci'), { failing: ['ci'], failedLog: 'x' });
+  recordFailedStep(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/merged', e, found: { where: 'engine', kind: 'checks-failed' } });
+  assert.deepEqual(faults(db).map(f => f.body.code), ['update-conflict', 'checks-failed']);
+});
