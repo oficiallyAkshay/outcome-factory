@@ -159,7 +159,8 @@ export function createController(db0, cfg) {
     let p = slowOpen.get(name);
     if (!p) {
       const t = Date.now();
-      p = Promise.resolve().then(make).finally(() => { slowOpen.delete(name); if (!firstLogged) reads[name] = Date.now() - t; });
+      // After a read that ran, the requests that wait run before the next part (the gap named after it).
+      p = Promise.resolve().then(make).then(async v => { await gap(`after ${name}`); return v; }).finally(() => { slowOpen.delete(name); if (!firstLogged) reads[name] = Date.now() - t; });
       slowOpen.set(name, p); p.catch(() => {});
     }
     if (passes > 1) return p;
@@ -912,6 +913,7 @@ export function createController(db0, cfg) {
     await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
     await gap('heat');
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
+    await gap('withdraw');
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
     // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
