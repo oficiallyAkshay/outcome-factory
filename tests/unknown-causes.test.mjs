@@ -58,7 +58,7 @@ test('a release note that breaks the writing rules after every send-back no long
   db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
-  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
+  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-card', text: 'See each match on the card.' }] };
   const hub = { changed: async () => true, changedFiles: async () => ['src/search.mjs'], push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' };
   const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => feature, dir: async () => dir } };
   const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
