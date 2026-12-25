@@ -173,6 +173,16 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
+    // and the worktree goes back to it. Only when the run's branch tip is already in them, so no commit is dropped. Returns true when moved.
+    async adopt(id, ticket) {
+      const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
+      if (at === own || !ticket || at !== `of/${ticket}`) return false;
+      const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
+      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) return false;
+      await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
+      return true;
+    },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // An agent that went on from the branch an older engine named for the ticket (<prefix><ticket>) moves its commits to the run's own branch:
     // the work is the run's, only the name is old. Any other branch is left as it is. Returns whether the worktree moved.
