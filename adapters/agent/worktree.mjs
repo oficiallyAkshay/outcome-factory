@@ -158,6 +158,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // The agent left the worktree on the old ticket-named branch of its ticket: that branch becomes the run's own, at the same commit.
+    async adopt(id, ticket) {
+      const at = await this.branchAt(id, ticket);
+      if (at !== ticketBranch(ticket ?? ticketOf(id), prefix)) return false;
+      await run('git', ['-C', join(root, name(id)), 'checkout', '-q', '-B', branch(id, ticket)]);
+      return true;
+    },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
