@@ -580,7 +580,11 @@ export function createController(db, cfg) {
     try { await adapters.agent.handOff({ run: r.id, ticket: t, db }); }
     catch (e) {
       if (e?.stays) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
-      const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${String(e?.message ?? e).slice(0, 200)}), so it stays here and waits for a local slot.`;
+      const why = String(e?.message ?? e);
+      // A short fault (no network, a busy server) ends by itself: the run stays here and the next tick tries again. That is no fault to raise.
+      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${why.slice(0, 200)}`); return 'kept'; }
+      // The worktree path is long and says nothing: without it the reason of the refusal fits in the text.
+      const text = `${r.ticket} cannot move to another machine: its work could not be saved on its branch (${why.replace(/the worktree \S+ was kept: /, '').slice(0, 300)}), so it stays here and waits for a local slot.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays: ${text}`); }
       return 'kept';
     }
