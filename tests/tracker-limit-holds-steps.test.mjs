@@ -211,3 +211,37 @@ test('a GitHub rate limit that ends is no recovery: three limits in a day file n
   assert.equal(row.count, 0, 'the alarm is cleared');
   assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'the end of a limit counts no recovery');
 });
+
+test('one run waiting out a fault with unknown words holds no other start', async () => {
+  const h = await held({ message: 'gh exited 1: unexpected end of JSON input', retryAt: t => t + 60_000 });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1') && h.seen.includes('A-2'), 'other builds start');
+  assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
+});
+
+test('a short fault of a made-up kind on one run holds only that run', async () => {
+  const h = await held({ message: 'socket closed by the odd service', code: 'EPIPE', retryAt: t => t + 60_000 });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1'), 'another build starts');
+});
+
+test('the same fault on two tickets in five minutes is an outage that holds every start and names both', async () => {
+  let t = 1_000_000_000_000;
+  const db = open(':memory:', { now: () => t });
+  const seen = [];
+  const agent = { name: 'x', finish: async () => {}, async run(ctx) {
+    seen.push(ctx.ticket.id);
+    if (ctx.ticket.repo === 'alpha') throw Object.assign(new Error(`odd service answered nothing for ${ctx.ticket.id}`), { retryAt: t + 3600_000 });
+    await new Promise(() => {});
+  } };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] } };
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 4 }], slots: 4, runbooks, adapters: { agent }, code: {}, waits: {}, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
+  const settle = async () => { await ctl.tick(); await new Promise(r => setTimeout(r, 20)); t += 1000; };
+  for (const id of ['A-1', 'A-2']) db.upsertTicket({ id, source: 'tracker', title: id, job: 'build', intent: 'open', repo: 'alpha' });
+  for (let i = 0; i < 4 && db.runsIn('waiting').length < 2; i++) await settle();
+  assert.equal(db.runsIn('waiting').length, 2);
+  db.upsertTicket({ id: 'B-1', source: 'tracker', title: 'b1', job: 'build', intent: 'open', repo: 'beta' });
+  await settle();
+  assert.ok(!seen.includes('B-1'), 'no new run starts');
+  assert.match(db.guardReason() ?? '', /an outage, the same fault on A-1, A-2/);
+});
