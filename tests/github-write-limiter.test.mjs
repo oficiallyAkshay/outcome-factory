@@ -84,6 +84,17 @@ test('450 writes go out in an hour, under the 500 GitHub allows, and the next on
   assert.equal(hold(f.db, 'github', 'status', 'one more')?.kind, 'pace');
 });
 
+test('a pull request that is not armed is not disarmed again: no write goes out', async () => {
+  const writes = async (auto, state = 'open') => {
+    const calls = [], run = async (cmd, args) => { calls.push(args.join(' ')); return args[0] === 'api' ? JSON.stringify({ number: 4, state, auto_merge: auto, head: { sha: 'abc', ref: 'b' }, base: { ref: 'main' } }) : ''; };
+    await github({ repo: 'o/r', run, limiter: writeLimiter(mk().db) }).disarmMerge(4);
+    return calls.filter(c => c.includes('--disable-auto')).length;
+  };
+  assert.equal(await writes(null), 0);
+  assert.equal(await writes({ merge_method: 'squash' }), 1);
+  assert.equal(await writes(undefined), 1, 'not said: disarmed to be safe');
+});
+
 // A gh that answers every call, and keeps what it was asked.
 const fakeRun = () => { const calls = []; const run = async (cmd, args) => { calls.push([cmd, ...args]); return args[0] === 'release' && args[1] === 'view' ? Promise.reject(new Error('release not found')) : args[0] === 'api' && !args.some(a => a === '-X' || a === '-f') ? '{"allow_squash_merge":true}' : args[0] === 'pr' ? '{"state":"OPEN"}' : ''; }; return { run, calls }; };
 
@@ -153,4 +164,13 @@ test('a head whose screen status failed is not posted again at the next tick', a
   const quiet = console.error; console.error = () => {};
   try { await out.screenOpen(); await out.screenOpen(); await out.screenOpen(); } finally { console.error = quiet; }
   assert.equal(posted.length, 1, 'one try for this head, not one a tick');
+});
+
+test('disarming a pull request GitHub cannot resolve is nothing to do, not a fault', async () => {
+  const f = mk(), msg = 'GraphQL: Could not resolve to a PullRequest with the number of 404. (repository.pullRequest)';
+  const run = async (cmd, args) => { if (args[0] === 'pr') throw new Error(`gh exited 1: ${msg}`); return ''; };
+  const hub = github({ repo: 'o/r', run, limiter: writeLimiter(f.db) });
+  await hub.disarmMerge(404);
+  const other = github({ repo: 'o/r', run: async (c, a) => { if (a[0] === 'pr' && a[1] === 'merge') throw new Error('gh exited 1: boom'); return '{"state":"OPEN"}'; }, limiter: writeLimiter(f.db) });
+  await assert.rejects(() => other.disarmMerge(5), /boom/);
 });
