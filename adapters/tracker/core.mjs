@@ -8,8 +8,7 @@ import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
-
-import { asksLook } from '../../src/design-gate.mjs';
+import { asksLook } from '../../src/roles.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -76,7 +75,7 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
     skipped: title => skips.some(r => r.test(title ?? '')),
     // A label picks the job: one named in jobLabels, then a `job:` label, then the default.
     // With no label: a ticket whose result is a look the owner picks or approves takes the design job, when the config names one
-    // (`designJob`, src/design-gate.mjs); it needs no pull request.
+    // (`designJob`, src/roles.mjs asksLook); it needs no pull request.
     jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));

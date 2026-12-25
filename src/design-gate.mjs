@@ -8,14 +8,12 @@
 // A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { keep } from './pictures.mjs';
-import { asksOwner } from './roles.mjs';
+import { asksLook } from './roles.mjs';
+
+export { asksLook };
 
 export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
-// Is the ticket's result a look a person looks at and picks or approves, with or without a pull request? Its text asks the owner
-// (src/roles.mjs asksOwner) and names a thing seen. Pure.
-const SEEN = /\b(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)\b/i;
-export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 
 const text = v => typeof v === 'string' && v.trim().length > 0;
