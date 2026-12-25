@@ -1,5 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
-import { pageOf, rangeOf, typeOfPage } from './pages.mjs';
+import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { ownerAlarms } from './owner-alerts.mjs';
@@ -336,15 +336,54 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   // The whole list reads every outcome's lines in one query, not one per ticket.
   // Each proof line also carries what its card draws (proofView's `nextCheck` and `typedProof`, the newest 7 check-ins), read for
   // the whole list at once: the store reads do not grow with the count of proof lines.
-  const listLines = all => {
-    const lines = db.allLines(), r = listReads(db, all, lines), now = db.now();
+  // Only the lines of the `of` tickets are worked out, but each reads the whole board: a finished ticket under an outcome moves its lock.
+  const listLines = (all, of = all) => {
+    const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), r = listReads(db, all, lines), now = db.now();
     return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
       if (!l.proof) return l;
       const { nextCheck, typedProof } = proofView(r, id, l, now);
       return { ...l, nextCheck, typedProof: { ...typedProof, checkIns: typedProof.checkIns.slice(-CARD_CHECK_INS) } };
     })]));
   };
-  const placedAll = () => { const ctx = placeCtx(); return (ctx.list ??= placed(ctx.all, { ...ctx, lines: listLines(ctx.all) })); };
+  // A done or stopped ticket keeps its worked-out row (its lines with their proofs, its reason, its filings) until its own record, its
+  // lines, its entries, a run of it or its steps change. The catch-up works out the CATCHUP_ROWS longest-kept rows older than KEEP_MS
+  // again with each read, so nothing that moved without a write here, such as a clock, stays old, and no read rebuilds the whole board. The open tickets are worked out each time: their order and their
+  // waits depend on each other. A row whose other facts (lane, order, holders) are as they were is the same object, so the list's
+  // readers (heldRows) pass it without writing it to JSON again.
+  const KEEP_MS = 40_000, CATCHUP_ROWS = 100;
+  let rowKeep = null; // { change, L, paused, rows: Map id -> { sig, row, at } }
+  const touchedSince = change => {
+    const out = new Set();
+    for (const [table, key] of [['tickets', 'id'], ['entries', 'ticket'], ['runs', 'ticket'], ['lines', 'outcome'], ['outcomes', 'id']]) for (const r of db.changesAfter(table, change)) out.add(r[key]);
+    for (const { ticket } of db.raw.prepare('SELECT DISTINCT r.ticket FROM steps s JOIN runs r ON r.id = s.run WHERE s.change > ?').all(change)) out.add(ticket);
+    return out;
+  };
+  const CLOSED = new Set(['done', 'stopped']);
+  const placedAll = () => {
+    const ctx = placeCtx();
+    if (ctx.list) return ctx.list;
+    const at = Date.now(), change = db.meta('change'), paused = isPaused();
+    const keep = rowKeep && rowKeep.L === L && rowKeep.paused === paused ? rowKeep : null;
+    const touched = keep ? touchedSince(keep.change) : null, rows = new Map();
+    const due = new Set(keep ? [...keep.rows].filter(([, k]) => at - k.at >= KEEP_MS).sort((a, b) => a[1].at - b[1].at).slice(0, CATCHUP_ROWS).map(([id]) => id) : []);
+    const open = ctx.all.filter(t => !(keep && CLOSED.has(t.stage) && !ctx.now.get(t.id) && !touched.has(t.id) && !due.has(t.id) && keep.rows.has(t.id)));
+    const worked = new Map(placed(open, { ...ctx, lines: listLines(ctx.all, open) }).map(r => [r.id, r]));
+    ctx.list = ctx.all.map(t => {
+      let row = worked.get(t.id);
+      if (!row) {
+        const was = keep.rows.get(t.id), fresh = placedCheap(t, ctx), sig = JSON.stringify(fresh), wasSig = was.sig ?? JSON.stringify(cheapOf(was.row));
+        if (sig === wasSig) row = was.row;
+        else { const { order: _o, holdsWork: _h, ...rest } = was.row; row = { ...rest, ...fresh }; }
+        rows.set(t.id, { sig, row, at: was.at });
+      } else if (CLOSED.has(t.stage) && !ctx.now.get(t.id)) rows.set(t.id, { sig: null, row, at });
+      return row;
+    });
+    // A row the catch-up found moved (by a clock or by a write the change log missed) is counted in the event log.
+    const moved = [...due].filter(id => rows.has(id) && !touched.has(id) && JSON.stringify(rows.get(id).row) !== JSON.stringify({ ...keep.rows.get(id).row, ...cheapOf(rows.get(id).row) }));
+    if (moved.length) db.addEvent({ key: `rows-catchup:${at}`, source: 'engine', type: 'rows.catchup', payload: { moved: moved.length, tickets: moved.slice(0, 20) } }, { handled: true });
+    rowKeep = { change, L, paused, rows };
+    return ctx.list;
+  };
   // A page of the list as sent, kept with the memo: the pages and the windows that read the board after one change send the same
   // bytes, so the list is written to JSON once per change and page, not once per read (live 2026-12-20: three app pages each read
   // the whole board, seven pages of 500, after each agent step).
@@ -367,6 +406,12 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     if (!t.signed) return false;
     const inside = new Set(under(t.id));
     return ![...inside].some(id => (db.ticket(id)?.blockers ?? []).some(b => !inside.has(b) && db.ticket(b) && B.place.get(outcomeKey(db.ticket(b)))?.done === false));
+  };
+  // The facts of a row that other tickets move (its holders, its lane and its place in line): worked out again for a kept row.
+  const cheapOf = r => ({ heldBy: r.heldBy, lane: r.lane, ...('order' in r ? { order: r.order, holdsWork: r.holdsWork } : {}) });
+  const placedCheap = (t, { B, isHead, byId }) => {
+    const p = B.place.get(outcomeKey(t));
+    return { heldBy: holdersOf(db, t, B, byId), lane: p?.lane ?? null, ...(p && isHead(t) ? { order: p.pos, holdsWork: holdsWork(t, B) } : {}) };
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
@@ -428,7 +473,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     let read = { team: team ?? null, labels: null };
     try { if (tracker.labels) read = await tracker.labels(team); }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines) });
+    return fileFiling(db, { tracker, repos: keys, home: rules.filing?.alarms?.under ?? null }, plan, { streamsFor, inStream, parentJob, streams: [...L.lanes, ...L.pools].filter(l => !l.catchAll).map(l => ({ id: l.id, mode: modeOf(l) })), home: rules.filing?.alarms?.under ?? null, repos: keys, labels: read.labels, team: read.team, teamFrom: team, screen: rules.screen, machines: withEngine(rules.filing?.machines), repoInfo: repos ?? undefined });
   };
   // The ticket and Done-when line a proof route names (its number or key); 404 when either is missing.
   const lineOf = ({ id, line }) => {
@@ -524,11 +569,27 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
       if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
-      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), by: b.by.trim() }); }
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), repoInfo: repos ?? undefined, by: b.by.trim() }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The owner marks one line met by hand: POST { reason } stores it met as a waived line (the record a review's waiver uses: `settled`),
+    // with who, when and why. The proof, its target, hold and source stay as they were. A build session, or any `by` but the owner, is
+    // refused (403); a reason is required (400); a closed outcome or a line already met answers 409.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/met', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner marks a line met by hand: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
+      if (b.by !== 'owner') throw httpError(403, 'only the owner marks a line met by hand: send by "owner"', { code: 'owner_only' });
+      if (typeof b.reason !== 'string' || !b.reason.trim()) throw httpError(400, 'reason is required: why the owner marks this line met', { code: 'no_reason' });
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      if (l.state === 'met') throw httpError(409, `line ${l.line} is already met`);
+      const reason = b.reason.trim(), at = db.now();
+      db.judgeLines(params.id, 'owner', [{ line: l.line, state: 'met', value: 'waived', evidence: `Marked met by the owner on ${new Date(at).toISOString()}: ${reason}`, settled: { kind: 'waived', ticket: params.id, round: null, by: 'owner', at, reason }, at }]);
+      db.wake();
+      json(res, 200, { line: l.line, state: 'met', settled: db.lines(params.id).find(x => x.line === l.line).settled });
     } },
     // The owner's check of one proof now (src/proof-read.mjs checkNow): 200 when code read it (its manual check-in is the last of the
     // proof view's), 202 when the line is queued for a proof check run; 409 for no proof, met, locked, held, busy, a closed outcome, or a run read while the
@@ -674,7 +735,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       json(res, 200, { pr: n, url: p?.url ?? null, state: p?.state ? String(p.state).toLowerCase() : null, merge: p?.mergeStateStatus ?? null, checks, ci: !checks.length ? 'none' : failed ? 'fail' : running ? 'pending' : 'pass' });
     } },
     // The questions, each with its readable wording laid over the entry (question_views): state open, answered or all.
-    { method: 'GET', path: '/api/questions', handler: ({ url, res }) => {
+    { method: 'GET', path: '/api/questions', handler: ({ url, req, res }) => {
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const { limit, offset } = page(url, 100);
       const state = url.searchParams.get('state') ?? 'all';
       if (!['open', 'answered', 'all'].includes(state)) throw httpError(400, 'state must be open, answered or all');
@@ -685,7 +747,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => (b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b))(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => { const o = b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b; return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o; })(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
@@ -731,7 +793,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
       if (!q?.page?.id) throw httpError(404, 'no page');
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
-      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: `http://${q.page.id}.page.localhost${port ? `:${port}` : ''}/${q.page.entry.split('/').map(encodeURIComponent).join('/')}` });
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port) });
     } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
@@ -1222,7 +1284,6 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       }),
       // How long the newest proof checks waited between taken and started, newest first (src/proof-schedule.mjs proofWaits).
       proof_wait: (w => ({ last: w, avg_ms: w.length ? Math.round(w.reduce((a, x) => a + x.waited_ms, 0) / w.length) : null, max_ms: w.length ? Math.max(...w.map(x => x.waited_ms)) : null }))(proofWaits(db, 10)),
-      ...(db.kv('proofcanary:last') && { proof_canary: JSON.parse(db.kv('proofcanary:last')) }),
       ...(trackerHealth(db) && { tracker: trackerHealth(db) }),
       // The tracker's rate limit (its end, or null) and its calls of the last hour by kind, most first (adapters/tracker/core.mjs).
       ...(tracker?.limit && { tracker_limit: (({ until = null, remaining = null, calls = [] } = {}) => ({ until, remaining, calls }))(tracker.limit()) }),

@@ -32,22 +32,22 @@ const gh = (replies, opts = {}) => {
 };
 
 test('the GitHub adapter pushes a branch with git', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n']]);
-  await g.push({ branch: 'of/T-1' });
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n']]);
+  await g.push({ branch: 'of/b-cd4a8a25abc2' });
   // No remote branch yet: the lease says it must still not exist.
-  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/T-1', 'git ls-remote origin refs/heads/of/T-1', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git rev-list --max-parents=0 abc', 'git rev-list --max-parents=0 refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/T-1: origin abc:refs/heads/of/T-1']);
+  assert.deepEqual(calls, ['git rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'git ls-remote origin refs/heads/of/b-cd4a8a25abc2', 'git fetch --quiet origin +HEAD:refs/remotes/origin/HEAD', 'git rev-list --max-parents=0 abc', 'git rev-list --max-parents=0 refs/remotes/origin/HEAD', 'git merge-base --is-ancestor refs/remotes/origin/HEAD abc', 'git push --force-with-lease=refs/heads/of/b-cd4a8a25abc2: origin abc:refs/heads/of/b-cd4a8a25abc2']);
 });
 
 test('a branch that does not build on the remote default branch is refused and nothing is pushed', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
-  await assert.rejects(g.push({ branch: 'of/T-1' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 1: '), { code: 1 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/b-cd4a8a25abc2' }), e => e.kind === 'refused' && /does not build on origin\/main/.test(e.message));
   assert.ok(calls.some(c => c.startsWith('git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main')));
   assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
 test('a failed ancestor check other than "not an ancestor" is a failure, not a refusal of the history, and pushes nothing', async () => {
-  const { g, calls } = gh([['rev-parse --verify refs/heads/of/T-1', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
-  await assert.rejects(g.push({ branch: 'of/T-1' }), e => !/does not build on/.test(e.message));
+  const { g, calls } = gh([['rev-parse --verify refs/heads/of/b-cd4a8a25abc2', 'abc\n'], ['merge-base --is-ancestor', Object.assign(new Error('git exited 128: bad object'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(g.push({ branch: 'of/b-cd4a8a25abc2' }), e => !/does not build on/.test(e.message));
   assert.ok(!calls.some(c => c.startsWith('git push')));
 });
 
@@ -221,7 +221,7 @@ test('a branch that falls behind again and again is updated each time, and past 
 // request up to date and ends once it merges: no fault, no finding and no question to the owner.
 test('replay: a pull request that falls behind its base 8 times still merges, with no fault and no question', async () => {
   const states = [...Array(8).fill(view({ behind: true, checks: { failing: [], pending: ['gate'], cancelled: [] } })),
-    view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), view({ state: 'merged', branch: 'of/T-1' })];
+    view({ checks: { failing: [], pending: ['gate'], cancelled: [] } }), view({ state: 'merged', branch: 'of/b-cd4a8a25abc2' })];
   const seen = [];
   const hub = fakeHub({ pr: async () => states.shift(), updateBranch: async n => seen.push(n), deleteBranch: async () => {} });
   const w = builtins({ github: hub }).waits['github.pr.merged'];
@@ -247,11 +247,11 @@ test('updating a branch that is behind leaves no finding, so the last finding st
 });
 
 test('the adapter hands the steps a pull request with no host words in it', async () => {
-  const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/T-1', headRefOid: 'abc',
+  const raw = { state: 'OPEN', mergeable: 'CONFLICTING', mergeStateStatus: 'BEHIND', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc',
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },
       { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS' }] };
   assert.deepEqual(await gh([['pr view', raw]]).g.pr(3), { state: 'open', conflicting: true, behind: true,
-    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/T-1', head: 'abc' });
+    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
 });
 
 test('a check of an older run that a newer run of the same workflow replaced is not counted or run again', async () => {
@@ -305,7 +305,7 @@ test('the github.pr.merged wait sends failed checks back for a fix once every ch
 });
 
 test('one github.pr.merged check reads the pull request once', async () => {
-  const f = fake([plenty, ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [] })]]);
+  const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
   const hub = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
   assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
   assert.equal(f.calls.filter(c => c.includes('statusCheckRollup')).length, 1);
@@ -318,7 +318,7 @@ test('the github code steps push, merge and release with the right arguments', a
   await code['github.push'](ctx({ step: { cwd: '/w' } }));
   await code['github.pr.merge'](ctx({ step: { auto: true } }));
   await code['github.release'](ctx({ step: { tag: 'v2', notes: 'n' } }));
-  assert.deepEqual(seen, [['push', { branch: 'of/T-1', base: undefined, cwd: '/w', ticket: 'T-1' }], ['merge', 9, { auto: true, repair: false }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined, ticket: 'T-1' }]]);
+  assert.deepEqual(seen, [['push', { branch: 'of/b-cd4a8a25abc2', base: undefined, cwd: '/w', ticket: 'T-1' }], ['merge', 9, { auto: true, repair: false }], ['release', { tag: 'v2', title: undefined, notes: 'n', target: undefined, ticket: 'T-1' }]]);
 });
 
 test('a wait check that throws stops the job as failed', async () => {
@@ -349,15 +349,15 @@ test('a GitHub server error leaves at once as a transient error and the call nev
   const flaky = () => { n++; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query on 2026-12-08T06:10:03Z.'); };
   const { g } = gh([['pr list', flaky]]);
   const t0 = Date.now();
-  await assert.rejects(() => g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => e.kind === 'transient');
+  await assert.rejects(() => g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), e => e.kind === 'transient');
   assert.equal(n, 1, 'one call, no inline retry');
   assert.ok(Date.now() - t0 < 1000, 'no inline sleep');
   const bad = gh([['pr list', new Error('gh exited 1: no such repository')]]);
-  await assert.rejects(() => bad.g.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), e => /no such repository/.test(e.message) && e.kind === 'fatal');
+  await assert.rejects(() => bad.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), e => /no such repository/.test(e.message) && e.kind === 'fatal');
 });
 
 test('a merge is pinned to the head the engine pushed and refuses a fork or a moved head', async () => {
-  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, ...over }];
+  const head = (over = {}) => ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, ...over }];
   const ours = ['rev-parse', 'abc\n'];
   const { g, calls } = gh([head(), ours]);
   await g.merge(4);
@@ -367,7 +367,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
 });
 
 test('the merge step refuses a pull request with zero changed files', async () => {
-  const head = ['pr view', { title: 't', headRefName: 'of/T-1', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
+  const head = ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
   const { g, calls } = gh([head, ['rev-parse', 'abc\n']]);
   await assert.rejects(g.merge(4), e => e.kind === 'refused' && /changes no files/.test(e.message));
   await assert.rejects(g.armMerge(4), /changes no files/);
@@ -386,10 +386,10 @@ test('a build whose branch changes nothing against main pushes nothing and opens
   g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
   writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base'); g(repo, 'push', '-q', 'origin', 'HEAD:main');
   // The branch repeats a fix that main merged after the branch started.
-  g(repo, 'checkout', '-q', '-b', 'of/T-1'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix again');
+  g(repo, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix again');
   g(repo, 'checkout', '-q', 'main'); writeFileSync(join(repo, 'fix.txt'), 'fix\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'fix'); g(repo, 'push', '-q', 'origin', 'main');
   // A branch with no commit past the base changes nothing either.
-  g(repo, 'branch', 'of/T-2', 'main');
+  g(repo, 'branch', 'of/b-4ed39c7bac26', 'main');
   const real = github({ cwd: repo, base: 'main' });
   const opened = [];
   const hub = { ...real, openPr: async a => { opened.push(a.branch); return 'https://github.com/o/r/pull/1'; } };
@@ -405,21 +405,21 @@ test('a build whose branch changes nothing against main pushes nothing and opens
   assert.deepEqual(opened, [], 'no pull request opened');
   assert.equal(g(join(d, 'remote.git'), 'branch', '--list', 'of/*').trim(), '', 'no branch pushed');
   // A branch with a real change still pushes and opens its pull request.
-  g(repo, 'checkout', '-q', '-b', 'of/T-3'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
+  g(repo, 'checkout', '-q', '-b', 'of/b-ad567e4e8cd1'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
   const outputs = {};
   outputs.push = await code['github.push']({ ticket: { id: 'T-3' }, outputs, step: { base: 'main', cwd: repo } });
   await code['github.pr.open']({ db, run: 'T-3#1', ticket: { id: 'T-3' }, outputs, step: {} });
-  assert.deepEqual(opened, ['of/T-3']);
+  assert.deepEqual(opened, ['of/b-ad567e4e8cd1']);
 });
 
 test('a merged pull request has its branch deleted', async () => {
   const { g, calls } = gh([['git/refs', new Error('gh: Reference does not exist (HTTP 422)')]]);
-  await g.deleteBranch('of/T-1'); // already gone: not an error
-  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/T-1'), calls.join('\n'));
+  await g.deleteBranch('of/b-cd4a8a25abc2'); // already gone: not an error
+  assert.ok(calls.includes('gh api -X DELETE repos/o/r/git/refs/heads/of/b-cd4a8a25abc2'), calls.join('\n'));
   const gone = [];
-  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged', branch: 'of/T-1' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
+  const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged', branch: 'of/b-cd4a8a25abc2' }), deleteBranch: async b => gone.push(b) }) }).waits['github.pr.merged'];
   assert.equal(await w(ctx()), true);
-  assert.deepEqual(gone, ['of/T-1']);
+  assert.deepEqual(gone, ['of/b-cd4a8a25abc2']);
 });
 
 test('a merge reads the methods the repository allows and uses only those', async () => {
@@ -468,8 +468,8 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
 });
 
 test('the open pull requests on the engine branch prefix are listed, and a stray one is closed with a comment', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/T-1' }, { number: 8, headRefName: 'feature/x' }]]]);
-  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/T-1' }]);
+  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/b-cd4a8a25abc2' }, { number: 8, headRefName: 'feature/x' }]]]);
+  assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/b-cd4a8a25abc2' }]);
   await g.closePr(7, 'no live run');
   assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
 });
@@ -796,8 +796,8 @@ test('a check cancelled again after its rerun is run again, up to three times, b
 });
 
 test('the GitHub adapter reads a branch\'s tip and every pull request that had it as head', async () => {
-  const { g } = gh([['git/ref/heads/of/T-1', { object: { sha: 'a1' } }], ['pr list --head of/T-1 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
-  assert.deepEqual(await g.branchFacts('of/T-1'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
+  const { g } = gh([['git/ref/heads/of/b-cd4a8a25abc2', { object: { sha: 'a1' } }], ['pr list --head of/b-cd4a8a25abc2 --state all', [{ number: 1, state: 'MERGED', headRefOid: 'a1' }]]]);
+  assert.deepEqual(await g.branchFacts('of/b-cd4a8a25abc2'), { tip: 'a1', prs: [{ number: 1, state: 'MERGED', head: 'a1' }] });
 });
 
 test('a branch squash merged and then re-run opens no pull request when its merged files read the same as the base', async () => {
@@ -809,10 +809,10 @@ test('a branch squash merged and then re-run opens no pull request when its merg
       ['git diff --quiet', () => { if (diffFails) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
       ['pr create', 'https://github.com/o/r/pull/9\n'],
     ], { base: 'main' });
-    const got = await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+    const got = await g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' });
     assert.equal(got, opens ? 'https://github.com/o/r/pull/9' : NO_CHANGE);
     assert.equal(calls.some(c => c.includes('pr create')), opens);
-    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/T-1 -- :(literal)src/a.mjs')));
+    assert.ok(calls.some(c => c.includes('git diff --quiet refs/remotes/origin/main refs/remotes/origin/of/b-cd4a8a25abc2 -- :(literal)src/a.mjs')));
   }
 });
 
@@ -825,16 +825,16 @@ test('a pushed branch that differs from main opens a pull request though an earl
     ...extra,
     ['--state merged', merged],
     ['pr list', []],
-    ['diff --name-only old1...refs/remotes/origin/of/T-1', 'src/b.mjs\n'],
-    ['git diff --quiet', line => { if (remoteDiffers && line.includes('refs/remotes/origin/of/T-1')) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
+    ['diff --name-only old1...refs/remotes/origin/of/b-cd4a8a25abc2', 'src/b.mjs\n'],
+    ['git diff --quiet', line => { if (remoteDiffers && line.includes('refs/remotes/origin/of/b-cd4a8a25abc2')) throw Object.assign(new Error('git exited 1'), { code: 1 }); return ''; }],
     ['pr create', 'https://github.com/o/r/pull/9\n'],
   ], { base: 'main' });
   const differs = setup(true);
-  assert.equal(await differs.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
-  assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/T-1:refs/remotes/origin/of/T-1')));
+  assert.equal(await differs.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.ok(differs.calls.some(c => c.includes('git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2:refs/remotes/origin/of/b-cd4a8a25abc2')));
   assert.ok(differs.calls.some(c => c.includes('-- :(literal)src/a.mjs :(literal)src/b.mjs')), 'the files after the merged head are compared too');
   const equal = setup(false);
-  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  assert.equal(await equal.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), NO_CHANGE);
   assert.ok(!equal.calls.some(c => c.includes('pr create')));
 });
 
@@ -860,26 +860,26 @@ test('a pushed branch of 20000 long paths is compared in batches that each fit a
   };
   const { NO_CHANGE } = await import('../adapters/github.mjs');
   const equal = setup(false);
-  assert.equal(await equal.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), NO_CHANGE);
+  assert.equal(await equal.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), NO_CHANGE);
   const diffs = equal.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet');
   assert.ok(diffs.length > 1);
   assert.equal(diffs.reduce((n, c) => n + c.slice(c.indexOf('--') + 1).length, 0), 20000, 'every path is compared once');
   const last = setup(true);
-  assert.equal(await last.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
+  assert.equal(await last.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), 'https://github.com/o/r/pull/9');
   assert.equal(last.calls.filter(c => c[1] === 'diff' && c[2] === '--quiet').length, diffs.length, 'the difference is in the last batch');
 });
 
 test('a path with a glob character is compared as a literal name', async () => {
   const { g, calls } = gh([['--state merged', [{ files: [{ path: 'src/*.mjs' }] }]], ['pr list', []]], { base: 'main' });
-  await g.openPr({ branch: 'of/T-1', title: 't', body: 'x' });
+  await g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' });
   assert.ok(calls.some(c => c.endsWith('-- :(literal)src/*.mjs')));
 });
 
 test('a branch compare that cannot be read tries again and never ends as no change', async () => {
-  const unreadable = gh([['--state merged', [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }]], ['pr list', []], ['git fetch --quiet origin +refs/heads/of/T-1', new Error('git exited 128: network')]], { base: 'main' });
-  await assert.rejects(unreadable.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
-  const nope = gh([['--state open', []], ['pr create', new Error('gh exited 1: No commits between main and of/T-1')], ['--state merged', [{ number: 4, files: [] }]], ['git fetch --quiet origin +refs/heads/of/T-1', Object.assign(new Error('git exited 128'), { code: 128 })]], { base: 'main' });
-  await assert.rejects(nope.g.openPr({ branch: 'of/T-1', title: 't', body: 'x' }), e => e.kind === 'transient');
+  const unreadable = gh([['--state merged', [{ files: [{ path: 'src/a.mjs' }], headRefOid: 'old1' }]], ['pr list', []], ['git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2', new Error('git exited 128: network')]], { base: 'main' });
+  await assert.rejects(unreadable.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), e => e.kind === 'transient');
+  const nope = gh([['--state open', []], ['pr create', new Error('gh exited 1: No commits between main and of/b-cd4a8a25abc2')], ['--state merged', [{ number: 4, files: [] }]], ['git fetch --quiet origin +refs/heads/of/b-cd4a8a25abc2', Object.assign(new Error('git exited 128'), { code: 128 })]], { base: 'main' });
+  await assert.rejects(nope.g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'x' }), e => e.kind === 'transient');
 });
 
 // A used-up Actions budget (live, 2026-12-23): no step ran, and the annotation names the budget. No fault, no question per run.
@@ -1082,6 +1082,15 @@ test('a merge waits for every workflow run of the head, counts a red check that 
     now += 3 * 60_000 + 1;
     assert.equal(await filtered.g.merge(3, { method: 'squash' }), 'merged');
   } finally { Date.now = real; }
+});
+
+test('a merge refused for a red check that is not required names it, and a cancelled one is not named (OSS-5099)', async () => {
+  const check = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion });
+  const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/test.yml\n'], ['show abc:.github/workflows/test.yml', 'on:\n  pull_request:\njobs: {}\n']];
+  const at = rollup => gh([['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, path: '.github/workflows/test.yml', status: 'completed', conclusion: 'success' }] }], ...wf], { repo: 'o/non-required-red', requiredCheck: 'gate' }).g;
+  await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'FAILURE')]).merge(3, { method: 'squash' }), e => e.notGreen && e.failing?.join() === 'lint' && e.head === 'abc');
+  await assert.rejects(at([check('gate', 'SUCCESS'), check('lint', 'CANCELLED')]).merge(3, { method: 'squash' }), e => e.notGreen && !e.failing);
 });
 
 test('a workflow its path filter leaves out stops holding the merge 3 minutes after the head was first seen, though each look builds a new adapter', async () => {

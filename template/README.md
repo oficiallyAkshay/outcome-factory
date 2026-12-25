@@ -49,7 +49,6 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
-| `proofCanary` | off | A private throwaway repository (`repo`, also in `adapters.repos`) and a work stream (`stream`, default `OF-System`): the live proof canary runs there once after each engine update and raises an alarm on a failure. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, known `hosts`, `wordsFile`, the private word list, and `wordsSources`, the files it is made from (a list older than them refuses). |
@@ -121,7 +120,7 @@ and writes the check-in "skipped: stream paused"; a full one keeps the check in 
 
 When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
-ticket under the line; the proof locks until it is done, then is checked again), cannot read (an unread check-in with the reason; a
+ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
 one question to the owner). It investigates and files, and never writes a fix itself. At most one open ticket filed by a proof is under
 a line at a time.

@@ -298,6 +298,8 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
 
+**Mark a line met by hand.** `POST /api/tickets/:id/lines/:line/met` with `{ by: "owner", reason }` stores one open line met, as a waived line: `settled: { kind: "waived", ticket, round: null, by, at, reason }`, so every reader shows who, when and why. The proof (target, hold and source) does not change. A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 with code `no_reason`; a met line or a closed outcome is 409.
+
 **Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A typed proof is read by code: 200 with `{ read: "code", proof }`, the new check-in (a value, or unread with the reason) the last of `proof.checkIns`. A judged-text proof is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with
 `{ read: "queued", proof }`, its `next` `{ kind: "running", manual: true }`. The check-in is stored manual (`manual: true`, `counts:
 false`): it is shown, but it never counts for or against the target, files no why step or ticket, and moves no schedule. A line the
@@ -659,8 +661,6 @@ choice the question does not offer or for neither a choice nor text. A free note
 Claim-to-done is `ended - started` of runs that ended `done`, newest first: the last 5, then the 5 before.
 
 `tracker_limit` (Linear): `{ until, remaining, calls }`. `until` is the end of the tracker's rate limit, or `null` when none holds; `calls` lists the tracker calls of the last hour by kind (`issues`, `issueUpdate`, ...), most first. While a limit holds, the board shows one line with its end and the kind that used the most calls.
-
-`proof_canary`: present once a canary has run after an engine update: `{ version, at, ok, error, results: [{ name, result, readings, seconds }] }`, `result` being `pass`, `fail` or `skip`. A pass is recorded as well as a failure. `outcome-factory proof canary` with no `--repo` prints it.
 
 `proof_wait`: `{ last, avg_ms, max_ms }` of the newest 10 proof checks, newest first. Each entry of `last` is `{ run, outcome, at, started, waited_ms, held?, manual? }`: `at` is when the check was taken, `started` when its run started, `waited_ms` the wait between them, and `held` what held it while it waited (a check that started at once has none). A check starts beside builds on a hot machine too, at most 2 at a time. `outcome-factory proof waits` prints the newest 20.
 

@@ -63,7 +63,6 @@ test('the push check runs the tests that read the whole tree on any change, and 
 });
 
 // An address no real file holds, built from pieces so this file holds none itself.
-const planted = ['someone', 'example.invalid'].join('@');
 
 test('the push check test tree holds only the push check and what it imports, so no other file can fail it', () => {
   const dir = clone();
@@ -84,20 +83,9 @@ test('a module the push check imports that the real tree lacks fails the test lo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the push check still fails on an address planted in the made-up tree, and leak-scan exits with an error on it', () => {
-  const dir = clone({ 'notes.md': `write to ${planted}\n` });
-  try {
-    const r = prepush(dir, 'Kind: fix');
-    assert.equal(r.status, 1);
-    assert.match(r.stderr, /notes\.md:1:/);
-    const scan = spawnSync(process.execPath, ['scripts/leak-scan.mjs'], { cwd: dir, encoding: 'utf8' });
-    assert.equal(scan.status, 1);
-    assert.match(scan.stderr, /notes\.md:1:/);
-  } finally { rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('the pack job of the gate runs the leak scan', () => {
+test('the pack job of the gate runs Spillproof and no leak scan of its own', () => {
   const gate = readFileSync(join(root, '.github/workflows/gate.yml'), 'utf8');
   const pack = gate.slice(gate.indexOf('\n  pack:'), gate.indexOf('\n  kind:'));
-  assert.match(pack, /run: node scripts\/leak-scan\.mjs/);
+  assert.doesNotMatch(pack, /leak-scan/);
+  assert.match(pack, /oficiallyAkshay\/spillproof@[0-9a-f]{40}/);
 });

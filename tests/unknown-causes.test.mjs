@@ -10,6 +10,7 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { exec } from '../adapters/exec.mjs';
+import { routedAgent } from '../src/engine.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { fileFix, diagnose } from '../src/diagnose.mjs';
 import { recordFault, RAISED, CODES } from '../src/fault-record.mjs';
@@ -29,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -129,4 +130,9 @@ test('the unknown count adds a code outside the list, leaves owner classes out, 
   db.addEntry({ ticket: 'S-1', kind: 'fault', key: 'fault:S-1#1:build/x:1', body: { code: 'made-up', step: 'build/x' } });
   db.addEntry({ ticket: 'S-1', kind: 'fault', key: 'fault:S-1#1:build/y:1', body: { code: 'owner-class', step: 'build/y' } });
   assert.equal(unknownCount(db, 24), 1);
+});
+
+test('a ticket whose repository adapters.repos does not list ends as unknown-repo, not unknown', () => {
+  const agent = routedAgent({}, {});
+  assert.throws(() => agent.dir({ ticket: { id: 'S-1', repo: 'made-up-repo' } }), e => e.faultCause === 'unknown-repo' && /no repo made-up-repo in adapters.repos/.test(e.message));
 });

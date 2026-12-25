@@ -74,6 +74,10 @@ export function holdReason(db, t, ctx) {
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
+  // A ticket with a job whose repository the engine does not list (the repository left the config after the job was set) holds too:
+  // its run would only break at the agent step with no cause (src/unstick.mjs unknownRepoRule sets the flag).
+  const unlisted = t.job && t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
+  if (unlisted) return { code: 'unknownrepo', text: unlisted };
   if (!t.job) {
     if (repoLabels(t).length > 1) return { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) };
     const unknown = t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
@@ -558,7 +562,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
-  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !busy.has(t.id) && holdOf(t, false) === null);
+  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !settled(t) && !busy.has(t.id) && holdOf(t, false) === null); // a finished ticket is held by its stage: no hold is built for it
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;
@@ -609,6 +613,8 @@ const clockOf = ms => new Date(ms).toISOString().slice(11, 16) + ' UTC';
 // The time a run first found no free slot is kept with it (`slotwait:<run>`), so an engine restart keeps its place in line. A new run
 // of a withdrawn ticket has a new id and starts its own wait.
 export const SLOT_WAIT = 'slotwait:';
+// A run placed on the other machine that finds it held for load and no place here: the hold's reason, kept for the board (src/controller.mjs placedBack).
+export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
@@ -630,6 +636,7 @@ function slotPlace(db, r) {
 }
 
 function slotWhy(db, r, t) {
+  if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway';
   const rewrite = db.kv(`${PLACE}${r.id}`) === STAYS || rewriteDue(db, t.id);
   const here = db.kv(`${HERE}${t.id}`);
   const why = rewrite ? 'its branch is rewritten, and the other machine cannot push that' : here ? `the other machine could not run its step: ${here}` : null;

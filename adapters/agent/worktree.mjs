@@ -5,6 +5,7 @@ import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { saveWork, dropKept } from './save-work.mjs';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
 import { isShortFault } from '../../src/error-kind.mjs';
@@ -18,9 +19,16 @@ export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-fact
 // A push to the remote takes its turn from the limiter (src/github-write.mjs); `push` of the GitHub adapter does it already.
 const pushed = (limiter, key, fn) => write(limiter, 'git.push', `push:${key}`, fn);
 
-export function branchFor(ticket, prefix = 'of/') {
+// A branch named for its ticket (a review branch, or an engine branch made before the name left the ticket id out).
+export function ticketBranch(ticket, prefix = 'of/') {
   const s = String(ticket).replace(/[^\w.-]+/g, '-').replace(/\.{2,}/g, '.').replace(/^[.-]+|[.]+$/g, '').replace(/\.lock$/i, '-lock');
   return `${prefix}${s || 'ticket'}`;
+}
+
+// The engine's branch of a ticket: the prefix and a short digest of the id, so no ticket number shows in a branch or a pull request.
+// The engine's record of its pull requests (src/pull-record.mjs) maps the branch back to the ticket. The same id is the same branch every time.
+export function branchFor(ticket, prefix = 'of/') {
+  return `${prefix}b-${createHash('sha256').update(String(ticket)).digest('hex').slice(0, 12)}`;
 }
 
 // A fetch ends after policy.callTimeout and every other git call after policy.pushTimeout, so a half-open connection
@@ -107,10 +115,26 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
-      const sent = await pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout })).then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
+      let sent = await send().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
+      // (never a force; a conflict is left as it was and stays a failed save), then push again.
+      if (sent) {
+        const tip = `refs/remotes/${remote}/${at}`;
+        sent = await (async () => {
+          await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
+          if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
+            // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { await ok(wip('merge', '--abort')); throw e; } }
+            made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
+            made.commits = [made.head, ...made.commits];
+          }
+          await send();
+        })().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      }
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
     }
-    if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved`), { kind: 'transient', saved: made });
+    if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;
   }
 
@@ -191,6 +215,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
           await net('fetch', '--quiet', remote, `+refs/heads/${b}:refs/remotes/${remote}/${b}`).catch(e => { throw read(e); });
           theirs = await sha(`refs/remotes/${remote}/${b}`);
         }
+      }
+      // A branch an older engine named for its ticket (<prefix><ticket>) carries its work over to the new name once, when the new name holds nothing.
+      if (!theirs && !(await has(b)) && ticket) {
+        const old = ticketBranch(ticket, prefix);
+        let tip = null;
+        if (await ok(git('remote', 'get-url', remote))) {
+          const t = String(await net('ls-remote', remote, `refs/heads/${old}`).catch(() => '')).split(/\s/)[0];
+          if (t) { await net('fetch', '--quiet', remote, `+refs/heads/${old}:refs/remotes/${remote}/${old}`).catch(() => {}); tip = await sha(`refs/remotes/${remote}/${old}`); }
+        }
+        tip ??= await has(old) ? await sha(`refs/heads/${old}`) : null;
+        if (tip) await git('update-ref', `refs/heads/${b}`, tip);
       }
       let mine = await has(b) ? await sha(`refs/heads/${b}`) : null;
       if (theirs && mine && theirs !== mine && !(await anc(mine, theirs)) && !(await anc(theirs, mine))) {

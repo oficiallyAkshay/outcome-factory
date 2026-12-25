@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
-    'filePlan', 'filingOwed', 'capOut', 'pickedOnce', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -314,6 +314,13 @@ test('filingOwed: a ticket whose Done when owes no filing is left alone', async 
   assert.deepEqual(await entry('filingOwed')(c), GO);
 });
 
+test('filingOwed: an alarm-fix ticket whose text says the engine files no other ticket owes no filing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'fixed' } });
+  c.db.upsertTicket({ id: 'T-9', source: 'test', title: 'Fix the recurring alarm x', body: 'Goal\n\n## Done when\n- The engine files no other ticket for filing-owed while this one is open\n- The alarm stops being raised', job: 'build', intent: 'open' });
+  c.ticket = c.db.ticket('T-9');
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
 test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
   const { unservedGoals, unservedPass } = await import('../src/filing-check.mjs');
   const { db } = owing({});
@@ -325,4 +332,19 @@ test('unservedGoals: an open goal with a line no ticket serves is named once wit
   assert.ok(!got[0].lines.some(l => /three/i.test(l.text)));
   unservedPass(db, opts); unservedPass(db, opts);
   assert.equal(db.alarms().filter(a => a.key === 'unserved:G-1').length, 1);
+});
+
+test('unservedPass: a filing-owed alarm stands while its ticket owes filing, and clears once the ticket owes none', async () => {
+  const { unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  const opts = { open: () => false, asked: () => false };
+  db.alarm({ key: 'filing-owed:T-1', ticket: 'T-1', text: 'T-1 ended done with tickets owed and none filed.' });
+  unservedPass(db, opts);
+  assert.ok(db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The engine files no other ticket while this one is open', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.alarm({ key: 'filing-owed:GONE-1', ticket: 'GONE-1', text: 'x' });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:GONE-1'));
 });

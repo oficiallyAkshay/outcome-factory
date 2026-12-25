@@ -23,7 +23,7 @@ import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
 import { recordFolded } from '../adapters/agent/fold-saved.mjs';
-import { mask, scrub, opReader, grantOf } from './secrets.mjs';
+import { mask, scrub, opReader, grantOf, onLimit } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
 import { restoreLookClocks } from './watch.mjs';
@@ -96,8 +96,9 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
   // adapters.github.mergeToken: the same, for the merge, the auto-merge and the branch update only (never read, never written to a job).
   const lendMerge = a.github?.mergeToken ? lender(a.github.mergeToken) : null;
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(db && { limiter: writeLimiter(db) }) }; // every GitHub write takes a turn from the kernel limiter
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(cfg.db && { keepDir: join(dirname(resolve(cfg.db)), 'github-reads') }), ...(db && { limiter: writeLimiter(db) }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
+  onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const adapters = {
     tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
       : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
@@ -106,7 +107,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts } = {}) {
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -235,6 +236,9 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
   // screen.status on every open pull request, whoever pushed it (a desktop session, a person): a head that does not carry the
   // context yet is screened like a push and gets success when clean, failure when the screen stops it (the stop's lines stay
   // here, never in the public status). Without it a required check only the engine posts never comes.
+  // A head whose status failed is not posted again until the head changes or an hour passes: a write that fails the same way (a fork's
+  // head GitHub cannot find) took a turn at every tick and never a pass.
+  const failedStatus = new Map(), STATUS_RETRY = 60 * 60_000;
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
@@ -243,13 +247,15 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
       if (heads === SKIPPED) continue;
       for (const pr of heads) {
         if (pr.contexts.includes(screen.status)) continue;
+        const fk = `${g.slug ?? ''}#${pr.number}@${pr.commit}`, was = failedStatus.get(fk);
+        if (was && Date.now() - was < STATUS_RETRY) continue;
         try {
           await g.fetchPr?.(pr.number);
           const { stops } = await stopsOf(g, pr, () => pr.commit);
           const clean = !stops.length;
           await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
           done.push({ repo: g.slug, number: pr.number, clean });
-        } catch (e) { console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
+        } catch (e) { failedStatus.set(fk, Date.now()); console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
       }
     }
     return done;
@@ -354,9 +360,12 @@ export function routedAgent(repos, cfg) {
     // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
     const r = repoOf(repos, name);
-    if (!r) throw new Error(`no repo ${name ?? '(none)'} in adapters.repos`);
+    if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
     return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
   };
+  // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
+  // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
+  const nameOf = ctx => (ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
   let far = remoteOf(cfg.remoteSlots);
   return {
     name: cfg.preset ?? 'claude-code',
@@ -378,7 +387,7 @@ export function routedAgent(repos, cfg) {
       for (const a of Object.values(made)) a.setModels({ model, models });
     },
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
-    run: async ctx => forRepo(ctx.ticket?.repo).run(ctx),
+    run: async ctx => forRepo(nameOf(ctx)).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {

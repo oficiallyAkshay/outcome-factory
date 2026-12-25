@@ -21,6 +21,7 @@ import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
 import { ticketOf } from '../adapters/github.mjs';
+import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
@@ -218,7 +219,7 @@ async function fileRepairText(ctx, s, info) {
   const pass = await hub.lastPassed?.(info.sha).catch(() => null);
   const merges = pass ? await hub.mergesSince(pass, info.sha).catch(() => []) : [];
   const prefix = ctx.prefix ?? 'of/';
-  const lines = merges.map(m => { const t = ticketOf(prefix)(m.branch, m.title); return `- ${m.number ? `pull request ${m.number}` : m.sha.slice(0, 8)}: ${m.title}${t ? ` (ticket ${t})` : ''}`; });
+  const lines = merges.map(m => { const t = ticketOfPull(db, prefix)(m.branch, m.title, { repo: slug, number: m.number }); return `- ${m.number ? `pull request ${m.number}` : m.sha.slice(0, 8)}: ${m.title}${t ? ` (ticket ${t})` : ''}`; });
   const text = [info.lead, `Run: ${info.url}`, `Commit that failed: ${info.sha}`,
     `Failed tests: ${info.tests.length ? info.tests.join(', ') : 'none named in the log'}`,
     info.log ? `The last lines of the log:\n${String(info.log).slice(-LOG_CHARS)}` : '',
@@ -274,11 +275,11 @@ async function clearIfNoRepeat(ctx, s) {
 const ANSWER_LEAD = /^(Broken by:|The failure did not repeat:|The failure is repaired:|The culprit run gave no answer:)/;
 
 // The first paragraph an answer gives, and the key that tells one answer from another (the same key is written once).
-export function answerText(a, prefix = 'of/') {
+export function answerText(a, prefix = 'of/', db = null, repo = null) {
   if (a.none) return { key: `none:${a.url}`, text: `The culprit run gave no answer: ${a.url}.` };
   if (a.culprit === 'did not repeat') return { key: `repeat:${a.url}`, text: `The failure did not repeat: ${a.url}.` };
   if (a.culprit === 'repaired') return { key: `repaired:${a.url}`, text: `The failure is repaired: a newer commit of main passed the gate. ${a.url}.` };
-  const pull = a.pr?.number ?? a.pull, ticket = a.pr ? ticketOf(prefix)(a.pr.branch, a.pr.title) : null;
+  const pull = a.pr?.number ?? a.pull, ticket = a.pr ? (db ? ticketOfPull(db, prefix) : ticketOf(prefix))(a.pr.branch, a.pr.title, { repo, number: a.pr.number }) : null;
   const who = [pull ? `pull request ${pull}` : null, `commit ${a.culprit}`, ticket ? `ticket ${ticket}` : null].filter(Boolean).join(', ');
   return { key: `by:${a.culprit}:${pull ?? ''}`, text: `Broken by: ${who}. Fix or revert that merge first.` };
 }
@@ -299,7 +300,7 @@ export async function writeAnswer(ctx, s) {
   if (!t || ended(t)) return false;
   const a = await hub.culpritAnswer(s.sha);
   if (!a) return false;
-  const { key, text } = answerText(a, ctx.prefix ?? 'of/');
+  const { key, text } = answerText(a, ctx.prefix ?? 'of/', ctx.db, ctx.hub?.slug);
   if (s.answer?.sha === s.sha && s.answer.key === key) return false;
   const body = withLead(t.body, text);
   if (tracker?.updateBody) await tracker.updateBody(t.id, body);

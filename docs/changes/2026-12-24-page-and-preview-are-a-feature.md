@@ -1,0 +1,1 @@
+The public API gained `question.page`, `question.preview` and the preview start and stop routes, which are features for a developer using the API; their earlier pull requests were marked as fixes by mistake, so this entry records them as a feature.

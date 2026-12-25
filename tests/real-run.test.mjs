@@ -10,6 +10,7 @@ import { loadConfig } from '../src/config.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { GH } from './fixtures/gh-errors.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 const echo = ({ updated, change, ...row }) => row; // a tracker's echo of a ticket carries no derived field
 const asTicket = ({ stage, ...t }) => ({ ...t, source: 'linear' }); // the tracker's stage hint is the controller's, not a ticket field
 
@@ -300,15 +301,15 @@ test('a build that changes nothing (main already holds the work) ends done, with
   const { github } = await import('../adapters/github.mjs');
   const { builtins } = await import('../src/steps.mjs');
   const run = async (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'ls-remote') return 'abc\trefs/heads/of/T-1\n'; // the branch reached the repo
+    if (cmd === 'git' && args[0] === 'ls-remote') return 'abc\trefs/heads/of/b-cd4a8a25abc2\n'; // the branch reached the repo
     if (args.includes('list')) return '[]';
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     return '';
   };
   const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
-  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), 'no-change');
+  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), 'no-change');
   const { code, waits } = builtins({ github: hub });
-  const outputs = { make: { branch: 'of/T-1' }, push: 'of/T-1', pr: 'no-change' };
+  const outputs = { make: { branch: 'of/b-cd4a8a25abc2' }, push: 'of/b-cd4a8a25abc2', pr: 'no-change' };
   assert.equal(await code['github.pr.arm']({ ticket: { id: 'T-1' }, outputs, step: {} }), null);
   assert.equal(await waits['github.pr.merged']({ ticket: { id: 'T-1' }, outputs, step: {} }), true);
 });
@@ -327,7 +328,8 @@ test('a repo without auto-merge: arming with pending checks waits, and the merge
     }
     if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
       return JSON.stringify({ statusCheckRollup: rollup() });
-    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE' });
+    if (args.some(a => String(a).includes('/compare/'))) return JSON.stringify({ files: [], commits: [] });
+    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', baseRefName: 'main' });
     return '[]';
   };
   const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
@@ -450,25 +452,25 @@ test('a branch that never reached the pull request repo is an error, not "no cha
   let remote = '';
   const run = async (cmd, args) => {
     if (cmd === 'git' && args[0] === 'ls-remote') return remote;
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     return '[]';
   };
   const hub = github({ repo: 'o/public', run, guard: { before: async () => {}, exhausted() {} } });
-  await assert.rejects(hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), /not in o\/public: the push went elsewhere/);
-  remote = 'abc123\trefs/heads/of/T-1\n';
-  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), NO_CHANGE);
+  await assert.rejects(hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), /not in o\/public: the push went elsewhere/);
+  remote = 'abc123\trefs/heads/of/b-cd4a8a25abc2\n';
+  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
 });
 
 test('a branch whose pull request merged and was deleted before the pull request step ran is "no change", not "went elsewhere"', async () => {
   const { github, NO_CHANGE } = await import('../adapters/github.mjs');
   const run = async (cmd, args) => {
     if (cmd === 'git' && args[0] === 'ls-remote') return '';
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/T-1 (createPullRequest)');
+    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
     if (args.includes('merged')) return '[{"number":127}]';
     return '[]';
   };
   const hub = github({ repo: 'o/r', run, guard: { before: async () => {}, exhausted() {} } });
-  assert.equal(await hub.openPr({ branch: 'of/T-1', title: 't', body: 'b' }), NO_CHANGE);
+  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
 });
 
 test('doctor fails the config when a repo pushes to another repository than its pull requests open in', async () => {
@@ -516,12 +518,12 @@ test('a failed command keeps the tail of its output, not only its last stderr li
   await assert.rejects(exec('sh', ['-c', 'echo "biome: errors. Push aborted."; echo "error: failed to push" >&2; exit 1']), /Push aborted[\s\S]*failed to push/);
 });
 
-test('the pull request body closes the ticket, so the tracker closes it on merge by itself', async () => {
+test('the pull request body names no ticket, so the engine writes Done itself after the merge', async () => {
   const { builtins } = await import('../src/steps.mjs');
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/1'; } } });
   await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
-  assert.match(body, /^Closes T-7\b/m);
+  assert.doesNotMatch(body, /T-7/);
 });
 
 test('a pull request with no branch named opens on the ticket branch of the agent adapter prefix', async () => {
@@ -529,7 +531,7 @@ test('a pull request with no branch named opens on the ticket branch of the agen
   let branch;
   const { code } = builtins({ agent: { branchPrefix: 'bots/' }, github: { openPr: async o => { branch = o.branch; return 'https://github.com/o/r/pull/1'; } } });
   await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
-  assert.equal(branch, 'bots/T-7');
+  assert.equal(branch, branchFor('T-7', 'bots/'));
 });
 
 // The run's pull request is one recorded fact, written by the open step. An agent's result that carries a pull request

@@ -1,0 +1,1 @@
+A build that waits for its merge starts no process of its own to look: the engine reads all the waiting pull requests of a repository in one call, and a run starts only when its own pull request changed (merged, closed, in conflict, a check that ended or a branch behind), so a look that finds nothing writes no stage and sends the tracker no status.
