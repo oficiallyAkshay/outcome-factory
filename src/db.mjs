@@ -1013,6 +1013,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
+    wakeSoon: () => bus.emit('event', { joined: true }), // the end of background work: it joins the next pass (src/pace.mjs)
     now,
     // Whether a transaction is open: what it wrote may still be rolled back.
     inTx: () => depth > 0,
