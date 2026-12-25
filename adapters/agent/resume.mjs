@@ -99,8 +99,19 @@ export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.
 export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newestSaved(db, ticket.id) : null, copy, instructions = [], last = null }) {
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
-  const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
-  try { path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved); }
+  const open = s => wt.open(run, ticket.id, note, s && !s.commits?.length && !(s.files ?? []).length ? { ...s, head: null } : s);
+  try {
+    try { path = await open(saved); }
+    catch (e) {
+      // The newest saved commit is gone, but an older saved entry of the ticket may still be on the branch: carry on from that one, never stop for good.
+      if (!e?.missingSaved || !db?.entries) throw e;
+      const older = db.entries(ticket.id, 'saved').filter(x => x.key !== saved?.key).reverse().map(x => ({ key: x.key, at: x.at, ...x.body }));
+      let last = e;
+      for (const o of older) { try { path = await open(o); saved = o; break; } catch (e2) { if (!e2?.missingSaved) throw e2; last = e2; } }
+      if (path === undefined) throw last;
+    }
+    if (db?.alarms && db.clearAlarm) for (const a of db.alarms()) if (a.ticket === ticket.id && a.key.startsWith('saved:missing:')) db.clearAlarm(a.key);
+  }
   catch (e) {
     if (e?.missingSaved && db?.alarm) db.alarm({ key: `saved:missing:${saved?.key ?? e.missingSaved}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${e.missingSaved} is on neither the local branch nor the remote branch, so the run does not start. The work may be lost.` });
     throw e;
