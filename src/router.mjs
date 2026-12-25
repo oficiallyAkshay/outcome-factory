@@ -702,6 +702,7 @@ function waitWhy(db, t) {
       // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
       // never words stored when the wait began.
       let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
+      if (n && o.said?.on === 'repair') return `conflicts with main again: pull request ${n} is repaired when fewer others are`;
       if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
       if (n && o.said?.on === 'turn') {
         const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
