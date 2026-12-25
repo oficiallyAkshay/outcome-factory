@@ -1056,13 +1056,14 @@ function movingConflict(db, ticket, run, sid) {
 function failStep(db, run, sid, e, classes) {
   const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
   const cause = e?.faultCause ?? null, shape = !!(e?.shape || e?.reask); // an answer of the wrong shape sent back already: its repeat asks on this ticket alone
+  const named = Number.isFinite(e?.retryAt) && e.retryAt > db.now() ? e.retryAt : null; // the next-try time the fault names: a retry waits for it
   db.setStep(run, sid, 'failed', { error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}) });
   // The record of the cause, from the same diagnosis the failure path reads next (src/diagnose.mjs); a record that cannot be written
   // never stops the failure: one alarm says so (src/fault-record.mjs).
   let ticket = null, found = null;
   try { ticket = db.run(run)?.ticket; found = diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }); } catch { /* recorded as unknown */ }
   recordFailedStep(db, { ticket, run, sid, e, found });
-  return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}) };
+  return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}), ...(named ? { retryAt: named } : {}) };
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
@@ -1148,7 +1149,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 // agent suggested. After the last, it is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with nowhere to file or
 // a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
 // screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
-function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
+function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, retryAt: named }, policy) {
   // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
   if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
@@ -1157,7 +1158,7 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }
       ? { found: { where: 'engine', kind: 'unfinished', cause: `The agent ended the step as failed ${n + 1} times. It ran again ${n} times with what it tried, and could not finish. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}` } }
       : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
   }
-  const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);
+  const retryAt = Math.max(db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax), Number.isFinite(named) ? named : 0); // never before the time the fault names
   db.tx(() => {
     recordHandled(db, { ticket, sid }, 'retry', { run, n: n + 1, retryAt });
     db.addEntry({ ticket, kind: 'finding', key: `unknown:${run}:${sid}:${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
@@ -1235,7 +1236,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
       // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
       // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause, and a fault sent back once by name.
-      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape, cause: res.cause };
+      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape, cause: res.cause, retryAt: res.retryAt };
       // No cause found: the step runs again after a growing wait, and after unknownTries the fault files a fix like an engine cause.
       recordFail(db, at); // stored before anything handles it
       let found = diagnose(db, at);
