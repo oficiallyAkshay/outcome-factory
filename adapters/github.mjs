@@ -1433,6 +1433,7 @@ export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
   const at = rest.at(-1) && typeof rest.at(-1) === 'object' ? rest.pop() : null, texts = rest;
   const recorded = known && at ? known({ ...at, branch }) : null;
   if (recorded) return recorded;
+  if (branch?.startsWith(prefix) && /^b-[0-9a-f]{12}$/.test(branch.slice(prefix.length))) return null; // a digest, not a ticket: only the record reads it
   if (branch?.startsWith(prefix) && branch.length > prefix.length) return branch.slice(prefix.length);
   for (const t of [branch, ...texts]) { const m = t?.match(/\b([A-Za-z][A-Za-z0-9]*-\d+)\b/); if (m) return m[1].toUpperCase(); }
   return null;
