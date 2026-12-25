@@ -6,16 +6,16 @@
 // is deleted) is published again as a pre-release after the tag is made. The tag there is left alone; no `app` release, no write.
 // Then each picture link of the new feed and held notes is read, and one ::warning:: names each file that does not load.
 // Nothing here stops the release: a failure is a warning. gh is passed in, as in scripts/release-notes.mjs.
-// Usage (the release workflow): node scripts/app-tag.mjs --repo <owner/name> --commit <sha> [notes.json held.json]
+// Usage (the release workflow): node scripts/app-tag.mjs --repo <owner/name> --commit <sha> [--tag <name>] [notes.json held.json]
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-export const TAG = 'app';
+export const APP = 'app';
 
 // gh(args) returns its output and throws when gh fails. Returns { action: 'none' | 'kept' | 'tagged', published? }.
-export function ensureAppTag({ repo, commit, gh }) {
+export function ensureAppTag({ repo, commit, gh, tag: TAG = APP }) {
   let release;
   try { release = JSON.parse(gh(['release', 'view', TAG, '--repo', repo, '--json', 'isDraft,tagName'])); }
   catch (e) { if (/not found/i.test(String(e?.stderr ?? '') + String(e?.message ?? ''))) return { action: 'none' }; throw e; }
@@ -46,11 +46,11 @@ export async function brokenPictures(links, status) {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const args = process.argv.slice(2), opt = name => { const i = args.indexOf(name); return i < 0 ? null : args.splice(i, 2)[1]; };
-  const repo = opt('--repo'), commit = opt('--commit');
-  if (!repo || !commit) { console.error('usage: app-tag.mjs --repo <owner/name> --commit <sha> [notes.json held.json]'); process.exit(2); }
+  const repo = opt('--repo'), commit = opt('--commit'), TAG = opt('--tag') ?? APP; // --tag: a drill on a throwaway release
+  if (!repo || !commit) { console.error('usage: app-tag.mjs --repo <owner/name> --commit <sha> [--tag <name>] [notes.json held.json]'); process.exit(2); }
   const gh = a => execFileSync('gh', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
   try {
-    const r = ensureAppTag({ repo, commit, gh });
+    const r = ensureAppTag({ repo, commit, gh, tag: TAG });
     if (r.action === 'tagged') console.error(`the tag ${TAG} was missing: put back on the release commit${r.published ? ', and its release is published again as a pre-release' : ''}`);
   } catch (e) { console.error(`::warning::the tag ${TAG} could not be checked or put back: ${String(e.message).split('\n')[0]}`); }
   try {
