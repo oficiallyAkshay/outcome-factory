@@ -31,18 +31,12 @@ import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
-import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, movedHere, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
+import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/signed-in-browser.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
-
-// A run that moved to this machine in the middle of a step (stayHere) does not go on in the same call: the step waits at once, with no
-// try charged, which gives its cell back; the controller's resume gives it a free local cell (src/place.mjs goOn) or keeps it waiting.
-export function waitForCell(db, runId, why) {
-  if (db && runId && movedHere(db, runId)) throw Object.assign(new Error(`the step runs on this machine (${String(why).slice(0, 160)}) and waits for a free local cell`), { kind: 'transient', remote: true, retryAt: db.now(), movedHere: true });
-}
 
 export { PRESETS };
 
@@ -486,10 +480,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
-      if (pack?.reason) { stayHere(db, runId, pack.reason); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } waitForCell(db, runId, pack.reason); }
+      if (pack?.reason) { const wait = stayLocal(db, runId, pack.reason); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } if (wait) throw wait; }
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
-      if (notes?.reason) { stayHere(db, runId, notes.reason); why(db, runId, ticket, notes.reason); waitForCell(db, runId, notes.reason); }
+      if (notes?.reason) { const wait = stayLocal(db, runId, notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
       const placed = canGo && !pack?.reason && !notes?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
@@ -503,11 +497,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
       // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
       const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
-        if (e?.stayHere) { stayHere(db, runId, e.message); why(db, runId, ticket, e.message); waitForCell(db, runId, e.message); return false; }
+        if (e?.stayHere) { const wait = stayLocal(db, runId, e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
         if (!ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
-        stayHere(db, runId);
+        const wait = stayLocal(db, runId, 'its repository is archived on GitHub');
         if (ticket?.id) markHere(db, ticket.id, 'its repository is archived on GitHub, so its branch cannot go to the other machine', 'other');
-        waitForCell(db, runId, 'its repository is archived on GitHub');
+        if (wait) throw wait;
         return false;
       });
       const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }

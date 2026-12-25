@@ -60,16 +60,16 @@ test('a run that was never placed away takes no mark and does not wait', () => {
 });
 
 test('each kind of move waits: a job that cannot go to the other machine throws a try-free wait, the Mac send-back marks the run', async () => {
-  const { waitForCell } = await import('../adapters/agent/cli.mjs');
+  const { stayLocal } = await import('../adapters/agent/cells.mjs');
   const { END_CHECKS, walkEndChecks } = await import('../src/end-checks.mjs');
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   // A job that cannot go to the other machine (a pack that cannot be given there, kept notes, a branch that cannot be pushed).
   const a = w.placed('k1');
-  stayHere(db, a);
-  assert.throws(() => waitForCell(db, a, 'a kept file is not text'), e => e.kind === 'transient' && e.movedHere === true && e.retryAt <= db.now());
-  db.kvDelete(`cell:moved:${a}`);
-  assert.doesNotThrow(() => waitForCell(db, a, 'x'), 'a run with no mark goes on');
+  const wait = stayLocal(db, a, 'a kept file is not text');
+  assert.ok(wait.kind === 'transient' && wait.lacks === true && wait.retryAt <= db.now());
+  assert.equal(movedHere(db, a), true, 'the move holds the mark until a local cell is given');
+  assert.equal(stayLocal(db, 'never-placed', 'x'), null, 'a run with no place away goes on');
   // The Mac send-back from a Linux cell: sending the instruction moves the run here, with the mark.
   const b = w.placed('k2');
   db.kv(`${PLACE}${b}`, 'burst:c1');
