@@ -14,7 +14,7 @@ import { fileChild } from './child.mjs';
 import { isGate } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { doneWhenDetail, stampKeys } from './stage.mjs';
-import { writeProofs } from './proof-write.mjs';
+import { writeProofs, writeReasons, reasonsOf, reasonKey } from './proof-write.mjs';
 import { candidatesFor, reuseRefusal, ancestorsOf, norm, planLeaves, readable, rootOf, filedKeys, isFiled, pathsOf } from './filing.mjs';
 import { withEngine } from './proof-typed.mjs';
 
@@ -115,6 +115,14 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
       .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
     if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo, standard: true });
+    // Its reasons are stored with the proofs, by the line's title. A line of the plan with neither is still filed; the receipt names it.
+    if (n.lines?.length && n.children?.length) {
+      const titles = db.lines(head).map(l => l.text), at = r => titles.findIndex(t => norm(t) === norm(lineTitle(lines[r.line - 1]))) + 1;
+      writeReasons(db, head, (n.reasons ?? []).map(r => ({ line: at(r), reason: r.reason })).filter(r => r.line >= 1), titles);
+      const kept = reasonsOf(db, head), bare = db.lines(head).filter(l => !l.proof && !kept.has(reasonKey(l.text)) && lines.some(t => norm(lineTitle(t)) === norm(l.text)));
+      if (bare.length && !db.entries(head, 'note').some(e => e.key === `bare:${head}`))
+        db.addEntry({ ticket: head, kind: 'note', key: `bare:${head}`, body: { text: `Filed with no proof and no reason on: ${bare.map(l => `line ${l.line} ("${String(l.text).split('\n')[0].slice(0, 60)}")`).join('; ')}. Give each a proof or a reason.` } });
+    }
     const lineOf = (c, i) => {
       const want = Number.isInteger(c.line) && c.line >= 1 ? c.line : n.lines?.length ? (count === 1 ? 1 : null) : 1;
       if (want === null) return null;
