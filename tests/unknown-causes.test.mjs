@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'unknown-repo', 'push-hook-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -135,4 +135,23 @@ test('the unknown count adds a code outside the list, leaves owner classes out, 
 test('a ticket whose repository adapters.repos does not list ends as unknown-repo, not unknown', () => {
   const agent = routedAgent({}, {});
   assert.throws(() => agent.dir({ ticket: { id: 'S-1', repo: 'made-up-repo' } }), e => e.faultCause === 'unknown-repo' && /no repo made-up-repo in adapters.repos/.test(e.message));
+});
+
+test('a push that a pre-push hook refuses ends as push-hook-refused, not unknown, and asks the owner nothing', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-hook-'));
+  await exec('git', ['init', '-q', '--bare', join(dir, 'remote.git')]);
+  await exec('git', ['init', '-q', join(dir, 'work')]);
+  const w = (...a) => exec('git', ['-C', join(dir, 'work'), '-c', 'core.hooksPath=' + join(dir, 'work/.git/hooks'), '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', ...a]);
+  await w('commit', '-q', '--allow-empty', '-m', 'x');
+  await exec('sh', ['-c', `printf '#!/bin/sh\\necho "hookname pre-push: no settings file: private patterns not checked" >&2\\necho "hookname pre-push: refused: remark x13" >&2\\nexit 1\\n' > '${join(dir, 'work/.git/hooks/pre-push')}' && chmod +x '${join(dir, 'work/.git/hooks/pre-push')}'`]);
+  const e = await w('push', join(dir, 'remote.git'), 'HEAD:refs/heads/b').then(() => null, x => x);
+  assert.equal(e.code, 1);
+  assert.equal(e.faultCause, 'push-hook-refused');
+  const { db, engine } = board(() => { throw e; });
+  await executeRun(db, 'S-1#1', engine);
+  const [r] = faults(db);
+  assert.equal(r.body.code, 'push-hook-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry of an error with a cause');
+  const other = await exec('git', ['-C', join(dir, 'work'), '-c', 'core.hooksPath=' + join(dir, 'work/.git/hooks'), 'push', join(dir, 'nowhere.git'), 'HEAD:refs/heads/b']).then(() => null, x => x);
+  assert.equal(other.faultCause, undefined, 'a push refused for another reason keeps no hook cause');
 });
