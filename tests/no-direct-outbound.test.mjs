@@ -52,7 +52,6 @@ const ALLOWED = {
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,
   'src/trial-changes.mjs': 'calls a scratch engine on 127.0.0.1 on the owner\'s order, from a trial run by hand: no remote answer, no timer',
   'src/update.mjs': 'the probe starts the new version of this engine and calls it on 127.0.0.1; the update\'s remote calls go through the leaf',
-  'src/webhooks.mjs': 'registers a webhook once, on the owner\'s order: no timer reaches it',
 };
 
 const walk = d => readdirSync(d).flatMap(f => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith('.mjs') ? [p] : []; });
