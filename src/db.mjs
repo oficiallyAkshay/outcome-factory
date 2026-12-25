@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
@@ -337,7 +338,14 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 // migration climb, the rest on a timer (bin/of.mjs).
 const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
 const snapDir = path => `${path}.snapshots`;
-const copiesIn = dir => { try { return readdirSync(dir).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(dir, f)); } catch { return []; } };
+// A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
+const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;
+const copiesIn = dir => {
+  try {
+    const names = readdirSync(dir), packed = new Set(names.filter(f => f.endsWith('.gz')).map(f => f.slice(0, -3)));
+    return names.filter(f => COPY.test(f) && (f.endsWith('.gz') || !packed.has(f))).sort().reverse().map(f => join(dir, f));
+  } catch { return []; }
+};
 export const snapshots = path => copiesIn(snapDir(path));
 function snapshot(db, path, version, at = Date.now()) {
   const dir = snapDir(path);
@@ -354,20 +362,54 @@ function snapshot(db, path, version, at = Date.now()) {
 // the newest copy of each of the last KEEP_DAYS days; a half copy that a kill left behind goes too.
 function prune(dir, now = Date.now()) {
   const files = copiesIn(dir), at = f => Number(basename(f).split('-')[0]), days = new Set();
-  const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db$/.exec(f)[1]) < SCHEMA_VERSION)]);
+  const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db(\.gz)?$/.exec(f)[1]) < SCHEMA_VERSION)]);
   for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
-  try { for (const f of readdirSync(dir)) if (f.includes('.part')) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
+  try { for (const f of readdirSync(dir)) if (f.includes('.part') && ![...packing].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+}
+// Packing: a full copy becomes a gzip file at the lowest priority and with the memory of one gzip stream. The packed file is
+// written beside it as .part, read back whole (gzip -t checks every block and the length), renamed, and only then is the full
+// copy removed. A machine with no gzip keeps the full copy, which is still a good copy.
+const packing = new Set();
+const run = (cmd, args, io) => spawn(process.platform === 'win32' ? cmd : 'nice', process.platform === 'win32' ? args : ['-n', '19', cmd, ...args], io);
+const exited = child => new Promise((ok, no) => { child.on('error', no); child.on('close', code => (code === 0 ? ok() : no(new Error(`${basename(child.spawnargs.at(-1))} exited ${code}`)))); });
+export async function pack(file) {
+  if (!/\.db$/.test(file) || !existsSync(file) || packing.has(file)) return null;
+  packing.add(file);
+  const to = `${file}.gz`, part = `${to}.part`;
+  try {
+    const out = openSync(part, 'w');
+    try { await exited(run('gzip', ['-9c', file], { stdio: ['ignore', out, 'ignore'] })); } finally { closeSync(out); }
+    await exited(run('gzip', ['-t', part], { stdio: 'ignore' }));
+    renameSync(part, to);
+    rmSync(file, { force: true });
+    return to;
+  } catch (e) { rmSync(part, { force: true }); return null; } finally { packing.delete(file); }
+}
+export const packAll = async dir => { const done = []; for (const f of copiesIn(dir)) if (!f.endsWith('.gz')) { const to = await pack(f); if (to) done.push(to); } return done; };
+// Restores a copy (full or packed) to a database file and checks it; it throws when the copy does not pass.
+export function restore(file, to) {
+  rmSync(to, { force: true });
+  if (file.endsWith('.gz')) {
+    const out = openSync(to, 'w');
+    try { const r = spawnSync('gzip', ['-dc', file], { stdio: ['ignore', out, 'pipe'] }); if (r.status !== 0) throw new Error(`the packed copy cannot be read: ${r.stderr || r.error}`); } finally { closeSync(out); }
+  } else copyFileSync(file, to);
+  const db = new DatabaseSync(to);
+  try { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); if (r.length !== 1 || r[0] !== 'ok') throw new Error(`the copy failed its integrity check (${r.slice(0, 3).join('; ')})`); } finally { db.close(); }
+  return to;
 }
 function mirror(path, dir) {
   mkdirSync(dir, { recursive: true });
-  for (const f of snapshots(path)) { const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  for (const f of snapshots(path)) { if (packing.has(f)) continue; const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
+  for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
   const newest = snapshots(path)[0];
-  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then copy ${newest} to ${path} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
 }
 function checkWhole(db, path, existed) {
   if (existed) {
@@ -506,7 +548,7 @@ const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
 
-export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
+export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m) } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
@@ -667,7 +709,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     viewMemo: (name, tables, build) => memo(name, tables, build),
     // The database file, for a reader that opens it read-only (the outcome review); null in memory.
     file: path === ':memory:' ? null : path,
-    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
+    // With pack on (the engine), the full copies are packed in the background; the packed ones are what the folders keep and mirror.
+    snapshot: () => {
+      if (path === ':memory:') return null;
+      const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path));
+      const mirrored = () => { if (copyTo) mirror(path, copyTo); };
+      if (!packCopies) { mirrored(); return copy; }
+      api.packed = packAll(snapDir(path)).then(() => { prune(snapDir(path)); mirrored(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
+      return copy;
+    },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
