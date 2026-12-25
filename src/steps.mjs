@@ -126,6 +126,19 @@ const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled che
 
 export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
+  // A pull request that changes no file repeats work main already holds: the host refuses it (cause code pr-empty). It is closed
+  // and the run goes on as one with no pull request, so the refusal never stops the run or asks the owner.
+  const emptyIsDone = async (db, run, ticket, go) => {
+    try { return await go(); }
+    catch (e) {
+      if (e?.faultCause !== 'pr-empty') throw e;
+      const h = hub(ticket, run), n = pullOf(db, run);
+      const branch = (await h.pr?.(n).catch(() => null))?.branch;
+      await h.closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+      if (branch) await h.deleteBranch?.(branch);
+      return NO_CHANGE;
+    }
+  };
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -274,9 +287,9 @@ export function builtins(adapters, rules = {}) {
       // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
       // it up to date, arms it and merges it once its checks pass again (OSS-5217).
       if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
-      return hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }));
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) })),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
