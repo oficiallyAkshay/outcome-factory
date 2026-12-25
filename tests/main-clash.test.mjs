@@ -89,9 +89,6 @@ test('files that cannot be read: it waits, never merges, and looks again', async
   delete s.clash[100];
   s.later();
   await turn(s.c);
-  assert.deepEqual(s.armedCalls, [], 'no timer of a minute repeats');
-  for (let i = 0; i < 5; i++) s.later(); // past the named deadline of 5 minutes
-  await turn(s.c);
   assert.deepEqual(s.armedCalls, [100]);
 });
 

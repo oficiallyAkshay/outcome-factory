@@ -20,6 +20,9 @@ const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(op
 const LOG = readFileSync(new URL('./fixtures/coverage-failed-log.txt', import.meta.url), 'utf8');
 const NAMED = 'src/claude-leftovers.mjs: changed lines no test runs: 564,565,566,567,568,569,585';
 
+// The branch a read of open pull requests by head asked for, as GitHub gives it back.
+const asked = line => ({ ref: decodeURIComponent(/head=[^:]*:([^&]+)/.exec(line)[1]) });
+
 test('the failing log of a pull request is read per failed job, its last lines, bounded and without host prefixes', async () => {
   const red = { __typename: 'CheckRun', name: 'coverage (22)', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
   const calls = [];
@@ -139,7 +142,7 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, url: 'https://github.com/o/r/pull/243', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, html_url: 'https://github.com/o/r/pull/243', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/243'; }
     if (line.startsWith('gh pr edit 243')) { pr.body = args[args.indexOf('--body') + 1]; pr.edits++; return ''; }
     return '';
@@ -186,7 +189,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, url: 'https://github.com/o/r/pull/251', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, html_url: 'https://github.com/o/r/pull/251', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 251')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/251'; }
     return '';
   };
@@ -250,7 +253,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, url: 'https://github.com/o/r/pull/253', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, html_url: 'https://github.com/o/r/pull/253', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 253')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/253'; }
     return '';
   };
@@ -336,7 +339,7 @@ test('a check that fails on main too starts no fix round and does not hold the m
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.open ? [{ number: 94, url: 'https://github.com/o/r/pull/94', body: '' }] : []);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.open ? [{ number: 94, html_url: 'https://github.com/o/r/pull/94', body: '', head: asked(line) }] : []);
     if (line.startsWith('gh pr create')) { pr.open = true; return 'https://github.com/o/r/pull/94'; }
     if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: onMain });
     if (line.includes('compare/abc...main')) return JSON.stringify({ files: [], commits: [] });
@@ -411,7 +414,7 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, url: 'https://github.com/o/r/pull/665', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, html_url: 'https://github.com/o/r/pull/665', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 665')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/665'; }
     return '';
   };

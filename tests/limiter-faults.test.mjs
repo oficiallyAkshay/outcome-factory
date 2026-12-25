@@ -190,7 +190,8 @@ test('a write whose answer was lost looks on GitHub first: no second pull reques
   let lose = true;
   const run = async (cmd, args) => {
     calls.push(args.slice(0, 2).join(' '));
-    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs.filter(p => args.includes(p.head) && (args.includes('open') ? p.state === 'open' : true)).map(p => ({ number: p.number, url: p.url, body: p.body })));
+    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
+    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
     if (args[0] === 'pr' && args[1] === 'create') {
       prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
       if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost
