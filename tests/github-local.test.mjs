@@ -353,3 +353,35 @@ test('a merge joins no read already in hand: a main that turned red meanwhile ho
   await assert.rejects(g.merge(7, { method: 'squash' }), e => e.mainRed === true);
   assert.equal((await old).conclusion, 'success');
 });
+
+test('a group check is built on the newest main, names the heads it read, passes a kind check, and is out of date only when main changes its files', async t => {
+  const w = world(t);
+  const heads = { 7: w.pull(7, { 'a.txt': `${lines}\nseven` }), 8: w.pull(8, { 'eight.txt': '8' }), 9: w.pull(9, { 'b.txt': 'nine' }) };
+  w.onMain({ 'a.txt': `first\n${lines}`, 'b.txt': 'main' }, 'main moved (#6)'); // 7 still merges, 9 conflicts
+  const made = [];
+  let group = null;
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'git') return exec(cmd, args, opts);
+    if (args[0] === 'pr' && args[1] === 'create') { made.push(args); return 'https://github.com/o/r/pull/900'; }
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ title: `Change ${args[2]}`, headRefName: `of/${args[2]}`, headRefOid: heads[args[2]], baseRefName: 'main', isCrossRepository: false, changedFiles: 1, files: [{ path: 'x' }] });
+    const path = args.find(a => a.startsWith('repos/')) ?? '', n = Number(/pulls\/(\d+)/.exec(path)?.[1]);
+    if (/\/files/.test(path)) return JSON.stringify([{ filename: 'x', status: 'modified' }]);
+    if (n === 900) return JSON.stringify(pr(group.head, { number: 900, head: { ref: group.branch, sha: group.head, repo: { full_name: 'o/r' } } }));
+    if (n) return JSON.stringify(pr(heads[n], { number: n, title: `Change ${n}`, changed_files: 1, head: { ref: `of/${n}`, sha: heads[n], repo: { full_name: 'o/r' } } }));
+    return '{}';
+  };
+  const g = github({ repo: 'o/r', run, cwd: w.work, base: 'main' });
+  group = await g.groupOpen([7, 8, 9]);
+  assert.deepEqual([group.included, group.left, group.heads], [[7, 8], [9], { 7: heads[7], 8: heads[8] }]);
+  assert.equal(w.git('rev-parse', `${group.head}~2`), w.git('rev-parse', 'origin/main'), 'on the newest main, one commit for each');
+  assert.equal(w.git('show', `${group.head}:a.txt`), `first\n${lines}\nseven`);
+  const body = made[0][made[0].indexOf('--body') + 1];
+  assert.equal((await import('../scripts/pr-kind.mjs')).kindOf(body), 'fix');
+  w.git('push', '-q', 'origin', `${group.head}:refs/pull/900/head`);
+  assert.equal(await g.mainClash(900), null);
+  w.onMain({ 'other.txt': 'o' }, 'elsewhere (#10)');
+  assert.equal(await g.mainClash(900), null, 'main moved in another file');
+  w.onMain({ 'eight.txt': 'main' }, 'the same file (#11)');
+  assert.deepEqual(await g.mainClash(900), { file: 'eight.txt', pr: 11 });
+  await assert.rejects(g.merge(7, { method: 'squash', at: heads[8] }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /group check read/.test(e.message));
+});
