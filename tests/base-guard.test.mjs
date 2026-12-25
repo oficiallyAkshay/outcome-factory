@@ -569,3 +569,23 @@ test('base-guard: a base commit the branch took in is not the step\'s own; the s
   assert.deepEqual(await g.ownCommits(cwd, from, to), [mine], 'only the step\'s commit');
   assert.ok((await g.ownCommits(cwd, from)).includes(to), 'without the new tip the base commit is read as own (the old fault)');
 });
+
+// Replay of OSS-5821 step build/merged: the pictures commit changed a picture the branch already held, so it was no foreign head.
+test('base-guard: a head that is the engine\'s push plus a pictures commit that replaces a picture is put back and the merge waits', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-432758897f4b');
+  commit(engine, 'shot.png', '1\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/b-432758897f4b');
+  const pushed = tip('refs/heads/of/b-432758897f4b');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/b-432758897f4b', 'origin/of/b-432758897f4b');
+  commit(host, 'shot.png', '2\n', 'of: pictures');
+  git(host, 'push', '-q', 'origin', 'of/b-432758897f4b');
+  const head = tip('refs/heads/of/b-432758897f4b');
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-432758897f4b', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
+  assert.equal(tip('refs/heads/of/b-432758897f4b'), pushed);
+  assert.equal(calls.some(c => c.includes('pr merge')), false);
+});

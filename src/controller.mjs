@@ -21,7 +21,7 @@ import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/ag
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
-import { askSheets, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
+import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
@@ -129,7 +129,7 @@ export function createController(db0, cfg) {
   // The pass reads the kept rows with no copy (db.shared): read only, and a write to one throws. A job run in this process and an
   // adapter call that keeps the database get db0, whose reads are copies.
   const db = db0.shared ?? db0;
-  let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
+  let { between, lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
@@ -148,7 +148,7 @@ export function createController(db0, cfg) {
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
-  let sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
+  let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
@@ -159,7 +159,8 @@ export function createController(db0, cfg) {
     let p = slowOpen.get(name);
     if (!p) {
       const t = Date.now();
-      p = Promise.resolve().then(make).finally(() => { slowOpen.delete(name); if (!firstLogged) reads[name] = Date.now() - t; });
+      // After a read that ran, the requests that wait run before the next part (the gap named after it).
+      p = Promise.resolve().then(make).then(async v => { await gap(`after ${name}`); return v; }).finally(() => { slowOpen.delete(name); if (!firstLogged) reads[name] = Date.now() - t; });
       slowOpen.set(name, p); p.catch(() => {});
     }
     if (passes > 1) return p;
@@ -887,6 +888,11 @@ export function createController(db0, cfg) {
   const look = async (hub, first = false) => { try { return await lookMain(mainCtx(hub, { first })); } catch (e) { log(`main of ${hub?.slug}: ${e.message ?? e}`); return null; } };
   adapters.lookMain = hub => look(hub);
 
+  // Between the parts of a pass the engine lets the requests that wait run (setImmediate reaches the poll phase of the loop). No write
+  // lock is held here: each part writes in its own transaction and reads the board again after the gap, so a save that lands in a gap is
+  // seen by the parts not yet run or by the next pass, never by half a part. `between` is true (the engine, bin/of.mjs), a function that is given
+  // the name of the gap (the tests save in each one), or unset (none: a test that reads the board right after a tick sees no job go on).
+  const gap = async name => { if (typeof between === 'function') await between(name); else if (between === true) await new Promise(ok => setImmediate(ok)); };
   async function tick() {
     passes++;
     mayAnswers.clear();
@@ -900,15 +906,19 @@ export function createController(db0, cfg) {
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
     try { await slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
+    await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
     await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
+    await gap('heat');
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
+    await gap('withdraw');
     withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
     // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
+    await gap('cancels');
     for (const r of db.runsIn('waiting')) {
       const t = db.ticket(r.ticket);
       if (t?.intent !== 'cancelled' || r.job === REPORT_JOB) continue;
@@ -919,6 +929,7 @@ export function createController(db0, cfg) {
     }
     endCancels();
     await disarmArmed(['cancelled'], 'cancelled');
+    await gap('repost');
     await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));
     try { keyLines(db, { parentJob: adapters.tracker?.parentJob }); await slow('keys', () => bound(sendKeys(db, adapters.tracker))); } catch (e) { log(`line keys not written: ${e.message ?? e}`); }
     if (moved) {
@@ -934,12 +945,14 @@ export function createController(db0, cfg) {
     // A watcher whose look is missed, also while the engine was down (the first tick is at start), asks the owner once per gap.
     // A watcher in a work stream that is off asks nothing: its look falls due when the stream comes back on.
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
+    await gap('looks');
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     // A look that waits only for a slot is not late: the run found no free slot (its mark), so there is nothing to ask the owner. The
     // question comes only when a slot was free and the look still did not start (live, 2026-12-24).
     const waitsOnlyForSlot = id => db.kv(`${PICK_WAIT}${id}`) !== null || db.runsIn('waiting').some(r => r.ticket === id && db.kv(`${SLOT_WAIT}${r.id}`) !== null);
     try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(readyHold(db, t)?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
+    await gap('proofs');
     // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
     try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
@@ -955,6 +968,7 @@ export function createController(db0, cfg) {
         .then(o => o && db.wake(), e => log(`line links not made: ${e.message ?? e}`)).finally(() => chores.delete(LINKS_KEY)));
     }
     db.setCapacityUntil(null);
+    await gap('resumes');
     const wall = db.now(), m = mono();
     if (lastWall != null && (wall - lastWall) - (m - lastMono) > clockJump) {
       graceUntil = wall + ttl;
@@ -1001,6 +1015,7 @@ export function createController(db0, cfg) {
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer, or an event its wait names on its
     // ticket since it last checked; otherwise it is checked again after `recheck`.
+    await gap('waits');
     const moves = mover();
     const waits = db.runsIn('waiting').map(r => db.waitingStep(r.id)?.output);
     // A lost Claude login is no outage that clears itself: it is said at once, in words a person can act on. The agent's typed
@@ -1024,6 +1039,7 @@ export function createController(db0, cfg) {
     trackerUp = await trackerTick();
     githubTick();
     try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], () => unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) })); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
+    await gap('budget');
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
     await slow('old-waits', oldWaitTick); // on every pass: a wait let go frees its slot, so a run may start
@@ -1042,6 +1058,7 @@ export function createController(db0, cfg) {
     if (far) repoKeysAlarm(db, far, Object.keys(cfg.repoMap ?? {}));
     else db.clearAlarm?.('sheet:repos');
     const sig = JSON.stringify(far ?? null);
+    if (engineAt === 0 || db.now() - engineAt >= ASK_EVERY_MS) { engineAt = db.now(); putEngine(db0, { far, repoKeys: Object.keys(cfg.repoMap ?? {}), version: VERSION }); } // the engine Mac sends its own sheet every ask interval, whatever the other asks do
     if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
@@ -1064,6 +1081,7 @@ export function createController(db0, cfg) {
     // pass below leaves a slot that frees up after this walk to it, not to a new build (live, 2026-12-23: a new build took the slot).
     // at: where the run may really go. 'local': it can run nowhere else (seats().only), so it holds no slot of the other machine or of
     // Railway; 'any': it may take a cell of another kind. far: it may take a slot of the other machine now (seats().far).
+    await gap('walk');
     const lacking = [];
     const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
     const lack = (r, who, ms) => { markSlotWait(db, r.id); lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) }); };
@@ -1140,6 +1158,7 @@ export function createController(db0, cfg) {
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
     try { const asked = answerBuildFindings(db, adapters); if (asked) await bound(asked); } catch (e) { log(`build findings not filed: ${e.message ?? e}`); }
+    await gap('starts');
     if (!room) started += startLooks();
     // Each outcome with due proofs gets one proof check run in its work stream, ahead of the builds that wait for the same slot
     // (src/proof-read.mjs). A paused stream skips them; a busy machine or a full stream keeps them pending.

@@ -1,0 +1,1 @@
+The engine wastes less of its hourly room for GitHub writes: a push no longer counts against it, a write that was planned and never sent gives its room back after five minutes, and a pull request whose automatic merge is already off is not switched off again.
