@@ -51,7 +51,6 @@ const ALLOWED = {
   'src/signed-in-browser.mjs': 'starts the local signed-in browser and reads its debugging address: ' + LOCAL,
   'src/steps.mjs': 'runs the commands of a step: ' + JOB,
   'src/update.mjs': 'the probe starts the new version of this engine and calls it on 127.0.0.1; the update\'s remote calls go through the leaf',
-  'src/webhooks.mjs': 'registers a webhook once, on the owner\'s order: no timer reaches it',
 };
 
 const walk = d => readdirSync(d).flatMap(f => { const p = join(d, f); return statSync(p).isDirectory() ? walk(p) : p.endsWith('.mjs') ? [p] : []; });

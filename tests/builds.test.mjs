@@ -13,9 +13,15 @@ import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from './fixtures/router-view.mjs';
 import { worktrees, branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
 const tmp = p => mkdtempSync(join(tmpdir(), p));
@@ -163,7 +169,7 @@ test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate l
   assert.equal(errorKind({ checksFailed: true }), 'checks-failed');
   // The adapter puts the kind on the error it throws.
   const run = async (c, a) => { if (a.includes('rate_limit')) return '{}'; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query'); };
-  const e = await github({ repo: 'o/r', run, guard: rateGuard(), sleep: async () => {} }).pr(9).catch(x => x);
+  const e = await github({ repo: 'o/r', run }).pr(9).catch(x => x);
   assert.equal(e.kind, 'transient');
 });
 

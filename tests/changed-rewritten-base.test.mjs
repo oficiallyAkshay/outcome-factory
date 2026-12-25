@@ -6,7 +6,13 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
 const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
@@ -28,7 +34,7 @@ function repos() {
   for (const [f, t, m] of [['b.txt', '2', 'second'], ['c.txt', '3', 'third']]) { writeFileSync(join(work, f), t); git(work, 'add', f); execFileSync('git', [...ID, 'commit', '-q', '-m', m, '--date', '2020-01-01T00:00:00'], { cwd: work, env: { ...process.env, GIT_COMMITTER_DATE: '2020-01-01T00:00:00' } }); }
   commit('d.txt', '4', 'fourth');
   git(work, 'push', '-q', '-f', 'origin', 'main');
-  return { work, git, g: github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' }) };
+  return { work, git, g: github({ repo: 'o/r', run, cwd: work, base: 'main' }) };
 }
 
 test('a branch that holds only the old copies of a rewritten base\'s commits has no change', async () => {
