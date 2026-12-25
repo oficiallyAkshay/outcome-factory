@@ -315,6 +315,22 @@ test('a worktree the agent left on the ticket branch name is moved back to its o
   assert.equal(execFileSync('git', ['-C', p, 'log', '-1', '--format=%s', 'of/b-f5d132d4bb1d']).toString().trim(), 'work');
 });
 
+test('a worktree left on the ticket branch name, forked away from the run branch, joins both and the run goes on', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
+    const g = (...x) => execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=none', ...x]);
+    g('commit', '-q', '--allow-empty', '-m', 'earlier'); // on the run branch
+    g('checkout', '-q', '-b', 'of/T-8', 'HEAD~1'); g('commit', '-q', '--allow-empty', '-m', 'work');
+    return sample;
+  } });
+  const out = await moved.run({ run: 'T-8#1-1', index: 'i.md', ticket: { id: 'T-8', title: 'Do it' }, outputs: {} });
+  const p = join(dir, 'T-8-1-1');
+  assert.ok(out.branch.startsWith('of/b-'));
+  const log = execFileSync('git', ['-C', p, 'log', '--format=%s', out.branch]).toString();
+  assert.match(log, /earlier/); assert.match(log, /work/);
+});
+
 test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {
   const { repo, g } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
