@@ -1,14 +1,15 @@
 // The damage check of the work database: at the engine start and on each snapshot, not in a job process or a command.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync, utimesSync, existsSync, statSync, renameSync, copyFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync, utimesSync, existsSync, statSync, renameSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { open, snapshots, checkDamage } from '../src/db.mjs';
+import { open, snapshots, checkDamage, restore, SCHEMA_VERSION } from '../src/db.mjs';
+import { filesDir, filePath } from '../src/blobs.mjs';
 import { snapshotPass } from '../src/engine-alarm.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -403,3 +404,126 @@ test('the child ends when its parent is killed', () => lockedCheck(
 test('the child has a time limit of its own', () => lockedCheck(
   path => `checkDamage(${path}, { timeout: 500, onChild: c => { process.stdout.write(String(c.pid)); setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000)); } }).catch(() => {});`,
   () => new Promise(ok => setTimeout(ok, 700))));
+
+// ---- The check together with the stored files (src/blobs.mjs) ----
+
+const png = i => Buffer.from([0x89, 0x50, 0x4e, 0x47, i, ...Buffer.alloc(200)]);
+// A stored file whose row is emptied, so only the file holds its bytes.
+async function emptied(db, i) { const hash = db.putBlob(png(i), 'image/png'); db.emptyRows(); await db.tidyFiles({ pause: 0 }); return hash; }
+const linkOf = (path, hash) => filePath(join(`${path}.snapshots`, 'files'), hash);
+
+test('with rows emptied the schema number is raised: a job and a command still skip the check, and a snapshot passes', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    let db = open(path, { check: true }); fill(db); await emptied(db, 1);
+    assert.ok(Number(db.meta('version')) > SCHEMA_VERSION);
+    assert.match(await db.snapshot(), /\.db$/);
+    db.raw.exec('DROP TABLE slot_counts'); db.close();
+    db = open(path, { job: true });
+    assert.equal(db.raw.prepare(`SELECT 1 FROM sqlite_master WHERE name='slot_counts'`).get(), undefined, 'the job did no pass that the engine start did');
+    db.close();
+    damage(path);
+    open(path, { job: true }).close();
+    open(path).close();
+    assert.throws(() => open(path, { check: true }), /failed its integrity check|cannot be read/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a snapshot gets its name only once its stored files are beside it, and one whose files cannot be kept leaves nothing', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path), hash = await emptied(db, 1);
+    rmSync(join(folder, 'files'), { recursive: true });
+    const seen = [], timer = setInterval(() => { for (const f of snapshots(path)) seen.push(existsSync(`${f}.files`) && existsSync(linkOf(path, hash))); }, 1);
+    try { await db.snapshot(); await later(); } finally { clearInterval(timer); }
+    const good = snapshots(path);
+    assert.equal(good.length, 1);
+    assert.ok(seen.every(Boolean));
+    assert.equal(readFileSync(`${good[0]}.files`, 'utf8'), hash);
+    rmSync(join(folder, 'files'), { recursive: true });
+    writeFileSync(join(folder, 'files'), 'no folder');
+    const before = readdirSync(folder);
+    assert.equal(await snapshotPass(db), false);
+    assert.match(alarm(db), /stored files of the new snapshot could not be kept/);
+    assert.deepEqual(readdirSync(folder), before, 'no copy, no list and no half file');
+    // A whole copy of a damaged file is kept all the same: it may hold the newest rows.
+    db.close(); damagePageMap(path);
+    const again = open(path); await snapshotPass(again);
+    assert.match(alarm(again), /its stored files are not all beside it/);
+    assert.equal(heldIn(folder).length, 1);
+    assert.deepEqual(snapshots(path), good);
+    again.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a held copy keeps its stored files as long as it is kept, and restores with them', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    let db = open(path); fill(db); await db.snapshot(); await later();
+    const hash = await emptied(db, 1); db.close();
+    const [good] = snapshots(path);
+    damagePageMap(path);
+    db = open(path); await snapshotPass(db); db.close();
+    const [held] = heldIn(folder);
+    // The older snapshot is restored: nothing but the held copy names the file now.
+    for (const end of ['-wal', '-shm']) rmSync(`${path}${end}`, { force: true });
+    copyFileSync(good, path); rmSync(filesDir(path), { recursive: true });
+    db = open(path, { check: true });
+    for (let i = 0; i < 2; i++) { await emptied(db, 10 + i); await db.snapshot(); await later(); }
+    assert.ok(existsSync(linkOf(path, hash)));
+    const to = join(dir, 'back.db');
+    restore(join(folder, held), to);
+    const back = open(to);
+    assert.deepEqual(Buffer.from(back.blob(hash).data), png(1));
+    back.close();
+    const old = held.replace(/^\d+/, String(Date.now() - 8 * 86_400_000).padStart(15, '0'));
+    renameSync(join(folder, held), join(folder, old));
+    await db.snapshot();
+    assert.deepEqual(heldIn(folder), []);
+    assert.equal(existsSync(linkOf(path, hash)), false, 'the file goes with the copy');
+    assert.equal(existsSync(join(folder, held.replace(/held$/, 'files'))), false, 'and so does its list');
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('no stored file is removed while a copy is being made', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path), hash = await emptied(db, 1);
+    await db.snapshot();
+    const extra = await emptied(db, 2); // no snapshot links it yet
+    mkdirSync(dirname(linkOf(path, extra)), { recursive: true });
+    copyFileSync(filePath(filesDir(path), extra), linkOf(path, extra)); // as the other copy links it, before its list is written
+    db.raw.prepare('DELETE FROM blobs').run();
+    const half = join(folder, `000000000000001-v1.db.${process.ppid}.part`); // the copy of another process that runs
+    writeFileSync(half, 'half');
+    assert.equal((await db.tidyFiles({ pause: 0 })).removed, 0);
+    await db.snapshot();
+    for (const h of [hash, extra]) assert.ok(existsSync(filePath(filesDir(path), h)) && existsSync(linkOf(path, h)));
+    rmSync(half);
+    assert.equal((await db.tidyFiles({ pause: 0 })).removed, 2);
+    await db.snapshot();
+    assert.equal(existsSync(linkOf(path, extra)), false);
+    assert.ok(existsSync(linkOf(path, hash)), 'an older snapshot names it');
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the second folder gets a copy with its files, never one that is still being made', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), away = join(dir, 'away');
+    const db = open(path, { copyTo: away, pack: true }), hash = await emptied(db, 1);
+    await db.snapshot(); await later();
+    await db.snapshot(); // the first is still being packed and copied
+    await db.packed;
+    assert.deepEqual(readdirSync(away).filter(f => /\.db(\.gz)?$/.test(f)).sort(), snapshots(path).map(f => f.slice(f.lastIndexOf('/') + 1)).sort());
+    assert.deepEqual(readdirSync(away).filter(f => f.includes('.part')), []);
+    assert.ok(existsSync(filePath(join(away, 'files'), hash)));
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

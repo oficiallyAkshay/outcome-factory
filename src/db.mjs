@@ -5,7 +5,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { setPriority } from 'node:os';
-import { gzipSync, gunzipSync } from 'node:zlib';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -25,6 +24,7 @@ import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
 import { isShortFault } from './error-kind.mjs';
+import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -371,7 +371,7 @@ function snapshot(db, path, version) {
   const to = newCopy(path, version), tmp = `${to}.part`;
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); cover(path, tmp, basename(to)); } catch (e) { drop(); throw e; }
   renameSync(tmp, to);
   return to;
 }
@@ -382,10 +382,11 @@ const end = () => process.kill(process.pid, 'SIGKILL');
 setTimeout(end, limit);
 setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
 // The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
-// copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile) and checks the copy. It then runs the
-// damage check (quick_check) on the file itself: a copy is built anew, so damage in the page map of the file does not show in it.
+// copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile), checks the copy and links the stored
+// files that its emptied rows point to (cover in src/blobs.mjs). It then runs the damage check (quick_check) on the file itself: a
+// copy is built anew, so damage in the page map of the file does not show in it.
 const CHILD = `const { DatabaseSync } = require('node:sqlite');
-const [parent, limit, file, to] = process.argv.slice(1);
+const [parent, limit, file, to, name, blobs, copyTo] = process.argv.slice(1);
 new (require('node:worker_threads').Worker)(${JSON.stringify(WATCH)}, { eval: true, workerData: { parent: Number(parent), limit: Number(limit) } }).unref();
 require('node:fs').statSync(file); // a missing file is never made here
 const open = path => { const db = new DatabaseSync(path); db.exec('PRAGMA busy_timeout=5000'); return db; };
@@ -408,14 +409,16 @@ const check = (path, copy) => {
     return 'cannot be read (' + e.message + ')';
   }
 };
-const said = {};
-if (to) try { const db = open(file); db.prepare('VACUUM INTO ?').run(to); db.close(); said.copy = check(to, true); }
-catch (e) { said.failed = { message: e.message, code: e.code, errcode: e.errcode, errstr: e.errstr }; }
-said.file = check(file);
-console.log(JSON.stringify(said));`;
-function inChild(files, what, { timeout, onChild = null, onExit = null }) {
+const said = { lost: [] }, told = e => ({ message: e.message, code: e.code, errcode: e.errcode, errstr: e.errstr });
+(async () => {
+  if (to) try { const db = open(file); db.prepare('VACUUM INTO ?').run(to); db.close(); said.copy = check(to, true); } catch (e) { said.failed = told(e); }
+  if (to && !said.failed && !said.copy) try { (await import(blobs)).cover(file, to, name, { copyTo, lost: h => said.lost.push(h) }); } catch (e) { said.uncovered = told(e); }
+  said.file = check(file);
+  console.log(JSON.stringify(said));
+})();`;
+function inChild(args, what, { timeout, onChild = null, onExit = null }) {
   return new Promise((ok, no) => {
-    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...files], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
+    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
     try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
     const end = () => { child.kill('SIGKILL'); onExit?.(); }; // a caller that exits takes the child, and its half file, with it
     process.once('exit', end);
@@ -438,31 +441,38 @@ export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null 
 // process is gone: an engine that is killed again and again would else fill the disk.
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
-const LEFT = /^\d+-v\d+\.db(\.gz)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
+const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
 const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+function beingMade(dir, f) {
+  const maker = /\.(\d+)\.part/.exec(f)?.[1];
+  return f.includes('.part') && (!maker || runs(+maker)) && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
+}
+// Is a copy being made in this folder, by any process? Its half file is there before it reads the database, and until its list of
+// stored files is whole and it has its name. Until then nobody else knows which files it needs, so none is removed.
+const copying = dir => { try { return readdirSync(dir).some(f => /^\d+-v\d+\.db(\.\d+)?\.part$/.test(f) && beingMade(dir, f)); } catch { return false; } };
 function sweep(dir) {
-  const maker = f => /\.(\d+)\.part/.exec(f)?.[1];
-  const fresh = f => f.includes('.part') && (!maker(f) || runs(+maker(f))) && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
-  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && !fresh(f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && !beingMade(dir, f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
 }
 // The whole copies of a damaged live file, newest first.
-const heldIn = dir => { try { return readdirSync(dir).filter(f => f.endsWith('.db.held')).sort().reverse(); } catch { return []; } };
-// A copy counts as good only after its damage check: until then it stays a .part, which no list, prune, pack or mirror reads as a copy.
+const heldIn = (dir, end = '.db.held') => { try { return readdirSync(dir).filter(f => f.endsWith(end)).sort().reverse(); } catch { return []; } };
+// A copy counts as good only after its damage check and once the stored files it needs are linked: until then it stays a .part, which no list, prune, pack or mirror reads as a copy.
 // It throws when the copy or the live file fails, and the older copies then stay as they are. A copy that fails is kept aside as
 // <name>.bad. A whole copy of a damaged live file may hold the newest rows: it is kept aside as <name>.held (the newest such one only,
 // for KEEP_DAYS days, also when later copies pass: they may come from an older file that was restored). The leftovers go first: a full disk must get their space back before the copy needs it.
-async function checkedSnapshot(path, version, copyTo) {
+// A .held copy keeps its list of stored files, so prune leaves those too. `lost` is told of each stored file that no place holds.
+async function checkedSnapshot(path, version, copyTo, lost) {
   for (const dir of [snapDir(path), copyTo]) if (dir) sweep(dir);
   const to = newCopy(path, version), part = `${to}.${process.pid}.part`, dir = snapDir(path);
-  const drop = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true }); };
+  const drop = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true });
+    if (!existsSync(to) && !existsSync(`${to}.held`)) for (const end of ['', '.part']) rmSync(`${to}.files${end}`, { force: true }); // the list of a copy that did not come to be
+  };
   busy.add(to); // prune leaves the files of a copy in work
   try {
-    const said = await inChild([path, part], 'the snapshot', { timeout: COPY_LIMIT, onExit: drop });
+    const said = await inChild([path, part, basename(to), new URL('./blobs.mjs', import.meta.url).href, copyTo ?? ''], 'the snapshot', { timeout: COPY_LIMIT, onExit: drop });
+    said.lost.forEach(lost);
+    const failed = ({ message, ...codes }, text = message) => Object.assign(new Error(text), codes); // the codes tell a short fault (a full disk) from others (src/error-kind.mjs)
     const live = said.file && `the work database ${said.file}`;
-    if (said.failed) {
-      const { message, ...codes } = said.failed; // the codes tell a short fault (a full disk) from others (src/error-kind.mjs)
-      throw Object.assign(new Error(live ? `${live}, and no copy of it could be taken (${message})` : message), codes);
-    }
+    if (said.failed) throw failed(said.failed, live ? `${live}, and no copy of it could be taken (${said.failed.message})` : undefined);
     if (said.copy) {
       renameSync(part, `${to}.bad`);
       throw new Error(`${live ? `${live}, and ` : ''}the new snapshot ${said.copy}: it is kept as ${to}.bad, and the older snapshots stay`);
@@ -470,8 +480,9 @@ async function checkedSnapshot(path, version, copyTo) {
     if (live) {
       for (const f of heldIn(dir)) rmSync(join(dir, f), { force: true });
       renameSync(part, `${to}.held`);
-      throw new Error(`${live}: the copy taken from it is kept as ${to}.held, and the older snapshots stay`);
+      throw new Error(`${live}: the copy taken from it is kept as ${to}.held${said.uncovered ? ` (its stored files are not all beside it: ${said.uncovered.message})` : ''}, and the older snapshots stay`);
     }
+    if (said.uncovered) throw failed(said.uncovered, `the stored files of the new snapshot could not be kept beside it (${said.uncovered.message}): it is dropped, and the older snapshots stay`);
     renameSync(part, to);
     return to;
   } finally { busy.delete(to); drop(); }
@@ -487,6 +498,8 @@ function prune(dir, now = Date.now()) {
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
   sweep(dir);
+  // The stored files that no copy kept here points to. A .bad copy has no list, so every file stays while there is one.
+  if (!copying(dir)) sweepCopies(dir, [...copiesIn(dir), ...[...heldIn(dir), ...heldIn(dir, '.db.bad')].map(f => join(dir, f))]);
 }
 // Packing: a full copy becomes a gzip file at the lowest priority and with the memory of one gzip stream. The packed file is
 // written beside it as .part, read back whole (gzip -t checks every block and the length), renamed, and only then is the full
@@ -517,30 +530,37 @@ export function restore(file, to) {
   } else copyFileSync(file, to);
   const db = new DatabaseSync(to);
   try { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); if (r.length !== 1 || r[0] !== 'ok') throw new Error(`the copy failed its integrity check (${r.slice(0, 3).join('; ')})`); } finally { db.close(); }
+  restoreFiles(file, to);
   return to;
 }
-function mirror(path, dir) {
+// The second folder: each copy with the stored files it points to, those first. The steps are the file copies, run at once or
+// (by the engine) off its loop.
+function* mirrored(path, dir) {
   mkdirSync(dir, { recursive: true });
-  for (const f of snapshots(path)) { if (busy.has(f)) continue; const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  for (const f of snapshots(path)) { if (busy.has(f)) continue; yield* mirrorSteps(snapDir(path), dir, f); const to = join(dir, basename(f)); if (!existsSync(to)) yield [f, to]; }
   // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
   for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
+const mirror = (path, dir) => { for (const [from, to] of mirrored(path, dir)) copyWhole(from, to); };
+const mirrorAsync = async (path, dir) => { for (const [from, to] of mirrored(path, dir)) await copyWholeAsync(from, to); };
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
-function refuse(path, why) {
-  const newest = snapshots(path)[0], held = heldIn(snapDir(path))[0];
-  const later = held && (!newest || held > basename(newest)) ? `. ${join(snapDir(path), held)} is newer and holds later rows (a whole copy of the damaged file): keep it, or restore it in place of the snapshot` : '';
-  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}${later}`);
+function refuse(path, why, copyTo = null) {
+  const newest = snapshots(path)[0], held = heldIn(snapDir(path))[0], stored = join(snapDir(path), 'files');
+  const files = existsSync(stored) ? `, and copy the stored files with cp -R "${stored}/." "${filesDir(path)}/"` : '';
+  const second = copyTo ? `; a second copy of both is in ${copyTo}${files ? ` and ${join(copyTo, 'files')}` : ''}` : '';
+  const later = held && (!newest || held > basename(newest)) ? `. ${join(snapDir(path), held)} is newer and holds later rows (a whole copy of the damaged file): keep it, or restore it in place of the snapshot${newest ? '' : files}` : '';
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm${files}${second}` : 'no snapshot exists'}${later}`);
 }
 // The damage check reads the whole file, so only the engine start runs it (and an opener that is about to climb, which never
 // migrates a damaged file). A job process or a command skips it: the engine checked at its start, and checks each hourly snapshot.
 // Every opener refuses a missing file that has snapshots: that test is cheap.
-function checkWhole(db, path, existed, check) {
-  if (!existed) { if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist'); return; }
-  if (!check && metaOf(db, 'version') === String(SCHEMA_VERSION)) return;
+function checkWhole(db, path, existed, check, copyTo) {
+  if (!existed) { if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist', copyTo); return; }
+  if (!check && Number(metaOf(db, 'version')) % MARK === SCHEMA_VERSION) return; // the number is raised by MARK while rows are emptied
   let r;
-  try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`); }
-  if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`);
+  try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`, copyTo); }
+  if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`, copyTo);
 }
 // A meta value, or null when there is none or it cannot be read (a new or old database with no meta table, or a damaged one).
 function metaOf(db, key) { try { return db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null; } catch { return null; } }
@@ -584,18 +604,28 @@ function stampTables(db) {
   }
 }
 
+// The hashes of deleted blob rows, so their files can be removed (src/blobs.mjs). A trigger, so a row an older release deletes is
+// named too. Added without a schema number, as the stamps are.
+const GONE = `CREATE TABLE IF NOT EXISTS blob_gone (hash TEXT PRIMARY KEY);
+  CREATE TRIGGER IF NOT EXISTS blobs_gone AFTER DELETE ON blobs BEGIN INSERT OR IGNORE INTO blob_gone (hash) VALUES (OLD.hash); END;
+  CREATE TRIGGER IF NOT EXISTS blobs_back AFTER INSERT ON blobs BEGIN DELETE FROM blob_gone WHERE hash=NEW.hash; END`;
+
 function migrate(db, path, shaped) {
   climb(db, path, shaped);
+  if (!shaped && db.prepare(`SELECT count(*) n FROM sqlite_master WHERE name IN ('blob_gone','blobs_gone','blobs_back')`).get().n < 3) {
+    db.exec('BEGIN IMMEDIATE');
+    try { db.exec(GONE); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+  }
   if (unstamped(db).length) {
     db.exec('BEGIN IMMEDIATE');
     try { stampTables(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
   }
 }
 // The shape the climb leaves: each table it makes with its columns, and each index with its text. The tables added after the climb
-// (stamps) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
+// (stamps, blob_gone) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
 // of it when a table of the fresh shape is missing or has other columns, or an index of it is missing or has other text; a table or
 // index the fresh shape does not hold (a released chain's own) is not a lack.
-const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name<>'stamps'`;
+const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('stamps','blob_gone')`;
 export function shapeOf(db) {
   const tables = db.prepare(`SELECT name FROM sqlite_master WHERE ${CLIMB_TABLES} ORDER BY name`).all().map(r => r.name);
   const cols = tables.map(t => `${t}(${db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name).sort().join(',')})`);
@@ -611,7 +641,8 @@ export const freshShape = () => {
 };
 function climb(db, path, shaped = false) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
+  // The number above MARK says that rows are emptied (src/blobs.mjs): an older release then finds it newer and refuses.
+  const number = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0), at = () => number() % MARK;
   if (at() > SCHEMA_VERSION && !isReleased(at()))
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) {
@@ -633,7 +664,7 @@ function climb(db, path, shaped = false) {
     if (isReleased(at())) fromReleased(db);
     else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
-      .run(String(SCHEMA_VERSION));
+      .run(String(SCHEMA_VERSION + (number() >= MARK ? MARK : 0)));
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } if (copy) rmSync(copy, { force: true }); throw e; }
   if (copy) prune(snapDir(path));
@@ -674,6 +705,15 @@ function unheldFixes(db) {
   db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
 }
 
+// What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the engine
+// (the one that packs), that it reads them.
+function fileReaders(db, copyTo, engine) {
+  const set = db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value');
+  if (copyTo) set.run('copy_to', copyTo);
+  else if (engine) db.prepare(`DELETE FROM meta WHERE key='copy_to'`).run();
+  if (engine) set.run('files_engine', String(process.pid));
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
@@ -683,19 +723,20 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
-  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`); throw e; }
+  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`, copyTo); throw e; }
   let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   try {
-    if (path !== ':memory:') { checkWhole(db, path, existed, check); db.exec('PRAGMA journal_mode=WAL'); }
+    if (path !== ':memory:') { checkWhole(db, path, existed, check, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
     const done = job && metaOf(db, 'opened_by') === CODE;
     migrate(db, path !== ':memory:' ? path : null, done);
+    if (path !== ':memory:' && (copyTo || packCopies)) fileReaders(db, copyTo, packCopies);
     if (!done) { reportTitles(db); unheldFixes(db); }
     noPickRoles(db); // at every open: a parent's text can rule a ticket's role after the engine started
     if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== CODE) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(CODE);
   } catch (e) {
     try { db.close(); } catch {}
-    if (existed && [11, 26].includes(e.errcode & 255)) refuse(path, `cannot be read (${e.message})`); // damaged, or no database at all
+    if (existed && [11, 26].includes(e.errcode & 255)) refuse(path, `cannot be read (${e.message})`, copyTo); // damaged, or no database at all
     throw e;
   }
   let ticketsCache = null, tracker;
@@ -841,6 +882,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
+  const files = blobStore(db, { path, copyTo, now, select: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash), tx: fn => api.tx(fn), inTx: () => depth > 0, log, copying: () => copying(snapDir(path)),
+    // A lost file is found inside a read that may sit in a transaction that then rolls back, so its alarm waits for that to end.
+    lost: hash => {
+      const raise = () => { try { api.alarm({ key: `engine:blob-lost:${hash}`, text: `the stored file ${hash} is missing or damaged, and the database holds no other copy of it` }); } catch (e) { log(`alarm of the lost file ${hash}: ${e.message}`); } };
+      if (depth) queueMicrotask(raise); else raise();
+    },
+    full: text => { try { if (text) api.alarm({ key: 'engine:blob-disk', text }); else api.clearAlarm('engine:blob-disk'); } catch (e) { log(`alarm of the full disk: ${e.message}`); } } });
   // The intake rows whose name starts with the prefix, read as a range of names, so a read costs what it returns and not the table.
   const under = (cols, prefix, order) => (prefix
     ? st(`SELECT ${cols} FROM intake WHERE name>=? AND name<? ORDER BY ${order}`).all(prefix, pastPrefix(prefix))
@@ -854,10 +902,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The copy and the checks run in a child process. It rejects when the copy or the live file fails its damage check or a mirror fails.
     snapshot: async () => {
       if (path === ':memory:') return null;
-      const copy = await checkedSnapshot(path, SCHEMA_VERSION, copyTo); prune(snapDir(path));
-      const mirrored = () => { if (copyTo) mirror(path, copyTo); };
-      if (!packCopies) { mirrored(); return copy; }
-      api.packed = packAll(snapDir(path)).then(() => { prune(snapDir(path)); mirrored(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
+      const copy = await checkedSnapshot(path, SCHEMA_VERSION, copyTo, files.alarmLost); prune(snapDir(path));
+      if (!packCopies) { if (copyTo) mirror(path, copyTo); return copy; }
+      // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
+      api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); if (copyTo) await mirrorAsync(path, copyTo); }).catch(e => log(`snapshot pack failed: ${e.message}`));
       return copy;
     },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
@@ -1445,20 +1493,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board,
     // its bodies read once per view.
     workQuestionIds: () => [...memo('workQuestions', ['entries'], () => [...openByTicket().values()].filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket))],
-    // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
-    // which no UTF-8 text does, so a row stored raw before reads as it is.
-    putBlob(data, type = 'application/octet-stream') {
-      const hash = createHash('sha256').update(data).digest('hex');
-      if (st('SELECT 1 FROM blobs WHERE hash=?').get(hash)) return hash;
-      const packed = type.startsWith('text/') ? gzipSync(data) : null;
-      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, packed && packed.length < Buffer.byteLength(data) ? packed : data, now());
-      return hash;
-    },
-    blob(hash) {
-      const b = st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash);
-      if (b?.type.startsWith('text/') && b.data[0] === 0x1f && b.data[1] === 0x8b) b.data = gunzipSync(b.data);
-      return b;
-    },
+    // The bytes of a blob are a file beside the database (src/blobs.mjs). A text is stored gzipped when that is smaller; the hash is
+    // of the text. A row is gzipped when it starts with the gzip mark, which no UTF-8 text does, so a row stored raw before reads as it is.
+    putBlob: (data, type = 'application/octet-stream') => files.put(data, type),
+    blob: hash => files.get(hash),
+    // The background pass that moves rows to files and removes the files of gone rows; `files` empties, fills back and shrinks.
+    tidyFiles: options => files.tidy(options),
+    emptyRows: options => files.drop(options),
+    keepRows: () => files.keep(),
+    filesStatus: () => files.status(),
+    shrink: () => files.shrink(),
     // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
     // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
     pruneRunInputs(days = 14) {
@@ -1477,6 +1521,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
     // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
     recordInputs(run, step, inputs) {
+      for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); // the files first: none is written inside a transaction
       api.tx(() => {
         for (const [role, text] of Object.entries(inputs)) {
           if (text == null) continue;
@@ -1537,6 +1582,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // `allowed`: the rule that lets this start (src/restart-gate.mjs), written in the same statement as the run.
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
+      if (runbook) files.stage(JSON.stringify(runbook), 'application/json');
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
@@ -1558,11 +1604,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
-    setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
+    // With its pid, a job of this release says that it reads stored files (src/blobs.mjs drop).
+    setJob: (id, pid, started) => api.tx(() => {
+      api.meta(`files_job:${id}`, pid);
+      return st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1;
+    }),
     run: id => st(RUN_SQL).get(id),
     runbookOf(id) {
       const h = st(RUNBOOK_HASH_SQL).get(id)?.h;
-      const b = h && api.blob(h);
+      let b = null;
+      try { b = h && api.blob(h); } catch { /* a lost file has raised its alarm; the run is read as one that kept no runbook */ }
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
@@ -1679,6 +1730,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
           return api[m](...a);
         });
+      // Their files are written before the fence opens its transaction.
+      const { putBlob, recordInputs } = h;
+      h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
+      h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
+      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
@@ -1857,7 +1913,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
     accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,
     setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
-    close: () => { watcher?.close(); cache.clear(); db.close(); },
+    close: () => { files.close(); watcher?.close(); cache.clear(); db.close(); },
   };
   // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
   Object.defineProperty(api, 'raw', { value: db });
