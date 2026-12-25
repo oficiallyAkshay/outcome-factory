@@ -266,6 +266,8 @@ export function listReads(db, tickets, lines) {
 // that is committed stands, and the pass does not write it again on every tick.
 const writtenMet = new WeakMap();
 const writtenFor = db => writtenMet.get(db) ?? writtenMet.set(db, new Set()).get(db);
+// The full check (src/pass-gate.mjs) writes them all again, so nothing rests on the memory of the process for long.
+export const forgetMet = db => writtenMet.delete(db);
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}) {
