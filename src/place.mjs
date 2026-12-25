@@ -136,7 +136,7 @@ export function onCells(db) {
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat); a cut on one machine
 // sends the tickets that may go to the other one there, and leaves that machine's slots as they are.
 export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
-  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, only: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
+  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps.local ?? Infinity) - used.local.length };
   const far = (ticket, longestMs = longestOf(ticket)) => open && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
@@ -149,6 +149,15 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
   // hold(kind): the run already has a place (the other machine, or here) and needs a free cell of that kind: 'remote', 'local' or null. A place on the other machine has no free cell while that machine is held for load (as roomFar reads it).
   const hold = (kind, full = false) => (kind === 'local' && full) || (kind === 'remote' && held) || free[kind] <= 0 ? null : (free[kind]--, kind);
+  // off(ticket): the ticket may go to the other machine, but that machine takes no new run now: { kind: 'down' | 'load', why, until }, else null.
+  const off = (ticket, longestMs = longestOf(ticket)) => {
+    if (open || !farOk(db, ticket, remote, longestMs) || !(remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home))) return null;
+    const until = Number(db.kv(DOWN) ?? 0);
+    return until > db.now() ? { kind: 'down', why: db.kv(DOWN_WHY) || null, until } : { kind: 'load', why: 'its load is past the guard', until: null };
+  };
+  // railway(ticket): the ticket may take a Railway cell and none is free.
+  const railway = (ticket, longestMs = longestOf(ticket)) => free.burst <= 0 && burstOk(db, ticket, remote, longestMs);
+  Object.assign(seat, { off, railway });
   return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free.local, own: used.local.map(x => x.id) });
 }
 
