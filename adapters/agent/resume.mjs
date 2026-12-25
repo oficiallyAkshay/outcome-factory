@@ -4,7 +4,6 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
-import { recordFault } from '../../src/fault-record.mjs';
 
 // The five named parts of the handover, in order. A part with nothing in it says `none`.
 export const HANDOVER_PARTS = ['Why the run stopped and when', 'What changed since', 'The saved commits and changed files', 'The note files', 'The last message of the session'];
@@ -97,15 +96,16 @@ export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.
 // Opens the worktree through the real resume path. db: when given, the entry is written and the alarm is raised. Returns
 // { path, handover, entry } (handover and entry are null when the ticket has no saved entry, or this start was already written).
 // open: (saved) => path; wt: the worktrees object.
-export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newestSaved(db, ticket.id) : null, copy, instructions = [], last = null }) {
+export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newestSaved(db, ticket.id) : null, copy, instructions = [], last = null, recordFault }) {
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
   const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
   path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved);
   const lost = saved && !empty ? wt.resumed?.(run)?.missingSaved : null;
+  // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.
   if (lost && db) {
     const text = `the saved commit ${lost} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
-    recordFault(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
+    recordFault?.(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
     db.alarm?.({ key: `saved:missing:${saved?.key ?? lost}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost} is on neither the local branch nor the remote branch. The run goes on from the branch without it. The work may be lost.` });
   }
   if (!saved) return { path, handover: null, entry: null };

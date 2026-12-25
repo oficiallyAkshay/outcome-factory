@@ -7,6 +7,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
+import { recordFault } from '../src/fault-record.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
@@ -115,7 +116,7 @@ test('a saved commit that is on neither side is recorded with its own cause code
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
-  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket, recordFault });
   assert.ok(existsSync(got.path), 'the run starts');
   assert.equal(r.db.keyed('fault:R-2:').filter(e => e.kind === 'fault')[0]?.body.code, 'saved-commit-missing');
   const alarm = r.db.alarms().find(a => a.key.startsWith('saved:missing:'));
