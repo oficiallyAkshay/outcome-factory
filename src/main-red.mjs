@@ -28,7 +28,7 @@ import { writeStatus, STOP_WHY } from './status-write.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
-export const LOOK_GAP_MS = 10 * 60_000;
+export const LOOK_GAP_MS = 60_000;
 export const SAME_TIP_MS = 60 * 60_000; // a tip that stays is read again after this long, for a finished check no event told about
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
@@ -94,7 +94,7 @@ export async function readMain(ctx, ev) {
   }
   const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
   hub.setCleared?.(s.cleared);
-  const res = await hub.mainRun();
+  const res = await hub.mainRun({ live: p.sha });
   if (!res || (p.sha && p.sha !== res.sha)) return;
   // A failed run of a cleared commit that is newer than the one cleared removes the mark: main is read as failed again.
   if (s.cleared && !PASSED.has(res.conclusion) && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
@@ -146,9 +146,12 @@ function openRepair(db, s, repoKey) {
   return hand?.id ?? null;
 }
 
+// The tip of a repository's main the engine saw last; null when it never looked (or there is no database).
+const tipKey = slug => `mainred:tip:${String(slug).toLowerCase()}`;
+export const mainTip = (db, slug) => db?.kv?.(tipKey(slug)) ?? null;
 // Keeps the tip of a repository's main the engine's look saw. True when it moved since the last one.
 export function noteMain(db, slug, tip) {
-  const key = `mainred:tip:${String(slug).toLowerCase()}`, was = db.kv(key);
+  const key = tipKey(slug), was = db.kv(key);
   if (!tip || was === String(tip)) return false;
   db.kv(key, String(tip));
   return was !== null;
@@ -165,16 +168,21 @@ export const nextMainLook = (db, slug) => lastLook(db, slug).next;
 
 // One look at the newest run of the required check on main, for a red main no event told the engine about. Throttled: while the tip is
 // the one of the last look and its own checks had finished, a look within SAME_TIP_MS of it is no look; with no tip known, an unfinished
-// tip, or while main is red (no event may say it passed), within LOOK_GAP_MS (ctx.first, at start, always looks). Red with no open repair
+// tip, or while main is red (no event may say it passed), within LOOK_GAP_MS (ctx.first, at start: SAME_TIP_MS, and always while red). Red with no open repair
 // ticket: the repair is filed at once.
 export async function lookMain(ctx) {
   const { db, hub } = ctx, now = (ctx.now ?? Date.now)(), key = lookKey(hub.slug);
   if (!(await checksOf(hub)).length) return null;
   const { tip, moved, next } = lastLook(db, hub.slug), s = load(db, hub.slug);
-  if (!ctx.first && !moved && now < next) return null;
+  // At start: an engine that starts often (after each update) does not read every quiet main again. One that is red, or that was not
+  // looked at in the last SAME_TIP_MS, is.
+  const was = db.kv(key), recent = was !== null && !s.red && !moved && now - Number(String(was).split(' ')[0]) < SAME_TIP_MS;
+  if (ctx.first ? recent : !moved && now < next) return null;
   db.kv(key, `${now} ${tip}`);
   hub.setCleared?.(s.cleared);
-  const res = await hub.mainRun();
+  let res;
+  try { res = await hub.mainRun(); }
+  catch (e) { if (ctx.first) { if (was === null) db.kvDelete(key); else db.kv(key, was); } throw e; } // a look at start that read nothing is no look: the next start looks
   if (!res) return null;
   if (tip && res.sha === tip && res.tip === tip) db.kv(key, `${now} ${tip} done`);
   if (PASSED.has(res.conclusion)) {
