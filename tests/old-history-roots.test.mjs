@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { github } from '../adapters/github.mjs';
 import { retireOldHistory, checkRoots } from '../src/roots.mjs';
+import { mainUnread } from '../src/error-kind.mjs';
 
 // The session that runs this may carry a push guard in its environment: the test repositories take none.
 for (const k of Object.keys(process.env)) if (k.startsWith('GIT_CONFIG_')) delete process.env[k];
@@ -69,4 +70,13 @@ test('the clone moves its old branches out of refs/heads and refs/remotes, and k
   assert.doesNotMatch(heads, /of\/OSS-1/);
   assert.match(heads, /of\/OSS-4/);
   assert.match(git(w.clone, 'for-each-ref', '--format=%(refname)', 'refs/old-history'), /of\/OSS-1/);
+});
+
+test('a remote main that cannot be reached over the network waits and tries again, with no fault and no question', () => {
+  const e = mainUnread('of/OSS-4', new Error("git exited 128: fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid"));
+  assert.equal(e.kind, 'transient');
+  assert.equal(e.faultCause, undefined);
+  const other = mainUnread('of/OSS-4', new Error('fatal: not a git repository'));
+  assert.equal(other.kind, 'refused');
+  assert.equal(other.faultCause, 'remote-main-unread');
 });
