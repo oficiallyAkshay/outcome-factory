@@ -6,7 +6,7 @@
 // Run: npm test [-- tests/a.test.mjs ...] [-- --shard=1/3]. OF_TEST_AGAIN=1 repeats a run that already passed.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, constants, homedir, setPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -72,13 +72,14 @@ export function removeStaleRoots(dir = tmpdir()) {
 }
 
 // A name the system makes in its own temp folder (macOS daemons write com.apple.* and plain names beside ours): a test's folder always has a dash in its name.
-// systemd services on Linux runners also leave systemd-private-* folders there.
-const systemName = n => n.startsWith('com.apple.') || n.startsWith('systemd-private-') || !n.includes('-');
+const systemName = n => n.startsWith('com.apple.') || !n.includes('-');
+// An entry of another user is never a test's: on Linux a system service that starts during the run adds systemd-private-<id>-..., which belongs to root.
+const otherUser = (path, uid) => { try { return uid !== undefined && lstatSync(path).uid !== uid; } catch { return true; } }; // gone since the listing: nothing is left
 
 // The entries a run added to the temp folder and left, never counting a root of a live run or a system entry.
-export function leftBehind(before, dir = tmpdir()) {
+export function leftBehind(before, dir = tmpdir(), uid = process.getuid?.()) {
   const known = new Set(before);
-  return entriesOf(dir).filter(n => !known.has(n) && !systemName(n) && !(ROOT_RE.test(n) && alive(Number(ROOT_RE.exec(n)[1]))));
+  return entriesOf(dir).filter(n => !known.has(n) && !systemName(n) && !(ROOT_RE.test(n) && alive(Number(ROOT_RE.exec(n)[1]))) && !otherUser(join(dir, n), uid));
 }
 
 const readList = file => { try { return parseIsolated(readFileSync(file, 'utf8')); } catch { return new Set(); } };

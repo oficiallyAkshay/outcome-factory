@@ -245,3 +245,13 @@ test('a system entry in the temp folder is no leak, a test folder is', async () 
     assert.deepEqual(leftBehind([], dir), ['of-made-up-x']);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a folder of another user in the temp folder is no leak', { skip: !process.getuid }, async () => {
+  const { leftBehind } = await import('../scripts/test.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'otheruser-'));
+  try {
+    mkdirSync(join(dir, 'systemd-private-made-up'));
+    assert.deepEqual(leftBehind([], dir), ['systemd-private-made-up']);
+    assert.deepEqual(leftBehind([], dir, process.getuid() + 1), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
