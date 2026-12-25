@@ -23,15 +23,15 @@ const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stop
 const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
 const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 export function linear({
-  apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
+  apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', designJob = null, gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
+  states = {}, pushFrom = 'now', repos = null, repoInfo = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
   teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
   const teams = [team].flat().filter(Boolean), teamOfId = id => { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; };
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels }), labelsOf = i => (i.labels?.nodes ?? []).map(l => l.name);
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels }), labelsOf = i => (i.labels?.nodes ?? []).map(l => l.name);
   // no project: no outcome, a standalone ticket (never the team key)
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null);
   const map = statusMap(DEFAULT_STATES, states);
@@ -93,7 +93,7 @@ export function linear({
       const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
       const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
-        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, parentJob });
+        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, repoInfo, parentJob });
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
         ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */,
         parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels,

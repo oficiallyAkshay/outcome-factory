@@ -88,7 +88,7 @@ test('`outcome-factory burst stop` stops every cell and closes the burst', async
   } finally { await s.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });
 
-test('a cell Railway does not confirm gone is named, with exit 1 and its alarm', async () => {
+test('a cell Railway does not confirm gone is named, with exit 1 and no alarm on that first read', async () => {
   const s = await standIn(), f = await folder(s);
   try {
     s.keep = true;
@@ -98,7 +98,7 @@ test('a cell Railway does not confirm gone is named, with exit 1 and its alarm',
     const db = f.db();
     try {
       assert.equal(openBurst(db), null, 'the burst is closed all the same');
-      assert.equal(db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 2);
+      assert.equal(db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'lag after a stop is no leak: no alarm that clears at once');
     } finally { db.close(); }
   } finally { await s.close(); rmSync(f.dir, { recursive: true, force: true }); }
 });

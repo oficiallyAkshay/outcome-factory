@@ -122,7 +122,7 @@ export async function readMain(ctx, ev) {
   const rid = String(res.id ?? `${res.run ?? ''}#${p.attempt ?? 1}`), key = `${res.sha}:${rid}`;
   if (s.last === key) return;
   const second = !!s.rerun;
-  const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
+  const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
   if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
   s.sha = res.sha;
   s.failId = res.id ?? null;
@@ -195,7 +195,7 @@ export async function lookMain(ctx) {
   s.sha = res.sha;
   s.failId = res.id ?? null;
   if (!openRepair(db, s, ctx.repoKey)) {
-    const seen = res.run ? await hub.runFailures(res.run) : { tests: [], log: '' };
+    const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
     s.tests = seen.tests;
     await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
   } else if (!(await clearIfNoRepeat(ctx, s).catch(() => false))) await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
