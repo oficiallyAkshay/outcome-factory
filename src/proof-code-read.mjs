@@ -56,14 +56,19 @@ if "$real" --version 2>/dev/null | grep -q bsdtar; then
 fi
 exec "$real" "$@"
 `;
-// A command runs from the home folder, which is no repository: a bare git command there ends "not a git repository". The shim runs git in this
-// engine's own checkout then, and only then, so a command that changes into another repository first still reads that one.
+// A command runs from the home folder, which is no repository: a bare git command there ends "not a git repository". The shim runs git in a
+// checkout of this engine then, and only then, so a command that changes into another repository first still reads that one. The engine
+// installed from its package holds no .git, so the first of these that is a repository answers: its own folder, then the managed checkout.
 const ENGINE_ROOT = fileURLToPath(new URL('..', import.meta.url));
-const GIT_SHIM = root => `#!/bin/sh
+export const engineCheckouts = (home = homedir()) => [ENGINE_ROOT, join(home, '.outcome-factory', 'repos', 'outcome-factory')];
+export const GIT_SHIM = roots => `#!/bin/sh
 me=$(dirname "$0")
 real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v git)
 if "$real" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" "$@"; fi
-exec "$real" -C '${root.replace(/'/g, `'\\''`)}' "$@"
+for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
+  if "$real" -C "$d" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" -C "$d" "$@"; fi
+done
+exec "$real" "$@"
 `;
 let shims;
 export function ownCommandDir() {
@@ -73,7 +78,7 @@ export function ownCommandDir() {
   for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
   // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
   writeFileSync(join(shims, 'tar'), TAR_SHIM, { mode: 0o755 });
-  writeFileSync(join(shims, 'git'), GIT_SHIM(ENGINE_ROOT), { mode: 0o755 });
+  writeFileSync(join(shims, 'git'), GIT_SHIM(engineCheckouts()), { mode: 0o755 });
   return shims;
 }
 
