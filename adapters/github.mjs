@@ -1672,6 +1672,9 @@ const PLAIN_EXIT = /Process completed with exit code/;
 // The pack check names the kind it refused and a count, never a line ("refused: hostname x10"): the round is told where to look.
 const PACK_REFUSAL = /refused: ([a-z][\w -]*?) x\d+/i;
 const packHint = kind => `The pack check refused "${kind}" and names no line. Read the lines your branch adds (git diff origin/main...HEAD) for that kind: a "hostname" is a word, a dot and a word in code, a comment or a test (a property read, or a file name), so write the dot escaped or rename it. Then run PR_BODY="..." npm run prepush.`;
+// A compile error names no failing test, so the round has nothing to run by path: it is told to build the tests and read main's change.
+const COMPILE_ERROR = /error\[E\d+\]|error: could not compile|SyntaxError:|Cannot find module|error TS\d+/;
+const COMPILE_HINT = 'The code does not compile, so no test ran. Merge origin/main first: a function or file that main renamed or removed is still used here. Then build the tests of the failing command without running the suite (for Rust `cargo test --no-run`, for TypeScript `tsc --noEmit`, for Node `node --check <file>`) until it builds, and fix every error it names.';
 export function failedLogTail(log) {
   const jobs = new Map();
   for (const raw of String(log ?? '').split('\n')) {
@@ -1696,7 +1699,8 @@ export function failedLogTail(log) {
   }).join('\n');
   const kind = PACK_REFUSAL.exec(text)?.[1];
   const cut = text.length > MAX_LOG ? text.slice(-MAX_LOG) : text;
-  return kind ? `${cut}\n${packHint(kind)}` : cut;
+  if (kind) return `${cut}\n${packHint(kind)}`;
+  return COMPILE_ERROR.test(cut) ? `${cut}\n${COMPILE_HINT}` : cut;
 }
 function dedupeTests(list) {
   const seen = new Map();
