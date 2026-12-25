@@ -201,3 +201,35 @@ exit 0
     assert.equal(run({ EVENT: 'pull_request', HEAD_IS: 'b', COUNT: '1171' }), 'run=true', 'a pull request');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('ci-gate: on main one macOS test runs and only the newest commit waits behind it; a pull request leg waits for nobody', () => {
+  const mac = block(gate, 'test-mac');
+  assert.match(mac, /group: test-mac-\$\{\{ github\.event_name == 'push' && 'main' \|\| format\('\{0\}-\{1\}', github\.run_id, matrix\.shard\) \}\}/);
+  assert.match(mac, /cancel-in-progress: false/, 'a macOS test that runs always finishes');
+  assert.match(block(gate, 'gate'), /steps\.replaced\.outputs\.mac \}\}" = skipped/, 'a replaced macOS test passes the gate');
+});
+
+// The gate job's own step, with a stand-in for gh that applies the step's jq filter to a list of jobs.
+test('ci-gate: a macOS test on main counts as replaced only when it never got a runner; a stopped one and an unread answer fail the gate', (t) => {
+  try { execFileSync('jq', ['--version']); } catch { return t.skip('no jq on this machine'); }
+  const lines = block(gate, 'gate').split('\n'), at = lines.findIndex(l => l.trim() === '- id: replaced');
+  assert.match(lines[at + 1], /if: github\.event_name == 'push' && needs\.test-mac\.result == 'cancelled'/);
+  const from = lines.findIndex((l, i) => i > at && l.trim() === 'run: |') + 1, to = lines.findIndex((l, i) => i > from && l.trim() === 'env:');
+  const script = lines.slice(from, to).map(l => l.slice(10)).join('\n');
+  const dir = mkdtempSync(join(tmpdir(), 'replaced-'));
+  try {
+    writeFileSync(join(dir, 'gh'), '#!/bin/sh\n[ -n "$JOBS" ] || exit 1\nprintf %s "$JOBS" | jq -r "$4"\n', { mode: 0o755 });
+    const run = jobs => {
+      const out = join(dir, 'out');
+      writeFileSync(out, '');
+      execFileSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', JOBS: jobs ? JSON.stringify({ jobs }) : '' } });
+      return readFileSync(out, 'utf8').trim();
+    };
+    const mac = (runner_id, conclusion = 'cancelled') => ({ name: 'test-mac (macos-latest, 22, 1/1, 25)', conclusion, runner_id });
+    assert.equal(run([mac(0)]), 'mac=skipped', 'never got a runner');
+    assert.equal(run([mac(null), { name: 'pack', conclusion: 'success', runner_id: 4 }]), 'mac=skipped');
+    assert.equal(run([mac(12)]), '', 'stopped while it ran');
+    assert.equal(run([{ name: 'pack', conclusion: 'success', runner_id: 4 }]), '', 'no macOS job in the answer');
+    assert.equal(run(null), '', 'unread');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
