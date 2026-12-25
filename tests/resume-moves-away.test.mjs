@@ -104,11 +104,17 @@ test('a long worktree path never cuts the reason off the handoff alarm', async (
   assert.ok(!said.text.includes(path), 'the path is not repeated in the alarm');
 });
 
-test('a network outage while saving keeps the run here with no alarm', async () => {
-  const db = open(':memory:', { now: clock() });
-  const w = rig(db, () => { throw new Error("the worktree /w was kept: branch of/t1 could not be saved (push refused: fatal: unable to access 'https://example.test/r.git/': Could not resolve host: example.test)"); });
-  const r = w.waiting('e1');
-  await w.ctl.tick();
-  assert.equal(db.run(r).state, 'waiting');
-  assert.equal(db.alarms().find(a => a.key === `handoff:${r}`), undefined);
+test('a network outage while saving keeps the run here with no alarm, in any of git words for it, and clears an old alarm', async () => {
+  for (const words of [
+    'Could not resolve host: example.test',
+    "Failed to connect to example.test port 443 after 21993 ms: Couldn't connect to server",
+  ]) {
+    const db = open(':memory:', { now: clock() });
+    const w = rig(db, () => { throw new Error(`the worktree /w was kept: branch of/t1 could not be saved (push refused: fatal: unable to access 'https://example.test/r.git/': ${words})`); });
+    const r = w.waiting('e1');
+    db.alarm({ key: `handoff:${r}`, ticket: 'e1', text: 'old' });
+    await w.ctl.tick();
+    assert.equal(db.run(r).state, 'waiting');
+    assert.equal(db.alarms().find(a => a.key === `handoff:${r}`), undefined, words);
+  }
 });
