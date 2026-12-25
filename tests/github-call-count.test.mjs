@@ -275,7 +275,8 @@ test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 
   t = START;
   gh.sent.all = gh.sent.free = 0; gh.sent.by.clear();
   await start();
-  const adapters = { github: hubs[0], githubs: hubs, githubFor: ticket => hubOf(repoOf(ticket.repo)) };
+  const adapters = { github: hubs[0], githubs: hubs, githubFor: ticket => ({ ...hubOf(repoOf(ticket.repo)), groupOpen: undefined }) };
+  // The stand-in does not model the branches of a group check, so merges here are single ones; tests/merge-group.test.mjs holds the groups.
   const { code: steps, waits } = builtins(adapters);
   const code = {
     ...steps,

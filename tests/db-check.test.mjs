@@ -308,7 +308,8 @@ test('a copy that is removed while it is made is never called good', async () =>
     const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
     const db = open(path); db.raw.exec('BEGIN'); fill(db, 40_000); db.raw.exec('COMMIT');
     const copy = db.snapshot();
-    // Removed once the copy is whole (its size has stopped growing), so that only the check is left to find it gone.
+    // Removed once the copy is whole (its size has stopped growing). On Linux SQLite may notice the missing file while it still
+    // writes and say the database is read-only: any of the three faults shows the copy was found gone.
     let removed = false, size = 0;
     const timer = setInterval(() => {
       for (const f of readdirSync(folder)) if (f.endsWith('.part') && !removed) {
@@ -317,7 +318,7 @@ test('a copy that is removed while it is made is never called good', async () =>
         size = now;
       }
     }, 5);
-    try { await assert.rejects(copy, /ENOENT|disk I\/O error/); } finally { clearInterval(timer); }
+    try { await assert.rejects(copy, /ENOENT|disk I\/O error|readonly database/); } finally { clearInterval(timer); }
     assert.ok(removed);
     assert.deepEqual(snapshots(path), []);
     db.close();
