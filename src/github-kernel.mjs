@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
-import { answerStore, isFixed, plainFault, readAnswer } from './kept-reads.mjs';
+import { answerStore, isFixed, isShared, plainFault, readAnswer } from './kept-reads.mjs';
 import { classify, isRateFault } from './error-kind.mjs';
 import { RateLimited, budgetOf } from '../adapters/github.mjs';
 import { onRelease } from './refused-call.mjs';
@@ -27,6 +27,7 @@ const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'r
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
 const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = Infinity, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
+const NO_ACCESS_KEY = 'github:no-access'; // kept, so an engine that starts again does not have each such read refused once more
 
 const defaultRun = (cmd, args, opts) => outboundRun({ call: 'gh', target: args.join(' ').match(/(?:repos\/|--repo )([\w.-]+\/[\w.-]+)/)?.[1] ?? 'local' }, cmd, args, opts);
 const pathOf = args => (args[0] === 'api' ? args.slice(1).find((a, i, all) => !a.startsWith('-') && !['-H', '--header', '-X', '--method', '-f', '-F', '--field', '--raw-field', '--input', '-q', '--jq', '-t', '--template'].includes(all[i - 1])) ?? '' : '');
@@ -61,6 +62,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const flights = new Map(); // one read in hand for each question
   const budgets = new Map(); // `<sign-in>:<budget>` -> { remaining, reset }, from the answers' headers
   const noAccess = new Map(); // a repository (or one of its paths) the lent sign-in may not read -> until
+  try { for (const [k, until] of JSON.parse(db?.kv?.(NO_ACCESS_KEY) ?? '[]')) if (until > now()) noAccess.set(k, until); } catch { /* none kept */ }
   const reached = new Set(); // repositories a lent sign-in has read
   const readBy = new Set(); // `<lent sign-in> <repository>` it has read
   const gone = new Map(); // `<repository> <path>` the login too answered 404 -> until
@@ -153,8 +155,9 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const keep = get && !path.includes('{');
     const fixed = keep && isFixed(path);
     const sign = signOf(lent), who = fixed ? 'fixed' : sign, signIn = lent ? (o.merge ? 'merge' : 'lent') : 'login';
-    const entry = keep ? store.get(key) : null, was = entry?.by[who] ?? null;
+    const entry = keep ? store.get(key) : null;
     const last = entry && Object.values(entry.by).sort((a, b) => b.at - a.at)[0];
+    const was = entry?.by[who] ?? (isShared(path) && last?.etag ? last : null);
     let cmd = all;
     if (get) cmd = ['api', '-i', ...rest, ...(was?.etag ? ['-H', `If-None-Match: ${was.etag}`] : [])];
     else if (top === 'api' && path === 'graphql' && !whole) cmd = [...all, '-i'];
@@ -324,6 +327,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
         if (!reached.has(repo) && !/not accessible by integration/i.test(e.message)) noAccess.set(repo, now() + NO_ACCESS_MS);
         else noAccess.set(here, now() + NO_ACCESS_MS);
         if (noAccess.size > 500) noAccess.delete(noAccess.keys().next().value);
+        try { db?.kv?.(NO_ACCESS_KEY, JSON.stringify([...noAccess].filter(([, until]) => until > now()))); } catch { /* asked once more after a start */ }
         return got;
       }
     }
