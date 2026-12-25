@@ -1,0 +1,1 @@
+`outcome-factory file` keeps the Rulings and Looked up sections of an outcome (`outcome.sections`, written after the Done when list), and refuses a plan with a field it does not know, naming the field, before anything is written.

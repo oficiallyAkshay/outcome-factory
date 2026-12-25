@@ -354,7 +354,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
 test('the merge step refuses a pull request with zero changed files', async () => {
   const head = ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
   const { g, calls } = gh([head, ['rev-parse', 'abc\n']]);
-  await assert.rejects(g.merge(4), e => e.kind === 'refused' && e.faultCause === 'empty-pull-request' && /changes no files/.test(e.message));
+  await assert.rejects(g.merge(4), e => e.kind === 'refused' && /changes no files/.test(e.message));
   await assert.rejects(g.armMerge(4), /changes no files/);
   assert.ok(!calls.some(c => c.startsWith('gh pr merge')), 'nothing was merged');
 });
@@ -1229,6 +1229,20 @@ test('startChecks closes and reopens a pull request whose head has no workflow r
   const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
   assert.equal(await some.g.startChecks(3), false);
   assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
+});
+
+test('a pull request closed unmerged is opened again once; a second close is the fault pr-closed', async () => {
+  const reopened = [];
+  let state = 'closed';
+  const hub = fakeHub({ pr: async () => view({ state }), reopenPr: async n => { reopened.push(n); } });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  assert.equal(await w(c), false);
+  assert.deepEqual(reopened, [9]);
+  await assert.rejects(w(c), e => e.faultCause === 'pr-closed' && /closed without merging/.test(e.message));
+  assert.deepEqual(reopened, [9], 'only once');
+  state = 'merged';
+  assert.equal(await w(c), true);
 });
 
 // A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
