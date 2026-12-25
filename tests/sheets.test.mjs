@@ -142,10 +142,12 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
 
 test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
   const db = mk(), c = ctx();
-  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
+  await askSheets(db, c, answer(good({ os: 'mac' })));
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0, 'a name no engine repository has is an extra clone, not a fault');
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'gamma'] })));
   const alarm = db.alarms().filter(a => a.key === 'sheet-names:other Mac');
   assert.equal(alarm.length, 1);
-  assert.match(alarm[0].text, /unmapped/);
+  assert.match(alarm[0].text, /gamma/);
   assert.doesNotMatch(alarm[0].text, /alpha-repo|beta/);
   await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'beta'] })));
   assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0);
