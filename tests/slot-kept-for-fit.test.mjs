@@ -112,3 +112,29 @@ test('the leave-it line comes once for a ticket and state', async () => {
   await ctl.tick();
   assert.equal(said.filter(m => m.includes('n1 leaves a free remote slot')).length, 1);
 });
+
+test('a pick that waited longer than a resumed run starts before it', async () => {
+  const said = [];
+  const { db, ctl, ends, holder } = burstRig(said, false);
+  holder('h1');
+  const r1 = holder('r1', 'remote');
+  const r2 = holder('r2', 'remote');
+  const tix = { parent: 'H', outcome: 'H', intent: 'open', blockers: [] };
+  const resumed = id => {
+    db.upsertTicket(T(id, tix));
+    assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 60_000, runbook: build }));
+    db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() - 1 }, remote: true });
+    assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
+  };
+  resumed('w1');
+  db.upsertTicket(T('n1', tix));
+  ends.push(r1);
+  await ctl.tick(); // n1 leaves the slot to w1 once: its own wait begins
+  assert.ok(db.kv('pickwait:n1') !== null, 'the pick has its own wait');
+  await ctl.tick();
+  resumed('w2'); // a younger resumed run keeps coming
+  ends.push(r2);
+  await ctl.tick();
+  assert.equal(db.runsOf('n1').length, 1, 'the older pick started within one free slot');
+});
