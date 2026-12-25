@@ -1318,7 +1318,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
-    try { await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket }); }
+    try {
+      // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
+      const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });
+      if (saved && res.state !== 'done') db.kv(`finished:${runId}`, JSON.stringify(saved));
+    }
     catch (e) { log(`${runId} worktree not removed: ${e.message ?? e}`); }
   }
   log(`${ticket.id} ${res.state}`);

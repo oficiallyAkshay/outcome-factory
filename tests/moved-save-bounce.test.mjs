@@ -87,3 +87,12 @@ test('after a person answers, the move back is allowed', async () => {
   w.db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, key: 'a:T-1:1', body: { choice: 'Move it', text: '' } });
   assert.equal((await w.go('r2')).moved, 'north');
 });
+
+test('the save the run made at its own end is the entry, not the sweep\'s empty one', async () => {
+  const { db, ctl } = rig(async () => null);
+  stopByMove(db);
+  db.kv('finished:R-1', JSON.stringify({ head: 'abc', files: [{ path: 'a.txt', where: 'commit' }], leftOut: [], kept: null, commits: [], whole: true }));
+  await ctl.tick(); await ctl.settle();
+  assert.deepEqual(saves(db).map(s => [s.head, s.files.length, s.whole]), [['abc', 1, true]]);
+  assert.equal(db.kv('finished:R-1'), null);
+});

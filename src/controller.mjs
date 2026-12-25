@@ -427,7 +427,11 @@ export function createController(db0, cfg) {
   // A run with no worktree and no folder has no work to keep: its save is an empty whole one (a run that is done has none to write).
   const NOTHING = { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true };
   function recordSaved(r, saved, cause) {
-    if (saved === null && r.state !== 'done') saved = NOTHING;
+    if (saved === null && r.state !== 'done') {
+      // The run's own end already saved and removed the folder: its result stands in for the sweep's empty one.
+      try { saved = JSON.parse(db.kv(`finished:${r.id}`) ?? 'null'); } catch { saved = null; }
+      saved ??= NOTHING;
+    }
     // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
     if (!saved) return;
     if (!saved.whole && !saved.record) {
@@ -442,6 +446,7 @@ export function createController(db0, cfg) {
       machine: saved.machine ?? hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: saved.whole === true,
       ...(saved.remote && { remote: saved.remote }) } });
     db.kv(`savedSig:${r.id}`, sig);
+    db.kvDelete(`finished:${r.id}`);
   }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   async function saveKept(r, cause) {
