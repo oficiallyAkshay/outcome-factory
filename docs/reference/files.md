@@ -11,7 +11,7 @@ The engine copies each row written before this to its file, in small batches, on
 | Command | What it does |
 | --- | --- |
 | `files` | Prints how many stored files there are and how many rows still hold their bytes. |
-| `files empty` | From now on a row is emptied once its file was read back and matched. It refuses while a job or the serving engine of an older release is running. While rows are emptied, an older release refuses to open the database. |
+| `files empty` | From now on a row is emptied once its file was read back and matched. It refuses while a job or the serving engine of an older release is running, and while an engine runs but does not answer. While rows are emptied, an older release refuses to open the database. |
 | `files keep` | Puts the bytes back into the emptied rows. Run it before you go back to a release from before stored files. Older releases open the database again once no row is left empty. |
 | `files shrink` | Returns the freed space to the disk (`VACUUM`). Stop the engine first. It needs free disk of twice the size the database will have, and it refuses with less. Without it, new writes use the freed space first. |
 

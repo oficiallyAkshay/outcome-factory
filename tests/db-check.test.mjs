@@ -1,5 +1,7 @@
 // The damage check of the work database: at the engine start and on each snapshot, not in a job process or a command.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync, utimesSync, existsSync, statSync, renameSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -524,6 +526,91 @@ test('the second folder gets a copy with its files, never one that is still bein
     assert.deepEqual(readdirSync(away).filter(f => /\.db(\.gz)?$/.test(f)).sort(), snapshots(path).map(f => f.slice(f.lastIndexOf('/') + 1)).sort());
     assert.deepEqual(readdirSync(away).filter(f => f.includes('.part')), []);
     assert.ok(existsSync(filePath(join(away, 'files'), hash)));
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the second folder looks at each stored file once a pass, and lets the event loop run in between', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`, stored = join(folder, 'files');
+    const db = open(path, { copyTo: join(dir, 'away'), pack: true });
+    for (let i = 0; i < 3; i++) { await db.snapshot(); await later(); }
+    await db.packed;
+    const names = Array.from({ length: 1000 }, (_, i) => createHash('sha256').update(String(i)).digest('hex'));
+    for (const h of names) { mkdirSync(dirname(filePath(stored, h)), { recursive: true }); writeFileSync(filePath(stored, h), 'x'); }
+    for (const f of snapshots(path)) writeFileSync(`${f.replace(/\.gz$/, '')}.files`, names.join('\n'));
+    await db.snapshot(); await db.packed; // the second folder has them all now
+    const looks = new Map(), turns = new Map(), real = fs.existsSync;
+    let turn = 0, on = true;
+    const next = () => { turn++; if (on) setImmediate(next); };
+    next();
+    const watched = mock.method(fs, 'existsSync', p => {
+      if (String(p).startsWith(stored + '/')) { looks.set(p, (looks.get(p) ?? 0) + 1); turns.set(turn, (turns.get(turn) ?? 0) + 1); }
+      return real(p);
+    });
+    syncBuiltinESMExports();
+    try { await db.snapshot(); await db.packed; } finally { on = false; watched.mock.restore(); syncBuiltinESMExports(); }
+    assert.equal(looks.size, names.length);
+    assert.equal(Math.max(...looks.values()), 1, 'once for all the copies that name it');
+    assert.ok(Math.max(...turns.values()) <= 300, `at most a few hundred in one turn: ${Math.max(...turns.values())}`);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a check with no free file handle says that it could not start, and leaves no listener', () => {
+  if (process.platform === 'win32') return;
+  const dir = tmp();
+  try {
+    const script = `import { openSync, closeSync } from 'node:fs';
+      import { checkDamage } from ${JSON.stringify(pathToFileURL(join(root, 'src/db.mjs')).href)};
+      const said = { uncaught: [] }, held = [];
+      process.on('uncaughtException', e => said.uncaught.push(e.message));
+      const before = process.listenerCount('exit');
+      try { for (;;) held.push(openSync('/dev/null', 'r')); } catch {}
+      try { await checkDamage('/none'); } catch (e) { said.message = e.message; said.code = e.code; }
+      await new Promise(ok => setTimeout(ok, 50));
+      held.forEach(closeSync);
+      said.left = process.listenerCount('exit') - before;
+      console.log(JSON.stringify(said));`;
+    const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
+    const said = JSON.parse(r.stdout || '{}');
+    assert.match(said.message ?? r.stderr, /the damage check of \/none could not start: .*EMFILE/);
+    assert.deepEqual([said.code, said.uncaught, said.left], ['EMFILE', [], 0]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a half copy dated in the future does not hold the clean-up', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path); await emptied(db, 1);
+    db.raw.prepare('DELETE FROM blobs').run();
+    const half = join(folder, `000000000000001-v1.db.${process.ppid}.part`), ahead = Date.now() / 1000 + 86_400;
+    writeFileSync(half, 'half'); utimesSync(half, ahead, ahead);
+    assert.equal((await db.tidyFiles({ pause: 0 })).removed, 1);
+    await db.snapshot();
+    assert.equal(existsSync(half), false);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a second copy that fails after packing raises the alarm, which stands until a second copy works', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), away = join(dir, 'away');
+    writeFileSync(away, 'no folder');
+    const db = open(path, { copyTo: away, pack: true, log: () => {} });
+    const pass = async () => { assert.equal(await snapshotPass(db), true); const between = alarm(db); await db.packed; await later(); return between; };
+    await pass();
+    assert.match(alarm(db), /the second copy in .*away failed/);
+    assert.match(await pass(), /the second copy/, 'a good snapshot does not clear it');
+    assert.equal(db.alarms().find(a => a.key === 'engine:snapshot').recovered_at, null);
+    assert.equal(snapshots(path).length, 2, 'the copies beside the database stay');
+    rmSync(away);
+    await pass();
+    assert.equal(alarm(db), undefined);
+    assert.equal(snapshots(path).length, readdirSync(away).filter(f => f.endsWith('.db.gz')).length);
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

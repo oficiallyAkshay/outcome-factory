@@ -50,7 +50,7 @@ import { nameKernel } from '../src/github-process.mjs';
 import { createPlatform } from '../adapters/platform/index.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, linkCommand, commandDir, VERSION } from '../src/update.mjs';
-import { running, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
+import { running, holder, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
@@ -612,7 +612,11 @@ const commands = {
     const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo }), room = { reserve: (cfg.minFreeGb ?? 5) * 2 ** 30 };
     try {
       if (sub === 'empty') {
-        try { db.emptyRows({ engine: (await running())?.pid }); } catch (e) { console.error(e.message); process.exitCode = 1; return; }
+        try {
+          const engine = await running(), silent = engine ? null : holder();
+          if (silent) throw new Error(`an engine (pid ${silent}) runs but does not answer, so its release is not known: try again once it answers, or stop it first`);
+          db.emptyRows({ engine: engine?.pid });
+        } catch (e) { console.error(e.message); process.exitCode = 1; return; }
         const done = await db.tidyFiles(room);
         if (done.full) { console.error('stopped: not enough free disk. Free some and run it again.'); process.exitCode = 1; }
         console.log(`rows are emptied from now: ${done.emptied} emptied, ${done.written} files written, ${done.bad + done.failed} left as they were, ${done.lost} lost. A release from before stored files cannot read an emptied row: run "outcome-factory files keep" before you go back to one.`);
