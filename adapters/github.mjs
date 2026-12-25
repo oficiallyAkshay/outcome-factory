@@ -1389,6 +1389,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A run on another machine leaves the branch here only as the remote's copy (refs/remotes), which the engine fetched after the push.
       const tipOf = ref => run('git', ['rev-parse', '--verify', ref], cwd ? { cwd } : undefined).then(t => String(t).trim(), () => '');
       let ours = await tipOf(`refs/heads/${p?.headRefName}`) || await tipOf(`refs/remotes/${cfgRemote}/${p?.headRefName}`);
+      // No copy at all (the engine's fetch after the push was lost or came late): read the branch from the remote once, as that fetch does.
+      if (!ours && p?.headRefName) {
+        await git('fetch', '--quiet', cfgRemote, `+refs/heads/${p.headRefName}:refs/remotes/${cfgRemote}/${p.headRefName}`).catch(() => {});
+        ours = await tipOf(`refs/remotes/${cfgRemote}/${p.headRefName}`);
+      }
       // A pull request brought up to date (updateBranch) has GitHub's merge of the base as its head: that head is ours too.
       if (ours && p?.headRefOid && ours !== p.headRefOid && (await updatedFrom(ours, p.headRefOid, p.baseRefName) || await rebasedFrom(ours, p.headRefOid, p.baseRefName) || await updatedAfterRebase(ours, p.headRefOid, p.baseRefName))) ours = p.headRefOid;
       // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One

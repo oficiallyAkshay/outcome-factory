@@ -56,9 +56,18 @@ test('merge: a branch held only as the remote copy is the engine\'s push, and me
   assert.ok(calls.find(c => c.includes('pr merge'))?.includes(`--match-head-commit ${head}`));
 });
 
-test('merge: with no copy of the branch at all the head is still refused', async () => {
+test('merge: with no copy of the branch here the engine reads it from the remote and merges', async () => {
   const { engine, head } = setup();
   git(engine, 'update-ref', '-d', 'refs/remotes/origin/of/b-1');
+  const { g, calls } = merger(engine, head);
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.find(c => c.includes('pr merge'))?.includes(`--match-head-commit ${head}`));
+});
+
+test('merge: with no copy of the branch here or on the remote the head is still refused', async () => {
+  const { engine, head } = setup();
+  git(engine, 'update-ref', '-d', 'refs/remotes/origin/of/b-1');
+  execFileSync('git', ['--git-dir', git(engine, 'remote', 'get-url', 'origin').trim(), 'update-ref', '-d', 'refs/heads/of/b-1'], { stdio: 'pipe' });
   const { g } = merger(engine, head);
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.faultCause === 'head-moved' && /\(none\)/.test(e.message));
 });
