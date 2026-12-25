@@ -113,11 +113,15 @@ async function one(db, machine, host, ctx, ask, build = null) {
 
 // One ask of every machine: the engine's own sheet, the other Mac and each Railway cell that is up. Each ask has its own 30 second limit.
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
+// A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
+// and the next ask always starts.
+const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
-  put(db, ENGINE, engineSheet(ctx), true);
+  putEngine(db, ctx);
   if (!ctx.far) return;
-  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url);
-  await Promise.allSettled([one(db, OTHER, undefined, ctx, ask), ...cells.map(c => one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'))]);
+  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway

@@ -78,9 +78,11 @@ export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
-// The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
+// The settings as the engine uses them, or null when there are none. 0 slots are still settings: the other machine takes no run, and
+// the local limit and the burst cells stay in force. Read as none, 0 took every limit off this machine: 15 waiting runs went on here at
+// once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
-  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
+  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
   return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
