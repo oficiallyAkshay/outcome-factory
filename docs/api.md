@@ -74,6 +74,11 @@ lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticke
 on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
 
+The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a
+person's note, a check-in) builds it again at the next read. A note, a status or a proof the engine writes on a ticket changes no row, so
+the list stays. A field that only the clock or a stored engine mark moves (the time of a next check, the place of a run) can be up to
+30 seconds old.
+
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
@@ -297,6 +302,10 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 `typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting`, `met` or `not met` from the
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+
+**Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) the last recorded answer of his on a done ticket under the line meets it as a waived line; an answer on a ticket that is still open or was cancelled (a round turned down, a side question) does not, and neither does a done ticket with no answer. With `pick: false` the line review, or the outcome's review, judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
+
+**Remove many proofs.** `DELETE /api/tickets/:id/proofs` with `{ by: "owner", lines: [{ line, reason, pick? }] }` does the same for a list. Each line is taken or refused on its own: 200 with `results: [{ line, taken, code?, why? }]`. A caller that is not the owner is refused whole (403).
 
 **Mark a line met by hand.** `POST /api/tickets/:id/lines/:line/met` with `{ by: "owner", reason }` stores one open line met, as a waived line: `settled: { kind: "waived", ticket, round: null, by, at, reason }`, so every reader shows who, when and why. The proof (target, hold and source) does not change. A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 with code `no_reason`; a met line or a closed outcome is 409.
 
@@ -529,7 +538,7 @@ A question from the outbound screen also holds `screen`: the hash of the exact l
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
 and `Stop` (nothing goes out; the run ends). When the stopped lines are the whole change, or lie only in protected paths its
 ticket names, the question says so and never suggests `Take them out`: it suggests `Send them` when the ticket names the paths,
-else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
+else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
 and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
 and its ticket runs again. An answer stored with an old label keeps its meaning. A stop whose only rule is an added
 credential first goes back to the builder once, with no question: the line has the shape of a credential, so a made-up sample is
@@ -769,8 +778,8 @@ change sends `board`. The engine holds the rows it last sent, as the full ticket
 outcome, line or entry, a lane setting or a config reload) it sends a `ticket` message for each row that moved: the ticket the change
 touched and each other ticket whose lane, explain, order or lines it moved. The read of the stored marks every 10 seconds sends the
 rows a clock time moved (a capacity wait that ended, a look that fell due). A window that holds the full list and applies each `ticket`
-message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change, a number from before a
-restart, and the moment the change turns on send `reset`: read the whole list again.
+message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change or
+a row a clock time moved, any number from before a restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`; `GET /api/throughput` also on `throughput`. It is not replayed after a gap; a client that reconnects reloads them.
