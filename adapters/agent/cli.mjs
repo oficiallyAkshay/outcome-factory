@@ -20,6 +20,7 @@ import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.m
 import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
+import { browserVars } from './browser-turn.mjs';
 import { tmpdir } from 'node:os';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
@@ -375,7 +376,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
     keep?.unref();
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...settingsEnv(cfg.environment, inherited), ...browser, ...limiterVars(), ...vars }, bare: true, input: prompt, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...browserVars(settingsEnv(cfg.environment, inherited), shimFolder), ...browser, ...limiterVars(), ...vars }, bare: true, input: prompt, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -749,6 +750,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
           await wt.adopt(runId, ticket?.id).catch(() => false); // the ticket's own branch name holds the commits: they move to the run's branch
+          await wt.adoptLegacy?.(runId, ticket?.id);
           const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
           if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof, faultCause: 'worktree-branch' });
           r.branch = at;

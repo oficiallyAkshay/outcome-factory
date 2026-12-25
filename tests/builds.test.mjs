@@ -287,7 +287,8 @@ test('a run ended outside its job loses its worktree', async () => {
 });
 
 test('a worktree removal that failed is retried on a later sweep, and a done run whose removal never ran is swept too', async () => {
-  const db = open(':memory:');
+  let t = 1_000_000_000;
+  const db = open(':memory:', { now: () => t });
   const calls = [];
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
@@ -300,8 +301,15 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-22#1'), 'a done run is swept');
+  // Each failed try waits longer than the one before: a pass can come many times a minute, and each try is a push.
+  const tries = [];
+  for (let s = 5; s <= 8 * 3600; s += 5) { t += 5000; calls.length = 0; await c.tick(); await c.settle(); if (calls.includes('T-21#1')) tries.push(s); }
+  assert.deepEqual(tries.slice(0, 4), [60, 180, 420, 900]);
+  assert.ok(tries.length < 14, `eight hours of a failing removal make few tries, not ${tries.length}`);
+  assert.ok(tries.at(-1) - tries.at(-2) <= 3605, 'and never more than an hour apart');
   fail = false;
   calls.length = 0;
+  t += 3_600_000;
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-21#1'), 'the failed removal is tried again');
   calls.length = 0;
@@ -504,4 +512,24 @@ test('a build worktree commits as the board, never as the identity of the machin
   await wt.close('T-9#1-1', { done: false, ticket: 'T-9' });
   const again = await wt.open('T-9#2-1', 'T-9');
   assert.equal(execFileSync('git', ['-C', again, 'config', 'user.name']).toString().trim(), 'Outcome Factory');
+});
+
+test('a pull request closed without merging sends the run back to its build once, with no fault and no question to the owner', async () => {
+  const db = open(':memory:');
+  let rounds = 0;
+  const adapters = { agent: { run: async () => { rounds++; return 'built'; } } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 1 }] };
+  const waits = { c: () => { throw Object.assign(new Error('pull request 9 closed without merging'), { kind: 'fatal', faultCause: 'pr-closed', closed: true }); } };
+  db.upsertTicket({ id: 'T-1', title: 'T-1', source: 'local', job: 'build', intent: 'open', repo: 'app' });
+  db.setStep('r1', 'b/build', 'done', 'built');
+  const res = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
+  assert.notEqual(res.state, 'failed', 'the first close is no fault');
+  assert.equal(db.openQuestion('T-1'), null, 'nothing is asked of the owner');
+  const sent = db.entries('T-1', 'instruction');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /closed without merging/);
+  // The redo rounds spent: pr-closed stops the run with its own cause.
+  db.setStep('r1', 'b/build', 'done', 'built');
+  const again = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
+  assert.equal(again.state, 'failed');
 });
