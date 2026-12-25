@@ -81,3 +81,18 @@ test('a stored event whose repo the schema cannot hold still upserts, with the r
   assert.equal(db.ticket('T-9').repo ?? null, null);
   assert.equal(db.alarms().filter(a => a.key.startsWith('event:')).length, 0);
 });
+
+test('a label that is the GitHub name of a known repository reads as that repository with its job, on every read', () => {
+  const read = labels => ticketParts({ title: 'Fix it', body: 'x', labels, kids: 0, parent: null, state: {}, rules: { ...rules, isGate: () => false }, map: { stageOf: () => 'ready', intentOf: () => 'open', unmapped: () => false }, repos: KEYS, repoInfo: INFO, parentJob: 'review' });
+  for (let i = 0; i < 2; i++) for (const name of ['outcome-factory', 'acme/outcome-factory']) {
+    const r = read([`repo:${name}`]);
+    assert.equal(r.repo, 'outcome-factory-engine', name);
+    assert.equal(r.job, 'build', name);
+    assert.equal(r.tail.refused, undefined, name);
+  }
+  // No known repository matches (or two do): the ticket stays held with its reason.
+  assert.equal(read(['repo:acme/ghost']).job, null);
+  assert.match(read(['repo:acme/ghost']).tail.refused, /no repository name/);
+  assert.equal(read(['repo:ghost']).job, null);
+  assert.equal(read(['repo:acme/web']).job, null);
+});
