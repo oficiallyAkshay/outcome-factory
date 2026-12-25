@@ -680,16 +680,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.
     // lease: the remote head the caller read before it rewrote the branch (a rebase); the push is refused when the branch moved since.
-    async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote, lease }) {
+    async push({ branch, commit, cwd: dir = cwd, remote = cfgRemote, lease, to = branch }) {
       const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
-      const ref = `refs/heads/${branch}`;
-      const ours = commit ?? String(await git('rev-parse', '--verify', ref)).trim();
+      const ours = commit ?? String(await git('rev-parse', '--verify', `refs/heads/${branch}`)).trim();
+      // `to`: another branch of the remote (an open pull request the run continues). It only moves forward: never a force over its own commits.
+      const ref = `refs/heads/${to}`;
       let theirs = lease;
       if (theirs === undefined) {
         try { theirs = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null; }
         catch (e) { throw pushError(e, branch); }
       }
-      if (theirs === ours) return branch;
+      if (theirs === ours) return to;
+      if (to !== branch && theirs) {
+        try { await git('fetch', '--quiet', remote, ref); await git('merge-base', '--is-ancestor', theirs, ours); }
+        catch (e) { throw Object.assign(new Error(`push to ${to} refused: the run's commits do not build on that branch, so nothing was pushed`), { kind: 'refused', cause: e }); }
+      }
       // A branch that does not build on the remote's default branch (cut from a clone with other history) is never pushed.
       const b = bare(baseName ?? 'HEAD', remote);
       try { await fetchBase(b, dir, remote); } catch (e) { throw pushError(e, branch); }
@@ -704,7 +709,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       try { await put('git.push', `push:${branch}:${ours}`, () => git('push', `--force-with-lease=${ref}:${theirs ?? ''}`, remote, `${ours}:${ref}`)); }
       catch (e) { throw e?.retryAt && !e.rateLimited ? e : pushError(e, branch); } // a turn the limiter holds back is no failed push
-      return branch;
+      return to;
+    },
+    // The commit the run's branch holds here (null when it has none).
+    async localHead({ branch, cwd: dir = cwd }) {
+      return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined).catch(() => '')).trim() || null;
     },
     // The saved commits of stopped runs (adapters/agent/fold-saved.mjs) are folded into the commit after each, before the first push of
     // the branch; a commit the remote branch holds is left as it is. The local branch moves to the new tip only after the new commits
@@ -832,11 +841,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const p = Array.isArray(got) && got.find(x => x.head?.ref === branch);
       return p ? { number: p.number, url: p.html_url, body: p.body ?? '' } : null;
     },
+    // The open pull requests whose head is this commit (same shape as pullHead): a run whose work a pull request on another branch already holds.
+    async pullsAtCommit(sha) {
+      const got = await get(`${api}/commits/${sha}/pulls?per_page=100`);
+      return (Array.isArray(got) ? got : []).filter(p => p.state === 'open' && p.head?.sha === sha)
+        .map(p => ({ number: p.number, url: p.html_url, state: 'open', branch: p.head.ref, head: p.head.sha, fork: !!p.head.repo && p.head.repo.full_name !== p.base?.repo?.full_name }));
+    },
     // A pull request by number, for the one a ticket says to continue: its state, branch and whether it comes from a fork. Null when unread.
     async pullHead(number) {
       const p = await get(`${api}/pulls/${number}`);
       if (!p?.head) return null;
-      return { number: p.number, url: p.html_url, state: p.merged_at || p.merged ? 'merged' : p.state, branch: p.head.ref, fork: !!p.head.repo && p.head.repo.full_name !== p.base?.repo?.full_name };
+      return { number: p.number, url: p.html_url, state: p.merged_at || p.merged ? 'merged' : p.state, branch: p.head.ref, head: p.head.sha, fork: !!p.head.repo && p.head.repo.full_name !== p.base?.repo?.full_name };
     },
     // What GitHub shows this repository got since a time (ms): new pull requests, issues, comments and releases, by whoever made them.
     // Each is { type, id, at, mark }; mark names what made it when it carries the factory's mark (a pull request on a factory branch,

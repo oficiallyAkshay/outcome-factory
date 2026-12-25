@@ -6,15 +6,18 @@ import { builtins } from '../src/steps.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 
 const BRANCH = 'of/b-fake';
-function setup({ body = '', pulls = {}, changed = true, queueFull = true } = {}) {
+function setup({ body = '', pulls = {}, changed = true, queueFull = true, atCommit = [], pushFails = false } = {}) {
   const db = open(':memory:');
-  const calls = { open: 0 };
+  const calls = { open: 0, pushes: [], opened: [] };
   const github = {
     slug: 'o/r',
     findPr: async b => (pulls[b] ? { number: pulls[b].number, url: `https://github.com/o/r/pull/${pulls[b].number}`, body: '' } : null),
     pullHead: async n => Object.values(pulls).find(p => p.number === n) ?? null,
     changed: async () => changed,
-    openPr: async ({ branch }) => { calls.open++; const p = pulls[branch]; return `https://github.com/o/r/pull/${p ? p.number : 99}`; },
+    localHead: async () => 'abc123',
+    pullsAtCommit: async () => atCommit,
+    push: async a => { if (pushFails) throw new Error('refused'); calls.pushes.push(a.to); },
+    openPr: async ({ branch }) => { calls.open++; calls.opened.push(branch); const p = pulls[branch]; return `https://github.com/o/r/pull/${p ? p.number : 99}`; },
   };
   const step = builtins({ github }, {}).code['github.pr.open'];
   db.upsertTicket({ id: 'A-1', source: 'local', job: 'build', title: 'a', body });
@@ -72,4 +75,38 @@ test('new commits on the branch of the open pull request update that one', async
   await f.ask();
   assert.equal(f.db.pr('r1'), 7);
   assert.equal(f.calls.open, 1);
+});
+
+const hold = f => import('../src/pr-limit.mjs').then(({ prLimitSettle }) => prLimitSettle(f.db, 'r0', new Error('GraphQL: was submitted too quickly (createPullRequest)')));
+
+test('a ticket that continues an open pull request on another branch pushes the new commits there and takes no turn', async () => {
+  const f = setup({ body: 'Continue pull request 12.', pulls: { other: { number: 12, state: 'open', branch: 'other' } } });
+  await hold(f);
+  assert.match(await f.ask(), /pull\/99$|pull\/12$/);
+  assert.equal(f.db.pr('r1') != null, true);
+  assert.deepEqual(f.calls.pushes, ['other']);
+  assert.deepEqual(f.calls.opened, ['other']);
+});
+
+test('an open pull request on another branch with the same commit as the run is continued', async () => {
+  const f = setup({ pulls: { other: { number: 12, state: 'open', branch: 'other' } }, atCommit: [{ number: 12, url: 'u', state: 'open', branch: 'other', head: 'abc123' }], changed: false });
+  await hold(f);
+  await f.ask();
+  assert.equal(f.calls.opened.length, 1);
+  assert.deepEqual(f.calls.pushes, [], 'no new commits, nothing to push');
+});
+
+test('a refused push to the other branch keeps the path of a new pull request and says why', async () => {
+  const f = setup({ body: 'Continue pull request 12.', pulls: { other: { number: 12, state: 'open', branch: 'other' } }, pushFails: true });
+  await hold(f);
+  await assert.rejects(f.ask(), /next try/);
+  assert.equal(f.db.pr('r1'), null);
+  assert.ok(f.db.entries('A-1', 'note').some(e => /could not be pushed/.test(e.body.text)));
+});
+
+test('a pull request from a fork is not continued', async () => {
+  const f = setup({ body: 'Continue pull request 12.', pulls: { other: { number: 12, state: 'open', branch: 'other', fork: true } } });
+  await hold(f);
+  await assert.rejects(f.ask(), /next try/);
+  assert.equal(f.calls.pushes.length, 0);
 });

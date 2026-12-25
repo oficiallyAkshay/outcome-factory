@@ -224,13 +224,18 @@ export function builtins(adapters, rules = {}) {
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
       // A run that continues an open pull request (on its branch, or the one the ticket says to continue) updates that one: no turn
       // for a new one (src/continue-pr.mjs). A merged one with no new commits ends the step. Else the reason is kept for the card.
-      const cont = db.pr(run) ? {} : await continuedPr(hub(ticket), ticket, pr.branch).catch(() => ({}));
+      let cont = db.pr(run) ? {} : await continuedPr(hub(ticket), ticket, pr.branch, step.cwd).catch(() => ({}));
+      // On another branch: the run's new commits go to that branch, forward only. A refused push keeps the path of a new pull request.
+      if (cont.to && (await hub(ticket).changed?.({ branch: pr.branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) !== false) {
+        try { await hub(ticket).push({ branch: pr.branch, to: cont.to, cwd: step.cwd, ticket: ticket.id }); }
+        catch (e) { cont = { why: `the run's commits could not be pushed to branch ${cont.to} of pull request ${cont.pr.number}: ${String(e?.message ?? e).slice(0, 160)}` }; }
+      }
       if (cont.merged && (await hub(ticket).changed?.({ branch: pr.branch, base: step.base, cwd: step.cwd, ticket: ticket.id })) === false) return NO_CHANGE;
       if (cont.why) db.addEntry({ ticket: ticket.id, kind: 'note', key: `continue-pr:${run}`, body: { text: `This run does not continue an open pull request: ${cont.why}.` } });
       let url;
       if (cont.pr) {
         db.setPr(run, cont.pr.number);
-        url = await hub(ticket).openPr({ ...pr, ticket: ticket.id, turnTaken: true }); // it finds the open one and only updates its body
+        url = await hub(ticket).openPr({ ...pr, ...(cont.to && { branch: cont.to }), ticket: ticket.id, turnTaken: true }); // it finds the open one and only updates its body
       } else {
         const limited = prLimitHold(db, run, { paced: !db.pr(run), rank: rankOf(db, ticket) });
         if (limited) throw limited;
@@ -240,7 +245,7 @@ export function builtins(adapters, rules = {}) {
       }
       // The run's one pull request fact: later steps and the controller read it, never an output.
       db.setPr(run, Number(/\/pull\/(\d+)/.exec(url)?.[1]));
-      recordPull(db, { ticket: ticket.id, repo: hub(ticket).slug, branch: pr.branch, number: db.pr(run) });
+      recordPull(db, { ticket: ticket.id, repo: hub(ticket).slug, branch: cont.to ?? pr.branch, number: db.pr(run) });
       if (kind) db.meta(`kind:${run}`, kind);
       return url;
     },
