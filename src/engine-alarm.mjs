@@ -16,10 +16,16 @@ export function faultChanged(db, what, text) {
 export function retired(db, what) { try { db.clearAlarm(`engine:${what}`, { counted: false }); } catch {} }
 // A fault of a thing read over the network (GitHub): one failed read is not an alarm, since the next read mostly works and the
 // alarm would recover by itself (engine:github-poll recovered 3 times in a day). The alarm is raised at the FAIL_STREAK-th
-// failure in a row; a success (healed) starts the count again.
-export const FAIL_STREAK = 3;
+// failure in a row, and only when the failures have lasted FAIL_MS: a read every 30 seconds fails three times in 90 seconds on
+// one short network blip, and engine:ci-runner still recovered 3 times in a day after the count alone was added. A success
+// (healed) starts the count again.
+export const FAIL_STREAK = 3, FAIL_MS = 5 * 60_000;
 const streaks = new Map();
-export function faultSoon(db, what, e) { const n = (streaks.get(what) ?? 0) + 1; streaks.set(what, n); if (n >= FAIL_STREAK) fault(db, what, e); }
+export function faultSoon(db, what, e, now = Date.now()) {
+  const s = streaks.get(what) ?? { n: 0, since: now };
+  s.n += 1; streaks.set(what, s);
+  if (s.n >= FAIL_STREAK && now - s.since >= FAIL_MS) fault(db, what, e);
+}
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
 
 // The repeat rule of the alarm pass: this many raises, or recoveries within this many hours, of one cause file one fix ticket.
