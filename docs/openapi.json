@@ -3018,6 +3018,60 @@
         }
       }
     },
+    "/api/window-times": {
+      "post": {
+        "summary": "The window or the menu bar sends a batch of the times it measured. One JSON object a line lands in state/window-times.jsonl beside the work database; the newest 20,000 reads and the newest 5,000 rows of each other kind stay.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": ["rows"],
+                "properties": {
+                  "rows": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 1000,
+                    "items": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": ["at", "kind", "ms", "ok", "what"],
+                      "properties": {
+                        "at": { "type": "number", "description": "The time, in milliseconds since the epoch." },
+                        "kind": { "type": "string", "enum": ["read", "poll", "save", "held", "draw", "restart"] },
+                        "ms": { "type": "number", "minimum": 0 },
+                        "jobs": { "type": "integer", "minimum": 0, "description": "The jobs running then. The engine adds the number running now when it is left out." },
+                        "ok": { "type": "boolean", "description": "False for a failure or a given-up wait." },
+                        "what": { "type": "string", "description": "The route pattern or the page name, never an id, a title or a text." }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The whole batch is saved.",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "saved": { "type": "integer" } } } } }
+          },
+          "400": {
+            "description": "A row has another field, an unknown kind or a what that holds an id, a title or a text. Nothing of the batch is saved.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "401": {
+            "description": "No token or a wrong one.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          },
+          "409": {
+            "description": "This engine has no folder for window times.",
+            "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
+          }
+        }
+      }
+    },
     "/api/spillproof/found": {
       "post": {
         "summary": "A job tells the engine that a repository it made public holds a leak by a second Spillproof audit and was made private again: the engine raises one alarm for the owner.",
