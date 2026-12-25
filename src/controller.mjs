@@ -28,8 +28,9 @@ import { buildJobOf, mendHung } from './hung-build.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
+import { passGate } from './pass-gate.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
-import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf } from './proof-schedule.mjs';
+import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf, forgetMet } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -133,7 +134,7 @@ export function createController(db0, cfg) {
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
   // A bounded call that ended, finished or timed out, is progress: the stalled-tick clock (src/intake.mjs tickProgress) restarts, so a tick of many calls is no hung tick.
   const bound = async p => { try { return await withDeadline(() => p, pol('callTimeout'), 'call'); } finally { try { const at = Number(db.meta('tick') ?? 0); if (!at || db.now() - at > 30_000) db.meta('tick', db.now()); } catch { /* the clock is a courtesy */ } } }; // a fresh mark is left alone, so a quiet tick writes nothing
-  const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); db.wake(); };
+  const configure = next => { ({ lanes = lanes, slots = slots, pools = pools, paused = paused, runbooks = runbooks } = next); reconfigured = true; db.wake(); };
   const proc = cfg.process ?? null;
   // The shared watcher: started on the first job and on each tick while the switch is on, so one that died is started again.
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
@@ -183,6 +184,9 @@ export function createController(db0, cfg) {
   const clockJump = pol('clockJump');
   let lastWall = null, lastMono = null, graceUntil = 0;
   // When the engine last came out of a pause: a look that fell due during the pause is not late (src/watch.mjs lookLate).
+  // The parts that start nothing run when their tables change, and all of them on the full check (cfg.gates false: on every pass).
+  const fullCheck = passGate(db, { off: cfg.gates === false, log });
+  let reconfigured = false;
   let wasPaused = paused, resumed = 0, ringsRead = false, moved = false;
   const pausedUntil = () => db.capacityUntil() ?? 0;
   // At start, a new engine version runs each step held on a failure once more (src/until.mjs).
@@ -876,6 +880,9 @@ export function createController(db0, cfg) {
     mayAnswers.clear();
     if (!paused) disarmedHold.clear();
     sharedWatcher();
+    // A full check also writes each met line's event again if it is not there (src/proof-schedule.mjs).
+    if (fullCheck.begin(db.now(), reconfigured || (wasPaused && !paused))) forgetMet(db);
+    reconfigured = false;
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
@@ -1004,10 +1011,10 @@ export function createController(db0, cfg) {
     // answers, each such step goes on at once, before its retry time (ended). The board names the limit and the top caller.
     trackerUp = await trackerTick();
     githubTick();
-    try { unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) }); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
+    try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], () => unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) })); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
-    await slow('old-waits', oldWaitTick);
+    await slow('old-waits', oldWaitTick); // on every pass: a wait let go frees its slot, so a run may start
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
@@ -1141,8 +1148,9 @@ export function createController(db0, cfg) {
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
-      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
-      noteClears(db, [...SIDE_JOBS]);
+      let changed = false;
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
+      await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...SIDE_JOBS]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
@@ -1693,5 +1701,5 @@ export function createController(db0, cfg) {
     return { handed: ids };
   }
 
-  return { settleExit, tick, nextDue, isPaused: () => paused, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
+  return { settleExit, tick, nextDue, isPaused: () => paused, wasFull: fullCheck.wasFull, configure, settle, shutdown, handoff, live: () => [...live.keys()] };
 }
