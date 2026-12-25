@@ -23,6 +23,17 @@ test('failures within one short blip never alarm, however many; they alarm once 
   assert.deepEqual([...db.a], ['engine:blip-test']);
 });
 
+test('a fault that lasts raises its alarm once, not at every failed pass', () => {
+  const rows = [], db = { alarms: () => rows, clearAlarm: () => {}, alarm: ({ key, text }) => { const r = rows.find(x => x.key === key); r ? (r.text = text, r.count++) : rows.push({ key, text, count: 1 }); } };
+  for (let i = 0; i < 14; i++) faultSoon(db, 'repeat-test', new Error('pool failed'), 1000 + i * 30_000);
+  assert.equal(rows[0].count, 1, 'one episode, one raise');
+  faultSoon(db, 'repeat-test', new Error('another fault'), 1000 + 3 * FAIL_MS);
+  assert.equal(rows[0].count, 2, 'a different text raises it again');
+  rows.length = 0; // cleared elsewhere while the failures go on: the next failed pass raises it again
+  faultSoon(db, 'repeat-test', new Error('another fault'), 1000 + 3 * FAIL_MS + 30_000);
+  assert.equal(rows.length, 1);
+});
+
 test('a fault raised again with the same text at each start leaves the standing alarm and its count alone', async () => {
   const { faultChanged } = await import('../src/engine-alarm.mjs');
   const rows = [], db = { alarms: () => rows, alarm: ({ key, text }) => { const r = rows.find(x => x.key === key); r ? (r.text = text, r.count++) : rows.push({ key, text, count: 1 }); } };

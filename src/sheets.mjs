@@ -89,6 +89,13 @@ export function repoKeysAlarm(db, far, repoKeys) {
   return bad;
 }
 
+// A repos name of a sent sheet that maps to no key of remoteSlots.repos is left out of the stored sheet: one alarm names it.
+function namesAlarm(db, machine, body, ctx) {
+  const key = `sheet-names:${machine}`, lost = (Array.isArray(body.repos) ? body.repos : []).filter(n => n !== 'none' && !keyOfName(n, ctx.far, ctx.repoNames));
+  if (!lost.length) { db.clearAlarm?.(key); return; }
+  if (!db.alarmed(key).count) db.alarm({ key, text: `the sheet of ${machine} names ${lost.length === 1 ? 'a repository' : 'repositories'} that remoteSlots.repos does not map to a key: ${lost.join(', ')}. ${lost.length === 1 ? 'It is' : 'They are'} left out of the sheet.` });
+}
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
 async function one(db, machine, host, ctx, ask, build = null) {
@@ -99,7 +106,7 @@ async function one(db, machine, host, ctx, ask, build = null) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
-  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); }
+  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); namesAlarm(db, machine, body, ctx); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }
 

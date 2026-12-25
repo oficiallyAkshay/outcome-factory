@@ -111,10 +111,17 @@ export function browserTurn(real, { folder, dir = join(tmpRoot(), 'browsers'), p
   return file;
 }
 
-// The settings' variables with CHROME named through the launcher. No CHROME in the settings: nothing changes. A launcher that cannot
+// The settings that name a browser: CHROME, and the one Puppeteer reads by itself.
+const BROWSER_VARS = ['CHROME', 'PUPPETEER_EXECUTABLE_PATH'];
+
+// The settings' variables with each browser named through the launcher. No browser in the settings: nothing changes. A launcher that cannot
 // be written leaves the browser itself: a run without a limit is better than a run without a browser.
 export function browserVars(vars, folder) {
-  if (!vars.CHROME) return vars;
-  try { return { ...vars, CHROME: browserTurn(vars.CHROME, { folder }) }; }
-  catch (e) { console.error(`browser launcher not written, so CHROME stays the browser itself: ${e.message}`); return vars; }
+  const out = { ...vars };
+  for (const name of BROWSER_VARS) {
+    if (!vars[name]) continue;
+    try { out[name] = browserTurn(vars[name], { folder }); }
+    catch (e) { console.error(`browser launcher not written, so ${name} stays the browser itself: ${e.message}`); }
+  }
+  return out;
 }

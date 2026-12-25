@@ -46,6 +46,7 @@ import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
+import { removeLineProof } from './proof-remove.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
@@ -111,8 +112,9 @@ function nowOf(db, label) {
 // behind than maxReplay gets a `reset`, so one client cannot make the engine read the whole database.
 // With the `changes` memory change on (`changes.on()`, src/held-rows.mjs), the `board` signal after a change is replaced by a `ticket`
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
-// reconnect that missed a change, and the moment the change turns on, get a `reset`: the moved rows of a gap are not kept.
-function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000 } = {}) {
+// reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
+// moved rows of a gap are not kept.
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 60_000 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -129,7 +131,13 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
   const frame = (id, event, data) => `id: ${id}\nevent: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
   const held = changes && heldRows(changes);
   const isOn = () => { try { return !!changes?.on(); } catch { return false; } };
-  const movedText = change => { const m = held.moved(); return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
+  // A row can move with no new change number (a clock time that fell due), and a restart may bring other settings with none. So the number
+  // a client comes back with does not say it holds those rows: up to `unsure`, it reads the whole list again.
+  let sentAt = 0, unsure = 0, checkedAt = -Infinity, list = null;
+  const numberNow = change => Math.max(change, Number(db.meta('change') ?? 0));
+  const hold = change => { held.reset(); list = null; sentAt = unsure = numberNow(change); };
+  // The number is read first: a read that fails after moved() would lose rows it already counts as sent.
+  const movedText = change => { const n = numberNow(change), m = held.moved(); list = m.all; if (n <= sentAt && (m.rows.length || m.gone)) unsure = n; sentAt = n; return m.rows.map(t => frame(change, 'ticket', t)).join('') + (m.gone ? frame(change, 'board', { change }) : '') + (m.rows.length || m.gone ? frame(change, 'throughput', { change }) : ''); };
   function replay(kinds, from, to = {}, on = false) {
     const out = [];
     for (const k of kinds) {
@@ -161,11 +169,26 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
     const on = isOn();
     if (held && !on) held.stop();
     const texts = replay(kinds, from, now, on);
-    if (on && !held.holding) { held.reset(); const c = Math.max(0, ...Object.values(now)); texts.push(frame(c, 'reset', { change: c })); }
+    if (on && !held.holding) { const c = Math.max(0, ...Object.values(now)); hold(c); texts.push(frame(c, 'reset', { change: c })); }
     else if (on) { const t = movedText(Math.max(0, ...Object.values(now))); if (t) texts.push(t); }
     for (const text of texts) for (const c of clients) send(c, text);
     mark = { ...mark, ...Object.fromEntries(kinds.map(k => [k, now[k]])) };
     for (const k of kinds) dirty.delete(k);
+    if (on && list) check(Math.max(0, ...Object.values(now)));
+  }
+  // The live reading: the rows as sent against the list they were read from, at most once in checkMs, since it writes the whole list to
+  // JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
+  function check(change) {
+    const at = Date.now(), all = list;
+    list = null; // the check holds no list between two reads
+    if (at - checkedAt < checkMs) return;
+    checkedAt = at;
+    try {
+      const d = held.differences(all), detail = `${d} difference(s) between the held board and a full read`;
+      if (d) for (const c of clients) send(c, frame(change, 'board', { change }));
+      changes.reading?.({ ok: d === 0, detail });
+      if (d) changes.fault?.(new Error(detail));
+    } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
   let catchup = null, scheduled = false;
   const schedule = () => {
@@ -195,13 +218,13 @@ function createWatcher(db, { view = rows => rows, label = () => null, maxReplay 
       if (!clients.size) {
         mark = top(); db.on('change', onChange);
         catchup = setInterval(() => onChange(), catchupMs); catchup.unref();
-        if (held) { held.stop(); if (isOn()) held.reset(); }
+        if (held) { held.stop(); if (isOn()) hold(Math.max(0, ...Object.values(mark))); }
       }
       const latest = Math.max(...Object.values(mark), Number(db.meta('change') ?? 0)); // a config frame's number is no row mark, but a client may hold it
       if (from !== null) {
         const kinds = Object.keys(sources);
         const behind = () => kinds.reduce((n, k) => n + db.countAfter(sources[k].table, from), 0);
-        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && from < latest)) send(res, frame(latest, 'reset', { change: latest }));
+        if (from > latest || behind() > maxReplay || (held?.holding && isOn() && (from < latest || from <= unsure))) send(res, frame(latest, 'reset', { change: latest }));
         else for (const text of replay(kinds, Object.fromEntries(kinds.map(k => [k, from])), mark)) send(res, text);
       }
       clients.add(res);
@@ -251,7 +274,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
   };
   const labelOf = labeler(db); // a step's runbook label
   const record = id => { const r = db.runRecord(id); return r && { ...r, steps: r.steps.map(x => ({ ...x, label: labelOf(x.run, x.id) })) }; };
-  // `changes`: { on, fault } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
+  // `changes`: { on, fault, reading } of the `changes` memory change (bin/of.mjs passes its trial guard); off by default, as it ships.
   const watcher = createWatcher(db, { ...stream, log, label: labelOf, view: rows => placed(rows.map(t => db.ticket(t.id) ?? t)), changes: changes && { ...changes, rows: () => placedAll() } });
   let root = null; // the real page folder, chosen on each page load: a new version installed meanwhile never mixes into one load
   let L = layoutOf(lanes, slots, pools);
@@ -578,6 +601,41 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The owner takes a line's proof off: DELETE { by: "owner", reason, pick? }. The line keeps the reason (at most 200 characters), its
+    // check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it unless `pick` is
+    // false: then its line review, or the outcome's review, judges it once its tickets are done (src/proof-remove.mjs). 403 from a
+    // build session or any `by` but the owner, 400 with no reason or one over 200 characters, 409 for no proof, a met line or a closed outcome.
+    { method: 'DELETE', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      try { removeLineProof(db, params.id, l, { by: b.by, reason: b.reason, pick: b.pick }); }
+      catch (e) { if (e.code) throw httpError({ owner_only: 403, no_reason: 400, reason_long: 400 }[e.code] ?? 409, e.message, { code: e.code }); throw e; }
+      db.wake();
+      json(res, 200, { line: l.line, proof: null, removed: db.lines(params.id).find(x => x.line === l.line).removed });
+    } },
+    // Many lines in one call: DELETE { by: "owner", lines: [{ line, reason, pick? }] }. Each line is taken or refused on its own:
+    // 200 with `results: [{ line, taken, code?, why? }]`. A build session or any `by` but the owner is refused whole (403).
+    { method: 'DELETE', path: '/api/tickets/:id/proofs', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), t = db.ticket(params.id);
+      if (!t) throw httpError(404, 'no ticket');
+      if (b.by !== 'owner') throw httpError(403, 'only the owner removes a proof', { code: 'owner_only' });
+      if (!Array.isArray(b.lines) || !b.lines.length) throw httpError(400, 'lines is a list of { line, reason }');
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      const results = b.lines.map(x => {
+        const key = x?.line;
+        try {
+          const { l } = lineOf({ id: params.id, line: String(key) });
+          removeLineProof(db, params.id, l, { by: b.by, reason: x.reason, pick: x.pick });
+          return { line: l.line, taken: true };
+        } catch (e) { return { line: key, taken: false, code: e.code ?? (e.status === 404 ? 'no_line' : 'refused'), why: e.message }; }
+      });
+      db.wake();
+      json(res, 200, { results });
     } },
     // The owner marks one line met by hand: POST { reason } stores it met as a waived line (the record a review's waiver uses: `settled`),
     // with who, when and why. The proof, its target, hold and source stay as they were. A build session, or any `by` but the owner, is
