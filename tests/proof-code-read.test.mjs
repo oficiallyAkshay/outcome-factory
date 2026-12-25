@@ -253,3 +253,20 @@ test('a command that exits 1 with no output and no error text is counted as none
   assert.equal((await readByCode(src('exit 1', 'match:x'), ctx)).value, 0);
   assert.match((await readByCode(src('exit 1', 'number'), ctx)).reason, /exited 1 with no output and no error text/);
 });
+
+test('the git shim skips an engine folder that is no repository and reads the managed checkout', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, plain, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'a.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo]), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'a.txt');
+});
