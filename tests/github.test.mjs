@@ -354,7 +354,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
 test('the merge step refuses a pull request with zero changed files', async () => {
   const head = ['pr view', { title: 't', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', isCrossRepository: false, changedFiles: 0 }];
   const { g, calls } = gh([head, ['rev-parse', 'abc\n']]);
-  await assert.rejects(g.merge(4), e => e.kind === 'refused' && /changes no files/.test(e.message));
+  await assert.rejects(g.merge(4), e => e.kind === 'refused' && e.faultCause === 'empty-pull-request' && /changes no files/.test(e.message));
   await assert.rejects(g.armMerge(4), /changes no files/);
   assert.ok(!calls.some(c => c.startsWith('gh pr merge')), 'nothing was merged');
 });

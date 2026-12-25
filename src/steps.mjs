@@ -55,6 +55,14 @@ const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull requ
 const data = fn => ctx => (refuseCut(ctx.outputs, ctx.step?.id ?? 'that reads it'), fn(ctx));
 const reads = fn => Object.assign(fn, { reads: true });
 // No pull request is due: a step said so (NO_CHANGE), or an audit ended with its pick or with no findings (`noChange`: an audit changes nothing, so no push, no pull request, no title for the outbound screen to stop on).
+// A pull request that changes no file repeats work main already holds: it is closed and the run ends as one with no pull request.
+const emptyPull = async (g, n, go) => {
+  try { return await go(); } catch (e) {
+    if (e?.faultCause !== 'empty-pull-request') throw e;
+    await g.closePr?.(n, 'Closed: this pull request changes no file, so main already holds its work.');
+    return NO_CHANGE;
+  }
+};
 const noPr = outputs => Object.values(outputs).some(v => v === NO_CHANGE || v?.noChange === true);
 
 const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
@@ -240,9 +248,9 @@ export function builtins(adapters, rules = {}) {
       // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
       // it up to date, arms it and merges it once its checks pass again (OSS-5217).
       if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
-      return hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+      return emptyPull(hub(ticket, run), n, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }));
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => { const n = pullOf(db, run); return emptyPull(hub(ticket, run), n, () => hub(ticket, run).merge(n, { auto: !!step.auto, repair: isRepair(ticket) })); },
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
