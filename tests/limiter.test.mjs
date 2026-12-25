@@ -69,8 +69,8 @@ test('a job that makes many writes goes behind the others, later each time, and 
 
 test('with the hour nearly used, a merge gets a turn before an earlier branch delete, and a low write waits at most an hour', () => {
   const f = mk(), go = (run, kind) => hold(f.db, 'github', kind, run);
-  for (let i = 0; i < 400; i++) { assert.equal(go(`fill${i}`, 'status'), null); f.at(1000); }
-  // the hour holds 400: the next turns wait for it to run out
+  for (let i = 0; i < SERVICES.github.perHour; i++) { assert.equal(go(`fill${i}`, 'status'), null); f.at(1000); }
+  // the hour is full: the next turns wait for it to run out
   const del = go('del', 'branch.delete');
   assert.equal(del?.kind, 'pace');
   f.at(1000);

@@ -163,14 +163,16 @@ test('live: a failed read of the change number loses no row', async () => {
   } finally { s.db.meta = meta; s.leave(); }
 });
 
-test('a day of clean readings, one a minute, does not fill the state file; a bad one stays', () => {
+test('clean readings a minute apart add up one by one, a burst takes one place, and a bad one stays', () => {
   const { dir } = setup(), file = join(dir, 'trial.json');
   let t = 1_000_000;
   const g = trialGuard({ file, root, now: () => t });
   try {
     for (let i = 0; i < 100; i++) { t += 60_001; g.reading('changes', { ok: i !== 50 }); }
     const kept = JSON.parse(readFileSync(file, 'utf8')).changes.readings;
-    assert.deepEqual(kept.map(r => r.ok), [true, false, true]); assert.equal(kept.at(-1).at, t);
+    assert.equal(kept.length, 100); assert.equal(kept.filter(r => !r.ok).length, 1); assert.equal(kept.at(-1).at, t);
+    for (let i = 0; i < 5; i++) { t += 1000; g.reading('changes', { ok: true }); }
+    assert.equal(JSON.parse(readFileSync(file, 'utf8')).changes.readings.length, 100, 'a burst of clean readings takes the place of the one before');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

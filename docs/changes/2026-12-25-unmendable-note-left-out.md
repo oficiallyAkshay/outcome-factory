@@ -1,0 +1,1 @@
+A release note that still breaks the writing rules after the send-backs, such as one passive sentence, no longer stops the run: the pull request opens with no note, and the changelog keeps the change.

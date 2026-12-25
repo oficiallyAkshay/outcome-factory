@@ -1,0 +1,1 @@
+A step result with a null conflict is valid. A remote agent that had no conflict wrote it as null, the result check refused it three times, and the step stopped. The check now takes null the same way it takes a null commit.
