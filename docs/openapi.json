@@ -84,7 +84,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason, reason_long, no_proof (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -1586,11 +1586,42 @@
         }
       }
     },
+    "/api/tickets/{id}/proofs": {
+      "parameters": [
+        { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." }
+      ],
+      "delete": {
+        "summary": "The owner takes the proof off many lines in one call. Each line is taken or refused on its own, with why.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "lines"], "properties": { "by": { "const": "owner" }, "lines": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": ["integer", "string"], "description": "The Done-when line: its number from 1, or its key." }, "reason": { "type": "string", "maxLength": 200 }, "pick": { "type": "boolean" } } } } } } } } },
+        "responses": {
+          "200": { "description": "One result for each line asked, in order.", "content": { "application/json": { "schema": { "type": "object", "required": ["results"], "properties": { "results": { "type": "array", "items": { "type": "object", "required": ["line", "taken"], "properties": { "line": {}, "taken": { "type": "boolean" }, "code": { "type": "string", "description": "Why it was refused: no_reason, reason_long, no_proof, met or not_found." }, "why": { "type": "string" } } } } } } } } },
+          "400": { "description": "lines is not a non-empty list.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "code owner_only: the caller is a build session, or by is not owner.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The outcome is closed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/tickets/{id}/lines/{line}/proof": {
       "parameters": [
         { "name": "id", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The outcome id." },
         { "name": "line", "in": "path", "required": true, "schema": { "type": "string" }, "description": "The Done-when line: its number from 1, or its key." }
       ],
+      "delete": {
+        "summary": "The owner takes a line's proof off, with a reason, because only his answer meets the line. The line keeps the reason (removed: by, at, reason), its check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it. A build session, or any by but owner, is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "const": "owner" }, "reason": { "type": "string", "maxLength": 200, "description": "Why the line needs no proof, at most 200 characters." }, "pick": { "type": "boolean", "description": "Default true: the line waits for the owner's pick or yes, so his recorded answer meets it. False: its line review, or the outcome's review, judges it once its tickets are done." } } } } } },
+        "responses": {
+          "200": { "description": "The proof is removed: the line number, proof null and the removed record.", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "proof", "removed"], "properties": { "line": { "type": "integer" }, "proof": { "type": "null" }, "removed": { "type": "object" } } } } } },
+          "400": { "description": "code no_reason (no reason given) or reason_long (over 200 characters).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "code owner_only: the caller is a build session, or by is not owner.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket or Done-when line.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "code no_proof (the line has no proof), met (the line is met), or the outcome is closed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
       "get": {
         "summary": "One line's typed proof with its state, lock, check-ins and edits.",
         "security": [{ "bearer": [] }],
