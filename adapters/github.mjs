@@ -372,8 +372,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   // Whether merging `head` into `tip` conflicts, and a file both changed: { conflict, clash }, or null when it cannot be told now.
   // merge-tree also exits 1 for a commit that is not here, so both are looked for first. Without them the host says whether it
-  // merges, and the shared file is left to mainClash: `blind`, so the look wakes an armed one to ask it.
-  const againstMain = async ({ number, tip, head }, here) => {
+  // merges, and the shared file is left to mainClash: `blind`, so the look wakes an armed one to ask it. `unknown`: the checkout failed
+  // this once (a fetch, a locked ref), so the next look tries it again; the host is asked once for a tip (`told`).
+  const againstMain = async ({ number, tip, head }, here, told = false) => {
     if (here) {
       try {
         await hasCommit(tip);
@@ -382,7 +383,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         return { conflict, clash: (await sharedWithMain(head, tip))?.filename ?? null };
       } catch { /* the host is asked */ }
     }
+    if (here && told) return { unknown: true };
     const m = (await get(`${api}/pulls/${number}`))?.mergeable;
+    if (here) return { unknown: true, ...(typeof m === 'boolean' && { conflict: !m, told: tip }) };
     return typeof m === 'boolean' ? { conflict: !m, clash: null, blind: true } : null;
   };
   // A rerun the host refuses because the run is already running is a rerun that worked: the checks are running again.
@@ -395,17 +398,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // protection when the rules name none), and the answer is kept for a day. A read that fails gives the last answer, or none, and is
   // not kept. `requiredRead` throws on a fault; `requiredChecks` never does.
   let known = null;
-  const requiredRead = async onBranch => {
+  const requiredRead = async (onBranch, opts) => {
     if (requiredCheck) return [requiredCheck];
     if (known && Date.now() - known.at < REQUIRED_KEPT_MS) return known.list;
     const branch = onBranch ?? baseName ?? (await json('api', api))?.default_branch;
     if (!branch) return [];
     const names = new Set();
-    for (const r of [(await json('api', `${api}/rules/branches/${encodeURIComponent(branch)}`)) ?? []].flat())
+    for (const r of [(await get(`${api}/rules/branches/${encodeURIComponent(branch)}`, opts)) ?? []].flat())
       if (r?.type === 'required_status_checks') for (const c of r.parameters?.required_status_checks ?? []) if (c?.context) names.add(c.context);
     if (!names.size) {
       try {
-        const p = await json('api', `${api}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`);
+        const p = await get(`${api}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, opts);
         for (const c of [...(p?.contexts ?? []), ...(p?.checks ?? []).map(x => x?.context)]) if (c) names.add(c);
       } catch (e) { if (!/HTTP 404|not protected|not enabled/i.test(String(e?.message ?? e))) throw e; }
     }
@@ -415,10 +418,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return known?.list ?? []; } };
   const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
-  const finishedAt = async (sha, names) => {
+  const finishedAt = async (sha, names, opts) => {
     const out = [];
     for (const name of names) {
-      const runs = await checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`);
+      const runs = await checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts);
       out.push({ name, run: finishedOf(runs) });
     }
     return out;
@@ -427,11 +430,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // A failed commit the culprit answer called "did not repeat" is cleared ({ sha, id }: the newest failed run the engine had seen): its
   // failed runs up to that id count as passed. A later failed run of it has a higher id and counts again (src/main-red.mjs).
   let clearedMain = null;
-  const newestResult = async (branch, names) => {
-    const got20 = await json('api', `${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
+  const newestResult = async (branch, names, opts) => {
+    const got20 = await get(`${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`, opts), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
     for (const c of list.slice(0, 20)) {
-      const got = await finishedAt(c.sha, names);
+      const got = await finishedAt(c.sha, names, opts);
       const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
       const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
@@ -443,13 +446,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // The checks that count for a pull request: the required ones, less each failing check whose newest run on the base branch's
   // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
   // green, and never holds the merge. The base is read only when a check fails.
-  const gated = async (rollup, base, all = false) => {
+  const gated = async (rollup, base, all = false, opts) => {
     // A merge counts every check, named as required or not: a red one beside the required ones holds it too.
     const names = all ? [] : await requiredChecks(base);
     const checks = newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : (rollup ?? [])), { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
-    for (const r of await checkRunsAt(base)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
+    for (const r of await checkRunsAt(base, '', opts)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
     return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
   };
@@ -464,8 +467,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   // firstSeen (above): a workflow whose run is still missing 3 minutes after the head was first seen is taken as left out by its path filter.
   // The workflow runs of a head, newest of each workflow file: null when the answer holds no list (then only the checks speak).
-  const runsOf = async sha => {
-    const list = (await json('api', `${api}/actions/runs?head_sha=${sha}&per_page=100`))?.workflow_runs;
+  const runsOf = async (sha, opts) => {
+    const list = (await get(`${api}/actions/runs?head_sha=${sha}&per_page=100`, opts))?.workflow_runs;
     if (!Array.isArray(list)) return null;
     const by = new Map();
     for (const r of list) { const k = String(r.path ?? r.name).replace(/@.*$/, ''); if (!(by.get(k)?.id > r.id)) by.set(k, r); }
@@ -821,7 +824,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // other checks, and a file that both it and main changed). It does not change because main moved alone (except for an armed
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
-    // ended in failure. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
+    // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
     async prStates(numbers = []) {
       if (!numbers.length) return [];
       const open = await openPulls();
@@ -836,13 +839,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) { known.delete(number); continue; }
         const head = p.head?.sha, base = p.base?.ref, tip = tips.get(base);
         let k = known.get(number);
-        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, others: [], otherFailed: false, otherAt: -Infinity });
+        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, told: null, misses: 0, others: [], otherFailed: false, otherAt: -Infinity });
         if (tip && k.at !== tip) moved.push({ number, base, tip, head });
       }
       const here = moved.length > 0 && await checkout();
       if (here) await fetchPulls(moved);
       const changed = new Map(moved.map(w => [w.number, w]));
-      return fewAtOnce(numbers, async number => {
+      const one = async number => {
         const p = found.get(number), at = tips.get(main) ?? null;
         if (!p) return { number, signature: 'closed', main: at, closed: true, conflict: false, failed: false, clash: null };
         const k = known.get(number), head = k.head, want = changed.get(number);
@@ -852,9 +855,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           runs = (await get(`${api}/actions/runs?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
         for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, started: Date.parse(r.run_started_at ?? '') || 0 });
         if (want) {
-          const got = await againstMain(want, here);
-          k.blind = !got || !!got.blind;
-          if (got) Object.assign(k, { conflict: got.conflict, clash: got.clash, at: want.tip });
+          const got = await againstMain(want, here, k.told === want.tip);
+          // Not known: the last clash stands and the next look tries again. After three such looks an armed one is woken to ask mainClash.
+          if (got?.unknown) Object.assign(k, { conflict: got.conflict ?? k.conflict, told: got.told ?? k.told, misses: k.misses + 1, blind: k.blind || k.misses >= 2 });
+          else k.blind = !got || !!got.blind;
+          if (got && !got.unknown) Object.assign(k, { conflict: got.conflict, clash: got.clash, at: want.tip, misses: 0 });
         }
         // Checks that are no Actions run (another app's check runs, commit statuses) are in no list of runs. Their two reads are per
         // head and count whenever an Actions job of the head moves, so they are made at most every 5 minutes, not at each look.
@@ -871,7 +876,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         const unseen = p.auto_merge && k.blind ? tips.get(p.base?.ref) : null;
         return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
           closed: false, conflict: k.conflict, failed: k.otherFailed || deciding(all).some(v => redConclusion(v.conclusion)), clash: k.clash };
-      });
+      };
+      // One that cannot be read is left out, so the others are still told; a spent limit stops the look, and so does a fault of every one.
+      let fault = null;
+      const read = (await fewAtOnce(numbers, n => one(n).catch(e => { if (limited(e)) throw e; fault ??= e; return null; }))).filter(Boolean);
+      if (fault && !read.length) throw fault;
+      return read;
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
     async fetchPr(number, { cwd: dir = cwd, remote = cfgRemote } = {}) {
@@ -1222,7 +1232,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // named; and another check that passed does not stand for a workflow whose run has not started. A workflow with no run 3
       // minutes after this adapter first saw the head is taken as left out by its path filter.
       // Every read this merge is decided by refuses it when a limit is spent (the error keeps its time to try again).
-      const names = await requiredRead(p?.baseRefName).catch(e => { if (limited(e)) throw e; return known?.list ?? []; });
+      const names = await requiredRead(p?.baseRefName, { fresh: true }).catch(e => { if (limited(e)) throw e; return known?.list ?? []; });
       const rollup = p?.statusCheckRollup ?? [];
       const unreportedNames = names.filter(n => !rollup.some(c => (c.name ?? c.context) === n)), unreported = unreportedNames.length > 0;
       let waiting = rollup.some(c => classify(c) === 'pending');
@@ -1232,7 +1242,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!firstSeen.has(seenKey)) firstSeen.set(seenKey, Date.now());
       let missing = false, runRed = false, unread = false; // unread: the head's runs could not be listed
       if (expected.length) {
-        const runs = await runsOf(ours);
+        const runs = await runsOf(ours, { fresh: true });
         if (runs) {
           for (const r of runs.values()) {
             if (String(r.status).toLowerCase() !== 'completed') waiting = true;
@@ -1247,7 +1257,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // While something still runs or has not reported, the pull request is refused with no look at the base branch.
       const early = waiting || missing || unreported || (unread && !rollup.length);
       if (unread && !rollup.length) missing = true;
-      const gate = early ? null : summarizeChecks(await gated(rollup, p?.baseRefName, true));
+      const gate = early ? null : summarizeChecks(await gated(rollup, p?.baseRefName, true, { fresh: true }));
       const state = early ? (rollup.length ? 'pending' : 'none') : gate.state;
       if (unread && state === 'none') missing = true;
       // A check the host does not require, finished red (not cancelled), holds the merge for good: the wait sends the build back to fix it (OSS-5099).
@@ -1268,7 +1278,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           for (const [name, r] of last) if (String(r.status).toLowerCase() === 'completed' && !PASSED_RUN.has(String(r.conclusion).toLowerCase()) && String(r.conclusion).toLowerCase() !== 'cancelled')
             refuse(`${name} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
         } else {
-          const now = await newestResult(p.baseRefName, names);
+          const now = await newestResult(p.baseRefName, names, { fresh: true });
           if (now && !PASSED_RUN.has(now.conclusion)) refuse(`${now.name ?? names.join(', ')} is red on ${p.baseRefName}`, { kind: 'transient', mainRed: true });
         }
       }
