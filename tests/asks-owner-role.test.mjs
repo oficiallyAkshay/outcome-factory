@@ -18,10 +18,11 @@ test('asksOwner reads the ask from a ticket\'s own text', () => {
   for (const t of [
     { title: 'Plan the pause mark and bring the owner three options' },
     { title: 'Logo: four options for the owner\'s pick' },
+    { title: 'Draw three looks for the owner\'s pick' },
     { title: 'Fix it', body: 'Then ask the owner which findings to fix; file only the picked ones.' },
     { title: 'Look', body: 'Owner review: yes' },
   ]) assert.equal(asksOwner(t), true, t.title);
-  for (const t of [plain, about, { title: 'Fix it', body: 'Never ask him again. Ask him for a key when the read fails.' }, { title: 'Fix', body: 'The findings wait for his pick on another ticket.' }, {}])
+  for (const t of [plain, about, { title: 'A turned-down round never meets a line that waits for the owner\'s pick' }, { title: 'A hold that waited for his pick ends' }, { title: 'Never stay waiting for your pick' }, { title: 'Fix it', body: 'Never ask him again. Ask him for a key when the read fails.' }, { title: 'Fix', body: 'The findings wait for his pick on another ticket.' }, {}])
     assert.equal(asksOwner(t), false, t.title);
 });
 
