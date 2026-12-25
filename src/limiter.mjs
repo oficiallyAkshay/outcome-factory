@@ -145,8 +145,9 @@ export function hold(db, service, kind, run, { paced = true, rows = SERVICES, ra
 
 // After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
 // A refusal returns { kind: 'wait', at } to hold the step; the rest return null.
+// sent: false is a write that never left this machine (our own push check refused it): its turn goes back to the caps.
 // after: the wait in ms the service itself named (Retry-After); the wait is never shorter than that, and never longer than the row's longest.
-export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '' } = {}) {
+export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '', sent = true } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
     const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
@@ -166,7 +167,14 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
       return null;
     }
     if (result === 'other') db.limitFault(service, kind, run, cause || 'unknown');
-    if (result !== 'refused') { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return null; }
+    if (result !== 'refused') {
+      // The caps count turns, not runs, so the newest one spent stands for this one.
+      const spent = sent ? -1 : s.stamps.findLastIndex(x => x <= now);
+      if (spent >= 0) s.stamps.splice(spent, 1);
+      if (s.trial?.run === run) s.trial = null; else if (spent < 0) return null;
+      write(db, service, s);
+      return null;
+    }
     record(db, service, kind, 'refusal');
     // The wait doubles only on the refusal of the run that tried after it ended; a late refusal of a run that asked before the first one came back changes nothing.
     const named = Number.isFinite(after) && after > 0 ? Math.min(r.wait.max, after) : 0;
