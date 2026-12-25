@@ -125,7 +125,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
           await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
-            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { await ok(wip('merge', '--abort')); throw e; } }
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
             made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
             made.commits = [made.head, ...made.commits];
           }
@@ -136,6 +136,21 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;
+  }
+
+  // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
+  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
+  async function ownSide(wip, path) {
+    const left = String(await run('git', ['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
+    if (!left.length) return false;
+    try {
+      for (const f of left) {
+        if (await ok(run('git', ['-C', path, 'cat-file', '-e', `HEAD:${f}`]))) { await wip('checkout', '--ours', '--', f); await wip('add', '--', f); }
+        else await wip('rm', '-q', '-f', '--', f);
+      }
+      await wip('commit', '-q', '--no-edit');
+      return true;
+    } catch { return false; }
   }
 
   async function release(b, keep) {

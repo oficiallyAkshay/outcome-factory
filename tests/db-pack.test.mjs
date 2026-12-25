@@ -13,7 +13,7 @@ test('with packing on, a snapshot becomes a smaller packed copy that restores to
   try {
     const path = join(dir, 'work.db');
     const db = open(path, { pack: true });
-    db.snapshot();
+    await db.snapshot();
     const full = snapshots(path)[0];
     assert.match(full, /\.db$/);
     const fullSize = statSync(full).size;
@@ -59,12 +59,12 @@ test('a full copy left in the copy folder goes once its packed copy there reads 
   try {
     const path = join(dir, 'work.db'), away = join(dir, 'away');
     const db = open(path, { pack: true, copyTo: away });
-    db.snapshot(); await db.packed;
+    await db.snapshot(); await db.packed;
     const [packed] = snapshots(path);
     const name = packed.slice(packed.lastIndexOf('/') + 1);
     const stale = join(away, name.slice(0, -3));
     writeFileSync(stale, 'old full copy');
-    db.snapshot(); await db.packed;
+    await db.snapshot(); await db.packed;
     assert.ok(!existsSync(stale), 'the stale full copy is removed');
     assert.ok(existsSync(join(away, name)), 'the packed copy stays');
     db.close();

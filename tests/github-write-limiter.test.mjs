@@ -6,10 +6,13 @@ import { open } from '../src/db.mjs';
 import { hold, SERVICES } from '../src/limiter.mjs';
 import { writeKind, refuseSkipped, write } from '../src/github-write.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { fakeGithubIssues } from './fixtures/fake-github-issues.mjs';
 import { screened } from '../src/engine.mjs';
+
+useKernel(createKernel);
 
 const mk = () => { let t = 1_000_000_000_000; const db = open(':memory:', { now: () => t }); return { db, at: ms => { t += ms; } }; };
 
