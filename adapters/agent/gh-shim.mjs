@@ -9,6 +9,7 @@ import { accessSync, constants, realpathSync } from 'node:fs';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeKind } from '../../src/github-write.mjs';
+import { publicSwitch, audit as spillAudit } from '../../src/spillproof.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const NAMES = { url: 'OF_LIMITER_URL', token: 'OF_LIMITER_TOKEN' };
@@ -40,12 +41,21 @@ const ask = async (fetch, env, path, body) => {
 };
 
 // args: what the job typed after `gh`. Returns the exit code. Everything outside is a parameter, so a test runs it with fakes.
-export async function main(args, { env = process.env, fetch = globalThis.fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
+export async function main(args, { audit = spillAudit, cwd = process.cwd(), env = process.env, fetch = globalThis.fetch, sleep = ms => new Promise(r => setTimeout(r, ms)), run = runReal, say = t => process.stderr.write(`${t}\n`), id = randomBytes(6).toString('hex') } = {}) {
   const real = realGh(env), kind = writeKind('gh', args);
   if (!kind) return (await run(real, args, env)).code;
   if (!env[NAMES.url] || !env[NAMES.token]) {
     say(`GitHub write ${kind} (gh ${args.slice(0, 2).join(' ')}) is refused on this machine: it did not ask the engine's limiter for a turn (no ${NAMES.url} or ${NAMES.token} in this job's environment)`);
     return 1;
+  }
+  // A repository goes public only after Spillproof audited its exact commit (src/spillproof.mjs). On unless the config turned it off.
+  const sw = env.OF_SPILLPROOF === 'off' ? null : publicSwitch('gh', args);
+  const spill = d => ({ dir: d, command: env.OF_SPILLPROOF_CMD || 'spillproof', privateList: env.OF_SPILLPROOF_LIST || null });
+  const where = sw && (sw.source ? join(cwd, sw.source) : cwd);
+  if (sw) {
+    if (sw.create && !sw.source) { say('Spillproof has no commit to audit for a new public repository: make it private, push the commit, then make it public.'); return 1; }
+    const a = await audit({ ...spill(where), slug: sw.create ? null : sw.slug });
+    if (!a.ok) { say(a.line); return 1; }
   }
   const key = `job:${env.OF_RUN ?? 'run'}:${id}`;
   let told = false;
@@ -62,6 +72,16 @@ export async function main(args, { env = process.env, fetch = globalThis.fetch, 
     told = true; await sleep(Math.max(1000, Math.min(go.at ? go.at - Date.now() : EVERY, 60_000)));
   }
   const out = await run(real, args, env);
+  // Just after the switch, the repository is read once more. A sure find makes it private again and tells the owner.
+  if (sw && out.code === 0) {
+    const slug = sw.slug ?? args.find(a => /^[\w.-]+\/[\w.-]+$/.test(a));
+    const b = await audit({ ...spill(where), again: true, ...(slug && { slug }) });
+    if (b.found && slug) {
+      await run(real, ['repo', 'edit', slug, '--visibility', 'private', '--accept-visibility-change-consequences'], env);
+      say(`${b.line} ${slug} was made private again, and the owner is asked.`);
+      try { await ask(fetch, env, '/api/spillproof/found', { slug, line: b.line }); } catch { /* the line above stands */ }
+    }
+  }
   for (let i = 0; i < 6; i++) { // the answer matters to the next turns: tried until the engine takes it
     try { await ask(fetch, env, '/api/limiter/settle', { kind, key, error: out.code === 0 ? null : String(out.err).slice(-2000) || `exit ${out.code}` }); break; }
     catch (e) { if (e.fatal) break; await sleep(EVERY); }

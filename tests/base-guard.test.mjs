@@ -7,10 +7,16 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { github, rateGuard, MERGE_LATER } from '../adapters/github.mjs';
+import { github as realGithub, MERGE_LATER, useKernel } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false'];
 const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, encoding: 'utf8', stdio: 'pipe' });
@@ -41,7 +47,7 @@ const adapter = (cwd, answer) => {
     const r = await answer(line);
     return r == null ? '' : typeof r === 'string' ? r : JSON.stringify(r);
   };
-  return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), cwd, base: 'main' }) };
+  return { calls, g: github({ repo: 'o/r', run, cwd, base: 'main' }) };
 };
 
 test('base-guard: an agent step that pushes to the base with --no-verify stops the run with a fault', async () => {
@@ -137,12 +143,12 @@ test('base-guard: a pull request behind main is brought up to date, then merged 
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { title: 'Do it', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [phase === 'pending' ? gate.pending : gate.green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
-    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.includes('commits/main/check-runs')) return { check_runs: [] };
     if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false };
     return null;
   });
@@ -190,12 +196,12 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { title: 'Do it', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
-    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.includes('commits/main/check-runs')) return { check_runs: [] };
     if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false };
     return null;
   });
@@ -238,7 +244,7 @@ test('base-guard: a changed merge under a clean update of the branch is still re
   git(host, 'merge', '-q', '--no-edit', 'origin/main'); // a clean update on top of the changed one
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
@@ -266,7 +272,7 @@ for (const way of [
   });
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
   assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
@@ -287,7 +293,7 @@ test('base-guard: a head that is no clean update of the engine\'s push is still 
   writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
 });
@@ -314,12 +320,12 @@ test('base-guard: where only rebase merges are allowed, a pull request behind ma
       return '';
     }
     if (line.includes('pr merge')) { phase = 'merged'; return ''; }
-    if (line.includes('mergeable,mergeStateStatus')) return { state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
+    if (line.includes('mergeable,mergeStateStatus')) return { title: 'Do it', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, state: phase === 'merged' ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: phase === 'behind' ? 'BEHIND' : 'BLOCKED', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, statusCheckRollup: [green] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [green] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
-    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.includes('commits/main/check-runs')) return { check_runs: [] };
     if (line.startsWith('gh api repos/o/r') && !line.includes('/', 'gh api repos/o/r'.length)) return { allow_squash_merge: false, allow_merge_commit: false, allow_rebase_merge: true };
     return null;
   });
@@ -355,11 +361,11 @@ test('base-guard: a branch rebased onto main, then brought up to date by a merge
   git(host, 'push', '-q', '-f', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g, calls } = adapter(engine, line => {
-    if (line.includes('title,state,headRefName')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] };
     if (line.includes('/compare/')) return { files: [], commits: [] }; // no file of main is shared with the pull request
     if (line.includes('--json baseRefName,headRefOid')) return { baseRefName: 'main', headRefOid: 'abc' };
     if (line.includes('--json files')) return { files: [{ path: 'b.txt' }] };
-    if (line.includes('check-runs')) return { check_runs: [] };
+    if (line.includes('commits/main/check-runs')) return { check_runs: [] };
     return null;
   });
   await g.merge(9, { method: 'squash' });
@@ -368,7 +374,7 @@ test('base-guard: a branch rebased onto main, then brought up to date by a merge
 
 // A timed job pushes notes straight to the base. `directPaths` names where; the guard stays for every other path and for the step's own push.
 const direct = (cwd, files) => {
-  const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], guard: rateGuard(), run: async (cmd, args, o) => {
+  const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], run: async (cmd, args, o) => {
     if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify(plenty);
@@ -390,7 +396,7 @@ test('base-guard: a commit only under a directPaths path is no fault; another pa
 test('base-guard: with no directPaths the same commit is a fault that names the setting; with it the step goes on', async () => {
   for (const [paths, state] of [[['notes'], 'done'], [undefined, 'failed']]) {
     let tip = 'aaa';
-    const g = github({ repo: 'o/r', base: 'main', directPaths: paths, guard: rateGuard(), run: async (cmd, args) => {
+    const g = github({ repo: 'o/r', base: 'main', directPaths: paths, run: async (cmd, args) => {
       const line = [cmd, ...args].join(' ');
       if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
       if (line.includes('api rate_limit')) return JSON.stringify(plenty);
@@ -413,7 +419,7 @@ test('base-guard: with no directPaths the same commit is a fault that names the 
 // commit to its pull request a few seconds after the merge, so the first read found none and the run failed with base-moved.
 test('base-guard: a commit whose merged pull request is linked a moment late is no stray push, and the run ends with no fault', async () => {
   let tip = 'aaa', reads = 0;
-  const g = github({ repo: 'o/r', base: 'main', settleMs: 1, guard: rateGuard(), run: async (cmd, args) => {
+  const g = github({ repo: 'o/r', base: 'main', settleMs: 1, run: async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
     if (line.includes('api rate_limit')) return JSON.stringify(plenty);
@@ -429,7 +435,7 @@ test('base-guard: a commit whose merged pull request is linked a moment late is 
   const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
   assert.equal(res.state, 'done');
   assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
-  assert.deepEqual(await github({ repo: 'o/r', base: 'main', settleMs: 1, guard: rateGuard(), run: async (cmd, args) => {
+  assert.deepEqual(await github({ repo: 'o/r', base: 'main', settleMs: 1, run: async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify(plenty);
     if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'm2' }] });
@@ -466,7 +472,7 @@ test('base-guard: a head that is the engine\'s push plus a pictures commit is pu
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
   assert.notEqual(head, pushed);
-  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
   assert.equal(tip('refs/heads/of/b-cd4a8a25abc2'), pushed, 'the branch is back on the engine\'s push');
@@ -490,7 +496,7 @@ test('base-guard: a head that is a clean update of the engine\'s push plus a pic
   commit(host, 'shot.png', 'x\n', 'of: pictures');
   git(host, 'push', '-q', 'origin', 'of/T-1');
   const head = tip('refs/heads/of/T-1');
-  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-1', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
   assert.equal(tip('refs/heads/of/T-1'), updated, 'the branch is back on the update');
@@ -511,7 +517,7 @@ test('base-guard: a head that is the engine\'s push plus a saver commit and a pi
   commit(host, 'shot.png', 'x\n', 'of: pictures');
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 3, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
   assert.equal(tip('refs/heads/of/b-cd4a8a25abc2'), pushed);
@@ -535,7 +541,7 @@ test('base-guard: a head that is a clean update on top of the engine\'s push plu
   git(host, 'merge', '-q', '--no-edit', 'origin/main');
   git(host, 'push', '-q', 'origin', 'of/T-2');
   const head = tip('refs/heads/of/T-2');
-  const { g, calls } = adapter(engine, line => (line.includes('title,state,headRefName')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/T-2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
   assert.equal(calls.some(c => c.includes('pr merge')), false);

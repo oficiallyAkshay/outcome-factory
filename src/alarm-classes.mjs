@@ -18,6 +18,8 @@ export const ALARM_CLASSES = {
   'slot-counts': owner('Set the count with outcome-factory slots set <name> <n>, or put the settings file back to the number the alarm names.'),
   'engine:instructions-edited': owner('Keep or revert the edited instruction line in the board folder.'),
   'engine:instructions-unreadable': owner('Make the instruction file readable by the engine.'),
+  'engine:blob-disk': owner('Free disk space, or set minFreeGb lower: the move of stored files goes on at the next hourly pass.'),
+  'engine:blob-lost': owner('Copy the named file back from the files folder of a snapshot, or of the second copy.'),
   'engine:phone-public': owner('Turn the public phone address off: tailscale funnel --https=<port> off.'),
   'budget': owner('Raise the GitHub Actions budget, or wait for the next billing month.'),
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
@@ -26,11 +28,13 @@ export const ALARM_CLASSES = {
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
+  'spillproof': owner('Remove the leak Spillproof found in the repository, then ask for the switch to public again.'),
   // wait: ends by itself at its `until`
   'engine:github-limit': WAIT,
   'engine:tracker-limit': WAIT,
   'engine:load': WAIT,
   'disarmwait': WAIT,
+  'restarted': WAIT,
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
   'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:browser': FIX,
