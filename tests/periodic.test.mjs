@@ -63,3 +63,31 @@ test('an engine that restarts every 10 minutes still takes the hourly snapshot a
   assert.ok(sweeps >= 1, `stray sweeps: ${sweeps}`);
   assert.equal(Number(db.kv('periodic:strays')) > 0, true);
 });
+
+test('a task with a retry time is kept only once it succeeds: a cut run is taken at the next start, a failed one waits its retry time', async () => {
+  const { open } = await import('../src/db.mjs');
+  const { snapshotPass } = await import('../src/engine-alarm.mjs');
+  const db = open(':memory:');
+  const M = 60_000;
+  let t = 0, runs = 0, ends;
+  const tasks = { snapshot: { hours: () => 1, first: 0, retry: 15 * M, run: () => { runs++; return ends; } } };
+  const step = async (due, ms) => { t += ms; await due(); await new Promise(ok => setImmediate(ok)); };
+  ends = new Promise(() => {}); // the engine stops while this one runs
+  await step(periodic(tasks, { now: () => t, db }), 30_000);
+  assert.equal(db.kv('periodic:snapshot'), null);
+  ends = false;
+  const due = periodic(tasks, { now: () => t, db });
+  await step(due, 30_000);
+  assert.equal(runs, 2, 'the next start takes it at once');
+  for (let i = 0; i < 29; i++) await step(due, 30_000);
+  assert.equal(runs, 2, 'no run every 30 s');
+  ends = true;
+  await step(due, 30_000);
+  assert.equal(runs, 3);
+  assert.equal(Number(db.kv('periodic:snapshot')), t);
+  for (let i = 0; i < 119; i++) await step(due, 30_000);
+  assert.equal(runs, 3, 'then hourly');
+  await step(due, 30_000);
+  assert.equal(runs, 4);
+  assert.equal(await snapshotPass({ pruneRunInputs() {}, snapshot: async () => { throw new Error('full'); }, alarm() {} }), false);
+});

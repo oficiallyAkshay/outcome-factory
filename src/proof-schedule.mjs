@@ -150,7 +150,10 @@ function fromRepo(db, outcome, ids, l, ev) {
 // Whether an event that wakes line `l`'s trigger `t` arrived after `since`: in the store for the outcome or a ticket under it (a
 // GitHub event, by fromRepo), or a run of one of them that ended.
 function heard(db, outcome, ids, t, since, l) {
-  if (t.event === 'run-ended') return ids.some(id => db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)); // a proof check's own run never wakes one
+  if (t.event === 'run-ended') { // a proof check's own run never wakes one; a whole list's reader (listReads) has no lastEnds
+    const last = db.lastEnds?.();
+    return ids.some(id => (last ? last.get(id) > since : db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)));
+  }
   const github = GITHUB_EVENTS.includes(t.event);
   return db.eventsOf(github ? null : ids, since).some(ev => typedEvent(ev) === t.event
     && (!github || fromRepo(db, outcome, ids, l, ev))
@@ -259,16 +262,24 @@ export function listReads(db, tickets, lines) {
   };
 }
 
+// The proof-met events this process has written, for each store: events are never deleted (src/db.mjs events_never_deleted), so one
+// that is committed stands, and the pass does not write it again on every tick.
+const writtenMet = new WeakMap();
+const writtenFor = db => writtenMet.get(db) ?? writtenMet.set(db, new Set()).get(db);
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}) {
-  const added = [];
-  for (const [outcome, lines] of db.proofLines()) {
+  const added = [], proofs = db.proofLines(), written = writtenFor(db);
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
-    for (const l of lines) if (met(l) && l.proof)
-      db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+    for (const l of lines) if (met(l) && l.proof) {
+      const key = `engine:${PROOF_MET}:${lid(outcome, l)}`;
+      if (written.has(key)) continue;
+      db.addEvent({ key, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+      if (db.inTx?.() === false) written.add(key);
+    }
   }
-  for (const [outcome, lines] of db.proofLines()) {
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {
