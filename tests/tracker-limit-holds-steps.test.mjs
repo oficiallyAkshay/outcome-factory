@@ -69,6 +69,14 @@ test('a run that waits on a GitHub rate limit stops no other ready build, and th
   assert.match(h.db.alarms().find(a => a.key === 'engine:github-limit')?.text ?? '', /^GitHub rate limit until \d\d:\d\d UTC: steps that need GitHub wait, new builds start\.$/);
 });
 
+test('a run that waits on a failed GitHub token pool stops no other ready build', async () => {
+  const h = await held({ message: 'the GitHub token pool command `node cli.mjs lend github-reads` failed (exit 3)', retryAt: t => t + 60_000 });
+  h.file(); await h.settle();
+  assert.ok(h.seen.includes('B-1') && h.seen.includes('A-2'), 'other builds start');
+  assert.equal(h.db.guardReason(), null, 'no machine-wide pause is named');
+  assert.equal(h.db.runsIn('waiting').length, 1, 'the run that needs GitHub still waits');
+});
+
 test('GitHub\'s limit on new pull requests (its own words) holds only that step: another ready build starts', async () => {
   const h = await held({ message: 'GraphQL: was submitted too quickly (createPullRequest)', retryAt: t => t + 5 * 60_000 });
   h.file(); await h.settle();
