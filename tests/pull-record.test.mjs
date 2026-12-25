@@ -9,6 +9,7 @@ import { recordPull, ticketOfPull } from '../src/pull-record.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { githubHook, github, prEvent } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 
 const REPO = 'acme/app';
 const board = () => {
@@ -73,7 +74,7 @@ test('the engine writes the record when it opens the pull request', async () => 
   g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
   writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base');
   g(d, 'clone', '-q', '--bare', 'repo', 'remote.git'); g(repo, 'remote', 'add', 'origin', join(d, 'remote.git')); g(repo, 'fetch', '-q', 'origin');
-  g(repo, 'checkout', '-q', '-b', 'of/T-1'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
+  g(repo, 'checkout', '-q', '-b', branchFor('T-1')); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
   const real = github({ cwd: repo, base: 'main' });
   const hub = { ...real, slug: REPO, openPr: async () => `https://github.com/${REPO}/pull/41` };
   const { code } = builtins({ github: hub });
