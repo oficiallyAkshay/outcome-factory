@@ -271,3 +271,12 @@ test('a tick that throws has ended: it restarts the stalled clock and leaves onl
   watchTick(db, 10 * 60_000);
   assert.deepEqual(reasons(db), ['engine:tick']);
 });
+
+test('ticks that keep failing keep one standing tick alarm that counts up, with no recovery between them', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const pass = serial(e => fault(db, 'tick', e))(() => endingTick(db, async () => { throw new Error('boom'); }));
+  for (let i = 0; i < 6; i++) { t += 1000; await pass(); }
+  const a = db.alarms().find(x => x.key === 'engine:tick');
+  assert.deepEqual([a.count, a.recovered_at], [6, null]);
+});
