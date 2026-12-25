@@ -101,7 +101,7 @@ test('save takes in a branch the other machine moved on, then pushes: the save i
 });
 
 test('save keeps its own lines when the other machine moved the branch and edited the same file', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'of-save-clash-'));
+  const b7 = branchFor('T-7'), root = mkdtempSync(join(tmpdir(), 'of-save-clash-'));
   const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');
   mkdirSync(repo);
   g(repo, 'init', '-q', '-b', 'main');
@@ -119,17 +119,17 @@ test('save keeps its own lines when the other machine moved the branch and edite
   };
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
   const path = await wt.open('T-7#1', 'T-7');
-  g(remote, 'fetch', '-q', path, 'HEAD:refs/heads/of/T-7');
+  g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b7}`);
   g(root, 'clone', '-q', remote, other);
-  g(other, 'checkout', '-q', 'of/T-7');
+  g(other, 'checkout', '-q', b7);
   writeFileSync(join(other, 'a.txt'), 'theirs\n');
   g(other, 'add', 'a.txt');
   g(other, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'of: unfinished');
-  g(remote, 'fetch', '-q', other, '+HEAD:refs/heads/of/T-7');
+  g(remote, 'fetch', '-q', other, `+HEAD:refs/heads/${b7}`);
   writeFileSync(join(path, 'a.txt'), 'work\n');
   const saved = await wt.save('T-7#1', 'T-7');
   assert.equal(saved.whole, true);
-  assert.equal(g(remote, 'rev-parse', 'refs/heads/of/T-7').trim(), saved.head);
+  assert.equal(g(remote, 'rev-parse', `refs/heads/${b7}`).trim(), saved.head);
   assert.equal(g(path, 'show', 'HEAD:a.txt'), 'work\n');
   assert.equal(g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n').sort().join(), 'a.txt');
 });
