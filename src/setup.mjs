@@ -166,7 +166,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   if (cfg && spillproofOn(cfg.spillproof)) {
     const cmd = cfg.spillproof?.command || 'spillproof';
     let has = true;
-    try { await run(cmd, ['--version']); } catch { has = false; }
+    try { await run(cmd, ['--help']); } catch { has = false; }
     line('spillproof', true, has ? `${cmd} is installed. ${SPILLPROOF_LINE}` : `${cmd} is not installed. ${SPILLPROOF_LINE}`,
       has ? '' : 'install Spillproof from https://github.com/oficiallyAkshay/spillproof, or turn it off; until then a job cannot make a repository public');
   }

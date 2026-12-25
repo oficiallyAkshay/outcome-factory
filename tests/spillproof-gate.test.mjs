@@ -6,27 +6,34 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 import { main } from '../adapters/agent/gh-shim.mjs';
 import { ghEnv, spillVars } from '../adapters/agent/job-gh.mjs';
 import { publicSwitch, audit, spillproofOn } from '../src/spillproof.mjs';
+import { writeKind } from '../src/github-write.mjs';
 import { openStream } from '../src/open-stream.mjs';
 import { assertValid } from '../src/schema.mjs';
+import { doctor } from '../src/setup.mjs';
 
 const SLUG = 'acme/demo';
 // A checkout with one commit and an origin; the made-up leak is a file that holds the word LEAK-MARK.
 function checkout() {
   const dir = mkdtempSync(join(tmpdir(), 'spill-'));
-  const g = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'a@x.invalid', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'a@x.invalid' } });
+  const g = (...a) => execFileSync('git', ['-C', dir, ...a], { encoding: 'utf8', env: { ...process.env, GIT_AUTHOR_NAME: 'a', GIT_AUTHOR_EMAIL: 'noreply@x.invalid', GIT_COMMITTER_NAME: 'a', GIT_COMMITTER_EMAIL: 'noreply@x.invalid' } });
   g('init', '-q'); g('remote', 'add', 'origin', `https://github.com/${SLUG}.git`);
   return { dir, commit: (file, text) => { writeFileSync(join(dir, file), text); g('add', '.'); g('commit', '-q', '-m', 'x'); return g('rev-parse', 'HEAD').trim(); } };
 }
-// A fake Spillproof: exit 1 when the audited commit's tree holds the made-up leak, 0 when clean, 127 when absent.
-const fakeRun = (dir, { absent = false } = {}) => async (cmd, args, o) => {
+// The options the real program takes, copied from its command line (the file says from which commit). It refuses any other one.
+const REAL = JSON.parse(readFileSync(new URL('./fixtures/spillproof-options.json', import.meta.url), 'utf8')).options;
+const realArgs = args => parseArgs({ args, allowPositionals: true, options: Object.fromEntries(Object.entries(REAL).map(([k, type]) => [k, { type }])) });
+// A fake Spillproof: `--audit <folder>`; exit 1 when the folder holds the made-up leak, 0 when clean, ENOENT when absent.
+const fakeRun = (dir, { absent = false } = {}) => async (cmd, args) => {
   if (cmd === 'git') return { stdout: execFileSync('git', args, { encoding: 'utf8' }) };
   if (absent) throw Object.assign(new Error('spawn spillproof ENOENT'), { code: 'ENOENT' });
-  const sha = args[args.indexOf('--commit') + 1];
-  if (/LEAK-MARK/.test(execFileSync('git', ['-C', dir, 'show', `${sha}:leak.txt`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).toString())) throw Object.assign(new Error('found'), { code: 1 });
-  return { stdout: 'clean' };
+  const { values, positionals } = realArgs(args);
+  assert.ok(values.audit, `not an audit: ${args.join(' ')}`);
+  if (/LEAK-MARK/.test(readFileSync(join(positionals[0], 'leak.txt'), 'utf8'))) throw Object.assign(new Error('found'), { code: 1 });
+  return { stdout: 'CLEAN' };
 };
 const ENV = { OF_LIMITER_URL: 'http://engine.invalid', OF_LIMITER_TOKEN: 't', OF_REAL_GH: '/real/gh', OF_RUN: 'r1' };
 const rig = (dir, env = {}, run2 = fakeRun(dir)) => {
@@ -145,4 +152,66 @@ test('a new public repository is made private, audited with its first commit, an
     if (!row) continue; // the fake leaves an earlier step unfinished; the rule above is what this test pins
     assert.equal(row.status, clean ? 'done' : 'not done');
   }
+});
+
+test('the audit and doctor give Spillproof only options it has, and the private list through its own list command', async () => {
+  const c = checkout(); c.commit('leak.txt', 'fine');
+  const list = join(mkdtempSync(join(tmpdir(), 'list-')), "it's.txt"); writeFileSync(list, 'word\n');
+  const calls = [];
+  const run = async (cmd, args, o) => {
+    if (cmd === 'git') return { stdout: execFileSync('git', args, { encoding: 'utf8' }) };
+    calls.push({ args, env: o?.env }); return { stdout: 'CLEAN' };
+  };
+  assert.equal((await audit({ dir: c.dir, privateList: list, run })).ok, true);
+  realArgs(calls[0].args);
+  assert.deepEqual(calls[0].args, ['--audit', c.dir]);
+  const command = calls[0].env.SPILLPROOF_PRIVATE_LIST_COMMAND;
+  assert.equal(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8' }), 'word\n');
+  const asked = [];
+  await doctor(new URL('../template/outcome-factory.json', import.meta.url).pathname, { run: async (cmd, args) => { if (cmd === 'spillproof') asked.push(args); return ''; }, env: {} }).catch(() => {});
+  assert.equal(asked.length, 1);
+  realArgs(asked[0]);
+});
+
+// Against the program itself, when a checkout of it is named: OF_TEST_SPILLPROOF=<spillproof>/bin/spillproof.mjs.
+test('the real Spillproof passes a clean folder and finds a made-up leak', { skip: !process.env.OF_TEST_SPILLPROOF }, async () => {
+  const home = mkdtempSync(join(tmpdir(), 'sp-home-')), list = join(home, 'list.txt');
+  writeFileSync(list, 'zzqx-private-word\n');
+  const run = async (cmd, args, o = {}) => cmd === 'git'
+    ? { stdout: execFileSync('git', args, { encoding: 'utf8' }) }
+    : { stdout: execFileSync(process.execPath, [process.env.OF_TEST_SPILLPROOF, ...args], { cwd: o.cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...(o.env ?? process.env), SPILLPROOF_HOME: home, SPILLPROOF_NO_ACTIVITY: '1' } }) };
+  const guarded = (...a) => run(...a).catch(e => { throw Object.assign(e, { code: e.status }); });
+  const c = checkout(); c.commit('leak.txt', 'fine');
+  assert.deepEqual(Object.keys(await audit({ dir: c.dir, privateList: list, run: guarded })), ['ok', 'sha']);
+  c.commit('leak.txt', 'zzqx-private-word');
+  const bad = await audit({ dir: c.dir, privateList: list, run: guarded });
+  assert.equal(bad.found, true, bad.line);
+});
+
+test('a switch or a public create through the API is held in every spelling gh takes', async () => {
+  const held = [
+    ['api', '-X', 'PATCH', `/repos/${SLUG}`, '-f', 'visibility=public'],
+    ['api', '-XPATCH', `repos/${SLUG}`, '-fvisibility=public'],
+    ['api', '-X', 'PATCH', `repos/${SLUG}`, '-F=private=false'],
+    ['api', '-H', 'Accept: application/vnd.github+json', '-X', 'PATCH', `repos/${SLUG}`, '-f', 'visibility=public'],
+    ['api', '-X', 'PATCH', `https://api.github.com/repos/${SLUG}`, '-f', 'visibility=public'],
+    ['api', '-X', 'PATCH', 'repos/{owner}/{repo}', '-f', 'visibility=public'],
+    ['api', '-X', 'PATCH', 'repos/:owner/:repo', '-f', 'visibility=public'],
+  ];
+  for (const a of held) assert.ok(publicSwitch('gh', a), a.join(' '));
+  const creates = [
+    ['api', 'user/repos', '-f', 'name=x', '-F', 'private=false'],
+    ['api', '/orgs/acme/repos', '-f', 'name=x'],
+    ['api', 'orgs/acme/repos', '--input', '-'],
+    ['api', `repos/${SLUG}/generate`, '-f', 'name=x'],
+    ['api', 'graphql', '-f', 'query=mutation { createRepository(input: {name: "x", visibility: PUBLIC}) { clientMutationId } }'],
+  ];
+  for (const a of creates) assert.equal(publicSwitch('gh', a)?.create, true, a.join(' '));
+  // Each is seen as a write, or the job's `gh` never looks at it.
+  for (const a of [...held, ...creates, ['api', 'graphql', '-fquery=mutation { createRepository(input: {visibility: PUBLIC}) { clientMutationId } }']]) assert.ok(writeKind('gh', a), a.join(' '));
+  for (const a of [['api', 'user/repos'], ['api', 'user/repos', '-f', 'name=x', '-F', 'private=true'], ['api', 'orgs/acme/repos', '-f', 'name=x', '-f', 'visibility=private']]) assert.equal(publicSwitch('gh', a), null, a.join(' '));
+  const c = checkout(); c.commit('leak.txt', 'fine');
+  const r = rig(c.dir);
+  assert.equal(await main(creates[0], r.opts), 1);
+  assert.deepEqual(r.ran, []);
 });
