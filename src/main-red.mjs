@@ -28,7 +28,7 @@ import { writeStatus, STOP_WHY } from './status-write.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
-export const LOOK_GAP_MS = 10 * 60_000;
+export const LOOK_GAP_MS = 60_000;
 export const SAME_TIP_MS = 60 * 60_000; // a tip that stays is read again after this long, for a finished check no event told about
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
