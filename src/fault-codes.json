@@ -33,6 +33,7 @@
     "note-refused": { "place": "code", "checks": false, "engine": true },
     "not-a-work-tree": { "place": "code", "checks": false, "engine": true },
     "unknown-repo": { "place": "code", "checks": false, "engine": true },
+    "branch-unread": { "place": "code", "checks": false, "engine": true },
     "push-screen-refused": { "place": "code", "checks": false, "engine": true }
   }
 }
