@@ -222,3 +222,19 @@ test('a comment whose answer was lost is found by its mark and not posted again'
   const n = JSON.stringify(issue).split('hello').length - 1;
   assert.ok(n <= 1, 'one comment holds the text');
 });
+
+test('a push our own check refuses gives its turn back to the hour; one GitHub refuses, or any other write that fails, keeps it spent', () => {
+  const c = clock(), db = mem(c), l = writeLimiter(db), stamps = () => stateOf(db).stamps.length;
+  const here = new Error('git exited 1: spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x3\nerror: failed to push some refs');
+  const go = (kind, e) => { assert.equal(l.hold(kind, 'push:a', {}), null); l.settle(kind, 'push:a', e); c.at(1000); };
+  go('git.push', null);
+  assert.equal(stamps(), 1);
+  for (let i = 0; i < 500; i++) go('git.push', here); // more than the hour allows: none is spent
+  assert.equal(stamps(), 1);
+  go('git.push', new Error('git exited 1: push guard: refused: 1 key found in the new commits of a private repository'));
+  assert.equal(stamps(), 1);
+  go('git.push', new Error('git exited 1:  ! [rejected]          HEAD -> b (non-fast-forward)'));
+  go('git.push', new Error('git exited 1: spillproof pre-push: 1 new commit scanned, clean\nremote: error: GH013: Repository rule violations\n ! [remote rejected] HEAD -> b'));
+  go('comment', here);
+  assert.equal(stamps(), 4);
+});
