@@ -71,6 +71,12 @@ jobs:
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
+    # On main one commit's macOS test runs (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
+    # that waited before as cancelled, and the gate job below reads that as replaced. On 2026-12-25 ten main runs waited for a macOS
+    # runner at once and releases were 1 h 40 min behind. A pull request's legs each have their own group, so they wait for nobody.
+    concurrency:
+      group: test-mac-${{ github.event_name == 'push' && 'main' || format('{0}-{1}', github.run_id, matrix.shard) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -136,7 +142,18 @@ jobs:
     needs: [scope, test, test-mac, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: { contents: read, actions: read } # actions: the jobs of this run, read by the next step
     steps:
+      # A macOS test on main that a newer commit replaced never got a runner. One that got a runner and was stopped (its time ran out, or by
+      # hand) is a failed gate, and so is an answer that cannot be read. A replaced commit is not a tested one (scripts/release-scope.mjs).
+      - id: replaced
+        if: github.event_name == 'push' && needs.test-mac.result == 'cancelled'
+        run: |
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | if length > 0 and all(.conclusion == "cancelled" and (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
+          echo "the macOS test: $left"
+          if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: |
-          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
           echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
