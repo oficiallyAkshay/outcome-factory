@@ -23,3 +23,9 @@ A token, a secret, a key, a password or the whole settings file is never given: 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+## The design runbook
+
+`template/runbooks/design.json` runs design work as steps: `brief` (rules read, approved work studied, real references, platform standard), `draw`, `review` (a fresh agent that did not draw), `seal` (the engine hashes the reviewed pictures) and `ask`. Each agent step reports its part in the `design` field of its RESULT line. In a run of this runbook the engine refuses a look question unless the brief, the reference board and a passed review of exactly the question's pictures are held, and it names what is missing. A picture changed after the review has another hash and needs a new review. A failed review goes back to `draw`; after three failed reviews of one direction the send-back says to drop it and draw a new idea. The question carries one line of the steps that ran. Set `designJob` in the tracker config to take this job for a ticket whose text asks the owner to pick a look.
+
+A page changed inside a normal build keeps the build job. Its runbook holds `pagebrief` (runs when the ticket text names a page), `pagereview` (runs when the branch changes a file that draws; a fresh agent reviews it) and `pagecheck`, which sends the build back to `make` until the brief, the reference board and a passed review are held.
