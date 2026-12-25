@@ -72,10 +72,12 @@ const CLAUDE_LOGIN_KEY = 'engine:claude-login', CLAUDE_CREDIT_KEY = 'engine:clau
 const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
+// At most this many runs that only re-check a wait have a job process at once; the others stay in line and start as one ends.
+export const MAX_CHECKING = 8;
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
-import { handTurn, turnHolder } from './merge-turn.mjs';
+import { handTurn, turnHolder, repairTicket, urgentTicket } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
@@ -306,11 +308,11 @@ export function createController(db0, cfg) {
     try { cfg.mapStatus?.(status.name, meaning); } catch (e) { log(`the status "${status.name}" is not saved: ${e.message}`); }
   }
 
-  function launch(runId) {
+  function launch(runId, { check = false } = {}) {
     sayFirst('job start or resume');
     awake?.acquire();
     const launched = db.now();
-    const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
+    const handle = { check }; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
       const done = executeRun(db0, runId, { runbooks, code, waits, adapters, rules, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
@@ -1091,7 +1093,16 @@ export function createController(db0, cfg) {
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
     mergeLookTick();
-    for (const r of db.runsIn('waiting').sort(slotOrder(db))) {
+    // A run that only re-checks its wait starts a job process of its own, so at most MAX_CHECKING of them run together (a merge woke 60 at
+    // once and filled the memory). Work that goes back into a slot comes first and has no such limit; the checking runs follow in line:
+    // the holder of the merge turn or a repair of a red main, then an urgent ticket, then the wait that began first.
+    const checkOnly = r => { const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h); };
+    const lineRank = r => { const t = db.ticket(r.ticket); return turnHolder(db, t ?? { id: r.ticket }) === r.id || repairTicket(t) ? 0 : urgentTicket(db, t) ? 1 : 2; };
+    const byWork = slotOrder(db), inLine = new Map(db.runsIn('waiting').filter(checkOnly).map(r => [r.id, { rank: lineRank(r), at: db.waitingStep(r.id).at }]));
+    const walk = db.runsIn('waiting').sort((a, b) => (inLine.has(a.id) - inLine.has(b.id))
+      || (inLine.has(a.id) ? inLine.get(a.id).rank - inLine.get(b.id).rank || inLine.get(a.id).at - inLine.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
+    const checkingNow = () => [...live.values()].filter(h => h.check).length;
+    for (const r of walk) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
       // A fault of a job on the other machine (a job that failed, a refused push of its branch, a job not taken) holds that run alone: its words are
@@ -1103,6 +1114,8 @@ export function createController(db0, cfg) {
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
+      const checking = inLine.has(r.id);
+      if (checking && checkingNow() >= MAX_CHECKING) continue; // it stays in line, waiting as before: its card keeps its reason
       const may = mayGo(r, held, dead);
       mayAnswers.set(r.id, may); // nextDue reads the answer of this pass
       // 'cell': ready, and no free cell of its kind. It is kept in `lacking` like any run without a cell, with its mark of when it began
@@ -1130,7 +1143,7 @@ export function createController(db0, cfg) {
       db.kvDelete(`${SLOT_WAIT}${r.id}`); db.kvDelete(`${FAR_HELD}${r.id}`);
       saidResume(r, 'waiting');
       db.kvDelete(`${MERGE_WAKE}${r.id}`); // the last answer stays: a change made while this run reads is seen by the next look
-      launch(r.id); started++;
+      launch(r.id, { check: checking }); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
