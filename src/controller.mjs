@@ -75,7 +75,7 @@ const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and pr
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
-import { handTurn, turnHolder } from './merge-turn.mjs';
+import { handTurn, handRepairs, turnHolder } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
@@ -1464,6 +1464,7 @@ export function createController(db0, cfg) {
   //   merge    | as checks
   //   turn     | the look handed it the turn (handTurn); its pull request closed, conflicts, fails or now clashes with main; a named
   //            | deadline; its own pr.merged event
+  //   repair   | the look gave it a place (handRepairs); its pull request closed or conflicts no more; its own pr.merged event
   //   main     | the red main ended; its pull request changed; its own events
   //   files    | its pull request changed; its own events; deadlines: a growing wait, held alarm 60 min
   //   budget   | its own rule (src/actions-budget.mjs): no part of this look
@@ -1471,7 +1472,7 @@ export function createController(db0, cfg) {
   //            | safety look after 60 min
   // A step's error leaves no said: a transient fault waits for its time (notGreen and mainRed become checks and main: src/runner.mjs
   // holdMerge); any other fault goes back to its build or is held on its question or time (src/runner.mjs waitStep).
-  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files'];
+  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files', 'repair'];
   const mergeHold = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged') && !held.output.kind
     && MERGE_ON.includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr);
   const mergeLooked = held => mergeHold(held) && !!(adapters.githubFor || adapters.github?.prStates);
@@ -1531,7 +1532,7 @@ export function createController(db0, cfg) {
       continue;
     }
       // The wake and the seen mark are stored together: a stop between them never leaves a change seen and no run woken.
-      db.tx(() => { if (on !== 'turn' || flags.length) wakeMerge(id); db.kv(`${MERGE_SIG}${id}`, now); });
+      db.tx(() => { if (on === 'repair' ? flags.includes('closed') || !flags.includes('conflict') : on !== 'turn' || flags.length) wakeMerge(id); db.kv(`${MERGE_SIG}${id}`, now); });
     }
     if (db.kv(`${MERGE_DISAGREE}${group.hub.slug}`) !== String(disagree)) db.kv(`${MERGE_DISAGREE}${group.hub.slug}`, String(disagree));
     // A moved main changes no pull request's signature, yet may leave a green one behind: the holder of the turn reads, else one green one.
@@ -1581,6 +1582,7 @@ export function createController(db0, cfg) {
         soon(due());
       }
       for (const xs of Map.groupBy(runs, x => x.ticket.repo ?? '').values()) {
+        if (xs.some(x => x.on === 'repair')) for (const id of handRepairs(db, xs[0].ticket, may ??= mayStart())) wakeMerge(id);
         if (!xs.some(x => x.on === 'turn')) continue;
         const next = handTurn(db, xs[0].ticket, may ??= mayStart());
         if (xs.some(x => x.id === next && x.on === 'turn')) wakeMerge(next);
@@ -1601,7 +1603,7 @@ export function createController(db0, cfg) {
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || t.stage === 'done' || t.stage === 'stopped'; }
     if (u?.kind === 'event') {
-      const events = mergeHold(held) && held.output.said.on === 'turn' ? u.events.filter(e => e === 'pr.merged') : u.events;
+      const events = mergeHold(held) && ['turn', 'repair'].includes(held.output.said.on) ? u.events.filter(e => e === 'pr.merged') : u.events;
       return (events.length > 0 && db.eventSeen(r.ticket, held.at, events)) || (mergeHold(held) && db.kv(`${MERGE_WAKE}${r.id}`) !== null)
         || (!mergeLooked(held) && u.events.includes('pr.merged') && db.mergedBeside(r.ticket, held.at))
         || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
