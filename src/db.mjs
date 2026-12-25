@@ -698,7 +698,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (size > 65536) { writeFileSync(wakeFile, ''); at = 0; } // a lost line is covered by the controller's own loop
       } catch { text = 'event\n'; } // unreadable: wake for everything
       const kinds = text.split('\n').filter(Boolean);
-      if (kinds.some(k => WAKES.has(k))) bus.emit('event');
+      if (kinds.some(k => WAKES.has(k))) bus.emit('event', { joined: true }); // another process wrote: its wake joins the next pass (src/pace.mjs)
       for (const k of new Set(kinds.map(shown))) bus.emit('change', k);
     });
     watcher.unref();
