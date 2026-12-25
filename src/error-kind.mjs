@@ -86,6 +86,8 @@ export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
 // The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
 export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
+// The words of a token pool command that failed (adapters/github.mjs lender).
+export const POOL_FAULT_TEXT = /^the GitHub token pool command /;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 // A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the

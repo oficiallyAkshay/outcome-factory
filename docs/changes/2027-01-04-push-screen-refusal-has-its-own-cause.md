@@ -1,0 +1,1 @@
+A push that the pre-push screen refuses now ends as the cause `push-screen-refused`, not `unknown`. Before, the step broke again and again on the same refusal and each try waited longer. Now git's refusal text is read once, in `adapters/exec.mjs`, the fault record names the cause, and no timed retry runs.
