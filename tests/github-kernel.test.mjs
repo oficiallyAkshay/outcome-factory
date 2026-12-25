@@ -424,3 +424,28 @@ test('20 reads at once with no token in hand ask the pool once and use one token
   await Promise.all(Array.from({ length: 20 }, (_, i) => one.get(`repos/o/r/pulls/${i}`)));
   assert.equal(lends, 1);
 });
+
+test('a read with a saved ETag that GitHub answers 500 is asked once more without it', async () => {
+  const sent = [];
+  const says = args => {
+    sent.push(args.some(a => /If-None-Match/.test(a)));
+    if (args.some(a => /If-None-Match/.test(a))) throw fault('500 Internal Server Error', 'unexpected end of JSON input');
+    return answer({ n: 2 }, { etag: '"b"' });
+  };
+  // seed a saved ETag through a first good read
+  let first = true;
+  const w2 = world(args => { if (first) { first = false; return answer({ n: 1 }); } return says(args); });
+  await w2.kernel.get('repos/o/r/commits/main/check-runs');
+  sent.length = 0;
+  const got = await w2.kernel.get('repos/o/r/commits/main/check-runs');
+  assert.deepEqual(got.body, { n: 2 });
+  assert.deepEqual(sent, [true, false]);
+});
+
+test('a read that fails both ways is asked twice and no more, and the fault is GitHub\'s', async () => {
+  let n = 0, first = true;
+  const { kernel } = world(args => { if (first) { first = false; return answer({ n: 1 }); } n++; throw fault('500 Internal Server Error', 'unexpected end of JSON input'); });
+  await kernel.get('repos/o/r/commits/main/check-runs');
+  await assert.rejects(kernel.get('repos/o/r/commits/main/check-runs'), e => e.github === true);
+  assert.equal(n, 2);
+});
