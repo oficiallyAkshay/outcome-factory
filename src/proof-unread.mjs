@@ -69,6 +69,8 @@ const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
   const ins = ownReads(l, db.checkIns(outcome, l.line)), u = unreadRun(ins);
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
+  // A source that is still being measured is a wait: the read backs off and files no ticket.
+  if (u.cause === 'source-pending') return null;
   const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;

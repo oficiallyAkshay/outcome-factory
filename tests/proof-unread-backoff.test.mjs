@@ -99,3 +99,12 @@ test('when the cause clears the next read starts at once', () => {
   assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
   assert.deepEqual(scheduleProofs(db, clock.now).map(d => d.lines), [[1]]);
 });
+
+test('a source that is pending files no fix ticket however often it is read, and still backs off', async () => {
+  const { db, clock, l, unread } = world();
+  const adapters = { tracker: { defaultJob: 'build', create: async () => { throw new Error('a pending source files nothing'); } } };
+  for (const m of [0, 10, 30]) unread(T0 + m * MIN, { code: 'source-pending' });
+  clock.now = T0 + 31 * MIN;
+  assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
+  assert.equal(unreadRun(db.checkIns('G', 1)).n, 3);
+});
