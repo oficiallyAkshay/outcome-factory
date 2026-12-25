@@ -21,7 +21,7 @@ import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/ag
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
-import { askSheets, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
+import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
@@ -148,7 +148,7 @@ export function createController(db0, cfg) {
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
-  let sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
+  let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
@@ -210,7 +210,12 @@ export function createController(db0, cfg) {
       // name stands for its intent; 'running' and 'waiting' are only open, since a run makes them. A payload with both
       // (a whole ticket row) states its intent by a stage that differs from the stored one.
       // A ticket the adapter refuses (such as two repo labels) is kept with no job; the reason is a finding, once.
-      const { stage, refused, unmapped, ...rest } = p;
+      // A repo the ticket schema cannot hold (a slash, a space) in an event stored before the adapter refused it would fail every retry:
+      // it is no repository, and the reason is a finding, as for a bad label read now (adapters/tracker/core.mjs).
+      const badRepo = typeof p.repo === 'string' && !/^[A-Za-z0-9_.-]+$/.test(p.repo) ? p.repo : null;
+      const { stage, refused: said0, unmapped, repo: _repo, ...rest0 } = p;
+      const refused = said0 ?? (badRepo !== null ? `repo label ${JSON.stringify(badRepo.slice(0, 60))} is no repository name` : undefined);
+      const rest = badRepo !== null ? { ...rest0, job: null } : { ...rest0, ...(p.repo !== undefined ? { repo: p.repo } : {}) };
       const prior = db.ticket(p.id), { stage: before, parent: was } = prior ?? {};
       // A move to another parent can make the ticket's links, and those of the tickets under it, cross two outcomes (fixCrossings).
       if (before !== undefined && p.parent !== undefined && (p.parent ?? null) !== (was ?? null)) moved = true;
@@ -1037,6 +1042,7 @@ export function createController(db0, cfg) {
     if (far) repoKeysAlarm(db, far, Object.keys(cfg.repoMap ?? {}));
     else db.clearAlarm?.('sheet:repos');
     const sig = JSON.stringify(far ?? null);
+    if (engineAt === 0 || db.now() - engineAt >= ASK_EVERY_MS) { engineAt = db.now(); putEngine(db0, { far, repoKeys: Object.keys(cfg.repoMap ?? {}), version: VERSION }); } // the engine Mac sends its own sheet every ask interval, whatever the other asks do
     if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
