@@ -1525,7 +1525,7 @@ export function createController(db0, cfg) {
   // A read beside the tick: one at a time for a name, and the engine wakes when it ends.
   function beside(name, work) {
     if (chores.has(name) || stopping) return;
-    chores.set(name, work().catch(e => log(`${name} failed: ${e.message ?? e}`)).finally(() => { chores.delete(name); try { db.wake(); } catch {} }));
+    chores.set(name, work().catch(e => log(`${name} failed: ${e.message ?? e}`)).finally(() => { chores.delete(name); try { db.wakeSoon(); } catch {} }));
   }
   // What one repository's read says, against the last answers: a run whose own pull request changed is marked to start. A first answer
   // counts as a change, as the run's own read may be older. One that waits for the turn starts only for a state that sends it away.
