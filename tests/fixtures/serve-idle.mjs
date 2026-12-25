@@ -137,7 +137,7 @@ async function engine(path) {
   const db = open(path, { log: () => {} });
   const slots = Number(process.env.OF_REPLAY_JOBS ?? 1); // a slot for each running job, so the engine stops none of them
   const adapters = process.env.OF_REPLAY_LIVE ? { tracker: liveTracker(() => wake()) } : {};
-  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
+  const ctl = createController(db, { between: true, lanes: [{ id: 'm', catchAll: true, slots }], slots, ttl: DAY, log: () => {}, runbooks, waits, code: {}, adapters, process: { db: path, engine: JOB_ENGINE } });
   const api = createApi(db, { token: 't', lanes: [{ id: 'm', catchAll: true, slots }], slots, log: () => {} });
   await new Promise(r => api.listen(0, '127.0.0.1', r));
   const one = serial(() => {});
