@@ -48,6 +48,10 @@ const ASKS = [
 // The "## Today" part tells what happens now, not what this ticket does: it is left out with the quoted text and quoted lines.
 const unquoted = s => String(s ?? '').replace(/^##\s*Today\b[\s\S]*?(?=^##\s|(?![\s\S]))/gim, '').replace(/^\s*>.*$/gm, ' ').replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ');
 export const asksOwner = t => ASKS.some(re => re.test(unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`)));
+// Is the ticket's result a look a person looks at and picks or approves, with or without a pull request? Its text asks the owner
+// (src/roles.mjs asksOwner) and names a thing seen. Pure.
+const SEEN = /\b(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)\b/i;
+export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
 
 // Does an audit's own text rule that the owner gets no pick ("The owner gets no pick for this audit (ruled 2026-12-22): fix every
 // finding", "Owner review: no")? Such an audit is not for his look, whatever its role record or its parent says: a round filed with

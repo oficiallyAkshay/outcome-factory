@@ -11,6 +11,7 @@ import { fixesDone, meets, valueOf, checkInOf } from './proof-typed.mjs';
 import { PROOF_MET } from './proof-schedule.mjs';
 import { tickMet } from './outcomes.mjs';
 import { heldUntil } from './due.mjs';
+import { closeAnswered } from './proof-remove.mjs';
 export { lockOn };
 
 // When the last build ticket under line l was done, and how many are: { done, merged? }. `merged` is set when the count of done
@@ -95,6 +96,8 @@ export async function proofLooks(db, adapters = {}) {
     const early = lines.filter(l => l.proof && l.state === 'met' && heldUntil(l.text, db.now()) !== null).map(l => l.line);
     if (early.length && db.ticket(id)?.intent === 'open') { db.reopenLines(id, early); ids.add(id); }
   }
+  // A line whose proof the owner removed is met by his recorded answer, with no check (src/proof-remove.mjs).
+  for (const id of db.removedLines().keys()) if (closeAnswered(db, id).length) { ids.add(id); }
   for (const id of ids) {
     if (db.ticket(id)?.intent !== 'open') continue;
     await proveLines(db, id);
