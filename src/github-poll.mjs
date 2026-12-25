@@ -14,6 +14,10 @@ import { isRateFault } from './error-kind.mjs';
 import { triggerOf, proofRepos, SKEW, countingFrom, repoNames, keepRepoNames, GITHUB_EVENTS, workflowNames } from './proof-schedule.mjs';
 
 export const MAX_PAGES = 5, PER_PAGE = 100, REQUEST_MS = 30_000, SILENT_MS = 5 * 60_000;
+// A quiet repository's lists are asked this often; one with a run of ours that has not ended, a red main or a list that changed in the last
+// RECENT_MS is busy and asked at every pass.
+export const QUIET_MS = 5 * 60_000, RECENT_MS = 10 * 60_000;
+const ASKED = 'ghpoll:asked'; // when each quiet list last answered: { '<owner/name> <event>': ms }
 
 // A promise that ends at `ms` with a timeout error, whether or not the call behind it listens to its abort signal.
 const asked = (ms, what, p) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(Object.assign(new Error(`${what} gave no answer in ${Math.round(ms / 1000)} seconds`), { timedOut: true })), ms); })]).finally(() => clearTimeout(t)); };
@@ -74,9 +78,9 @@ export function watched(db) {
 }
 
 export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKernel(), now = () => Date.now(), log = () => {},
-  requestMs = REQUEST_MS, silentMs = SILENT_MS, perPage = PER_PAGE } = {}) {
+  requestMs = REQUEST_MS, silentMs = SILENT_MS, quietMs = QUIET_MS, perPage = PER_PAGE } = {}) {
   const ticket = ticketOfPull(db, prefix);
-  let answered = now(), lastCause = null, spentUntil = 0;
+  let answered = now(), lastCause = null, spentUntil = 0, held = new Set(); // held: the lists the last pass skipped, refused before
 
   async function list(id, since) {
     const [repo, event] = id.split(' '), key = `ghpoll:${id}`;
@@ -138,7 +142,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
       if (short != null) { if (!db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` }); }
       else db.clearAlarm(alarm);
       for (const e of found) if (db.addEvent(e)) { added++; log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
-      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, ...(SEEN[event] && { seen: SEEN[event](body) }) }));
+      db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, changed: now(), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;
   }
@@ -152,8 +156,8 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
 
   // No answer from GitHub for `silentMs` is an alarm that names the cause; the poll keeps asking at each pass.
   const SILENT = 'ghpoll:silent';
-  function silence() {
-    if (!lists().length) { answered = now(); return; } // nothing to read is no silence
+  function silence(todo) {
+    if (!todo.length) { answered = now(); return; } // nothing to read now is no silence
     if (spentUntil > now()) { answered = now(); if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; } // a spent limit is a wait, no silence
     const quiet = now() - answered;
     if (quiet < silentMs) { if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; }
@@ -163,22 +167,49 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
   }
   const lists = () => [...watched(db), ...mains(), ...culprits()];
 
+  // The repositories with a run that has not ended, by their slug; null (every one is busy) when the settings name no repositories, so a
+  // run cannot be told to be of one.
+  function busyRepos() {
+    const by = repos() ?? {}, out = new Set();
+    if (!Object.values(by).some(r => r?.github)) return null;
+    for (const state of ['running', 'waiting', 'interrupted']) for (const r of db.runsIn(state)) {
+      const slug = by[db.ticket(r.ticket)?.repo]?.github;
+      if (slug) out.add(slug.toLowerCase());
+    }
+    return out;
+  }
+  // The lists to ask in this pass. A list with a part still to read, one never read whole, or one a proof needs from an earlier time is
+  // never left for later.
+  function dueLists(asked) {
+    const all = lists(), busy = busyRepos();
+    return all.filter(([id, since]) => {
+      const [repo, event] = id.split(' '), kept = JSON.parse(db.kv(`ghpoll:${id}`) ?? 'null');
+      if (!busy || busy.has(repo.toLowerCase()) || !kept || kept.resume || since < kept.since || (SEEN[event] && !kept.seen)) return true;
+      if (now() - (kept.changed ?? 0) < RECENT_MS || wantsCulprit(db, repo)) return true;
+      return now() - (asked[id] ?? 0) >= quietMs;
+    });
+  }
+
   // One pass over every list a waiting proof or a required check needs. Returns the number of events added; throws the first list's failure after the rest.
   return {
     async pass() {
       keepRepoNames(db, Object.fromEntries(Object.entries(repos() ?? {}).filter(([, r]) => r?.github).map(([k, r]) => [k, r.github])));
-      silence();
+      const all = lists().map(([id]) => id), was = JSON.parse(db.kv(ASKED) ?? '{}'), asked = Object.fromEntries(all.filter(id => was[id]).map(id => [id, was[id]]));
       let added = 0, failed = null;
-      const todo = lists(), settings = repos();
-      pruneRefused(db, 'github-poll', todo.map(([id]) => id));
+      const todo = dueLists(asked), settings = repos();
+      const open = todo.filter(([id]) => !held.has(id)); // a refused list is not asked, so its lack of an answer is no silence beside one that is
+      silence(open.length || todo.length < all.length ? open : todo);
+      pruneRefused(db, 'github-poll', all);
       for (const [id, since] of todo) {
         // A refused list is read once, then skipped while the settings, the engine start and the sign-in stay the same (src/refused-call.mjs).
-        try { const n = await guarded(db, { name: 'github-poll', target: id, settings, named: true }, () => list(id, since)); if (n !== SKIPPED) added += n; } catch (e) {
+        try { const n = await guarded(db, { name: 'github-poll', target: id, settings, named: true }, () => list(id, since)); if (n === SKIPPED) held.add(id); else { held.delete(id); added += n; asked[id] = now(); } } catch (e) {
           if (e?.retryAt && isRateFault(e)) { spentUntil = e.retryAt; continue; } // a spent limit waits: it is no failure of the pass
           if (e?.status) answered = now();
           failed ??= e; lastCause = e?.message ?? String(e);
         }
       }
+      // Written when a quiet list was due, not at every pass of a busy one.
+      if (todo.some(([id]) => now() - (was[id] ?? 0) >= quietMs)) db.kv(ASKED, JSON.stringify(asked));
       if (failed) throw failed;
       return added;
     },
