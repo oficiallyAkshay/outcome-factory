@@ -167,6 +167,14 @@ test('gateFailBack: a failed gate with no findings list goes back for the list',
   assert.deepEqual(entry('gateFailBack')(mk({ out: { status: 'done', gate: 'pass' } }).c), GO);
 });
 
+test('gateFailBack: a redo of the run opens the gate-fail send-back again, so the redo is sent back, not stopped', async () => {
+  const { c, db } = mk({ out: { status: 'done', gate: 'fail' } });
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:build/merged:1', body: { text: 'The checks failed' } });
+  assert.equal(entry('gateFailBack')(c).back.key, 'gate-fail:r1:build/make:redo1');
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+});
+
 test('gateAgree: a failed gate with an empty findings list goes back', () => {
   assert.equal(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c).back.key, 'gate-agree:r1:build/make');
   assert.deepEqual(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [], leftOut: ['x'] } }).c), GO);
