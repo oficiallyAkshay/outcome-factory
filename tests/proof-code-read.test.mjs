@@ -270,3 +270,20 @@ test('the git shim skips an engine folder that is no repository and reads the ma
   const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'a.txt');
 });
+
+test('the git shim reads any managed checkout when the engine has no repository of its own', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), managed = join(base, 'repos'), repo = join(managed, 'other'), home = join(base, 'home');
+  for (const d of [bin, plain, managed, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'b.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'b.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'b.txt');
+});
