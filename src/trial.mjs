@@ -86,10 +86,10 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       return was;
     },
     // A live reading, kept with its time; readings older than a day go.
-    reading(c, { ok, detail = '' }) {
+    reading(c, { ok, detail = '', each = false }) {
       // A clean reading that follows a clean one within 10 seconds takes its place, so a burst (a job's every start) does not fill the
-      // file. Readings a sample apart (the changes check gives one a minute) each stay: the proof counts them one by one.
-      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
+      // file. `each` keeps every reading (the changes check gives one for each change the board sends): the proof counts them one by one.
+      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (!each && ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
     },
     // `trial check <change>`: 1 only when on, valid and every reading of the last 24 hours is clean. No reading in that time is an error.
     check(c) {
