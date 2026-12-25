@@ -547,27 +547,28 @@ test('base-guard: a head that is a clean update on top of the engine\'s push plu
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
 
-// The run record of OSS-5799 (build/make): the branch took in the base during the step, so the base's inbox-only commit sat in the
-// branch's history and counted as the step's own commit, which loses the directPaths exemption.
-test('base-guard: a base commit the branch took in is not the step\'s own; the step\'s own commit stays its own', async () => {
-  const cwd = mkdtempSync(join(tmpdir(), 'of-base-own-'));
-  git(cwd, 'init', '-q', '-b', 'main');
-  writeFileSync(join(cwd, 'a'), '1');
-  git(cwd, 'add', 'a'); git(cwd, 'commit', '-q', '-m', 'first');
-  const from = git(cwd, 'rev-parse', 'HEAD').trim();
-  git(cwd, 'checkout', '-q', '-b', 'of/x');
-  writeFileSync(join(cwd, 'own'), '1');
-  git(cwd, 'add', 'own'); git(cwd, 'commit', '-q', '-m', 'step work');
-  git(cwd, 'checkout', '-q', 'main');
-  writeFileSync(join(cwd, 'inbox'), '1');
-  git(cwd, 'add', 'inbox'); git(cwd, 'commit', '-q', '-m', 'inbox note');
-  const to = git(cwd, 'rev-parse', 'HEAD').trim();
-  git(cwd, 'checkout', '-q', 'of/x');
-  git(cwd, 'rebase', '-q', 'main');
-  const mine = git(cwd, 'rev-parse', 'HEAD').trim();
-  const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['inbox'], run: async (cmd, args, o) => execFileSync(cmd, args, { ...o, encoding: 'utf8' }) });
-  assert.deepEqual(await g.ownCommits(cwd, from, to), [mine], 'only the step\'s commit');
-  assert.ok((await g.ownCommits(cwd, from)).includes(to), 'without the new tip the base commit is read as own (the old fault)');
+// The run record of the fault of 2026-12-25 (OSS-5167 build/make): a timed job's commit under a directPaths path moved the base while
+// the step ran. The step's worktree had rebased onto the moved base, so that commit sat above the step's start and counted as its own.
+test('base-guard: a directPaths commit that the step\'s worktree only rebased onto is not the step\'s own', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(engine, 'init', '-q', '-b', 'main');
+  const commit = (cwd, f, text, msg) => { writeFileSync(join(cwd, f), text); git(cwd, 'add', f); git(cwd, 'commit', '-q', '-m', msg); };
+  commit(engine, 'a.txt', '1\n', 'first');
+  const start = git(engine, 'rev-parse', 'HEAD').trim();
+  // Another writer's clone makes the note; the step's worktree only fetches it.
+  const other = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  execFileSync('git', ['clone', '-q', engine, other], { stdio: 'pipe' });
+  commit(other, 'notes.txt', 'n\n', 'a note');
+  const noteSha = git(other, 'rev-parse', 'HEAD').trim();
+  git(engine, 'fetch', '-q', other, 'main:moved');
+  git(engine, 'checkout', '-q', '-b', 'work', 'main');
+  commit(engine, 'w.txt', 'w\n', 'step work');
+  git(engine, 'rebase', '-q', 'moved');
+  const mine = git(engine, 'rev-parse', 'HEAD').trim();
+  const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
+  const own = await g.ownCommits(engine, start);
+  assert.ok(own.includes(mine), 'the step\'s own rewritten commit is its own');
+  assert.ok(!own.includes(noteSha), 'the other job\'s commit is not');
 });
 
 // Replay of OSS-5821 step build/merged: the pictures commit changed a picture the branch already held, so it was no foreign head.
