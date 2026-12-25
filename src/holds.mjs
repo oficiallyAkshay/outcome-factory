@@ -6,10 +6,7 @@ export const HOLDS = 'holds:';
 export function holdsOf(db, ticket, round, { live = false } = {}) {
   const out = [ticket], tail = `:${ticket}:${round}`;
   for (const e of db.keyed(HOLDS)) if (e.key.endsWith(tail)) out.push(e.key.slice(HOLDS.length).split(':')[0]);
-  for (const r of db.runsIn('waiting')) {
-    const j = db.waitingStep(r.id)?.output?.joins;
-    if (j?.ticket === ticket && j.round === round) out.push(r.ticket);
-  }
+  for (const x of db.joins()) if (x.ticket === ticket && x.round === round) out.push(x.by);
   const all = [...new Set(out)];
   return live ? all.filter(id => id === ticket || !['done', 'stopped'].includes(db.ticket(id)?.stage ?? 'done')) : all;
 }
