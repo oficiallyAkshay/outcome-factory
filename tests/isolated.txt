@@ -7,3 +7,4 @@ tests/list-kept-over-notes.test.mjs # sets Date.now to its own clock
 tests/pass-twin.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
 tests/pass-twin-2.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
 tests/pass-twin-3.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
+tests/browser-live-check.test.mjs # starts one Chrome for Testing on a throwaway profile and a stand-in server

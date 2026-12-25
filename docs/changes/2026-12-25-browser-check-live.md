@@ -1,0 +1,1 @@
+Added `outcome-factory browser check --live --sites <file>`, which tests on the engine's machine whether a clone of the owner's Chrome profile opens signed in, hidden, and leaves his own Chrome alone, and writes `browser-check.json` with the 9 checks of the first way that passes.
