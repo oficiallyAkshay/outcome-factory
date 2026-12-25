@@ -886,8 +886,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // A checkout of a run on another machine can hold the branch only as the remote's copy: that is read when no local branch is there.
     async tip({ branch, cwd: dir = cwd, remote = cfgRemote }) {
       const rev = ref => run('git', ['rev-parse', '--verify', `${ref}^{commit}`], dir ? { cwd: dir } : undefined);
-      try { return String(await rev(`refs/heads/${branch}`)).trim(); }
-      catch (e) { try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { throw e; } }
+      try { return String(await rev(`refs/heads/${branch}`)).trim(); } catch { /* try the remote copy */ }
+      try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { /* fetch it below */ }
+      // A run on another machine pushed the branch there: this checkout may never have fetched it.
+      try { await run('git', ['fetch', '--quiet', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], dir ? { cwd: dir } : undefined); } catch { /* named below */ }
+      try { return String(await rev(`refs/remotes/${remote}/${branch}`)).trim(); } catch { /* named below */ }
+      throw Object.assign(new Error(`the branch ${branch} is in neither refs/heads nor refs/remotes/${remote}, and the remote holds none, so its changes cannot be read`), { kind: 'refused', faultCause: 'branch-unread' });
     },
     // Every commit the branch adds to the base, message and patch, for the outbound screen: a push sends each commit, not
     // only their net change. The base is fetched first, never trusted from a local ref the agent could move; a fetch
