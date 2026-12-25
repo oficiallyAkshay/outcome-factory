@@ -2,6 +2,13 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { builtins } from '../src/steps.mjs';
 import { open } from '../src/db.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const setup = (view, answer = 'merged', extra = {}) => {
   let t = 1_000_000, merged = 0;
@@ -39,9 +46,8 @@ test('one the run never armed is not merged, and a merge held for an hour raises
 });
 
 test('the adapter merges only a pull request the host calls ready', async () => {
-  const { github } = await import('../adapters/github.mjs');
   const calls = [];
-  const g = github({ repo: 'o/r', run: async (cmd, args) => { calls.push(args.join(' ')); return args.includes('rate_limit') ? '{}' : JSON.stringify({ mergeStateStatus: 'BLOCKED' }); } });
+  const g = github({ repo: 'o/r', run: async (cmd, args) => { calls.push(args.join(' ')); return args.includes('rate_limit') ? '{}' : JSON.stringify({ mergeable_state: 'blocked' }); } });
   assert.equal(await g.mergeIfReady(7), 'the host says blocked');
   assert.equal(calls.filter(c => c.includes('pr merge')).length, 0);
 });

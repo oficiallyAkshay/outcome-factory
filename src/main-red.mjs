@@ -10,7 +10,8 @@
 //    hub's requiredChecks). Main is red when any failed and passes when all passed. A repository with none is named once in the status
 //    (offRepos): the hold and the repair are off for it.
 //  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
-//    when a merge is refused because main is red (lookMain, at most once in LOOK_GAP_MS): with no open repair ticket it files one at once.
+//    when a merge is refused because main is red (lookMain): once for each change of main's tip the engine's look saw (noteMain), else
+//    at most once in LOOK_GAP_MS; never once for each ticket. With no open repair ticket it files one at once.
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
 //  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
 //    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
@@ -27,6 +28,7 @@ import { writeStatus, STOP_WHY } from './status-write.mjs';
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
 export const LOOK_GAP_MS = 10 * 60_000;
+export const SAME_TIP_MS = 60 * 60_000; // a tip that stays is read again after this long, for a finished check no event told about
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const PASSED = new Set(['success', 'neutral', 'skipped']);
 const LOG_CHARS = 3000;
@@ -143,13 +145,22 @@ function openRepair(db, s, repoKey) {
   return hand?.id ?? null;
 }
 
-// One look at the newest run of the required check on main, for a red main no event told the engine about. Throttled: a look within
-// LOOK_GAP_MS of the last one is no look (ctx.first, at start, always looks). Red with no open repair ticket: the repair is filed at once.
+// Keeps the tip of a repository's main the engine's look saw. True when it moved since the last one.
+export function noteMain(db, slug, tip) {
+  const key = `mainred:tip:${String(slug).toLowerCase()}`, was = db.kv(key);
+  if (!tip || was === String(tip)) return false;
+  db.kv(key, String(tip));
+  return was !== null;
+}
+
+// One look at the newest run of the required check on main, for a red main no event told the engine about. Throttled: while the tip is
+// the one of the last look, a look within SAME_TIP_MS of it is no look; with no tip known, within LOOK_GAP_MS (ctx.first, at start, always looks). Red with no open repair ticket: the repair is filed at once.
 export async function lookMain(ctx) {
   const { db, hub } = ctx, now = (ctx.now ?? Date.now)(), key = `mainred:look:${String(hub.slug).toLowerCase()}`;
   if (!(await checksOf(hub)).length) return null;
-  if (!ctx.first && now - Number(db.kv(key) ?? 0) < LOOK_GAP_MS) return null;
-  db.kv(key, String(now));
+  const tip = db.kv(`mainred:tip:${String(hub.slug).toLowerCase()}`) ?? '', [at, seenTip = ''] = String(db.kv(key) ?? 0).split(' ');
+  if (!ctx.first && (!tip || tip === seenTip) && now - Number(at) < (tip ? SAME_TIP_MS : LOOK_GAP_MS)) return null;
+  db.kv(key, `${now} ${tip}`);
   const s = load(db, hub.slug);
   hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();

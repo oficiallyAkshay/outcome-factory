@@ -1,10 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github, rateGuard, RateLimited } from '../adapters/github.mjs';
+import { github, RateLimited, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
 import { builtins } from '../src/steps.mjs';
 import { runJob } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 import { GH } from './fixtures/gh-errors.mjs';
+
+useKernel(createKernel);
 
 // A fake `run`: answers each call from a list of [matcher, reply] pairs and records every call.
 function fake(replies) {
@@ -28,7 +32,7 @@ const roots = ['rev-list --max-parents=0', 'r0\n']; // every ref has the one roo
 const pushed = [['headRefOid', { headRefName: 'b', headRefOid: 'abc', isCrossRepository: false }], ['rev-parse --verify refs/heads/b', 'abc\n']];
 const gh = (replies, opts = {}) => {
   const f = fake([plenty, ...replies, roots, ...pushed]);
-  return { ...f, g: github({ repo: 'o/r', run: f.run, guard: rateGuard(), ...opts }) };
+  return { ...f, g: github({ repo: 'o/r', run: viaPrView(f.run), ...opts }) };
 };
 
 test('the GitHub adapter pushes a branch with git', async () => {
@@ -126,7 +130,7 @@ test('a branch GitHub cannot rebase, where no squash is allowed, is refused for 
   const arm = gh([flags, ['--rebase', GH.noRebase()]]);
   await assert.rejects(arm.g.armMerge(3), own);
   assert.ok(!arm.calls.some(c => c.includes('--squash') || c.includes('--merge ')), 'no other method: the build makes the branch one commit');
-  const now = gh([flags, ['mergeStateStatus', { mergeStateStatus: 'CLEAN' }], ['--rebase', GH.noRebase()]]);
+  const now = gh([flags, ['headRefOid', { mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'abc' }], ['--rebase', GH.noRebase()]]);
   await assert.rejects(now.g.mergeIfReady(3), own);
   // A ruleset that refuses the squash leaves the rebase refusal standing.
   const rules = gh([['--rebase', GH.noRebase()], ['--squash', GH.squashRefused()]]);
@@ -148,31 +152,18 @@ test('the GitHub adapter creates a release once and reuses it after', async () =
   assert.ok(!again.calls.some(c => c.includes('release create')));
 });
 
-test('the rate guard reads the limit sparingly', async () => {
-  const f = fake([plenty]);
-  const guard = rateGuard({ every: 3 });
-  for (let i = 0; i < 7; i++) await guard.before(f.run);
-  assert.equal(f.calls.filter(c => c.includes('rate_limit')).length, 3);
+test('a budget the answer\'s headers show as low refuses the next call, with the reset time and no wait', async () => {
+  const reset = Math.floor(Date.now() / 1000) + 3600;
+  const f = fake([['api -i repos/o/r', `HTTP/2.0 200 OK\nX-Ratelimit-Remaining: 3\nX-Ratelimit-Reset: ${reset}\n\n{"private":true}`]]);
+  const g = github({ repo: 'o/r', run: f.run });
+  assert.equal(await g.visibility(), 'private');
+  await assert.rejects(g.visibility(), e => e instanceof RateLimited && e.retryAt === reset * 1000);
+  assert.equal(f.calls.length, 1);
 });
 
-test('the rate guard never sleeps: a low limit with a near reset throws RateLimited carrying the reset time', async () => {
-  const t = 1_000_000;
-  const run = async () => JSON.stringify({ resources: { core: { remaining: 10, reset: (t + 30_000) / 1000 }, graphql: { remaining: 4000, reset: 9e9 } } });
-  const guard = rateGuard({ floor: 50, now: () => t });
-  const t0 = Date.now();
-  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt === t + 30_000);
-  assert.ok(Date.now() - t0 < 1000, 'it returns at once instead of waiting');
-});
-
-test('the rate guard refuses a call when the reset is far off', async () => {
-  const run = async () => JSON.stringify({ resources: { core: { remaining: 3, reset: 9e9 }, graphql: { remaining: 3, reset: 9e9 } } });
-  const guard = rateGuard({ floor: 50, now: () => 0 });
-  await assert.rejects(guard.before(run), e => e instanceof RateLimited && e.retryAt > 0);
-});
-
-test('the rate guard backs off after GitHub says the limit is hit', async () => {
+test('the adapter backs off after GitHub says the limit is hit', async () => {
   const f = fake([plenty, ['pr close', new Error('gh exited 1: API rate limit exceeded')]]);
-  const g = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  const g = github({ repo: 'o/r', run: viaPrView(f.run) });
   await assert.rejects(g.closePr(1, 'x'));
   await assert.rejects(g.closePr(1, 'x'), e => e instanceof RateLimited);
 });
@@ -306,9 +297,9 @@ test('the github.pr.merged wait sends failed checks back for a fix once every ch
 
 test('one github.pr.merged check reads the pull request once', async () => {
   const f = fake([plenty, ['compare/abc...main', { files: [] }], ['pr view', JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', statusCheckRollup: [], headRefOid: 'abc', baseRefName: 'main', files: [] })]]);
-  const hub = github({ repo: 'o/r', run: f.run, guard: rateGuard({ now: () => 0 }) });
+  const hub = github({ repo: 'o/r', run: viaPrView(f.run) });
   assert.equal(await builtins({ github: hub }).waits['github.pr.merged'](ctx()), false);
-  assert.equal(f.calls.filter(c => c.includes('statusCheckRollup')).length, 1);
+  assert.equal(f.calls.filter(c => c.includes('commits/abc/check-runs')).length, 1, 'the checks of the head are read once');
 });
 
 test('the github code steps push, merge and release with the right arguments', async () => {
@@ -327,12 +318,6 @@ test('a wait check that throws stops the job as failed', async () => {
   const res = await runJob(db, { run: 'r1', runbook, ticket: { id: 'T-1' }, waits: { boom: () => { throw new Error('checks failed: gate'); } } });
   assert.equal(res.state, 'failed');
   assert.match(res.error, /checks failed: gate/);
-});
-
-test('the rate guard lets calls through when the limit cannot be read', async () => {
-  const guard = rateGuard();
-  await guard.before(async () => { throw new Error('gh: not logged in'); });
-  await guard.before(async () => '');
 });
 
 test('a squash merge writes only the title and number as its commit message, so no tracker id or pull request text reaches the history', async () => {
@@ -445,12 +430,15 @@ test('only the one required check named in config decides', async () => {
 test('a merge is held while the required check is red on main', async () => {
   const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
   const main = conclusion => ['commits/m1/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
-  const red = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
+  const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
+  const waiting = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
+  await assert.rejects(waiting.g.merge(3), e => e.notGreen && !e.mainRed);
+  assert.ok(!waiting.calls.some(c => c.includes('commits?sha=main') || c.includes('commits/m1')), 'a pull request that waits for its own checks never reads main');
+  const red = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
   assert.equal(await red.g.armMerge(3), 'merge-when-green');
   await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
   assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
   assert.ok(red.calls.includes('gh api repos/o/r/commits/m1/check-runs?check_name=gate&per_page=100'));
-  const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
   const green = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
@@ -659,8 +647,8 @@ test('a merge waits until every check of the head has reported and passed, from 
   // any `gh pr merge`, so the engine must hold it. The head holds a workflow that runs on pull requests.
   const gate = (status, conclusion = '') => ({ __typename: 'CheckRun', name: 'gate', status, conclusion });
   const at = (rollup, opts) => gh([
-    ['--json mergeStateStatus', { mergeStateStatus: 'CLEAN' }], // no branch protection: the host calls it ready
-    ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
+    // no branch protection: the host calls it ready
+    ['headRefOid', { title: 't', state: 'OPEN', mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: rollup }],
     ['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/gate.yml\n'],
     ['show abc:.github/workflows/gate.yml', 'on:\n  pull_request:\njobs: {}\n'],
   ], opts);
@@ -683,7 +671,7 @@ test('a merge waits until every check of the head has reported and passed, from 
   assert.ok(green.calls.some(c => c.startsWith('gh pr merge 3 --auto')));
   // Auto-merge refused while the head read green, and a check registered before the direct merge: still held.
   let reads = 0;
-  const late = gh([['--auto', GH.autoOff()], ['--json statusCheckRollup', { statusCheckRollup: [gate('COMPLETED', 'SUCCESS')] }],
+  const late = gh([['--auto', GH.autoOff()], 
     ['headRefOid', () => JSON.stringify({ title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', isCrossRepository: false, statusCheckRollup: [gate('COMPLETED', 'SUCCESS'), ...(reads++ ? [{ __typename: 'CheckRun', name: 'late', status: 'QUEUED' }] : [])] })]]);
   assert.equal(await late.g.armMerge(3), 'merge-when-green');
   assert.ok(!late.calls.some(c => c.startsWith('gh pr merge 3 --squash')), 'no direct merge');
@@ -780,7 +768,7 @@ test('a rerun of a check that already runs is a rerun that worked: the call and 
 test('archived reads whether GitHub keeps the repository read only', async () => {
   assert.equal(await gh([['api repos/o/r', { archived: true }]]).g.archived(), true);
   assert.equal(await gh([['api repos/o/r', { archived: false }]]).g.archived(), false);
-  assert.equal(await github({ run: fake([]).run, guard: rateGuard() }).archived(), false, 'no repository: nothing to hold');
+  assert.equal(await github({ run: fake([]).run }).archived(), false, 'no repository: nothing to hold');
 });
 
 test('a check cancelled again after its rerun is run again, up to three times, before it counts as failed (replay of a run that ended in a checks-failed fault)', async () => {
@@ -856,7 +844,7 @@ test('a pushed branch of 20000 long paths is compared in batches that each fit a
       if (line.includes('pr create')) return 'https://github.com/o/r/pull/9\n';
       return '';
     };
-    return { g: github({ repo: 'o/r', run, guard: rateGuard(), base: 'main' }), calls };
+    return { g: github({ repo: 'o/r', run, base: 'main' }), calls };
   };
   const { NO_CHANGE } = await import('../adapters/github.mjs');
   const equal = setup(false);

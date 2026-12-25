@@ -81,5 +81,6 @@ if (engine) {
     process.exitCode = 2;
   }
 }
+engine?.kernel?.close(); // its counts of GitHub calls, when it made them itself
 db.close();
 process.exit();

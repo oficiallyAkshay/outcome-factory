@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { hold, settle, release, SERVICES } from '../src/limiter.mjs';
 import { writeLimiter, namedWait } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX, min: LEAST, carry: CARRY } = SERVICES.github.slow['pr.new'];
 // The n-th turn asked for together from a quiet start: the carried ones come the least gap apart, then one gap apart.

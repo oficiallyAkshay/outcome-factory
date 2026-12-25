@@ -7,6 +7,12 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const lanes = [{ id: 'main', catchAll: true, slots: 5 }];
 const turn = async c => { await c.tick(); await c.settle(); };
@@ -83,6 +89,9 @@ test('files that cannot be read: it waits, never merges, and looks again', async
   delete s.clash[100];
   s.later();
   await turn(s.c);
+  assert.deepEqual(s.armedCalls, [], 'no timer of a minute repeats');
+  for (let i = 0; i < 5; i++) s.later(); // past the named deadline of 5 minutes
+  await turn(s.c);
   assert.deepEqual(s.armedCalls, [100]);
 });
 
@@ -123,7 +132,7 @@ test('the pull request that repairs a red main has the turn before an older one'
   assert.deepEqual(s.updated, [101]);
 });
 
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 
 // The adapter's read, on the shape GitHub's compare and pull request files answers have.
 test('mainClash names the first shared file and the pull request that changed it, and leaves docs/changes/ out', async () => {
@@ -137,7 +146,7 @@ test('mainClash names the first shared file and the pull request that changed it
     if (line.includes('commits/s2')) return JSON.stringify({ files: [{ filename: 'src/other.mjs' }] });
     return '';
   };
-  const gh = run => github({ repo: 'o/r', run, guard: rateGuard() });
+  const gh = run => github({ repo: 'o/r', run });
   assert.deepEqual(await gh(answer(['tests/step-retry-rule.test.mjs', 'src/other.mjs'], ['tests/step-retry-rule.test.mjs'])).mainClash(5), { file: 'tests/step-retry-rule.test.mjs', pr: 1070 });
   assert.equal(await gh(answer(['docs/changes/a.md', 'src/other.mjs'], ['docs/changes/a.md', 'src/mine.mjs'])).mainClash(5), null);
   await assert.rejects(gh(async () => '').mainClash(5));
