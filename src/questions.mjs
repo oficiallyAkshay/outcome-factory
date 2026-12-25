@@ -4,7 +4,7 @@
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
-import { choiceFaults, engineAct } from './choice-rules.mjs';
+import { choiceFaults, engineAct, promisesFact } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { pageUrl } from './pages.mjs';
@@ -186,8 +186,8 @@ export function settleChoice(q = {}, classes) {
   // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not
   // `needsOwner`). The run is sent back once before that, to mark it or to give choices (src/runner.mjs).
   if (!(q.choices ?? []).length)
-    return said && q.undoable === true && q.needsOwner !== true && !engineAct(said) ? { choice: said.slice(0, 500), why: 'It is the suggestion, and the run marked it as needing nothing from the owner and as undoable.' } : null;
-  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true && !engineAct(c));
+    return said && q.undoable === true && q.needsOwner !== true && !engineAct(said) && !promisesFact(said) ? { choice: said.slice(0, 500), why: 'It is the suggestion, and the run marked it as needing nothing from the owner and as undoable.' } : null;
+  const ok = (q.choices ?? []).filter(c => c && typeof c === 'object' && c.label && c.undoable === true && c.needsOwner !== true && !engineAct(c) && !promisesFact(c));
   if (!ok.length) return null;
   const named = ok.find(c => c.label.toLowerCase() === said.toLowerCase());
   return named ? { choice: named.label, why: 'It is the suggestion, it needs nothing from the owner, and it can be undone.' }
@@ -224,7 +224,9 @@ export async function raise(db, ticket, q, adapters = {}, { base = '', classes }
 // only the call and its reason go to the tracker ticket.
 export async function post(db, ticket, round, { tracker, chat } = {}, { base = '', classes } = {}) {
   const q = db.openQuestion(ticket);
-  const pick = q?.round === round ? settleChoice(q.body, classes) : null;
+  // A run that asks again right after a decision of the engine got no answer it could use: the second round goes to the owner.
+  const again = round > 1 && db.entries(ticket, 'decision').some(d => d.round === round - 1);
+  const pick = q?.round === round && !again ? settleChoice(q.body, classes) : null;
   if (pick && decide(db, ticket, round, pick)) { if (tracker?.comment) await answerToTracker(db, `${ANSWER_OWED}${ticket}:${round}`, tracker); return; }
   if (q?.round !== round || !db.addEntry({ ticket, kind: 'note', round, key: `qp:${ticket}:${round}`, body: { posted: 'asked' } })) return;
   const text = questionText(ticket, round, q.body, base, holdsOf(db, ticket, round, { live: true }));
@@ -447,7 +449,7 @@ function overAsk(db, t, q) {
 }
 // The tickets with a run that ended, kept in the read view until a run changes.
 const endedRunTickets = db => {
-  const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
+  const read = () => new Set(db.runTickets({ ended: true }));
   return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
 };
 // ---- A question lives only while its answer matters (OSS-4698) ---------------------------------------------------------
@@ -563,7 +565,7 @@ function scope(db, now) {
   lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
   if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
   if (before.steps === steps) return [];
-  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runTickets()));
   return db.openQuestionIds().filter(t => run.has(t));
 }
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every

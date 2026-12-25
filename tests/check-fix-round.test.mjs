@@ -6,13 +6,22 @@ import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
-import { github, rateGuard, failedLogTail, failedTestsIn, MAX_LOG } from '../adapters/github.mjs';
+import { github as realGithub, failedLogTail, failedTestsIn, MAX_LOG, useKernel } from '../adapters/github.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 // Live shape: the failed-jobs log of a pull request whose coverage check failed on changed lines no test runs
 // (`gh run view <run> --log-failed`, the coverage and summary jobs, captured 2026-12-20).
 const LOG = readFileSync(new URL('./fixtures/coverage-failed-log.txt', import.meta.url), 'utf8');
 const NAMED = 'src/claude-leftovers.mjs: changed lines no test runs: 564,565,566,567,568,569,585';
+
+// The branch a read of open pull requests by head asked for, as GitHub gives it back.
+const asked = line => ({ ref: decodeURIComponent(/head=[^:]*:([^&]+)/.exec(line)[1]) });
 
 test('the failing log of a pull request is read per failed job, its last lines, bounded and without host prefixes', async () => {
   const red = { __typename: 'CheckRun', name: 'coverage (22)', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
@@ -25,7 +34,7 @@ test('the failing log of a pull request is read per failed job, its last lines, 
     if (line.includes('run view 5 --log-failed')) return LOG;
     return '';
   };
-  const log = await github({ repo: 'o/r', run, guard: rateGuard() }).failedLog(3);
+  const log = await github({ repo: 'o/r', run }).failedLog(3);
   assert.ok(calls.some(c => c.includes('run view 5 --log-failed')));
   assert.ok(log.includes(NAMED), log);
   assert.match(log, /^== coverage \(22\)$/m);
@@ -35,7 +44,7 @@ test('the failing log of a pull request is read per failed job, its last lines, 
   assert.ok(failedLogTail(LOG.repeat(50)).length <= MAX_LOG);
   assert.equal(failedLogTail(''), '');
   // A log that cannot be read gives no log, never a failure.
-  const bad = github({ repo: 'o/r', guard: rateGuard(), run: async (cmd, args) => { const l = [cmd, ...args].join(' '); if (l.includes('rate_limit')) return '{}'; if (l.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] }); throw new Error('no log'); } });
+  const bad = github({ repo: 'o/r', run: async (cmd, args) => { const l = [cmd, ...args].join(' '); if (l.includes('rate_limit')) return '{}'; if (l.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] }); if (args[0] === 'api') return ''; throw new Error('no log'); } });
   assert.equal(await bad.failedLog(3), '');
 });
 
@@ -133,14 +142,14 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, url: 'https://github.com/o/r/pull/243', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 243, html_url: 'https://github.com/o/r/pull/243', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/243'; }
     if (line.startsWith('gh pr edit 243')) { pr.body = args[args.indexOf('--body') + 1]; pr.edits++; return ''; }
     return '';
   };
   // The gate as it ran: it reads the note from the pull request's body, never from the branch.
   const gate = () => noteFaults(/^Note: (.*)$/m.exec(pr.body)?.[1] ?? '', []);
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => ({ state: gate().length ? 'open' : 'merged', conflicting: false, behind: false, head: `h${pr.edits}`,
       checks: { failing: gate().length ? ['gate'] : [], pending: [], cancelled: [] } }),
     rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
@@ -180,7 +189,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, url: 'https://github.com/o/r/pull/251', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 251, html_url: 'https://github.com/o/r/pull/251', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 251')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/251'; }
     return '';
   };
@@ -191,7 +200,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
     const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
     return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
   };
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => {
       const conflicting = round === pr.conflictAt && !pr.settled;
       const red = !conflicting && !!gate();
@@ -244,7 +253,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, url: 'https://github.com/o/r/pull/253', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 253, html_url: 'https://github.com/o/r/pull/253', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 253')) { pr.body = args[args.indexOf('--body') + 1]; pr.opened.push(pr.body); return 'https://github.com/o/r/pull/253'; }
     return '';
   };
@@ -254,7 +263,7 @@ test('a late round that leaves the walkthrough out of its note keeps the steps t
     const steps = JSON.parse(/^Steps: (.*)$/m.exec(pr.body)?.[1] ?? '[]');
     return steps.filter(s => !CONTROLS.includes(s.target)).map(s => `the step "${s.text}" marks "${s.target}", which is no control of the app`).join('\n');
   };
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => {
       const conflicting = round === pr.conflictAt && !pr.settled;
       const red = !conflicting && !!gate();
@@ -330,16 +339,18 @@ test('a check that fails on main too starts no fix round and does not hold the m
     const line = [cmd, ...args].join(' ');
     calls.push(line);
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.open ? [{ number: 94, url: 'https://github.com/o/r/pull/94', body: '' }] : []);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.open ? [{ number: 94, html_url: 'https://github.com/o/r/pull/94', body: '', head: asked(line) }] : []);
     if (line.startsWith('gh pr create')) { pr.open = true; return 'https://github.com/o/r/pull/94'; }
     if (line.includes('commits/main/check-runs')) return JSON.stringify({ check_runs: onMain });
+    if (line.includes('compare/abc...main')) return JSON.stringify({ files: [], commits: [] });
+    if (line.startsWith('gh pr view 94 --json files')) return JSON.stringify({ files: [{ path: 'a.mjs' }] });
     if (line.startsWith('gh pr view 94')) return JSON.stringify({ state: pr.merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'UNSTABLE', statusCheckRollup: rollup,
       headRefName: 'of/S-1', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, changedFiles: 1, title: 't' });
     if (line.startsWith('git rev-parse --verify refs/heads/of/S-1')) return 'abc\n';
     if (line.startsWith('gh pr merge 94')) { pr.merged = true; return ''; }
     return '';
   };
-  const hub = github({ repo: 'o/r', run: gh, guard: rateGuard() });
+  const hub = github({ repo: 'o/r', run: gh });
   assert.deepEqual((await hub.pr(94)).checks.failing, [], 'the README check, red on main too, is not counted');
   assert.equal(await hub.mergeIfReady(94), 'merged', 'the host says unstable (a check it does not require failed), and that check is red on main too');
   pr.merged = false;
@@ -367,7 +378,7 @@ test('a failing check counts when main is green, still running or holds no run o
       if (line.startsWith('gh pr view')) return JSON.stringify({ state: 'OPEN', baseRefName: 'main', statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'FAILURE' }] });
       return '';
     };
-    return github({ repo: 'o/r', run: gh, guard: rateGuard() });
+    return github({ repo: 'o/r', run: gh });
   };
   for (const [name, main] of [['green on main', [{ id: 1, name: 'lint', status: 'completed', conclusion: 'success' }]],
     ['running on main', [{ id: 1, name: 'lint', status: 'in_progress', conclusion: null }]],
@@ -403,13 +414,13 @@ test('a build that names no kind opens its pull request as a fix, so the kind ch
   const gh = async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.startsWith('gh pr list --head')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, url: 'https://github.com/o/r/pull/665', body: pr.body }]);
+    if (line.includes('pulls?state=open&head=')) return JSON.stringify(pr.body == null ? [] : [{ number: 665, html_url: 'https://github.com/o/r/pull/665', body: pr.body, head: asked(line) }]);
     if (line.startsWith('gh pr create') || line.startsWith('gh pr edit 665')) { pr.body = args[args.indexOf('--body') + 1]; return 'https://github.com/o/r/pull/665'; }
     return '';
   };
   // The kind check as it ran (scripts/pr-kind.mjs): it reads the kind from the pull request's body.
   const red = () => !KINDS.includes(kindOf(pr.body));
-  const hub = { ...github({ repo: 'o/r', run: gh, guard: rateGuard() }),
+  const hub = { ...github({ repo: 'o/r', run: gh }),
     pr: async () => ({ state: red() ? 'open' : 'merged', conflicting: false, behind: false, head: 'h1', checks: { failing: red() ? ['kind', 'gate'] : [], pending: [], cancelled: [] } }),
     rerunFailed: undefined, // these tests are about the fix round's body: the first-failure rerun has its own test
     checks: async () => ({}), failedTests: async () => [], failedLog: async () => '== kind\nThis pull request names no kind.' };
@@ -457,7 +468,7 @@ test('the failing log keeps the cause lines above the tail of a long job', () =>
 test('a job stopped at its time limit has no log: its annotation and a hang hint go to the fix round', async () => {
   const red = { __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
   const notes = [{ message: 'The job has exceeded the maximum execution time of 15m0s' }, { message: 'The operation was canceled.' }];
-  const mk = (notesOf) => github({ repo: 'o/r', guard: rateGuard(), run: async (cmd, args) => {
+  const mk = (notesOf) => github({ repo: 'o/r', run: async (cmd, args) => {
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
     if (line.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] });
@@ -483,7 +494,7 @@ test('behindBase reads whether the pull request branch lacks commits of its base
       if (line.includes('compare/main...abc')) return JSON.stringify({ behind_by });
       return '';
     };
-    assert.equal(await github({ repo: 'o/r', run, guard: rateGuard() }).behindBase(4), want);
+    assert.equal(await github({ repo: 'o/r', run }).behindBase(4), want);
   }
 });
 

@@ -1,7 +1,8 @@
 // The one writer of a Done-when line's proof (owner, 2026-12-20): the planner's goal, a filing plan and a review that adds a proof all
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
-import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { repoKeyOf } from './child.mjs';
+import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges, measureFault } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -17,7 +18,8 @@ export function titleOnlyQuestion(question, title) {
   return ` ${q.join(' ')} `.includes(` ${t} `) && rest.length === 0;
 }
 
-export function proofsFaults(proofs, lines, { machines, repos } = {}) {
+export function proofsFaults(proofs, lines, { machines, repos, repoInfo } = {}) {
+  if (repoInfo && Array.isArray(proofs)) { const r = resolveProofRepos(proofs, repoInfo); if (r.faults.length) return r.faults.map(f => `proofs: ${f}`); proofs = r.proofs; }
   const have = typeof lines === 'number' ? Array.from({ length: lines }, (_, i) => ({ line: i + 1 })) : lines ?? [];
   if (proofs === undefined) return [];
   if (!Array.isArray(proofs)) return ['proofs is not a list of { line, proof }'];
@@ -79,14 +81,44 @@ export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.
 export function coverFaults(proofs, reasons, lines, opts = {}) {
-  return [...proofsFaults(proofs, lines, opts), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+  const unnamed = (Array.isArray(proofs) ? proofs : []).flatMap((p, i) => { const f = measureFault(p?.proof); return f ? [`proofs[${i}]: line ${p.line} proof is refused: ${f}`] : []; });
+  return [...proofsFaults(proofs, lines, opts), ...unnamed, ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+}
+
+// A short repository name in a proof's source (or its evidence) becomes the full owner/name of the one repository of `info`
+// (adapters.repos: { key: { github } }) that it names, by its key or by the name part of its GitHub name; a name that matches no
+// repository, or more than one, is a fault, since a proof that names a repository the engine cannot find is never read.
+// Returns { proofs: a copy with each name resolved, faults }. A name with a slash is taken as given.
+export function resolveProofRepos(proofs, info) {
+  const faults = [], keys = Object.keys(info ?? {});
+  const full = name => {
+    if (typeof name !== 'string' || name.includes('/')) return name;
+    const key = repoKeyOf(name, info), gh = key && info[key]?.github;
+    if (gh) return gh;
+    faults.push(`source.repo "${name}" matches no repository of the engine${keys.length ? ` (${keys.join(', ')})` : ''}: give a key or owner/name of one it has`);
+    return name;
+  };
+  const src = (s, at) => {
+    if (!s || typeof s !== 'object') return s;
+    const out = { ...s };
+    if (typeof out.repo === 'string') out.repo = full(out.repo);
+    if (Array.isArray(out.evidence)) out.evidence = out.evidence.map(e => src(e));
+    return out;
+  };
+  const out = (proofs ?? []).map(p => (p?.proof?.source ? { ...p, proof: { ...p.proof, source: src(p.proof.source) } } : p));
+  return { proofs: out, faults: [...new Set(faults)] };
 }
 
 // Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing. by: who writes
 // ('owner', or an agent's name). An edit that loosens a line's proof (src/proof-typed.mjs loosenings) is the owner's only: from anyone
 // else it throws with code 'owner_only'. Each edit of a proof is recorded on its line (src/db.mjs setTypedProof).
-export function writeProofs(db, outcome, proofs, { machines, repos, by = 'agent' } = {}) {
+export function writeProofs(db, outcome, proofs, { machines, repos, repoInfo, by = 'agent' } = {}) {
   if (!proofs?.length) return 0;
+  if (repoInfo) {
+    const r = resolveProofRepos(proofs, repoInfo);
+    if (r.faults.length) throw Object.assign(new Error(`${outcome}: ${r.faults.join('; ')}`), { faults: r.faults });
+    proofs = r.proofs;
+  }
   const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines, repos });
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
   const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));

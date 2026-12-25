@@ -42,7 +42,7 @@ test('gate.yml runs the kind check on each pull request, again on an edited desc
   assert.match(gate, /types: \[opened, synchronize, reopened, edited\]/);
   assert.match(gate, /ref: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}'/, 'the check comes from the base, never from the pull request it judges');
   assert.match(gate, /then node scripts\/pr-kind\.mjs;[^\n]*\n\s+env:\n\s+PR_BODY: \$\{\{ github\.event\.pull_request\.body \}\}/);
-  assert.match(gate, /needs: \[scope, test, test-mac, pack, kind, note\]/);
+  assert.match(gate, /needs: \[scope, test, newest, test-mac, pack, kind, note\]/);
 });
 
 test('the release sets the version from merged kinds, the app repository too, and asks no one to raise package.json', () => {
@@ -82,7 +82,8 @@ test('the build result carries the kind, the pull request says it, and the revie
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
   await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { status: 'done', result: 'r', prKind: 'fix' } }, step: {} });
-  assert.match(body, /^Closes T-1\b[\s\S]*\n\nKind: fix$/);
+  assert.match(body, /^Built by Outcome Factory\.\n\nKind: fix$/);
+  assert.doesNotMatch(body, /T-1/, "the pull request names no ticket");
   assert.equal(kindOf(body), 'fix');
   const kids = code['outcome.children']({ db, ticket: db.ticket('G') });
   assert.deepEqual(kids.find(k => k.id === 'T-1').pull, { number: 12, kind: 'fix' }, 'the review input: the pull request and its kind');

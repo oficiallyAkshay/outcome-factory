@@ -10,8 +10,14 @@ import { createApi } from '../src/api.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { github } from '../adapters/github.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 

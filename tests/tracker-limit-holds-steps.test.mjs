@@ -193,3 +193,13 @@ test('near a limit, reads wait and writes still go out', async () => {
   await assert.rejects(call({ query: '{issues{id}}' }), /calls kept for writes/);
   await call({ query: 'mutation{issueUpdate}' });
 });
+
+test('a GitHub rate limit that ends is no recovery: three limits in a day file no fix ticket', async () => {
+  const h = await held({ message: 'GraphQL: API rate limit already exceeded for user ID 1. (mergePullRequest)', retryAt: t => t + HOUR });
+  await h.settle();
+  assert.ok(h.db.alarms().some(a => a.key === 'engine:github-limit'), 'the limit is named');
+  h.advance(2 * HOUR); await h.settle();
+  const row = h.db.alarmRows().find(a => a.key === 'engine:github-limit');
+  assert.equal(row.count, 0, 'the alarm is cleared');
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'the end of a limit counts no recovery');
+});

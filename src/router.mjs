@@ -74,6 +74,10 @@ export function holdReason(db, t, ctx) {
   if (sign) return { code: 'signed', text: sign === t.id ? 'held: a stop sign is on it' : `held: the stop sign on ${sign}`, sign };
   if (heldBy(t)) return { code: 'intent', text: heldBy(t) };
   if (isGate(t)) return { code: 'gate', text: 'a gate: it closes with its outcome' };
+  // A ticket with a job whose repository the engine does not list (the repository left the config after the job was set) holds too:
+  // its run would only break at the agent step with no cause (src/unstick.mjs unknownRepoRule sets the flag).
+  const unlisted = t.job && t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
+  if (unlisted) return { code: 'unknownrepo', text: unlisted };
   if (!t.job) {
     if (repoLabels(t).length > 1) return { code: 'tworepos', text: TWO_REPOS_TEXT(repoLabels(t)) };
     const unknown = t.repo ? (ctx?.unknown ? ctx.unknown.get(UNKNOWN_REPO(t.id, t.repo)) : db.keyed(UNKNOWN_REPO(t.id, t.repo))[0]?.body.text) : null;
@@ -558,7 +562,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
-  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !busy.has(t.id) && holdOf(t, false) === null);
+  const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !settled(t) && !busy.has(t.id) && holdOf(t, false) === null); // a finished ticket is held by its stage: no hold is built for it
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
   const seat = L.seat;
@@ -617,11 +621,16 @@ const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return 
 // The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
-export const slotOrder = db => (a, b) =>
-  (db.ticket(b.ticket)?.priority === 1) - (db.ticket(a.ticket)?.priority === 1)
-  || cellGone(db, a.id) - cellGone(db, b.id)
-  || agentDone(db, b) - agentDone(db, a)
-  || waitedSince(db, a) - waitedSince(db, b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays
+// read at first ask only, because cellGone writes the step of a lost cell (adapters/agent/cells.mjs backgroundLost).
+export const slotOrder = db => {
+  const once = read => { const seen = new Map(); return r => { let v = seen.get(r.id); if (v === undefined) seen.set(r.id, v = read(r)); return v; }; };
+  const urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));
+  return (a, b) => urgent(b) - urgent(a)
+    || gone(a) - gone(b)
+    || built(b) - built(a)
+    || since(a) - since(b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
 
 // "2nd of 3 runs that wait for this machine, 12 min", for a run that found no free slot; '' for one that has not.
 function slotPlace(db, r) {

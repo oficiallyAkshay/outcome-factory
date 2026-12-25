@@ -20,7 +20,7 @@ import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
-import { LOOK_BACK } from './look-again.mjs';
+import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -257,17 +257,19 @@ async function heldList(c) {
   c.carry = !!before?.goesOn && !c.found.length && c.out?.status === 'done' && left.length > 0;
   return GO;
 }
+// A redo of this run (a conflict or failed checks sends the build again) opens a send-back once more: the earlier round used it up.
+const redoTag = c => { const n = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length; return n ? `:redo${n}` : ''; };
 const bareGateFail = c => doneAgent(c) && !c.found.length && !c.carry && gateFailed(c.out);
 
 // A report that says its gate failed and gives no `findings` list goes back once for that list, open items only, before any
 // list in words is read: the first numbered list of such a report is often the work it finished (src/build-findings.mjs).
 function gateFailBack(c) {
-  return bareGateFail(c) && !Array.isArray(c.out.findings) && !declaresNoFindings(c.out) ? back(`gate-fail:${c.at}`, GATE_BACK) : GO;
+  return bareGateFail(c) && !Array.isArray(c.out.findings) && !declaresNoFindings(c.out) ? back(`gate-fail:${c.at}${redoTag(c)}`, GATE_BACK) : GO;
 }
 
 // A gate that failed with an empty findings list disagrees with itself: it goes back once for the field to fix.
 function gateAgree(c) {
-  return bareGateFail(c) && Array.isArray(c.out.findings) && !(c.out.leftOut?.length) ? back(`gate-agree:${c.at}`, GATE_AGREE) : GO;
+  return bareGateFail(c) && Array.isArray(c.out.findings) && !(c.out.leftOut?.length) ? back(`gate-agree:${c.at}${redoTag(c)}`, GATE_AGREE) : GO;
 }
 
 // A gate that failed with findings that do not say whose call each is goes back once for the `needsOwner` field on each.
@@ -334,6 +336,8 @@ async function undoneFile(c) {
   const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts) : [];
   if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
   if (!runs.length && !own.length) return GO;
+  // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
+  if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
   const why = [...runs, ...own].join('; ');
   if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, why) }; return GO; }
   return end(c.lookLater(null, why));

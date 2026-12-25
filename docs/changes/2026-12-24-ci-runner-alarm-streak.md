@@ -1,0 +1,1 @@
+A single failed pass of the CI runner watch no longer raises the engine:ci-runner alarm: it needs three failed passes in a row, as the GitHub poll does, so a passing network fault no longer raises and clears it again and again.

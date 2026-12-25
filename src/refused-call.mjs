@@ -31,11 +31,15 @@ export function retryRefused(db, key) {
   try { forget(db, id.slice(0, at), id.slice(at + 1), 'try again'); } catch {}
   return true;
 }
+// The closing row of a call that is no longer made: its last refusal in the log is closed.
+function close(db, name, target) {
+  try { if (db.outboundLogs({ call: name }).filter(r => r.target === target && ['refused', 'good'].includes(r.event)).at(-1)?.event === 'refused') db.outboundLog({ call: name, target, event: 'good', why: 'call stopped' }); } catch {}
+}
 // A target taken out of the settings has no refusal: its alarm and its stored inputs go.
 export function pruneRefused(db, name, targets) {
   const keep = new Set([...targets].map(t => `${name}:${t}`)), head = `${STORE}${name}:`;
   try {
-    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`); }
+    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`, { force: true }); close(db, name, k.slice(STORE.length + name.length + 1)); }
   } catch {}
 }
 
@@ -66,7 +70,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
         try { held = await within({ name, target }, () => call({ login: true })); e = null; } catch (second) { if (!isStopFault(second, { named })) throw second; e = second; }
       }
       if (e) {
-        const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300);
+        const untried = lender && e.signIn === 'login' && !e.lentTried, answer = String(e.message ?? e).slice(0, 300) + (e.status && !String(e.message ?? '').includes(String(e.status)) ? ` (answered ${e.status})` : '');
         try {
           db.kv(store, hash); db.kv(`${PARTS}${id}`, JSON.stringify(parts));
           const text = `${name} of ${target} was refused: ${answer}. ${untried ? 'The engine holds another sign-in for this kind of call that was not tried. ' : ''}Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.`;
@@ -77,7 +81,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
         return SKIPPED;
       }
     }
-    try { db.kvDelete(store); db.kvDelete(`${PARTS}${id}`); db.clearAlarm(refusedKey(name, target)); } catch {}
+    try { db.kvDelete(store); db.kvDelete(`${PARTS}${id}`); db.clearAlarm(refusedKey(name, target), { force: true }); } catch {} // a good answer
     return held;
   })().finally(() => inflight.delete(id));
   inflight.set(id, run);

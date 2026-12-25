@@ -311,3 +311,20 @@ test('the copy of the live work database runs off the engine thread: a locked da
     assert.ok(gap < 4000, `the engine thread was held ${gap} ms while the copy waited 5 s on the lock`);
   } finally { clearInterval(tick); lock.exec('ROLLBACK'); lock.close(); }
 });
+
+test('an update does not switch while the live work database fails its damage check', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, readlinkSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { open } = await import('../src/db.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const live = join(mkdtempSync(join(tmpdir(), 'of-live-')), 'work.db');
+  const made = open(live);
+  made.raw.exec(`PRAGMA ignore_check_constraints=ON; INSERT INTO reports (outcome,kind,at,body) VALUES ('bad','neither',1,'{}')`);
+  made.close();
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, fetchImpl: await tarball() });
+  assert.match(r.error, /^check: the work database failed its integrity check/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
+  assert.equal(existsSync(join(home, '0.2.0')), false);
+});
