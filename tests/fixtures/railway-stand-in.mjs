@@ -5,7 +5,7 @@
 // removes nothing), `echo` (every answer is an error that quotes the Authorization header back), `lag` (list calls before a copy shows),
 // `failed` (new instances end FAILED), `logs` (the build log lines of a failed one), `limit` (every answer is a 429 with this Retry-After, in seconds, as Railway answers past its hourly limit),
 // `stuck` (the ids a delete never removes), `limited` (every call answers 429 Too Many Requests, with `{ after }` seconds in its
-// Retry-After header, or none when `after` is not set).
+// Retry-After header, or none when `after` is not set), `listFails` (the project's list answers an error).
 import { createServer } from 'node:http';
 import { open } from '../../src/db.mjs';
 import { openBurst, burstOf, burstTick } from '../../src/burst.mjs';
@@ -41,6 +41,7 @@ export async function standIn() {
       if (op === 'cellBuildLog') return send({ data: { buildLogs: s.logs ?? [] } });
       if (op === 'cellStop') { s.onStop?.(v.id); if (v.id === 'svc-template') s.templateGone = true; if (!s.keep && !s.stuck.has(v.id)) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
       if (op === 'cellList') {
+        if (s.listFails) return send({ errors: [{ message: 'list unavailable' }] }, 500);
         for (const p of s.pending) if (p.after-- <= 0) s.services.set(p.id, { status: s.failed ? 'FAILED' : s.slow ? 'DEPLOYING' : 'SUCCESS', url: null, n: p.n });
         s.pending = s.pending.filter(p => !s.services.has(p.id));
         return send({ data: { project: { services: { edges: ['svc-template', ...s.services.keys()].map(id => ({ node: { id } })) } } } });
