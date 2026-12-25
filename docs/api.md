@@ -74,6 +74,11 @@ lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticke
 on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
 
+The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a
+person's note, a check-in) builds it again at the next read. A note, a status or a proof the engine writes on a ticket changes no row, so
+the list stays. A field that only the clock or a stored engine mark moves (the time of a next check, the place of a run) can be up to
+30 seconds old.
+
 ## Runs
 
 A run's `state` is `running`, `waiting`, `interrupted`, `cancelling`, `cancelled`, `superseded`, `done` or `failed`.
