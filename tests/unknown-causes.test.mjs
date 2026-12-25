@@ -51,7 +51,7 @@ test('a process that exits with a code of its own is no agent-killed', async () 
   assert.equal(e.faultCause, undefined);
 });
 
-test('a release note that breaks the writing rules after every send-back ends as note-refused', async () => {
+test('a release note that breaks the writing rules after every send-back no longer ends as note-refused', async () => {
   const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
@@ -64,9 +64,10 @@ test('a release note that breaks the writing rules after every send-back ends as
   const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
   let res = await executeRun(db, 'ABC-1#1', engine);
   for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
-  const rec = faults(db).at(-1);
-  assert.equal(rec.body.code, 'note-refused', JSON.stringify(res));
-  assert.equal(rec.body.step, 'build/pr');
+  // The pull request opens with no note once the send-backs are spent, so the run ends with no fault record and no question.
+  assert.equal(faults(db).filter(f => f.body.code === 'note-refused').length, 0, JSON.stringify(res));
+  assert.notEqual(res.state, 'failed', JSON.stringify(res));
+  assert.ok(db.pr('ABC-1#1'), 'the pull request opened');
 });
 
 test('a pull request that keeps falling behind its base leaves a behind-base record, and the merge goes on', async () => {
