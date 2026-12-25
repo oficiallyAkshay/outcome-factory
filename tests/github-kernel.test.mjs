@@ -1,4 +1,5 @@
 // The one maker of GitHub calls (src/github-kernel.mjs) and its socket for job processes (src/github-kernel-socket.mjs).
+import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -105,7 +106,7 @@ test('an app low on calls by its headers is not asked again before the reset', a
   assert.deepEqual(who(calls), ['ghs_one', 'ghs_two']);
 });
 
-test('an app with no access to a repository leaves it to the login for an hour; a real 404 is not remembered', async () => {
+test('an app with no access to a repository leaves it to the login until an engine start or Try again; a real 404 is not remembered', async () => {
   let t = Date.now();
   const { kernel, calls } = world((args, token) => {
     if (args[2].startsWith('repos/o/closed') && token !== 'login') throw fault('404 Not Found', 'Not Found (HTTP 404)');
@@ -122,7 +123,11 @@ test('an app with no access to a repository leaves it to the login for an hour; 
   t += 3_600_001;
   calls.length = 0;
   await kernel.get('repos/o/closed/pulls/3');
-  assert.equal(who(calls)[0], 'ghs_one');
+  assert.equal(who(calls)[0], 'login', 'a refused sign-in is not tried again on a timer');
+  calls.length = 0;
+  await forget({ kvDelete: () => 1, kv: () => null }, 'x', 'y');
+  await kernel.get('repos/o/closed/pulls/4');
+  assert.equal(who(calls)[0], 'ghs_one', 'Try again lets it be tried once');
 });
 
 test('with no pool the login reads; a write is sent once and only with the login', async () => {
