@@ -597,6 +597,30 @@ for (const [email, moved] of [['noreply@outcome-factory.invalid', false], ['stra
   await assert.rejects(g.merge(9, { method: 'squash' }), e => moved ? e.faultCause === 'head-moved' : e.faultCause !== 'head-moved' && /checks/.test(e.message));
 });
 
+// The run record of the fault of 2026-12-25 (OSS-5167 build/make): a timed job's commit under a directPaths path moved the base while
+// the step ran. The step's worktree had rebased onto the moved base, so that commit sat above the step's start and counted as its own.
+test('base-guard: a directPaths commit that the step\'s worktree only rebased onto is not the step\'s own', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(engine, 'init', '-q', '-b', 'main');
+  const commit = (cwd, f, text, msg) => { writeFileSync(join(cwd, f), text); git(cwd, 'add', f); git(cwd, 'commit', '-q', '-m', msg); };
+  commit(engine, 'a.txt', '1\n', 'first');
+  const start = git(engine, 'rev-parse', 'HEAD').trim();
+  // Another writer's clone makes the note; the step's worktree only fetches it.
+  const other = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  execFileSync('git', ['clone', '-q', engine, other], { stdio: 'pipe' });
+  commit(other, 'notes.txt', 'n\n', 'a note');
+  const noteSha = git(other, 'rev-parse', 'HEAD').trim();
+  git(engine, 'fetch', '-q', other, 'main:moved');
+  git(engine, 'checkout', '-q', '-b', 'work', 'main');
+  commit(engine, 'w.txt', 'w\n', 'step work');
+  git(engine, 'rebase', '-q', 'moved');
+  const mine = git(engine, 'rev-parse', 'HEAD').trim();
+  const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
+  const own = await g.ownCommits(engine, start);
+  assert.ok(own.includes(mine), 'the step\'s own rewritten commit is its own');
+  assert.ok(!own.includes(noteSha), 'the other job\'s commit is not');
+});
+
 // Replay of OSS-5821 step build/merged: the pictures commit changed a picture the branch already held, so it was no foreign head.
 test('base-guard: a head that is the engine\'s push plus a pictures commit that replaces a picture is put back and the merge waits', async () => {
   const { clone, commit, tip } = repos();
