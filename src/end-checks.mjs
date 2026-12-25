@@ -20,7 +20,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, recordSkips, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -321,11 +321,14 @@ function noFindingsNote(c) {
 // waits and looks again later (src/look-again.mjs), so a ticket filed from a part left undone never files that part again.
 async function undoneBack(c) {
   const reviews = laterSteps(c).some(x => x.run === 'outcome.apply');
-  const all = c.step.kind === 'agent' && !c.required && !reviews ? undoneEntries(c.out) : [];
-  const self = nowTicket(c), copy = e => e.state === 'new' && sameLine(self, e.part);
+  const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews;
+  // A part marked skipped on an answer of the owner is no open part: a note is written, no ticket is filed (recordSkips).
+  const skips = mine ? skippedParts(c.db, self, c.out) : [];
+  const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)) : [];
+  const copy = e => e.state === 'new' && sameLine(self, e.part);
   // The state field decides: running waits, own waits, new is filed in its repo. A new part that equals the ticket's title or a Done-when line is the ticket itself.
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
-  c.undone = { self, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
+  c.undone = { self, skips, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
   if (!all.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
@@ -336,7 +339,8 @@ async function undoneBack(c) {
 }
 
 async function undoneFile(c) {
-  const { self, runs, own, parts } = c.undone;
+  const { self, skips = [], runs, own, parts } = c.undone;
+  if (skips.length) recordSkips(c.db, self, skips);
   const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts) : [];
   if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
   if (!runs.length && !own.length) return GO;

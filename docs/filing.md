@@ -288,6 +288,10 @@ reads these fields and nothing in the words of `result` (`gate`, `findings`, `le
 sentence such as "Not built:" or "is not done", "still runs" or a ticket id inside a part files nothing, waits for nothing and picks no
 repository. A missing or wrong-typed field goes back to the agent with the shape named, and after two returns the step fails with the
 fault code `result-field`. A run already in flight with an older shape (an entry that is a plain text) is sent back like any wrong shape.
+An entry may add `"skipped":{"ticket","round"}`, the question and round of an answer in which the owner told the ticket to skip that part.
+The engine checks that this answer exists on the ticket, its outcome or a ticket under it, and that the owner gave it: an answer the engine decided
+for him is none. A checked mark files no ticket; the engine writes one note on the ticket and one on its outcome with the part and his words, and the
+line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is filed as any other open part. No word of the part is read.
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
 to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
 A `new` part is sent back once to carry on, and a part it still lists is then filed in its `repo` under the build's parent, on the
