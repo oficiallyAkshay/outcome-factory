@@ -30,7 +30,7 @@ export const RAISED = {
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
   'branch-unread': 'The branch of a run is in neither the local branches nor the remote ones, so its changes cannot be read',
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
-  'pr-closed': 'The pull request of the run was closed without merging, so its work did not land',
+  'pr-closed': 'The pull request of the run was closed without merging, and opening it again did not hold',
   'unknown-revision': 'Git refused a revision or branch name that this checkout does not hold',
   'push-screen-unset': 'The push hook found no settings file, so the private patterns were not checked and the push failed',
   'saved-commit-missing': 'The saved commit of a run is on neither the local branch nor the remote one, so the run does not start',
