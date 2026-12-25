@@ -892,7 +892,8 @@ export function cleared(db, ticket, stops) {
     const heldPaths = e => db.entries(ticket, 'note').find(n => n.key === `screen-paths:${ticket}:${e.body?.screen}`)?.body?.text.split('\n') ?? [];
     const prior = db.entries(ticket, 'question').filter(e => e.body?.screen && e.body.screen !== key && paths.every(p => heldPaths(e).includes(p)))
       .map(e => ({ e, r: ruling(db, ticket, e, GO) })).findLast(x => x.r && TAKE_OUT.includes(x.r.choice));
-    if (prior) {
+    // Lines only an earlier commit holds are not written again: the question says where they are instead (below).
+    if (prior && !stops.every(s => s.lines.every(l => l.gone))) {
       const sentKey = `taken-again:${ticket}:${paths.join('\n')}`, error = refusal(`${reason}; the owner had these lines taken out: they are written again`);
       if (db.entrySeq(sentKey)) throw Object.assign(error, { final: true });
       throw Object.assign(error, { ownerKey: sentKey, rewrites: inCommit(stops), sendBack: [
