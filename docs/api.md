@@ -68,11 +68,16 @@ Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a pl
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 
 `GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
-`parent`, `line`, `created`, `opened`, `updated` and `short: true`. Every ticket stays in the list at the same place, so the count,
+`parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,
 the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
 lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
 on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
+
+The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a
+person's note, a check-in) builds it again at the next read. A note, a status or a proof the engine writes on a ticket changes no row, so
+the list stays. A field that only the clock or a stored engine mark moves (the time of a next check, the place of a run) can be up to
+30 seconds old.
 
 ## Runs
 
@@ -297,6 +302,10 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 `typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting`, `met` or `not met` from the
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+
+**Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) his recorded answer on a ticket under the line meets it as a waived line; a closed ticket with no answer does not. With `pick: false` the line review, or the outcome's review, judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
+
+**Remove many proofs.** `DELETE /api/tickets/:id/proofs` with `{ by: "owner", lines: [{ line, reason, pick? }] }` does the same for a list. Each line is taken or refused on its own: 200 with `results: [{ line, taken, code?, why? }]`. A caller that is not the owner is refused whole (403).
 
 **Mark a line met by hand.** `POST /api/tickets/:id/lines/:line/met` with `{ by: "owner", reason }` stores one open line met, as a waived line: `settled: { kind: "waived", ticket, round: null, by, at, reason }`, so every reader shows who, when and why. The proof (target, hold and source) does not change. A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 with code `no_reason`; a met line or a closed outcome is 409.
 
@@ -769,8 +778,8 @@ change sends `board`. The engine holds the rows it last sent, as the full ticket
 outcome, line or entry, a lane setting or a config reload) it sends a `ticket` message for each row that moved: the ticket the change
 touched and each other ticket whose lane, explain, order or lines it moved. The read of the stored marks every 10 seconds sends the
 rows a clock time moved (a capacity wait that ended, a look that fell due). A window that holds the full list and applies each `ticket`
-message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change, a number from before a
-restart, and the moment the change turns on send `reset`: read the whole list again.
+message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change or
+a row a clock time moved, any number from before a restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`; `GET /api/throughput` also on `throughput`. It is not replayed after a gap; a client that reconnects reloads them.
