@@ -102,7 +102,9 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   const [first, gone] = await look();
   assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main'), closed: true, conflict: false, failed: false, clash: null }]);
   assert.deepEqual([first.closed, first.conflict, first.failed, first.clash], [false, false, false, null]);
-  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'in_progress', null, 1]], false, ['["screen","success"]'], null]);
+  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'open', null, 1]], false, ['["screen","success"]'], null]);
+  state.runs = [{ ...state.runs[0], status: 'queued' }];
+  assert.equal((await look())[0].signature, first.signature, 'a run that only waits for a machine, or starts, is no change');
   const tip = w.onMain({ 'b.txt': 'theirs' }, 'Change b (#3)');
   const [moved] = await look();
   assert.deepEqual([moved.signature, moved.main], [first.signature, tip]);
