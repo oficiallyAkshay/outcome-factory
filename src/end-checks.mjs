@@ -302,8 +302,9 @@ function requiredEnd(c) {
 }
 
 // A report whose "gate" field says fail never closes with its findings dropped: after the send-back above, one with no findings fails the step.
+// A report that names its open work in `leftOut` drops nothing: the undone check files, or waits for, each part (the same rule as gateAgree).
 function gateNoFindings(c) {
-  return bareGateFail(c) && !declaresNoFindings(c.out) ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true })) : GO;
+  return bareGateFail(c) && !declaresNoFindings(c.out) && !undoneEntries(c.out).length ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true })) : GO;
 }
 
 // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
