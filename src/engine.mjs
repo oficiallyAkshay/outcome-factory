@@ -20,7 +20,7 @@ import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { writeLimiter } from './pr-limit.mjs';
 import { createKernel } from './github-kernel.mjs';
-import './github-process.mjs'; // gives the adapter its kernel maker
+import { nameKernel } from './github-process.mjs'; // loading it also gives the adapter its kernel maker
 import { createKernelClient, socketPathFor, SOCKET_ENV } from './github-kernel-socket.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
 import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
@@ -420,6 +420,7 @@ export async function allSteps(cfg, adapters, rules = {}) {
 export default async function engine({ config, db }) {
   process.env.OF_CONFIG ??= resolve(config);
   const built = await buildEngine(loadConfig(config, { job: true }), { db, job: true });
+  nameKernel(built.kernel); // a caller in this job that is handed no kernel uses this one, not a bare one of its own
   built.adapters.door ??= remoteDoor(); // a job holds no API server: its plans go to the serving engine's door (src/remote-door.mjs)
   return built;
 }

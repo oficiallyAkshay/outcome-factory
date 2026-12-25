@@ -103,12 +103,12 @@ test('each gh call names the budget it spends', () => {
 
 // A pool's lent token: the REST reads go with it, and the login keeps everything else.
 const lease = (secret = 'ghs_lent') => JSON.stringify({ app: 'reads', secret, lease: 'L1', lease_ends_at: new Date(Date.now() + 3_600_000).toISOString() });
-function world({ lendFails = false, lentAnswer } = {}) {
+function world({ lendFails = false, noRoom = false, lentAnswer } = {}) {
   const calls = [];
   const standIn = async (cmd, args, opts) => {
     const token = opts?.env?.GH_TOKEN ?? 'login';
     calls.push(`${token}: ${cmd} ${args.join(' ')}`);
-    if (cmd === 'pool') { if (args[0] === 'lend' && lendFails) throw Object.assign(new Error('no app can lend'), { code: 3 }); return args[0] === 'lend' ? lease() : ''; }
+    if (cmd === 'pool') { if (args[0] === 'lend' && lendFails) throw Object.assign(new Error('no app can lend'), { code: 3 }); return args[0] !== 'lend' ? '' : noRoom ? JSON.stringify({ reset_at: new Date(Date.now() + 600_000).toISOString() }) : lease(); }
     if (args.includes('rate_limit')) return limits(5000, 5000);
     if (token !== 'login' && lentAnswer) return lentAnswer(args);
     if (args[0] === 'pr') return JSON.stringify({ state: 'OPEN', statusCheckRollup: [], headRefName: 'b', headRefOid: 'abc' });
@@ -165,8 +165,17 @@ test('the pool is told the budget the lent token has left, as the answer\'s head
   assert.ok(calls.some(c => /^login: pool report L1 --remaining 4321 --reset-at /.test(c)), calls.join('\n'));
 });
 
-test('a pool that lends nothing makes a read wait, with no call of the login, and is not asked again at once', async () => {
+test('a pool command that fails makes a read wait with an error that names it, with no call of the login', async () => {
   const { g, calls } = world({ lendFails: true });
+  const failed = e => e.kind === 'transient' && e.github && e.retryAt > Date.now() && /pool lend github-reads/.test(e.message);
+  await assert.rejects(g.merged('o/r#7'), failed);
+  await assert.rejects(g.merged('o/r#7'), failed);
+  assert.deepEqual(asked(calls, 'gh api repos/o/r'), []);
+  assert.equal(calls.filter(c => c.includes('pool lend')).length, 1);
+});
+
+test('a pool with no room makes a read wait, with no call of the login, and is not asked again at once', async () => {
+  const { g, calls } = world({ noRoom: true });
   await assert.rejects(g.merged('o/r#7'), e => e instanceof RateLimited);
   await assert.rejects(g.merged('o/r#7'), e => e instanceof RateLimited);
   assert.deepEqual(asked(calls, 'gh api repos/o/r'), []);

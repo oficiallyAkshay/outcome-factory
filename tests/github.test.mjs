@@ -56,7 +56,7 @@ test('a failed ancestor check other than "not an ancestor" is a failure, not a r
 });
 
 test('the GitHub adapter reuses an open pull request for the branch', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 7, url: 'https://github.com/o/r/pull/7' }]]]);
+  const { g, calls } = gh([['pulls?state=open&head=o:b', [{ number: 7, html_url: 'https://github.com/o/r/pull/7', body: 'x', head: { ref: 'b' } }]]]);
   assert.equal(await g.openPr({ branch: 'b', title: 't', body: 'x' }), 'https://github.com/o/r/pull/7');
   assert.ok(!calls.some(c => c.includes('pr create')));
 });
@@ -456,7 +456,7 @@ test('recent-merges-on-named-files: the adapter lists pull requests merged in th
 });
 
 test('the open pull requests on the engine branch prefix are listed, and a stray one is closed with a comment', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 7, headRefName: 'of/b-cd4a8a25abc2' }, { number: 8, headRefName: 'feature/x' }]]]);
+  const { g, calls } = gh([['pulls?state=open', [{ number: 7, head: { ref: 'of/b-cd4a8a25abc2' } }, { number: 8, head: { ref: 'feature/x' } }]]]);
   assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/b-cd4a8a25abc2' }]);
   await g.closePr(7, 'no live run');
   assert.ok(calls.some(c => c.startsWith('gh pr close 7 --comment no live run --repo o/r')));
@@ -738,8 +738,8 @@ test('a pull request\'s changed paths are read, and the release workflow is star
 });
 
 test('every open pull request is listed with its head, base and status contexts, and its head is fetched by number', async () => {
-  const { g, calls } = gh([['pr list', [{ number: 9, headRefName: 'desk/x', headRefOid: 'f'.repeat(40), baseRefName: 'main', statusCheckRollup: [{ name: 'test' }, { context: 'public-scan' }] }]]]);
-  assert.deepEqual(await g.prHeads(), [{ number: 9, branch: 'desk/x', commit: 'f'.repeat(40), base: 'main', contexts: ['test', 'public-scan'] }]);
+  const { g, calls } = gh([['pulls?state=open', [{ number: 9, head: { ref: 'desk/x', sha: 'f'.repeat(40) }, base: { ref: 'main' } }]], ['/status?', { statuses: [{ context: 'public-scan', state: 'success' }] }]]);
+  assert.deepEqual(await g.prHeads(), [{ number: 9, branch: 'desk/x', commit: 'f'.repeat(40), base: 'main', contexts: ['public-scan'] }]);
   await g.fetchPr(9);
   assert.ok(calls.includes('git fetch --quiet origin +refs/pull/9/head:refs/remotes/origin/pull/9'));
 });

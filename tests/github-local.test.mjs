@@ -100,8 +100,9 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
     : /check-runs/.test(path) ? { check_runs: [{ name: 'gate', status: 'completed', conclusion: 'success', app: { slug: 'github-actions' } }] } : /status/.test(path) ? { statuses: state.statuses } : {}));
   const look = async () => (await g.prStates([7, 9]));
   const [first, gone] = await look();
-  assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main') }]);
-  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 'in_progress', null]], false, ['["screen","success"]']]);
+  assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main'), closed: true, conflict: false, failed: false, clash: null }]);
+  assert.deepEqual([first.closed, first.conflict, first.failed, first.clash], [false, false, false, null]);
+  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 'in_progress', null]], false, ['["screen","success"]'], null]);
   const tip = w.onMain({ 'b.txt': 'theirs' }, 'Change b (#3)');
   const [moved] = await look();
   assert.deepEqual([moved.signature, moved.main], [first.signature, tip]);
@@ -111,7 +112,7 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   assert.notEqual(ran.signature, first.signature);
   w.onMain({ 'a.txt': `theirs\n${lines}` }, 'Change a (#4)');
   const [clash] = await look();
-  assert.equal(JSON.parse(clash.signature)[4], true);
+  assert.deepEqual([JSON.parse(clash.signature)[4], clash.conflict, clash.clash, JSON.parse(clash.signature)[6]], [true, true, 'a.txt', 'a.txt']);
   state.open[0].auto_merge = {};
   assert.equal(JSON.parse((await look())[0].signature)[2], true);
 });
@@ -124,4 +125,68 @@ test('a merge lists check runs past the first 100, so a red one is never missed'
       : /check-runs/.test(path) ? { check_runs: /commits\/abc/.test(path) ? many : [] } : /status/.test(path) ? { statuses: [] } : []);
   };
   assert.deepEqual((await github({ repo: 'o/r', run, requiredCheck: 'late' }).checks(7)).failing, ['late']);
+});
+
+test('a head that is not in the checkout is never read as a conflict: the host is asked', async t => {
+  const w = world(t);
+  w.pull(7, { 'b.txt': 'mine' });
+  const gone = 'c'.repeat(40);
+  const { g, asked } = hub(w.work, path => (/pulls\?state=open/.test(path) ? [{ number: 7, ...pr(gone) }] : /pulls\/7$/.test(path) ? pr(gone, { mergeable: true })
+    : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {}));
+  const [got] = await g.prStates([7]);
+  assert.deepEqual([got.conflict, got.clash], [false, null]);
+  assert.ok(asked.includes('repos/o/r/pulls/7'), asked.join('\n'));
+});
+
+test('a moved submodule that is set to be ignored is still a changed file, as GitHub lists it', async t => {
+  const w = world(t);
+  const link = (sha, files = {}) => {
+    for (const [f, text] of Object.entries(files)) { writeFileSync(join(w.work, f), text); w.git('add', f); }
+    w.git('update-index', '--add', '--cacheinfo', `160000,${sha},sub`);
+    w.git('commit', '-q', '-m', 'sub');
+    return w.git('rev-parse', 'HEAD');
+  };
+  link('1'.repeat(40), { '.gitmodules': '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n' });
+  w.git('push', '-q', 'origin', 'main');
+  w.git('checkout', '-q', '-b', 'of/7');
+  const head = link('2'.repeat(40));
+  w.git('push', '-q', 'origin', 'HEAD:refs/pull/7/head');
+  w.git('checkout', '-q', 'main');
+  link('3'.repeat(40));
+  w.git('push', '-q', 'origin', 'main');
+  const { g } = hub(w.work, () => pr(head));
+  assert.deepEqual(await g.files(7), ['sub']);
+  assert.deepEqual((await g.mainClash(7))?.file, 'sub');
+});
+
+test('one look fetches every pull head in one git fetch and reads the other checks a few at a time, spread over the next looks', async t => {
+  const w = world(t);
+  const open = Array.from({ length: 20 }, (_, i) => ({ number: i + 1, ...pr(w.pull(i + 1, { [`f${i}.txt`]: 'x' })), auto_merge: null }));
+  w.onMain({ 'b.txt': 'theirs' }, 'Change b');
+  const fetches = [], asked = [];
+  let going = 0, most = 0;
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'git') { if (args[0] === 'fetch') fetches.push(args); return exec(cmd, args, opts); }
+    const path = args.find(a => a.startsWith('repos/'));
+    asked.push(path);
+    most = Math.max(most, ++going);
+    await new Promise(r => setTimeout(r, 2));
+    going--;
+    return JSON.stringify(/pulls\?state=open/.test(path) ? open : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [{ context: 's', state: 'failure' }] } : {});
+  };
+  let at = Date.parse('2026-01-01T00:00:00Z');
+  t.mock.method(Date, 'now', () => at);
+  const g = github({ repo: 'o/r', run, cwd: w.work, base: 'main' }), numbers = open.map(p => p.number);
+  const first = await g.prStates(numbers);
+  assert.deepEqual(first.map(p => p.number), numbers);
+  assert.ok(first.every(p => p.failed && !p.conflict), 'a failed status is a failure');
+  assert.equal(fetches.length, 1, JSON.stringify(fetches));
+  assert.ok(most > 1 && most <= 5, `reads at once: ${most}`);
+  const others = () => asked.filter(p => /check-runs/.test(p)).length;
+  assert.equal(others(), 20);
+  const rounds = [];
+  for (let i = 0; i < 20; i++) { at += 30_000; const before = others(); await g.prStates(numbers); rounds.push(others() - before); }
+  assert.ok(Math.max(...rounds) <= 3, `all fall due together: ${rounds}`);
+  assert.ok(rounds.slice(0, 9).every(n => n === 0), `never sooner than 5 minutes: ${rounds}`);
+  assert.equal(fetches.length, 1, 'nothing new to fetch');
 });

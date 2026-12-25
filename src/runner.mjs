@@ -37,6 +37,7 @@ import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey,
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
 import { redWhy } from './main-red.mjs';
+import { laterAt } from './merge-turn.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
@@ -999,7 +1000,6 @@ function transientLeft(prior, policy = {}, e) {
 
 // A merge the adapter refused for its own checks (notGreen) or a red main (mainRed) waits like a merge wait: the engine's look wakes it
 // (src/controller.mjs mergeLookTick). Null when this is no such refusal, or the record of main holds no red to end: then it is retried.
-const NOT_GREEN_MS = 10 * 60_000;
 async function holdMerge(db, { run, sid, ticket, e, adapters }) {
   const pr = (e?.notGreen || e?.mainRed) && db.pr(run);
   if (!pr) return null;
@@ -1007,12 +1007,8 @@ async function holdMerge(db, { run, sid, ticket, e, adapters }) {
   if (e.mainRed) await adapters.lookMain?.(hub);
   const red = e.mainRed ? redWhy(db, hub?.slug) : null;
   if (e.mainRed && !red) return null;
-  let at = null; // one named deadline for a head whose checks never report
-  if (!red) {
-    const key = `held:notgreen:${run}:${e.head ?? pr}`;
-    if (!db.alarmed(key).count) db.alarm({ key, until: db.now() + NOT_GREEN_MS });
-    if (db.alarmed(key).until > db.now()) at = db.alarmed(key).until;
-  }
+  // A refusal for checks can pass with no change of the pull request (a run not started yet): tried again, later each time.
+  const at = (!red && laterAt(db, `notgreen:${run}:${e.head ?? pr}`)) || null;
   const wake = ['pr.merged', 'check.finished'];
   db.setStep(run, sid, 'waiting', { wake, said: { pr, on: red ? 'main' : 'checks', why: red ?? String(e.message ?? e) }, until: event(wake, { at }) });
   return { state: 'waiting', step: sid };

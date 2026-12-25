@@ -5,9 +5,12 @@ import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createKernel, RateLimited } from '../src/github-kernel.mjs';
-import { createKernelClient, serveKernel, socketPathFor } from '../src/github-kernel-socket.mjs';
+import { createKernelClient, serveKernel, socketPathFor, SOCKET_ENV } from '../src/github-kernel-socket.mjs';
 import { lender } from '../adapters/github.mjs';
 import { write } from '../src/github-write.mjs';
+import engine from '../src/engine.mjs';
+import { processKernel } from '../src/github-process.mjs';
+import { open } from '../src/db.mjs';
 
 const RESET = Math.floor(Date.now() / 1000) + 3600;
 const answer = (body, { status = '200 OK', etag = '"a"', remaining = 4000, resource = 'core' } = {}) =>
@@ -204,4 +207,139 @@ test('a refusal that says no call is left is a spent limit, whatever its words',
   const kernel = createKernel({ run: async () => { throw Object.assign(new Error('gh exited 1: gh: HTTP 403'), { out, err: 'gh: HTTP 403' }); }, log: () => {} });
   await assert.rejects(kernel.gh(['api', 'repos/o/r']), e => e.retryAt > Date.now() && e.github === true);
   kernel.close();
+});
+
+test('a read with the login says GH_POOL=off, so a gh wrapper never answers it as an app; a lent read does not', async () => {
+  const envs = [];
+  const run = async (cmd, args, opts) => { envs.push(opts.env ?? {}); return answer({}); };
+  const kernel = createKernel({ run });
+  await kernel.get('repos/o/r');
+  await kernel.gh(['pr', 'view', '1'], { repo: 'o/r' });
+  await write(null, 'pr.edit', 'k', () => kernel.gh(['pr', 'edit', '1', '--body', 'x'], { repo: 'o/r' }));
+  assert.deepEqual(envs.map(e => e.GH_POOL), ['off', 'off', undefined]);
+  envs.length = 0;
+  const lend = async () => ({ token: 'ghs_one', run: (cmd, args, opts) => run(cmd, args, { ...opts, env: { ...opts.env, GH_TOKEN: 'ghs_one' } }) });
+  await createKernel({ run, lend }).get('repos/o/r');
+  assert.equal(envs[0].GH_POOL, undefined);
+});
+
+const secondary = (extra = {}) => fault('403 Forbidden', 'You have exceeded a secondary rate limit (HTTP 403)', extra);
+
+test('a secondary limit holds that sign-in for a short, growing time; the hourly budget is not taken as spent', async () => {
+  let t = Date.now(), refuse = false;
+  const { kernel, calls } = world(args => { if (refuse) throw args.includes('-X') ? Object.assign(new Error('gh exited 1: You have exceeded a secondary rate limit (HTTP 403)'), { code: 1 }) : secondary(); return answer({}); }, { now: () => t });
+  await kernel.get('repos/o/r/pulls/1'); // notes 4000 left and a reset in an hour
+  refuse = true;
+  const first = t;
+  await assert.rejects(write(null, 'pr.merge', 'k', () => kernel.gh(['api', '-X', 'PUT', 'repos/o/r/pulls/1/merge'])), e => e.retryAt === first + 60_000);
+  await assert.rejects(kernel.get('repos/o/r/pulls/2'), e => e instanceof RateLimited && e.retryAt === first + 60_000);
+  assert.equal(calls.length, 2, 'nothing goes out while held');
+  t += 60_001;
+  await assert.rejects(kernel.get('repos/o/r/pulls/2'), e => e.retryAt === t + 120_000);
+  t += 120_001;
+  refuse = false;
+  await kernel.get('repos/o/r/pulls/2');
+  refuse = true;
+  await assert.rejects(kernel.get('repos/o/r/pulls/3'), e => e.retryAt === t + 60_000, 'a good answer ends the growth');
+});
+
+test('a secondary limit on a lent token keeps its Retry-After, reports nothing spent to the pool and never asks the login', async () => {
+  let t = Date.now();
+  const out = `HTTP/2.0 429 X\nRetry-After: 90\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: ${RESET}\n\n{}`;
+  const { kernel, calls, reports } = world(() => { throw Object.assign(new Error('gh exited 1: gh: HTTP 429'), { out, err: 'gh: HTTP 429', code: 1 }); }, { pool: ['ghs_one', 'ghs_two'], now: () => t });
+  await assert.rejects(kernel.get('repos/o/r/pulls/1'), e => e instanceof RateLimited && e.retryAt === t + 90_000);
+  await assert.rejects(kernel.get('repos/o/r/pulls/2'), e => e.retryAt === t + 90_000);
+  await new Promise(ok => setImmediate(ok));
+  assert.deepEqual([who(calls), reports.filter(r => r[2] === '0')], [['ghs_one'], []]);
+});
+
+test('a pool command that fails is its own fault, with one alarm; the login does not read, and a merge still goes on with it', async () => {
+  let broken = true;
+  const raised = new Map(), db = { ...kv(), alarm: a => raised.set(a.key, a.text), clearAlarm: k => raised.delete(k) };
+  const run = async () => answer({});
+  const lend = async () => { if (broken) throw Object.assign(new Error('the pool command `pool lend` failed: spawn pool ENOENT'), { kind: 'transient' }); return { token: 'ghs_one', run }; };
+  const calls = [];
+  const kernel = createKernel({ run: async (...a) => { calls.push(a); return 'ok'; }, lend, lendMerge: lend, db });
+  await assert.rejects(kernel.get('repos/o/r'), e => /pool lend/.test(e.message) && !(e instanceof RateLimited) && e.kind === 'transient' && e.github && e.retryAt > Date.now());
+  assert.equal(calls.length, 0);
+  assert.deepEqual([...raised.keys()], ['engine:config:github-pool']);
+  assert.match(raised.get('engine:config:github-pool'), /pool lend/);
+  assert.equal(await kernel.gh(['pr', 'merge', '1'], { repo: 'o/r', merge: true }), 'ok');
+  broken = false;
+  await kernel.get('repos/o/r');
+  assert.equal(raised.size, 0);
+});
+
+test('a pool with no room says until when, and the read waits for that time', async () => {
+  const lend = async () => null;
+  lend.until = Date.now() + 600_000;
+  const kernel = createKernel({ run: async () => assert.fail('no call'), lend });
+  await assert.rejects(kernel.get('repos/o/r'), e => e instanceof RateLimited && e.retryAt === lend.until);
+});
+
+// A lender of its own: the tokens in turn, the next one after a dead report.
+function lending(says, tokens) {
+  const calls = [], dead = [];
+  let at = 0;
+  const lend = async () => {
+    const token = tokens[Math.min(at, tokens.length - 1)];
+    return { token, run: async () => { calls.push(token); return says(token); }, dead: t => { dead.push(t); at++; } };
+  };
+  return { calls, dead, lend, run: async () => { calls.push('login'); return says('login'); } };
+}
+const refused = () => fault('401 Unauthorized', 'Bad credentials (HTTP 401)');
+
+test('a lent token answered 401 is dropped and a fresh one asked; the login only after that one is refused too', async () => {
+  const one = lending(t => { if (t === 'ghs_old') throw refused(); return answer({}); }, ['ghs_old', 'ghs_new']);
+  const kernel = createKernel({ run: one.run, lend: one.lend });
+  await kernel.get('repos/o/r/pulls/1');
+  await kernel.get('repos/o/r/pulls/2');
+  assert.deepEqual([one.calls, one.dead], [['ghs_old', 'ghs_new', 'ghs_new'], ['ghs_old']]);
+  const two = lending(t => { if (t !== 'login') throw refused(); return answer({}); }, ['ghs_a', 'ghs_b']);
+  await createKernel({ run: two.run, lend: two.lend }).get('repos/o/r/pulls/1');
+  assert.deepEqual([two.calls, two.dead], [['ghs_a', 'ghs_b', 'login'], ['ghs_a', 'ghs_b']]);
+  const three = lending(t => { if (t === 'ghs_old') throw new Error('gh exited 1: gh: Bad credentials (HTTP 401)'); return 'merged'; }, ['ghs_old', 'ghs_new']); // a `gh pr` prints no headers
+  assert.equal(await createKernel({ run: three.run, lendMerge: three.lend }).gh(['pr', 'merge', '1'], { merge: true }), 'merged');
+  assert.deepEqual([three.calls, three.dead], [['ghs_old', 'ghs_new'], ['ghs_old']]);
+});
+
+test('what is simply not there costs one call: 404 from a sign-in that reads the repository, or that the login confirmed', async () => {
+  let t = Date.now();
+  const gone = () => { throw fault('404 Not Found', 'Not Found (HTTP 404)'); };
+  const { kernel, calls } = world(args => (args[2].includes('/variables/') ? gone() : answer({})), { pool: ['ghs_one'], now: () => t });
+  const variable = () => assert.rejects(kernel.get('repos/o/r/actions/variables/CI_RUNNER'), e => e.status === 404);
+  await variable();
+  await variable();
+  assert.deepEqual(who(calls), ['ghs_one', 'login', 'ghs_one'], 'the login said 404 too: not asked again this hour');
+  calls.length = 0;
+  await kernel.get('repos/o/r/pulls/1');
+  await assert.rejects(kernel.get('repos/o/r/actions/variables/OTHER'), e => e.status === 404 && e.signIn === 'lent');
+  assert.deepEqual(who(calls), ['ghs_one', 'ghs_one']);
+});
+
+test('an engine that closes while it sends a large answer sends it whole', async t => {
+  const path = join(temp(t), 'github.sock'), big = 'x'.repeat(4_000_000);
+  let server, closed;
+  server = await serveKernel({ gh: async () => { closed = server.close(5000); await new Promise(ok => setImmediate(ok)); return big; } }, path);
+  assert.equal((await createKernelClient(path, { wait: 300 }).gh(['api', 'repos/o/r'])).length, big.length);
+  await closed;
+});
+
+test('a job hands its one kernel to every caller that is given none, with and without the engine socket', async t => {
+  const dir = temp(t), config = join(dir, 'config.json'), db = open(':memory:'), before = { ...process.env };
+  t.after(() => { db.close(); for (const k of ['OF_CONFIG', SOCKET_ENV]) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
+  writeFileSync(config, JSON.stringify({ db: join(dir, 'work.db') }));
+  for (const socket of [undefined, socketPathFor(join(dir, 'work.db'))]) {
+    if (socket) process.env[SOCKET_ENV] = socket; else delete process.env[SOCKET_ENV];
+    const built = await engine({ config, db });
+    assert.equal(processKernel(), built.kernel);
+  }
+});
+
+test('20 reads at once with no token in hand ask the pool once and use one token', async () => {
+  let lends = 0;
+  const run = async (cmd, args, opts) => { if (cmd !== 'pool') return answer({}); lends++; await new Promise(ok => setImmediate(ok)); return JSON.stringify({ secret: `ghs_${lends}`, lease: 'L', lease_ends_at: new Date(Date.now() + 3_600_000).toISOString() }); };
+  const one = createKernel({ run, lend: lender({ lend: ['pool', 'lend'], run }) });
+  await Promise.all(Array.from({ length: 20 }, (_, i) => one.get(`repos/o/r/pulls/${i}`)));
+  assert.equal(lends, 1);
 });

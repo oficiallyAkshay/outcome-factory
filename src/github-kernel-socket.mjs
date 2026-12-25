@@ -73,9 +73,12 @@ export async function serveKernel(kernel, socketPath) {
         else if (op === 'get' && typeof path === 'string') reply = { out: await kernel.get(path, o) };
         else throw new Error('unknown request');
       } catch (e) { reply = { error: errorOut(e) }; }
+      // Busy until the whole reply is sent (or the client is gone): a large one is not all sent when end() returns.
+      const done = () => { busy.delete(c); if (!busy.size) idle?.(); };
+      if (c.destroyed) return done();
+      c.once('finish', done);
+      c.once('close', done);
       c.end(`${JSON.stringify({ ...reply, ...(noted && { noted }) })}\n`);
-      busy.delete(c);
-      if (!busy.size) idle?.();
     });
   });
   await new Promise((ok, no) => {
@@ -92,7 +95,7 @@ export async function serveKernel(kernel, socketPath) {
       closing = true;
       const closed = new Promise(ok => server.close(() => ok()));
       if (busy.size) await new Promise(ok => { const t = setTimeout(ok, waitMs); idle = () => { clearTimeout(t); ok(); }; });
-      for (const c of open) c.destroySoon?.() ?? c.destroy();
+      for (const c of open) { if (busy.has(c)) c.destroy(); else c.destroySoon(); } // still busy: past its time
       await closed;
     },
   };

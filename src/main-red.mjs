@@ -11,7 +11,7 @@
 //    (offRepos): the hold and the repair are off for it.
 //  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
 //    when a merge is refused because main is red (lookMain): once for each change of main's tip the engine's look saw (noteMain), else
-//    at most once in LOOK_GAP_MS; never once for each ticket. With no open repair ticket it files one at once.
+//    once in SAME_TIP_MS, and once in LOOK_GAP_MS while main is red or no tip is known; never once for each ticket. With no open repair ticket it files one at once.
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
 //  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
 //    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
@@ -154,14 +154,15 @@ export function noteMain(db, slug, tip) {
 }
 
 // One look at the newest run of the required check on main, for a red main no event told the engine about. Throttled: while the tip is
-// the one of the last look, a look within SAME_TIP_MS of it is no look; with no tip known, within LOOK_GAP_MS (ctx.first, at start, always looks). Red with no open repair ticket: the repair is filed at once.
+// the one of the last look, a look within SAME_TIP_MS of it is no look; with no tip known, or while main is red (no event may say it
+// passed), within LOOK_GAP_MS (ctx.first, at start, always looks). Red with no open repair ticket: the repair is filed at once.
 export async function lookMain(ctx) {
   const { db, hub } = ctx, now = (ctx.now ?? Date.now)(), key = `mainred:look:${String(hub.slug).toLowerCase()}`;
   if (!(await checksOf(hub)).length) return null;
   const tip = db.kv(`mainred:tip:${String(hub.slug).toLowerCase()}`) ?? '', [at, seenTip = ''] = String(db.kv(key) ?? 0).split(' ');
-  if (!ctx.first && (!tip || tip === seenTip) && now - Number(at) < (tip ? SAME_TIP_MS : LOOK_GAP_MS)) return null;
-  db.kv(key, `${now} ${tip}`);
   const s = load(db, hub.slug);
+  if (!ctx.first && (!tip || tip === seenTip) && now - Number(at) < (tip && !s.red ? SAME_TIP_MS : LOOK_GAP_MS)) return null;
+  db.kv(key, `${now} ${tip}`);
   hub.setCleared?.(s.cleared);
   const res = await hub.mainRun();
   if (!res) return null;

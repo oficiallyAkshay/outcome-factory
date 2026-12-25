@@ -595,3 +595,15 @@ test('a "repaired" answer is written as a repaired failure, never as a culprit',
   assert.match(t.text, /^The failure is repaired:/);
   assert.equal(withLead('Broken by: commit x.\n\nrest', t.text), `${t.text}\n\nrest`);
 });
+
+test('a red main is looked at again after 10 minutes though its tip stays, a green one after an hour', async () => {
+  let t = 1_000_000, reads = 0;
+  const db = open(':memory:');
+  const hub = { slug: 'o/same-tip', requiredCheck: 'gate', mainRun: async () => { reads++; return null; } };
+  const ctx = { db, hub, now: () => t };
+  db.kv('mainred:tip:o/same-tip', 'c1');
+  const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 11 * 60_000; await lookMain(ctx); return reads; };
+  assert.equal(await looks(), 1);
+  db.kv('mainred:o/same-tip', JSON.stringify({ red: true, since: 1 }));
+  assert.equal(await looks(), 2);
+});

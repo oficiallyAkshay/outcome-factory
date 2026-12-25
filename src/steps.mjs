@@ -14,7 +14,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { mergeTurn, releaseTurn } from './merge-turn.mjs';
+import { mergeTurn, releaseTurn, turnHolder, laterAt } from './merge-turn.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -114,10 +114,10 @@ const clearHeldAlarm = (db, ticket) => { if (db.alarms(ticket.id).some(a => a.ke
 // compare says nothing.
 const clashOf = async (h, n) => {
   if (!h.mainClash) return null;
-  try { return await h.mainClash(n); } catch { return { file: null, pr: null }; }
+  try { return await h.mainClash(n); } catch (error) { return { file: null, pr: null, error }; }
 };
 const clashWhy = (c, n) => (c.file ? `main changed ${c.file}${c.pr ? ` in pull request ${c.pr}` : ''} after the checks of pull request ${n} ran, so they run again on the newest main` : `the files of pull request ${n} cannot be read against main, so it looks again`);
-const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60, FILES_MINUTES = 5, REARM_MINUTES = 1;
+const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
@@ -316,7 +316,7 @@ export function builtins(adapters, rules = {}) {
       const n = pullOf(db, run);
       // The checks of a ticket's pull request run again (the budget wait starts the waiting ones: src/actions-budget.mjs).
       const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
-      const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed } = await hub(ticket, run).pr(n);
+      const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed, unknown } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
       // The named deadlines of a merge wait. No timer repeats: each is set once for a head, and one that passed is not set again
       // (the engine wakes the run for every other change: src/controller.mjs mergeLookTick).
@@ -326,6 +326,7 @@ export function builtins(adapters, rules = {}) {
         return dueAt(what);
       };
       const past = (what, minutes) => { const had = db.alarmed(`held:${what}`).count; return db.now() >= deadline(what, minutes) && !!had; };
+      const hourAlarm = why => { if (past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' }); };
       const soonest = ats => { const at = Math.min(...ats.filter(t => t > db.now())); return Number.isFinite(at) ? at - db.now() : undefined; };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
       // A held alarm describes a wait with nothing to fix. A closed, conflicting or failing pull request goes back to its build instead, so the alarm is out of date.
@@ -387,23 +388,25 @@ export function builtins(adapters, rules = {}) {
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
       // could not rebase, and the run waited 7 hours on its record). A merge held on purpose (a pause, a main that is red) reads
       // MERGE_LATER in the record, so it is never armed here: the arm above handles it. Done checks only; a run that still waits on them looks again.
-      let offWhy = null, rearmAt = 0;
+      let offWhy = null, rearmAt = 0, later = false; // later: an arm answered MERGE_LATER, so it is tried again
       // Main changed one of this pull request's files since its checks ran: GitHub's automatic merge is turned off (it would merge the
       // moment the checks pass), and the branch is brought up to date below, in its turn. It is armed again once no shared file is left.
       const clash = state === 'open' ? await clashOf(hub(ticket, run), n) : null;
       if (clash && armedOn !== false) await hub(ticket, run).disarmMerge?.(n).catch(() => {});
       if (clash) db.meta(`clash:${run}`, 1);
+      // A spent limit waits for its reset (the merge is off by now). Any other fault is tried again, later each time.
+      if (clash?.error && (clash.error.retryAt || clash.error.rateLimited)) throw clash.error;
       if (clash && !clash.file) {
         ctx.said = { pr: n, on: 'files', why: clashWhy(clash, n) };
-        const ats = [deadline(`files:${run}:${head}`, FILES_MINUTES), deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)];
-        if (past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${ctx.said.why.slice(0, 300)}`, cause: 'held' });
+        const ats = [laterAt(db, `files:${run}:${head}`), deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)];
+        hourAlarm(ctx.said.why);
         ctx.soon = soonest(ats);
         return false;
       }
       if (!clash && armedOn === false && db.meta(`clash:${run}`)) {
         db.meta(`clash:${run}`, null);
-        await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
-        ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)]);
+        const armed = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+        ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`)].filter(Boolean));
         return false;
       }
       const claimed = Object.values(outputs).includes('armed') && !Object.values(outputs).includes(MERGE_LATER);
@@ -421,7 +424,7 @@ export function builtins(adapters, rules = {}) {
           offWhy = `GitHub turned the automatic merge of pull request ${n} off`;
           try {
             const said = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
-            if (said === MERGE_LATER) offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts';
+            if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts'; }
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
             if (e.kind === 'transient' || e.noRebase) throw e; // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
@@ -429,8 +432,21 @@ export function builtins(adapters, rules = {}) {
           }
         }
         ctx.said = { ...ctx.said, why: offWhy };
-        if (spent < REARM_TRIES) rearmAt = deadline(`rearm-at:${run}:${head}:${spent}`, REARM_MINUTES);
+        if (spent < REARM_TRIES) rearmAt = laterAt(db, `rearm:${run}:${head}:${spent}`);
         else db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged: ${offWhy.replace(/\s*\(\d+ of \d+\)/g, '').slice(0, 300)}`, cause: 'merge-off' });
+      }
+      // GitHub has not worked out yet whether the branch merges or is behind (it does so after a move of main): nothing is brought up
+      // to date and nothing leaves the line on a guess. It is read again shortly.
+      if (unknown && !clash) {
+        const was = db.waitingStep(run)?.output?.said;
+        const why = 'GitHub has not worked out yet whether it can merge';
+        // One that waits for the turn keeps its place; one that was handed the turn holds it, so the look does not start it again.
+        ctx.said = was?.on === 'turn' && turnHolder(db, ticket) !== run ? { ...was, why } : { ...ctx.said, why };
+        const tip = db.kv(`mainred:tip:${String(hub(ticket, run).slug).toLowerCase()}`) ?? '';
+        const ats = [rearmAt, laterAt(db, `unknown:${run}:${head}:${tip}`), deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)];
+        hourAlarm(why);
+        ctx.soon = soonest(ats);
+        return false;
       }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date, every time.
       // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
@@ -459,7 +475,7 @@ export function builtins(adapters, rules = {}) {
         if (clash) ctx.said.why = clashWhy(clash, n);
         return false;
       }
-      if (Object.values(outputs).includes(MERGE_LATER)) await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+      if (Object.values(outputs).includes(MERGE_LATER) && await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }) === MERGE_LATER) later = true;
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
       let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
@@ -467,7 +483,7 @@ export function builtins(adapters, rules = {}) {
       // Armed and green, the host merges in seconds and the engine's look sees it. The grace is the deadline for one that does not.
       const green = armed && !checks.pending.length && !checks.failing.length;
       if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
-        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') why = said; }
+        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); } }
         catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
@@ -482,16 +498,19 @@ export function builtins(adapters, rules = {}) {
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
       // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
       let repairFiled = false;
-      if (Object.values(outputs).includes(MERGE_LATER) && !isRepair(ticket)) {
+      if ((later || Object.values(outputs).includes(MERGE_LATER)) && !isRepair(ticket)) {
         await adapters.lookMain?.(hub(ticket, run));
         const red = redWhy(db, hub(ticket, run).slug);
         if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red, red: true }; } // red: the end of the red main wakes it
       }
       // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
       if (repairFiled) clearHeldAlarm(db, ticket);
-      if (!repairFiled && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) db.alarm({ key: `merge-stuck:${ticket.id}`, ticket: ticket.id, text: `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`, cause: 'held' });
+      if (!repairFiled) hourAlarm(why);
+      // Green and refused for something that passes (a run not started yet, a race with another merge, a state not worked out): no
+      // change of the pull request may say when, so it is tried again, later each time. The end of a red main wakes it by itself.
+      const passAt = green && later && !ctx.said.red ? laterAt(db, `merge:${run}:${head}`) : 0;
       const named = [green && `green:${run}:${head}`, checks.missing?.length && `nostart:${run}:${head}`, !repairFiled && `hour:${run}:${head}`];
-      ctx.soon = soonest([rearmAt, ...named.filter(Boolean).map(dueAt)]);
+      ctx.soon = soonest([rearmAt, passAt, ...named.filter(Boolean).map(dueAt)]);
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

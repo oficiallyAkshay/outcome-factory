@@ -1,4 +1,4 @@
-// The GitHub kernel of this process, for a caller that is handed none. `serve` and `tick` name their own (nameKernel). A process
+// The GitHub kernel of this process, for a caller that is handed none. `serve`, `tick` and a job name their own (nameKernel). A process
 // started by a serving engine asks that engine over its socket (OF_GITHUB_SOCKET). Any other process makes a kernel of its own.
 import { createKernel } from './github-kernel.mjs';
 import { createKernelClient, SOCKET_ENV } from './github-kernel-socket.mjs';

@@ -14,6 +14,13 @@ const FIELD = /^(-X|--method|-f|-F|--field|--raw-field|--input)/;
 const WHOLE = /^(-i|--include|--paginate|--slurp|-q|--jq|-t|--template)(=|$)/;
 // The answers that mean "not with this token": it lacks the permission or does not see the repository.
 const NOT_THIS_TOKEN = /HTTP 40[134]|not accessible by integration|bad credentials|refusing to allow a github app|without `?workflows?`? permission|could not resolve to a repository/i;
+// GitHub's two limits. The hourly budget is spent when no call is left or the words say so. A secondary limit (too much at once) asks
+// for a short pause and leaves the budget as it is.
+const BUDGET_WORDS = /API rate limit (already )?exceeded/i;
+const SECONDARY = /secondary rate limit|abuse detection/i;
+const REFUSED_TOKEN = /HTTP 401|bad credentials/i;
+const PAUSE_MS = 60_000, PAUSE_MAX_MS = 15 * 60_000;
+const POOL_ALARM = 'engine:config:github-pool';
 // The commands that can be asked for here: none of them prints a token. Flags that print the request's headers or send the token to
 // another host are refused.
 const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'repo', 'label', 'search', 'ruleset', 'cache']);
@@ -55,8 +62,13 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const budgets = new Map(); // `<sign-in>:<budget>` -> { remaining, reset }, from the answers' headers
   const noAccess = new Map(); // a repository (or one of its paths) the lent sign-in may not read -> until
   const reached = new Set(); // repositories a lent sign-in has read
+  const readBy = new Set(); // `<lent sign-in> <repository>` it has read
+  const gone = new Map(); // `<repository> <path>` the login too answered 404 -> until
+  const paused = new Map(); // sign-in held by a secondary limit -> { until, times }
   const told = new Map(); // lent sign-in -> { at, calls } of the last report to the pool
   const dry = new Map(); // budget -> { until, reset }: the pool had no token with room
+
+  let broken = true; // the last ask of the pool failed; also at the start, so an alarm left by the last engine is cleared
 
   // ----- counts -----
   let pending = {}, timer = null, hour = null;
@@ -93,8 +105,17 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const signOf = lent => (lent ? createHash('sha256').update(lent.token).digest('hex').slice(0, 16) : 'login');
   const budget = (sign, res) => { const b = budgets.get(`${sign}:${res}`); return b && b.reset > now() ? b : null; };
   const low = (sign, res) => { const b = budget(sign, res); return b && b.remaining <= floor ? b : null; };
-  const spend = (sign, res, after) => {
-    const reset = after ? now() + after : budget(sign, res)?.reset ?? now() + 60_000;
+  const held = sign => { const p = paused.get(sign); return p && p.until > now() ? p.until : 0; };
+  // Retry-After when GitHub gives one; else a minute, twice as long after each repeat with no good answer between.
+  const pause = (sign, after) => {
+    const times = (paused.get(sign)?.times ?? 0) + 1, until = now() + (after || Math.min(PAUSE_MS * 2 ** (times - 1), PAUSE_MAX_MS));
+    paused.set(sign, { until, times });
+    if (paused.size > 100) paused.delete(paused.keys().next().value);
+    return until;
+  };
+  const spend = (sign, res, lim) => {
+    // The reset the headers name holds only when they say none is left; else the one seen before, else a minute.
+    const reset = lim?.after ? now() + lim.after : lim?.remaining === 0 && lim.reset > now() ? lim.reset : budget(sign, res)?.reset ?? now() + 60_000;
     budgets.set(`${sign}:${res}`, { remaining: 0, reset });
     return reset;
   };
@@ -129,7 +150,9 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     if (get) cmd = ['api', '-i', ...rest, ...(was?.etag ? ['-H', `If-None-Match: ${was.etag}`] : [])];
     else if (top === 'api' && path === 'graphql' && !whole) cmd = [...all, '-i'];
     const added = cmd !== all;
-    const opts = { timeout: o.timeout ?? callMs, ...(grace != null && { grace }), ...(o.cwd && { cwd: o.cwd }), ...(o.input != null && { input: o.input }), ...(added && { explain }) };
+    // A read with the login says GH_POOL=off: a `gh` wrapper that lends its own token would answer as an app, and its ETag, budget and
+    // count would be filed under the login. A write is left as it is (the wrapper refuses one with the pool off).
+    const opts = { timeout: o.timeout ?? callMs, ...(grace != null && { grace }), ...(o.cwd && { cwd: o.cwd }), ...(o.input != null && { input: o.input }), ...(added && { explain }), ...(!lent && !kind && { env: { GH_POOL: 'off' } }) };
     let text;
     try { text = String((await (lent ? lent.run : run)('gh', cmd, opts)) ?? ''); }
     catch (e) {
@@ -139,12 +162,16 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       const free = !!was && e?.status === 304;
       note(sign, res, lim, free);
       count(action, signIn, free);
-      if (free) { store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
+      if (free) { if (!held(sign)) paused.delete(sign); store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
       if (e && typeof e === 'object') {
         e.signIn = lent ? 'lent' : 'login';
-        // A refusal that says no call is left is a spent limit, whatever its words.
-        if (isRateFault(e) || ((lim?.after || lim?.remaining === 0) && (e.status === 403 || e.status === 429))) {
-          e.spentUntil = spend(sign, lim?.resource ?? res, lim?.after);
+        // A refusal that says no call is left is a spent limit, whatever its words. One with calls left that names a secondary
+        // limit, or says when to try again, only pauses this sign-in.
+        const words = `${e.message ?? ''}\n${e.err ?? ''}\n${e.out ?? ''}`, told = (lim?.after || lim?.remaining === 0) && (e.status === 403 || e.status === 429);
+        if (isRateFault(e) || told || SECONDARY.test(words)) {
+          const short = lim?.remaining !== 0 && !BUDGET_WORDS.test(words) && (SECONDARY.test(words) || !!lim?.after || e.status === 429);
+          e.spentUntil = short ? pause(sign, lim?.after) : spend(sign, lim?.resource ?? res, lim);
+          e.paused = short;
           e.rateLimit = true;
         }
       }
@@ -154,6 +181,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const free = !!was && answer?.status === 304;
     note(sign, res, answer && limitsOf(text), free);
     count(action, signIn, free);
+    if (!held(sign)) paused.delete(sign);
     if (lent) report(lent, sign);
     if (free) { store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
     const body = hide(answer ? answer.body : text, lent?.token), etag = answer?.etag ?? null;
@@ -162,20 +190,35 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   }
 
   const loginCall = async (args, o, how, { lentTried = false, hold = true } = {}) => {
-    const res = budgetOf(args), b = hold && low('login', res);
-    if (b) throw new RateLimited(Math.max(b.reset, now() + 1000));
+    const res = budgetOf(args), b = hold && low('login', res), wait = hold && held('login');
+    if (b || wait) throw new RateLimited(Math.max(b?.reset ?? 0, wait, now() + 1000));
     try { return await once(args, o, null, how); }
     catch (e) {
       if (e && typeof e === 'object') {
         if (lentTried) e.lentTried = true;
         if (e.rateLimit) Object.assign(e, { github: true, retryAt: e.retryAt ?? e.spentUntil });
-        delete e.rateLimit; delete e.spentUntil;
+        delete e.rateLimit; delete e.spentUntil; delete e.paused;
         if (!e.kind) e.kind = classify(e);
       }
       throw e;
     }
   };
-  const borrow = async lender => (lender ? await lender().catch(() => null) : null);
+  // The pool's token; null when it has none with room. A pool command that fails is no spent limit: it is thrown as its own
+  // transient fault, with one alarm that names it until the pool lends again.
+  async function borrow(lender) {
+    if (!lender) return null;
+    try {
+      const lent = await lender();
+      if (lent?.token && broken) { broken = false; try { db?.clearAlarm?.(POOL_ALARM); } catch {} }
+      return lent;
+    } catch (e) {
+      const fault = e && typeof e === 'object' ? e : new Error(String(e));
+      Object.assign(fault, { github: true, kind: fault.kind ?? 'transient', retryAt: fault.retryAt ?? now() + PAUSE_MS });
+      broken = true;
+      try { db?.alarm?.({ key: POOL_ALARM, text: `the GitHub token pool failed, so reads wait: ${fault.message}` }); } catch {}
+      throw fault;
+    }
+  }
 
   // A read: the pool's token while there is one with room. A spent limit waits; it never goes to the login.
   async function read(args, o, how) {
@@ -192,7 +235,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const empty = dry.get(res);
     if (empty && empty.until > now()) throw new RateLimited(empty.reset);
     const seen = new Set();
-    let soonest = 0;
+    let soonest = 0, dropped = false;
     const wait = () => {
       const reset = Math.max(soonest || now() + 60_000, now() + 1000);
       dry.set(res, { until: Math.min(reset, now() + 30_000), reset });
@@ -200,8 +243,9 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     };
     for (let tries = 0; tries < 8; tries++) {
       const lent = await borrow(lend);
-      if (!lent) break;
+      if (!lent?.token) { const until = lent?.until ?? lend.until; if (until > now()) soonest = soonest ? Math.min(soonest, until) : until; break; }
       const sign = signOf(lent), spent = low(sign, res);
+      if (held(sign)) throw new RateLimited(held(sign)); // a short pause is waited out: it takes no other app and no login
       if (spent) {
         soonest = soonest ? Math.min(soonest, spent.reset) : spent.reset;
         if (seen.has(sign)) break;
@@ -212,15 +256,33 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       try {
         const got = await once(args, o, lent, how);
         reached.add(repo);
+        readBy.add(`${sign} ${repo}`);
+        if (readBy.size > 500) readBy.delete(readBy.keys().next().value);
+        gone.delete(here);
         return got;
       } catch (e) {
+        if (e?.paused) throw new RateLimited(e.spentUntil);
         if (e?.rateLimit) { // the pool is told, and asked for another
           soonest = soonest ? Math.min(soonest, e.spentUntil) : e.spentUntil;
           await lent.spent?.(e.spentUntil);
           continue;
         }
-        if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) { if (e && typeof e === 'object' && !e.kind) e.kind = classify(e); throw e; }
-        const got = await loginCall(args, o, how, { lentTried: true });
+        const text = String(e?.message ?? e), badToken = e?.status === 401 || REFUSED_TOKEN.test(text);
+        // A token GitHub no longer takes is dropped and a fresh one asked; the login only when that one is refused too.
+        if (badToken && lent.dead) {
+          lent.dead(lent.token);
+          if (!dropped) { dropped = true; continue; }
+        }
+        // Not there, for a sign-in that reads this repository (or when the login said so this hour): that is the answer. Branch
+        // protection is always confirmed by the login first: it decides what a merge needs, and an app may get 404 for no right.
+        const missing = e?.status === 404 || /HTTP 404/.test(text), sure = readBy.has(`${sign} ${repo}`) && !/\/protection(\/|\?|$)/.test(path);
+        if (!NOT_THIS_TOKEN.test(text) || (missing && (sure || (gone.get(here) ?? 0) > now()))) { if (e && typeof e === 'object' && !e.kind) e.kind = classify(e); throw e; }
+        let got;
+        try { got = await loginCall(args, o, how, { lentTried: true }); }
+        catch (second) {
+          if (missing && second?.status === 404) { gone.set(here, now() + NO_ACCESS_MS); if (gone.size > 500) gone.delete(gone.keys().next().value); }
+          throw second;
+        }
         // The login could read it: the app has no access. A repository it has read before is closed to it at this path only.
         if (e.status !== 401 && !/bad credentials/i.test(e.message)) {
           if (!reached.has(repo) && !/not accessible by integration/i.test(e.message)) noAccess.set(repo, now() + NO_ACCESS_MS);
@@ -236,16 +298,19 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   // A merge, an armed or disarmed auto-merge and a branch update go with the merge token. No token, a token refused for access, a
   // spent one, or a change of a workflow file (the app may not) goes on with the login. A refusal of the merge itself is the answer.
   async function merging(args, o, how) {
-    const lent = o.workflows ? null : await borrow(lendMerge);
-    if (lent) {
-      if (low(signOf(lent), budgetOf(args))) lent.low?.();
-      else {
-        try { return await once(args, o, lent, how); }
-        catch (e) {
-          if (e?.rateLimit) lent.spent?.(e.spentUntil);
-          else if (!NOT_THIS_TOKEN.test(String(e?.message ?? e))) { if (e && typeof e === 'object' && !e.kind) e.kind = classify(e); throw e; }
-          else { try { o.onNote?.('merge-no-access'); } catch {} }
-        }
+    for (let tries = 0; tries < 2 && !o.workflows; tries++) {
+      const lent = await borrow(lendMerge).catch(() => null); // a pool that failed has its alarm; the login merges
+      if (!lent?.token || held(signOf(lent))) break;
+      if (low(signOf(lent), budgetOf(args))) { lent.low?.(); break; }
+      try { return await once(args, o, lent, how); }
+      catch (e) {
+        if (e?.rateLimit) { if (!e.paused) lent.spent?.(e.spentUntil); break; }
+        const text = String(e?.message ?? e);
+        if (!NOT_THIS_TOKEN.test(text)) { if (e && typeof e === 'object' && !e.kind) e.kind = classify(e); throw e; }
+        // A token GitHub no longer takes is dropped and a fresh one asked, once.
+        if (lent.dead && (e?.status === 401 || REFUSED_TOKEN.test(text))) { lent.dead(lent.token); if (!tries) continue; }
+        try { o.onNote?.('merge-no-access'); } catch {}
+        break;
       }
     }
     return loginCall(args, o, how);

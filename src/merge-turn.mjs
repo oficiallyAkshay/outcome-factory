@@ -5,8 +5,20 @@
 // then to the one armed the longest.
 // It passes on when the pull request merges, closes, conflicts or fails a check (its run leaves the wait), or after TURN_MS.
 // A run that needs the turn stands in the line: one that waits for it or for a green main, the one that holds it, and a repair or an urgent one. A passed turn
-// sends no event, so the engine asks turnNext at each look and wakes that run only (src/controller.mjs mergeLookTick).
+// sends no event, so the engine's look hands it out (handTurn) and wakes that run only (src/controller.mjs mergeLookTick).
 export const TURN_MS = 45 * 60000;
+
+// The deadlines of a refusal that passes by itself (a mergeable state not worked out yet, a race with another merge, a run not yet
+// started): minutes, each longer than the one before, then none. `what` names the pull request's head and the reason.
+export const LATER_MINUTES = [0.5, 1, 2, 4, 8, 10, 10, 10, 10];
+export function laterAt(db, what) {
+  for (const [i, minutes] of LATER_MINUTES.entries()) {
+    const key = `held:later:${what}:${i}`, a = db.alarmed(key);
+    if (!a.count) { db.alarm({ key, until: db.now() + minutes * 60000 }); return db.alarmed(key).until; }
+    if (a.until > db.now()) return a.until;
+  }
+  return 0;
+}
 
 export const repairTicket = t => (t?.roles ?? []).includes('main-repair');
 export const urgentTicket = (db, t) => {
@@ -53,10 +65,20 @@ function pick(all, held, now) {
     .sort((a, b) => (b.repair - a.repair) || (b.urgent - a.urgent) || (a.since - b.since) || String(a.run).localeCompare(String(b.run)))[0] ?? null;
 }
 
-// The run that holds the turn of the ticket's repository, or is next for it: its id, null when nothing waits. It writes nothing.
-export function turnNext(db, ticket) {
+// Gives the turn of a line to who has it now, and writes it when it changes, so TURN_MS counts from that moment.
+function give(db, ticket, line, held, now) {
+  const expired = !!held && now - held.at >= TURN_MS && line.some(w => w.run === held.run);
+  if (expired) db.meta(`armed:${held.run}`, now); // its checks have run for the whole time: it goes to the back of the line
+  const next = pick(line, held, now);
+  if (next && (!held || next.run !== held.run || expired)) db.meta(`turn:${ticket.repo ?? ''}`, JSON.stringify({ run: next.run, at: now }));
+  return next;
+}
+
+// The engine's look hands the turn of the ticket's repository out: the run that has it now, or null when nothing waits. A run that
+// `may` not start (open questions, a hold) is left out of the line, so it never blocks it.
+export function handTurn(db, ticket, may = () => true) {
   const { all, held } = lineOf(db, ticket);
-  return pick(all, held, db.now())?.run ?? null;
+  return give(db, ticket, all.filter(w => may(w.run)), held, db.now())?.run ?? null;
 }
 export const turnHolder = (db, ticket) => heldBy(db, ticket)?.run ?? null;
 
@@ -67,10 +89,7 @@ export function mergeTurn(db, run, ticket) {
   if (!db.meta(`armed:${run}`)) db.meta(`armed:${run}`, now);
   const { all, held } = lineOf(db, ticket);
   if (!all.some(w => w.run === run)) all.push({ run, ticket: ticket.id, pr: db.pr(run), since: since(db, run, now), urgent: urgentTicket(db, ticket), repair: repairTicket(ticket) });
-  const expired = held && now - held.at >= TURN_MS && all.some(w => w.run === held.run);
-  if (expired) db.meta(`armed:${held.run}`, now); // its checks have run for the whole time: it goes to the back of the line
-  const next = pick(all, held, now);
-  if (!held || next.run !== held.run || expired) db.meta(`turn:${ticket.repo ?? ''}`, JSON.stringify({ run: next.run, at: now }));
+  const next = give(db, ticket, all, held, now);
   return next.run === run ? { mine: true } : { mine: false, ahead: next.pr };
 }
 
