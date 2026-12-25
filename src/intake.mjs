@@ -138,7 +138,7 @@ export function trackerHealth(db) {
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
 // The first turn of an engine waits at most this long for the tracker pull.
 export const FIRST_PULL_MS = 3000;
-const PULLS = new WeakMap(), FIRST = new WeakSet();
+const PULLS = new WeakMap(), FIRST = new WeakSet(), CHECKED = new WeakSet();
 export function pullAndTick(b, opts) { return inTick(b.db, () => tickOnce(b, opts)); } // every outbound call of the turn that ends moves the stalled clock (src/outbound.mjs)
 async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   const pull = trackerHealth(db)?.pull;
@@ -156,6 +156,10 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
     const reads = async () => {
       try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
       // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
+      // Once per engine start: an open ticket the tracker holds closed (closed while the engine was down) closes here. A normal tick adds no read.
+      if (!CHECKED.has(db) && typeof adapters.tracker.closedAmong === 'function') {
+        try { const found = await refusable('tracker-pull', () => adapters.tracker.closedAmong(db)); if (found !== SKIPPED) { CHECKED.add(db); db.tx(() => { for (const ev of found) db.addEvent(ev); }); } } catch (e) { warn(`closed tickets not checked: ${e.message}`); }
+      }
       try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
     };
     let open = PULLS.get(db);

@@ -1,0 +1,1 @@
+An outcome review's question now gets the same page and preview checks as a build's question, and keeps its `preview` commit so the owner can start it. A question about a page or site with no page or preview goes back once. A preview counts as named only when it gives a commit, and the send-back now asks for `"preview": {"commit": "<sha>"}`.

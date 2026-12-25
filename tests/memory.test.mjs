@@ -100,6 +100,12 @@ test('reading sums the parts by name in bytes and keeps agents apart', () => {
   assert.ok(r.agents >= 256000 * 1024 && !('agent (claude)' in r.parts));
 });
 
+test('reading keeps the engine CPU when given a number', () => {
+  const g = groupMemory(parsePs(PS), { serve: 200, web: [110, 111] });
+  assert.equal(reading(g, 5, 42.5).cpu, 42.5);
+  assert.ok(!('cpu' in reading(g, 5)));
+});
+
 test('window prints the highest web view of the last 24 hours', () => {
   const rows = rowsOf(22, 1, 500); rows[40].parts['app web view'] = 900;
   assert.equal(windowMax(rows, NOW), 900);
