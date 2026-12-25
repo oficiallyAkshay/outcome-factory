@@ -1738,6 +1738,9 @@ export function failedTestsIn(log) {
     if (/^not ok \d+ .*#\s*todo\b/i.test(t)) return; // a TAP todo that fails does not fail the suite
     let name = /^✖\s+(.+?)(?:\s+\([\d.]+m?s\))?$/.exec(t)?.[1] ?? /^not ok \d+ - (.+?)(?:\s+#.*)?$/.exec(t)?.[1];
     let at = null;
+    // A check script's "FAIL line 1236: crash says its kind: got nil, want ..." names the check by its words, never by the word "line".
+    const scripted = /^FAIL line \d+:\s*(.+?)(?::\s+got\b.*)?$/.exec(t);
+    if (scripted && !name) name = scripted[1];
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
     if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
     if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
