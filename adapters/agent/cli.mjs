@@ -19,7 +19,7 @@ import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
-import { ghEnv } from './job-gh.mjs';
+import { ghEnv, spillVars } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
 import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
@@ -125,9 +125,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
   let jobLimit = null;
   const shimFolder = join(scratch ? dirname(scratch) : tmpdir(), 'gh-shim');
-  const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit }) : {});
+  const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit, spillproof: cfg.spillproof }) : {});
   // On the other machine the job service installs the shim itself (adapters/agent/gh-shim.mjs); the address and token go with the job.
-  const farVars = () => (jobLimit?.farUrl ? { OF_LIMITER_URL: jobLimit.farUrl, OF_LIMITER_TOKEN: jobLimit.token } : {});
+  const farVars = () => (jobLimit?.farUrl ? { OF_LIMITER_URL: jobLimit.farUrl, OF_LIMITER_TOKEN: jobLimit.token, ...spillVars(cfg.spillproof) } : {});
   const folderOf = runId => (!wt && scratch && runId ? join(scratch, String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.

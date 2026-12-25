@@ -243,6 +243,39 @@ test('a secondary limit holds that sign-in for a short, growing time; the hourly
   await assert.rejects(kernel.get('repos/o/r/pulls/3'), e => e.retryAt === t + 60_000, 'a good answer ends the growth');
 });
 
+test('refusals of calls sent together are one: the pause grows only for a call sent after it ended', async () => {
+  let t = Date.now(), after = '', free;
+  const gate = () => new Promise(ok => { free = ok; });
+  let open = gate();
+  const refuse = () => { const e = secondary(); e.out = e.out.replace('\n', `\n${after}`); return e; };
+  const { kernel } = world(async () => { await open; throw refuse(); }, { now: () => t });
+  const burst = n => Array.from({ length: n }, (_, i) => kernel.get(`repos/o/r/pulls/${i}`).then(() => assert.fail('refused'), e => e.retryAt));
+  let all = burst(6);
+  free();
+  assert.deepEqual(await Promise.all(all), Array(6).fill(t + 60_000));
+  t += 60_001;
+  open = gate(); all = burst(6); free();
+  assert.deepEqual(await Promise.all(all), Array(6).fill(t + 120_000), 'the next burst is one repeat');
+  t += 120_001;
+  open = gate(); all = burst(1);
+  const [late] = all;
+  after = 'Retry-After: 300\n';
+  free();
+  assert.equal(await late, t + 300_000, 'the time GitHub names');
+});
+
+test('a late refusal of the same burst moves the end only to a later time GitHub names', async () => {
+  let t = Date.now();
+  const frees = [];
+  const { kernel } = world(() => new Promise((_, no) => frees.push(after => { const e = secondary(); if (after) e.out = e.out.replace('\n', `\nRetry-After: ${after}\n`); no(e); })), { now: () => t });
+  const ends = [1, 2, 3, 4].map(i => kernel.get(`repos/o/r/pulls/${i}`).then(() => assert.fail('refused'), e => e.retryAt));
+  frees[0](90); assert.equal(await ends[0], t + 90_000);
+  frees[1](30); assert.equal(await ends[1], t + 90_000);
+  frees[2](200); assert.equal(await ends[2], t + 200_000);
+  t += 200_001;
+  frees[3](); assert.equal(await ends[3], t + 60_000, 'one that comes after the end holds again, no longer than the first');
+});
+
 test('a secondary limit on a lent token keeps its Retry-After, reports nothing spent to the pool and never asks the login', async () => {
   let t = Date.now();
   const out = `HTTP/2.0 429 X\nRetry-After: 90\nX-Ratelimit-Remaining: 4000\nX-Ratelimit-Reset: ${RESET}\n\n{}`;
@@ -265,9 +298,27 @@ test('a pool command that fails is its own fault, with one alarm; the login does
   assert.deepEqual([...raised.keys()], ['engine:config:github-pool']);
   assert.match(raised.get('engine:config:github-pool'), /pool lend/);
   assert.equal(await kernel.gh(['pr', 'merge', '1'], { repo: 'o/r', merge: true }), 'ok');
+  assert.match(raised.get('engine:config:github-merge-pool'), /the login merges.*pool lend/);
   broken = false;
   await kernel.get('repos/o/r');
+  assert.deepEqual([...raised.keys()], ['engine:config:github-merge-pool'], 'a good read ends the alarm of the reads only');
+  await kernel.gh(['pr', 'merge', '2'], { repo: 'o/r', merge: true });
   assert.equal(raised.size, 0);
+});
+
+test('a broken merge pool keeps its one alarm while reads go on: no read clears it', async () => {
+  const told = [], db = { ...kv(), alarm: a => told.push(['raise', a.key, a.text]), clearAlarm: k => told.push(['clear', k]) };
+  const lend = async () => ({ token: 'ghs_one', run: async () => answer({}) });
+  const lendMerge = async () => { throw new Error('spawn merges ENOENT'); };
+  const kernel = createKernel({ run: async () => 'merged', lend, lendMerge, db });
+  for (let i = 1; i < 4; i++) {
+    assert.equal(await kernel.gh(['pr', 'merge', `${i}`], { repo: 'o/r', merge: true }), 'merged');
+    await kernel.get(`repos/o/r/pulls/${i}`);
+  }
+  const mine = told.filter(x => x[1] === 'engine:config:github-merge-pool');
+  assert.deepEqual(mine.map(x => x[0]), ['raise', 'raise', 'raise']);
+  assert.ok(mine.every(x => /the login merges/.test(x[2]) && !/reads wait/.test(x[2])));
+  assert.deepEqual(told.filter(x => x[1] === 'engine:config:github-pool'), [['clear', 'engine:config:github-pool']], 'only what the last engine left is cleared');
 });
 
 test('a pool with no room says until when, and the read waits for that time', async () => {
@@ -289,18 +340,48 @@ function lending(says, tokens) {
 }
 const refused = () => fault('401 Unauthorized', 'Bad credentials (HTTP 401)');
 
-test('a lent token answered 401 is dropped and a fresh one asked; the login only after that one is refused too', async () => {
+test('a lent token answered 401 is dropped and a fresh one asked; when that one is refused too a read waits and a merge goes with the login', async () => {
   const one = lending(t => { if (t === 'ghs_old') throw refused(); return answer({}); }, ['ghs_old', 'ghs_new']);
   const kernel = createKernel({ run: one.run, lend: one.lend });
   await kernel.get('repos/o/r/pulls/1');
   await kernel.get('repos/o/r/pulls/2');
   assert.deepEqual([one.calls, one.dead], [['ghs_old', 'ghs_new', 'ghs_new'], ['ghs_old']]);
   const two = lending(t => { if (t !== 'login') throw refused(); return answer({}); }, ['ghs_a', 'ghs_b']);
-  await createKernel({ run: two.run, lend: two.lend }).get('repos/o/r/pulls/1');
-  assert.deepEqual([two.calls, two.dead], [['ghs_a', 'ghs_b', 'login'], ['ghs_a', 'ghs_b']]);
+  await assert.rejects(createKernel({ run: two.run, lend: two.lend }).get('repos/o/r/pulls/1'), e => e.github && e.kind === 'transient' && e.retryAt > Date.now() && !(e instanceof RateLimited));
+  assert.deepEqual([two.calls, two.dead], [['ghs_a', 'ghs_b'], ['ghs_a', 'ghs_b']]);
+  const merge = lending(t => { if (t !== 'login') throw new Error('gh exited 1: gh: Bad credentials (HTTP 401)'); return 'merged'; }, ['ghs_a', 'ghs_b']);
+  assert.equal(await createKernel({ run: merge.run, lendMerge: merge.lend }).gh(['pr', 'merge', '1'], { merge: true }), 'merged');
+  assert.deepEqual(merge.calls, ['ghs_a', 'ghs_b', 'login']);
   const three = lending(t => { if (t === 'ghs_old') throw new Error('gh exited 1: gh: Bad credentials (HTTP 401)'); return 'merged'; }, ['ghs_old', 'ghs_new']); // a `gh pr` prints no headers
   assert.equal(await createKernel({ run: three.run, lendMerge: three.lend }).gh(['pr', 'merge', '1'], { merge: true }), 'merged');
   assert.deepEqual([three.calls, three.dead], [['ghs_old', 'ghs_new'], ['ghs_old']]);
+});
+
+test('a refused token that the pool lends again gets no call before its lease ends: reads wait, a merge goes with the login', async () => {
+  let t = Date.now(), lends = 0, bad = true;
+  const end = t + 600_000, calls = [], raised = new Map(), db = { ...kv(), alarm: a => raised.set(a.key, a.text), clearAlarm: k => raised.delete(k) };
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'pool') { lends++; return JSON.stringify({ secret: 'ghs_bad', lease: 'L', lease_ends_at: new Date(t < end ? end : t + 3_600_000).toISOString() }); }
+    const token = opts?.env?.GH_TOKEN ?? 'login';
+    calls.push(token);
+    if (token !== 'login' && bad) throw refused();
+    return answer({});
+  };
+  const now = () => t, mk = () => lender({ lend: ['pool', 'lend'], run, now }), kernel = createKernel({ run, lend: mk(), lendMerge: mk(), db, now });
+  const waits = n => assert.rejects(kernel.get(`repos/o/r/pulls/${n}`), e => e.github && e.kind === 'transient' && e.retryAt > t && e.retryAt <= t + 60_000 && !(e instanceof RateLimited) && !/ghs_bad/.test(e.message));
+  for (let i = 1; i < 6; i++) await waits(i);
+  assert.deepEqual([calls, lends], [['ghs_bad'], 2], 'one refused call, and the pool is not asked again within the minute');
+  assert.match(raised.get('engine:config:github-pool'), /lends a token GitHub refuses \(401\), so reads wait/);
+  t += 60_001;
+  await waits(6);
+  assert.deepEqual([calls, lends], [['ghs_bad'], 3]);
+  await kernel.gh(['pr', 'merge', '1'], { repo: 'o/r', merge: true });
+  assert.deepEqual(calls, ['ghs_bad', 'login'], 'a merge makes no call with it either');
+  assert.match(raised.get('engine:config:github-merge-pool'), /refuses \(401\), so the login merges/);
+  bad = false;
+  t = end + 1;
+  await kernel.get('repos/o/r/pulls/7');
+  assert.deepEqual([calls.at(-1), [...raised.keys()]], ['ghs_bad', ['engine:config:github-merge-pool']], 'its lease ended: it is tried again, and a good answer ends the alarm');
 });
 
 test('what is simply not there costs one call: 404 from a sign-in that reads the repository, or that the login confirmed', async () => {

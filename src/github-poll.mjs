@@ -88,6 +88,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
     const get = async n => {
       const res = await asked(requestMs, `${repo} (${event})${n > 1 ? ' page' : ''}`, Promise.resolve(kernel.get(n > 1 ? `${path}&page=${n}` : path, { timeout: requestMs })));
       answered = now();
+      spentUntil = 0; // an answer ends the limit, so an old one cannot hide a later silence
       return res.body;
     };
     const body = await get(1), hash = digest(body);
@@ -153,9 +154,10 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
   const SILENT = 'ghpoll:silent';
   function silence() {
     if (!lists().length) { answered = now(); return; } // nothing to read is no silence
+    if (spentUntil > now()) { answered = now(); if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; } // a spent limit is a wait, no silence
     const quiet = now() - answered;
     if (quiet < silentMs) { if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; }
-    const cause = spentUntil > now() ? `GitHub's allowance is spent until ${new Date(spentUntil).toISOString()}` : lastCause ? `the last failure was: ${lastCause}` : 'no list was read (nothing waits, or a request never answered)';
+    const cause = lastCause ? `the last failure was: ${lastCause}` : 'no list was read (nothing waits, or a request never answered)';
     db.alarm({ key: SILENT, text: `the GitHub poll got no answer for ${Math.round(quiet / 60_000)} minutes: ${cause}; it keeps asking`, cause: 'github-poll-silent' });
     answered = now();
   }

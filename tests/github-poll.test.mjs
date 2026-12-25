@@ -355,7 +355,7 @@ test('a request that never answers ends at its time limit and the next pass runs
   w.db.close();
 });
 
-test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+test('a spent limit raises no silent alarm, however long it lasts', async () => {
   const w = waiting('o/a', 'release-published');
   await w.pass();
   let t = Date.now();
@@ -366,10 +366,22 @@ test('a poll with no answer for 5 minutes raises an alarm that names the cause a
   await p.pass(); // the spent limit waits and is no failure
   t += 6 * MIN;
   await p.pass();
+  assert.ok(!w.db.alarms().some(a => a.key === 'ghpoll:silent'), 'no alarm is raised');
+  assert.equal(g.used.length, 1, 'no call is made while the limit is spent');
+  w.db.close();
+});
+
+test('a poll with no answer for over 5 minutes raises an alarm that names the cause', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const p = polls(w.db, async () => { throw new Error('socket closed'); }, { now: () => t });
+  await assert.rejects(p.pass());
+  t += 6 * MIN;
+  await assert.rejects(p.pass());
   const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
   assert.ok(alarm, 'an alarm is raised');
-  assert.match(alarm.text, /no answer for \d+ minutes: GitHub's allowance is spent until .*; it keeps asking/);
-  assert.equal(g.used.length, 1, 'no call is made while the limit is spent');
+  assert.match(alarm.text, /no answer for \d+ minutes: the last failure was: .*socket closed.*; it keeps asking/);
   w.db.close();
 });
 

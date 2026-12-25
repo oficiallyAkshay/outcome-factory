@@ -55,6 +55,7 @@ test('an agent step index path is made absolute against the config folder', () =
 test('a rate-limited step waits for the reset, then resumes there; earlier steps do not run again', async () => {
   const { createController } = await import('../src/controller.mjs');
   const { RateLimited } = await import('../adapters/github.mjs');
+  const { SPREAD_MS } = await import('../src/spread.mjs');
   let clock = 1_000_000;
   const db = open(':memory:', { now: () => clock });
   let made = 0, opened = 0;
@@ -66,7 +67,7 @@ test('a rate-limited step waits for the reset, then resumes there; earlier steps
   assert.equal(db.ticket('X-1').stage, 'waiting');
   clock += 30_000; await c.tick(); await c.settle();
   assert.equal(opened, 1, 'no retry before the reset');
-  clock += 31_000; await c.tick(); await c.settle();
+  clock += 31_000 + SPREAD_MS; await c.tick(); await c.settle(); // runs that waited for one reset go on within the spread after it
   assert.equal(db.ticket('X-1').stage, 'done');
   assert.equal(made, 1);
   assert.equal(opened, 2);

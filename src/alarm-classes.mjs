@@ -28,6 +28,7 @@ export const ALARM_CLASSES = {
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
+  'spillproof': owner('Remove the leak Spillproof found in the repository, then ask for the switch to public again.'),
   // wait: ends by itself at its `until`
   'engine:github-limit': WAIT,
   'engine:tracker-limit': WAIT,
