@@ -13,7 +13,7 @@ import { homedir, hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
-import { recordStop as stopped, noteClears, restartCheck, RUNBOOK } from './restart-gate.mjs';
+import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
@@ -93,7 +93,8 @@ const HEAT_RECENT_MS = 30 * 60_000, HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOP
 // A ticket whose runs were withdrawn this many times (a pause excepted: it stops every ticket) raises one alarm: a loop of stops and
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
 export const WITHDRAWN_ALARM = 5;
-export const THIS_MACHINE = 'this machine', OTHER_MACHINE = 'the other machine';
+export { THIS_MACHINE };
+export const OTHER_MACHINE = 'the other machine';
 
 // Where the heat verdict is read, in order: SwarmJanitor's file, then Virama's until the swap.
 export const verdictFiles = (home = homedir()) => [join(home, '.swarmjanitor', 'verdict'), join(home, '.virama', 'verdict')];
@@ -1215,7 +1216,7 @@ export function createController(db0, cfg) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         // The rule that lets this start is written with it. The plan already refused a start that nothing allows; a change since then refuses it here.
-        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)) });
+        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? where !== 'local' : where === 'local') });
         if (!why.ok) return false;
         const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job), allowed: why.rule });
         // A run placed here takes its local cell with its start (src/place.mjs goOn).
