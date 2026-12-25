@@ -230,7 +230,7 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink] | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -537,6 +537,7 @@ const commands = {
     // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
     const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: () => {
       try { b.db.pruneRunInputs(); b.db.snapshot(); healed(b.db, 'snapshot'); } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(b.db, 'snapshot', e); }
+      b.db.tidyFiles().catch(e => console.error(`stored files: ${e.message}`)); // rows to their files, batch by batch (src/blobs.mjs)
     } } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
@@ -586,6 +587,30 @@ const commands = {
     process.exit(code); // the API's timers keep the process alive
   },
   version() { console.log(VERSION); },
+  // The stored files beside the database (src/blobs.mjs): how many rows still hold their bytes, and the three steps a person takes.
+  async files([sub]) {
+    const cfg = loadConfig(o.config);
+    if (sub && !['empty', 'keep', 'shrink'].includes(sub)) { console.error('usage: files [empty|keep|shrink]'); process.exitCode = 1; return; }
+    if (sub === 'shrink' && await running()) { console.error('stop the engine first: shrinking holds the database for its whole run'); process.exitCode = 1; return; }
+    const db = open(cfg.db);
+    try {
+      if (sub === 'empty') {
+        db.emptyRows();
+        const done = await db.tidyFiles();
+        console.log(`rows are emptied from now: ${done.emptied} emptied, ${done.written} files written, ${done.bad + done.failed} left as they were, ${done.lost} lost. A release from before stored files cannot read an emptied row: run "outcome-factory files keep" before you go back to one.`);
+      } else if (sub === 'keep') {
+        const done = db.keepRows();
+        console.log(`rows keep their bytes: ${done.filled} filled again, ${done.lost} with no file to fill from`);
+        if (done.lost) process.exitCode = 1;
+      } else if (sub === 'shrink') {
+        const { before, after } = db.shrink();
+        console.log(`the work database went from ${Math.round(before / 1e6)} MB to ${Math.round(after / 1e6)} MB`);
+      } else {
+        const s = db.filesStatus();
+        console.log(`${s.rows} stored files in ${s.folder}; ${s.inDatabase} still hold ${Math.round(s.bytesInDatabase / 1e6)} MB in the database; rows are ${s.emptied ? 'emptied once their file is read back' : 'kept'}`);
+      }
+    } finally { db.close(); }
+  },
   async status() {
     const engine = await running();
     // The config and the database, never a controller: its constructor writes.

@@ -4,7 +4,6 @@ import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
 import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -24,6 +23,7 @@ import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
 import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
 import { isShortFault } from './error-kind.mjs';
+import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir } from './blobs.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
@@ -354,7 +354,7 @@ function snapshot(db, path, version, at = Date.now()) {
   const tmp = join(dir, `${name}.part`);
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); cover(path, tmp, name); } catch (e) { drop(); throw e; }
   renameSync(tmp, join(dir, name));
   return join(dir, name);
 }
@@ -367,6 +367,7 @@ function prune(dir, now = Date.now()) {
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
   try { for (const f of readdirSync(dir)) if (f.includes('.part') && ![...packing].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  sweepCopies(dir, copiesIn(dir)); // the stored files no kept copy points to
 }
 // Packing: a full copy becomes a gzip file at the lowest priority and with the memory of one gzip stream. The packed file is
 // written beside it as .part, read back whole (gzip -t checks every block and the length), renamed, and only then is the full
@@ -397,26 +398,33 @@ export function restore(file, to) {
   } else copyFileSync(file, to);
   const db = new DatabaseSync(to);
   try { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); if (r.length !== 1 || r[0] !== 'ok') throw new Error(`the copy failed its integrity check (${r.slice(0, 3).join('; ')})`); } finally { db.close(); }
+  restoreFiles(file, to);
   return to;
 }
-function mirror(path, dir) {
+// The second folder: each copy with the stored files it points to, those first. The steps are the file copies, run at once or
+// (by the engine) off its loop.
+function* mirrored(path, dir) {
   mkdirSync(dir, { recursive: true });
-  for (const f of snapshots(path)) { if (packing.has(f)) continue; const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  for (const f of snapshots(path)) { if (packing.has(f)) continue; yield* mirrorSteps(snapDir(path), dir, f); const to = join(dir, basename(f)); if (!existsSync(to)) yield [f, to]; }
   // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
   for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
+const mirror = (path, dir) => { for (const [from, to] of mirrored(path, dir)) copyWhole(from, to); };
+const mirrorAsync = async (path, dir) => { for (const [from, to] of mirrored(path, dir)) await copyWholeAsync(from, to); };
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
-function refuse(path, why) {
-  const newest = snapshots(path)[0];
-  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
+function refuse(path, why, copyTo = null) {
+  const newest = snapshots(path)[0], stored = join(snapDir(path), 'files');
+  const files = existsSync(stored) ? `, and copy the stored files with cp -R ${join(stored, '.')}/ ${filesDir(path)}/` : '';
+  const second = copyTo ? `; a second copy of both is in ${copyTo}${files ? ` and ${join(copyTo, 'files')}` : ''}` : '';
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm${files}${second}` : 'no snapshot exists'}`);
 }
-function checkWhole(db, path, existed) {
+function checkWhole(db, path, existed, copyTo) {
   if (existed) {
     let r;
-    try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`); }
-    if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`);
-  } else if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist');
+    try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`, copyTo); }
+    if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`, copyTo);
+  } else if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist', copyTo);
 }
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
@@ -454,18 +462,28 @@ function stampTables(db) {
   }
 }
 
+// The hashes of deleted blob rows, so their files can be removed (src/blobs.mjs). A trigger, so a row an older release deletes is
+// named too. Added without a schema number, as the stamps are.
+const GONE = `CREATE TABLE IF NOT EXISTS blob_gone (hash TEXT PRIMARY KEY);
+  CREATE TRIGGER IF NOT EXISTS blobs_gone AFTER DELETE ON blobs BEGIN INSERT OR IGNORE INTO blob_gone (hash) VALUES (OLD.hash); END;
+  CREATE TRIGGER IF NOT EXISTS blobs_back AFTER INSERT ON blobs BEGIN DELETE FROM blob_gone WHERE hash=NEW.hash; END`;
+
 function migrate(db, path) {
   climb(db, path);
+  if (db.prepare(`SELECT count(*) n FROM sqlite_master WHERE name IN ('blob_gone','blobs_gone','blobs_back')`).get().n < 3) {
+    db.exec('BEGIN IMMEDIATE');
+    try { db.exec(GONE); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+  }
   if (unstamped(db).length) {
     db.exec('BEGIN IMMEDIATE');
     try { stampTables(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
   }
 }
 // The shape the climb leaves: each table it makes with its columns, and each index with its text. The tables added after the climb
-// (stamps) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
+// (stamps, blob_gone) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
 // of it when a table of the fresh shape is missing or has other columns, or an index of it is missing or has other text; a table or
 // index the fresh shape does not hold (a released chain's own) is not a lack.
-const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name<>'stamps'`;
+const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('stamps','blob_gone')`;
 export function shapeOf(db) {
   const tables = db.prepare(`SELECT name FROM sqlite_master WHERE ${CLIMB_TABLES} ORDER BY name`).all().map(r => r.name);
   const cols = tables.map(t => `${t}(${db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name).sort().join(',')})`);
@@ -552,11 +570,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
-  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`); throw e; }
+  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`, copyTo); throw e; }
   let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   try {
-    if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
+    if (path !== ':memory:') { checkWhole(db, path, existed, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
     migrate(db, path !== ':memory:' ? path : null);
     reportTitles(db);
     noPickRoles(db);
@@ -704,6 +722,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
+  const files = blobStore(db, { path, copyTo, now, select: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash), tx: fn => api.tx(fn), inTx: () => depth > 0, log,
+    // A lost file is found inside a read that may sit in a transaction that then rolls back, so its alarm waits for that to end.
+    lost: hash => {
+      const raise = () => { try { api.alarm({ key: `engine:blob-lost:${hash}`, text: `the stored file ${hash} is missing or damaged, and the database holds no other copy of it` }); } catch (e) { log(`alarm of the lost file ${hash}: ${e.message}`); } };
+      if (depth) queueMicrotask(raise); else raise();
+    } });
   const api = {
     // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
     viewMemo: (name, tables, build) => memo(name, tables, build),
@@ -713,9 +737,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     snapshot: () => {
       if (path === ':memory:') return null;
       const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path));
-      const mirrored = () => { if (copyTo) mirror(path, copyTo); };
-      if (!packCopies) { mirrored(); return copy; }
-      api.packed = packAll(snapDir(path)).then(() => { prune(snapDir(path)); mirrored(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
+      if (!packCopies) { if (copyTo) mirror(path, copyTo); return copy; }
+      // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
+      api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); if (copyTo) await mirrorAsync(path, copyTo); }).catch(e => log(`snapshot pack failed: ${e.message}`));
       return copy;
     },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
@@ -1301,20 +1325,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board,
     // its bodies read once per view.
     workQuestionIds: () => [...memo('workQuestions', ['entries'], () => [...openByTicket().values()].filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket))],
-    // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
-    // which no UTF-8 text does, so a row stored raw before reads as it is.
-    putBlob(data, type = 'application/octet-stream') {
-      const hash = createHash('sha256').update(data).digest('hex');
-      if (st('SELECT 1 FROM blobs WHERE hash=?').get(hash)) return hash;
-      const packed = type.startsWith('text/') ? gzipSync(data) : null;
-      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, packed && packed.length < Buffer.byteLength(data) ? packed : data, now());
-      return hash;
-    },
-    blob(hash) {
-      const b = st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash);
-      if (b?.type.startsWith('text/') && b.data[0] === 0x1f && b.data[1] === 0x8b) b.data = gunzipSync(b.data);
-      return b;
-    },
+    // The bytes of a blob are a file beside the database (src/blobs.mjs). A text is stored gzipped when that is smaller; the hash is
+    // of the text. A row is gzipped when it starts with the gzip mark, which no UTF-8 text does, so a row stored raw before reads as it is.
+    putBlob: (data, type = 'application/octet-stream') => files.put(data, type),
+    blob: hash => files.get(hash),
+    // The background pass that moves rows to files and removes the files of gone rows; `files` empties, fills back and shrinks.
+    tidyFiles: options => files.tidy(options),
+    emptyRows: () => files.drop(),
+    keepRows: () => files.keep(),
+    filesStatus: () => files.status(),
+    shrink: () => files.shrink(),
     // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
     // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
     pruneRunInputs(days = 14) {
@@ -1333,6 +1353,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
     // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
     recordInputs(run, step, inputs) {
+      for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); // the files first: none is written inside a transaction
       api.tx(() => {
         for (const [role, text] of Object.entries(inputs)) {
           if (text == null) continue;
@@ -1393,6 +1414,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
     // `allowed`: the rule that lets this start (src/restart-gate.mjs), written in the same statement as the run.
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
+      if (runbook) files.stage(JSON.stringify(runbook), 'application/json');
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
@@ -1418,7 +1440,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     run: id => st('SELECT * FROM runs WHERE id=?').get(id),
     runbookOf(id) {
       const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
-      const b = h && api.blob(h);
+      let b = null;
+      try { b = h && api.blob(h); } catch { /* a lost file has raised its alarm; the run is read as one that kept no runbook */ }
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
@@ -1529,6 +1552,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
           return api[m](...a);
         });
+      // Their files are written before the fence opens its transaction.
+      const { putBlob, recordInputs } = h;
+      h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
+      h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
+      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
@@ -1706,7 +1734,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
     accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,
     setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
-    close: () => { watcher?.close(); cache.clear(); db.close(); },
+    close: () => { files.close(); watcher?.close(); cache.clear(); db.close(); },
   };
   // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
   Object.defineProperty(api, 'raw', { value: db });
