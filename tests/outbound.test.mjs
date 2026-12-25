@@ -8,8 +8,8 @@ import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { open } from '../src/db.mjs';
 import { http, run, attach, answered, allowed, statusIn, within } from '../adapters/outbound.mjs';
-import { guarded, forget, retryRefused, SKIPPED } from '../src/refused-call.mjs';
-import { plantedRefusal, retriesCount } from '../src/outbound-check.mjs';
+import { guarded, forget, retryRefused, pruneRefused, SKIPPED } from '../src/refused-call.mjs';
+import { plantedRefusal, retriesCount, settleRefused } from '../src/outbound-check.mjs';
 
 const answer = (status, headers = {}) => async () => ({ status, ok: status < 400, headers: { get: k => headers[k] ?? null } });
 const status = (code, text = 'x') => Object.assign(new Error(text), { status: code });
@@ -165,4 +165,35 @@ test('alarms check retries prints the number from the command line, and 1 or mor
   assert.equal(await say(), 0);
   writeFileSync(cfgFile, JSON.stringify({ ...cfg, paused: true }));
   assert.ok(await say() >= 1);
+});
+
+test('a refusal with no alarm raises one when the call is still held, and is closed when the call is no longer made', () => {
+  const db = open(':memory:');
+  db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
+  db.outboundLog({ call: 'required-checks', target: 'o/held', event: 'refused', answer: '403' });
+  db.kv('refusal:required-checks:o/held', 'x');
+  db.outboundLog({ call: 'runner-watch', target: 'o/gone', event: 'refused', answer: '403' });
+  db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'refused', answer: '404' });
+  db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'good', answer: '200' });
+  assert.equal(retriesCount(db), 2, 'two refusals with no alarm');
+  assert.equal(settleRefused(db), 2);
+  const a = db.alarms().find(x => x.key === 'engine:refused:required-checks:o/held');
+  assert.match(a.text, /required-checks of o\/held was refused: answered 403/);
+  assert.equal(db.outboundLogs().at(-1).why, 'call stopped');
+  assert.equal(retriesCount(db), 0, 'the held call is covered by its alarm and the stopped call is closed');
+  assert.equal(settleRefused(db), 0, 'safe to repeat');
+});
+
+test('a target left out of the settings gets a closing row and an alarm that stands is left alone', () => {
+  const db = open(':memory:');
+  db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
+  db.outboundLog({ call: 'runner-watch', target: 'o/a', event: 'refused', answer: '403' });
+  db.kv('refusal:runner-watch:o/a', 'x');
+  pruneRefused(db, 'runner-watch', []);
+  assert.deepEqual(db.outboundLogs().at(-1).event, 'good');
+  assert.equal(retriesCount(db), 0);
+  db.outboundLog({ call: 'strays', target: 'o/b', event: 'refused', answer: '403' });
+  db.alarm({ key: 'engine:refused:strays:o/b', text: 'strays of o/b was refused: answered 403.' });
+  assert.equal(settleRefused(db), 0);
+  assert.equal(retriesCount(db), 0);
 });
