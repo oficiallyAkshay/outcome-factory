@@ -463,14 +463,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
   const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
+  // The runs of one named check at a commit, for a caller that asks for each of `names` in turn: with more than one name the commit's
+  // whole list is read, once, not one read for each name.
+  const runsByName = (sha, names, opts) => {
+    let whole;
+    return async name => (names.length > 1 ? (await (whole ??= checkRunsAt(sha, '', opts))).filter(r => r.name === name) : checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts));
+  };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
   const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
-    const out = [];
+    const out = [], read = runsByName(sha, names, opts);
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null }); keep(name, k); continue; }
-      const runs = await checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts), run = finishedOf(runs);
+      const runs = await read(name), run = finishedOf(runs);
       out.push({ name, run });
       if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
@@ -1263,8 +1269,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const list = (await json('api', `${api}/commits?sha=${from}&per_page=20`)) ?? [];
       for (const c of list.slice(1)) {
         let all = true;
+        const read = runsByName(c.sha, names);
         for (const name of names) {
-          const runs = await checkRunsAt(c.sha, `check_name=${encodeURIComponent(name)}&`);
+          const runs = await read(name);
           if (!runs.some(r => String(r.conclusion).toLowerCase() === 'success')) { all = false; break; }
         }
         if (all) return c.sha;
