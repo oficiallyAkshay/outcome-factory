@@ -94,3 +94,22 @@ export function sealReview(db, { dir, outputs, ticket, run }) {
   const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
   return { pass: true, sealed: [...new Set(reviewedHash)], direction, rounds };
 }
+
+// A page changed inside a normal build: the build job gets the brief and the review as steps too. `pagebrief` runs
+// when the ticket text names a page; `pagereview` runs when the branch changes a file that draws, by a fresh agent that did not write
+// the change; `pagecheck` sends the build back to `make` while the brief, the board or a passed review is missing.
+const PAGE_TEXT = /\b(pages?|sites?|screens?|layouts?|styles?|css|ui|views?|windows?|dashboards?|landing)\b/i;
+export const pageTicket = t => PAGE_TEXT.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
+// The files of a changed-file list that draw (src/seen-build.mjs SCREEN). Pure.
+export const pageFiles = (files, draws) => (Array.isArray(files) ? files : []).filter(f => draws(f));
+
+// The faults that keep a page change from the push: [] when the run holds the brief, the board and a passed review.
+export function pageFaults(outputs) {
+  const rev = partOf(outputs, 'pagereview');
+  // The brief may come from the brief step or, when the ticket text named no page, from the reviewer.
+  const o = { ...outputs, brief: outputs?.pagebrief?.design ? outputs.pagebrief : outputs?.pagereview };
+  const out = [...briefFaults(o), ...boardFaults(o)];
+  if (rev.pass !== true) out.push(`the review by a fresh agent did not pass${list(rev.faults).length ? `: ${list(rev.faults).join('; ')}` : ''}`);
+  return out;
+}
+export const PAGE_METHOD_BACK = faults => `The build changes a page, and the design method did not hold: ${faults.join('; ')}. Fix every fault, then the review runs again on a fresh agent.`;

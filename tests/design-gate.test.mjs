@@ -99,3 +99,26 @@ test('a ticket whose result is a look the owner picks takes the design job when 
   assert.equal(rules.jobOf(['job:build'], { title: 'Mock up the board look', body: 'Owner review: yes' }), 'build', 'a job label wins');
   assert.equal(ticketRules().jobOf([], { title: 'Mock up the board look', body: 'Owner review: yes' }), 'build', 'no design job, no change');
 });
+
+test('a page changed inside a build is refused without the brief, the board or a passed review, each named', async () => {
+  const { pageFaults, pageTicket, pageFiles } = await import('../src/design-gate.mjs');
+  const full = { pagebrief: ok(BRIEF), pagereview: ok(PASS) };
+  assert.deepEqual(pageFaults(full), []);
+  assert.match(pageFaults({ pagereview: ok(PASS) }).join(';'), /the brief lacks.*reference board has no real reference/);
+  assert.match(pageFaults({ pagebrief: ok(BRIEF), pagereview: ok(FAIL) })[0], /did not pass: the header is cut/);
+  assert.deepEqual(pageFaults({ pagereview: { design: { ...BRIEF.design, pass: true } } }), [], 'the reviewer may write the brief');
+  assert.equal(pageTicket({ title: 'Fix the retry', body: 'It loops.' }), false);
+  assert.equal(pageTicket({ title: 'Change the board page', body: '' }), true);
+  assert.deepEqual(pageFiles(['a.css', 'b.mjs'], f => /\.css$/.test(f)), ['a.css']);
+});
+
+test('the build runbook holds the page brief and review as steps that run only for a page', () => {
+  const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
+  const ids = build.steps.map(s => s.id);
+  assert.ok(ids.indexOf('pagebrief') < ids.indexOf('make') && ids.indexOf('make') < ids.indexOf('pagereview') && ids.indexOf('pagereview') < ids.indexOf('pagecheck') && ids.indexOf('pagecheck') < ids.indexOf('push'));
+  assert.equal(build.steps.find(s => s.id === 'pagecheck').onFail, 'make');
+  const code = builtins({}).code;
+  for (const s of build.steps.filter(s => s.when || s.run)) assert.ok(code[s.when ?? s.run], s.when ?? s.run);
+  assert.equal(code['design.pageCheck']({ outputs: { pagereview: { skipped: true } } }), 'no page changed');
+  assert.throws(() => code['design.pageCheck']({ outputs: { pagereview: ok(PASS) } }), e => /brief lacks/.test(e.reask));
+});
