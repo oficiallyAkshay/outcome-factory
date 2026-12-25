@@ -304,7 +304,7 @@ function requiredEnd(c) {
 // A report whose "gate" field says fail never closes with its findings dropped: after the send-back above, one with no findings fails the step.
 // A report that names its open work in `leftOut` drops nothing: the undone check files, or waits for, each part (the same rule as gateAgree).
 function gateNoFindings(c) {
-  return bareGateFail(c) && !declaresNoFindings(c.out) && !undoneEntries(c.out).length ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true })) : GO;
+  return bareGateFail(c) && !declaresNoFindings(c.out) && !undoneEntries(c.out).length ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true, faultCause: 'gate-no-findings' })) : GO;
 }
 
 // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).
@@ -386,7 +386,7 @@ async function filingOwed(c) {
   if (c.db.entries(c.ticket.id, 'instruction').some(x => x.key === key)) {
     const text = `${self.id} ended done with tickets owed and none filed${goal ? `: goal ${goal.id} has ${lines.length ? `line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}` : 'lines'} that no ticket serves` : ''}.`;
     c.db.alarm({ key: `filing-owed:${self.id}`, ticket: self.id, text });
-    return fail(fatal(text, { shape: true }));
+    return fail(fatal(text, { shape: true, faultCause: 'filing-owed' }));
   }
   return back(key, FILING_OWED);
 }
