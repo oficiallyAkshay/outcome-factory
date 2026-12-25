@@ -233,6 +233,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // A base may come written as the worktree names it (`origin/main`, `refs/heads/main`); the remote knows the bare branch name.
   const bare = (base, remote) => (base === 'HEAD' ? base : String(base).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), ''));
   const fetchBase = (base, dir, remote) => run('git', ['fetch', '--quiet', remote, `+${base === 'HEAD' ? 'HEAD' : `refs/heads/${base}`}:refs/remotes/${remote}/${base}`], dir ? { cwd: dir } : undefined);
+  // The tip a diff reads: the given commit, else the local branch, else (a branch only the remote holds: the run ran on another machine) the remote's.
+  // A branch neither side holds stops with its own cause, never a git "unknown revision" that shows no cause.
+  const headOf = async ({ branch, commit, dir, remote }) => {
+    if (commit) return commit;
+    const opt = dir ? { cwd: dir } : undefined;
+    try { await run('git', ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], opt); return `refs/heads/${branch}`; } catch { /* not local */ }
+    try {
+      await run('git', ['fetch', '--quiet', remote, `+refs/heads/${branch}:refs/remotes/${remote}/${branch}`], opt);
+      return `refs/remotes/${remote}/${branch}`;
+    } catch (e) { throw Object.assign(new Error(`the branch ${branch} is on neither the worktree nor the remote (${String(e?.message ?? e).slice(0, 200)})`), { kind: 'refused', faultCause: 'branch-missing' }); }
+  };
   let own = more.kernel ?? null;
   const kernel = () => own ??= newKernel({ run: runWith, lend: lenderOf(readToken), lendMerge: lenderOf(mergeToken), keepDir, callMs, ...(grace != null && { grace }) });
   // A write that skipped write() is refused here, before the kernel (it may be another process's).
@@ -720,15 +731,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async diff({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), whole: true }));
+      const top = await headOf({ branch, commit, dir, remote });
+      return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${top}`], { ...(dir && { cwd: dir }), whole: true }));
     },
     // The same text as diff, in pieces of at most about `limit` characters cut at line boundaries (src/screen.mjs diffSplitter), for a
     // diff too long to read whole: the whole of it is read, never a tail. Each piece reads as a diff of its own.
     async diffChunks({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote, limit = 4 * 2 ** 20 }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
+      const top = await headOf({ branch, commit, dir, remote });
       const pieces = [], split = diffSplitter(limit, p => pieces.push(p)), text = new StringDecoder('utf8');
-      await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${commit ?? `refs/heads/${branch}`}`], { ...(dir && { cwd: dir }), onStdout: d => split.write(text.write(d)) });
+      await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${top}`], { ...(dir && { cwd: dir }), onStdout: d => split.write(text.write(d)) });
       split.write(text.end());
       split.end();
       return pieces;
@@ -739,7 +752,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
       const files = range => run('git', ['diff', '--name-only', range], dir ? { cwd: dir } : undefined).then(o => String(o).trim() !== '');
-      const head = commit ?? `refs/heads/${branch}`, tip = `refs/remotes/${remote}/${base}`;
+      const head = await headOf({ branch, commit, dir, remote }), tip = `refs/remotes/${remote}/${base}`;
       if (!(await files(`${tip}...${head}`)) || !(await files(`${tip}..${head}`))) return false;
       // A commit whose change the base already holds is no change of this branch: a branch cut before the base's history was
       // rewritten carries the old copies of the base's own commits, under other ids. Only a commit with a change of its own counts.
@@ -750,19 +763,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async changedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+      const top = await headOf({ branch, commit, dir, remote });
+      return String(await run('git', ['diff', '--name-only', `refs/remotes/${remote}/${base}...${top}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
     // The paths the branch adds against the base (no changed or removed file): the build check that keeps review pictures out of the repository.
     async addedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      return String(await run('git', ['diff', '--name-only', '--diff-filter=A', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
+      const top = await headOf({ branch, commit, dir, remote });
+      return String(await run('git', ['diff', '--name-only', '--diff-filter=A', `refs/remotes/${remote}/${base}...${top}`], dir ? { cwd: dir } : undefined)).split('\n').filter(Boolean);
     },
     // The new line numbers the branch changes in each Swift file ({ path: [n] }), for the build check that reads whether they are in a view.
     async changedLines({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
       base = bare(base, remote);
       await fetchBase(base, dir, remote);
-      const out = String(await run('git', ['diff', '-U0', '--no-color', `refs/remotes/${remote}/${base}...${commit ?? `refs/heads/${branch}`}`, '--', '*.swift'], dir ? { cwd: dir } : undefined)), by = {};
+      const top = await headOf({ branch, commit, dir, remote });
+      const out = String(await run('git', ['diff', '-U0', '--no-color', `refs/remotes/${remote}/${base}...${top}`, '--', '*.swift'], dir ? { cwd: dir } : undefined)), by = {};
       let at = null;
       for (const l of out.split('\n')) {
         if (l.startsWith('+++ ')) { at = l.startsWith('+++ b/') ? l.slice(6) : null; if (at) by[at] ??= []; continue; }

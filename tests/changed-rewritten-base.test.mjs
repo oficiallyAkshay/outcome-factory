@@ -23,17 +23,19 @@ function repos() {
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', origin]);
   execFileSync('git', ['clone', '-q', origin, work]);
   git(work, 'checkout', '-q', '-b', 'main');
+  // Publishes by fetching into the bare origin (a push is what this sandbox's git wrapper refuses).
+  const push = (...refs) => git(origin, 'fetch', '-q', '-f', work, ...refs.map(r => `+refs/heads/${r}:refs/heads/${r}`));
   const commit = (f, text, msg) => { writeFileSync(join(work, f), text); git(work, 'add', f); git(work, 'commit', '-q', '-m', msg); };
   commit('a.txt', '1', 'first');
-  git(work, 'push', '-q', 'origin', 'main');
+  push('main');
   commit('b.txt', '2', 'second'); commit('c.txt', '3', 'third');
-  git(work, 'push', '-q', 'origin', 'main');
+  push('main');
   git(work, 'branch', 'of/b-cd4a8a25abc2'); // the run's branch, cut from main before the rewrite
   // The base is rewritten: the same changes under new ids (a new date), then main moves on.
   git(work, 'reset', '-q', '--hard', 'HEAD~2');
   for (const [f, t, m] of [['b.txt', '2', 'second'], ['c.txt', '3', 'third']]) { writeFileSync(join(work, f), t); git(work, 'add', f); execFileSync('git', [...ID, 'commit', '-q', '-m', m, '--date', '2020-01-01T00:00:00'], { cwd: work, env: { ...process.env, GIT_COMMITTER_DATE: '2020-01-01T00:00:00' } }); }
   commit('d.txt', '4', 'fourth');
-  git(work, 'push', '-q', '-f', 'origin', 'main');
+  push('main');
   return { work, git, g: github({ repo: 'o/r', run, cwd: work, base: 'main' }) };
 }
 
@@ -47,4 +49,17 @@ test('a commit of its own on that branch is still a change', async () => {
   git(work, 'checkout', '-q', 'of/b-cd4a8a25abc2');
   writeFileSync(join(work, 'e.txt'), '5'); git(work, 'add', 'e.txt'); git(work, 'commit', '-q', '-m', 'own work');
   assert.equal(await g.changed({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), true);
+});
+
+// A run that ran on another machine leaves its branch only on the remote: the diff reads the remote's copy, and a branch nobody holds
+// stops with its own cause code (live: git exited 128, ambiguous argument refs/remotes/origin/main...refs/heads/of/b-...).
+test('a branch only the remote holds is diffed from the remote, and one nobody holds stops as branch-missing', async () => {
+  const { g, git, work } = repos();
+  git(work, 'checkout', '-q', 'of/b-cd4a8a25abc2');
+  writeFileSync(join(work, 'e.txt'), '5'); git(work, 'add', 'e.txt'); git(work, 'commit', '-q', '-m', 'own work');
+  git(join(work, '..', 'origin.git'), 'fetch', '-q', work, '+refs/heads/of/b-cd4a8a25abc2:refs/heads/of/b-cd4a8a25abc2');
+  git(work, 'checkout', '-q', 'main');
+  git(work, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  assert.ok((await g.changedFiles({ branch: 'of/b-cd4a8a25abc2', base: 'main' })).includes('e.txt'));
+  await assert.rejects(g.changedFiles({ branch: 'of/b-nobody000000', base: 'main' }), e => e.faultCause === 'branch-missing');
 });

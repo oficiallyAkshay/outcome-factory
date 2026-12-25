@@ -32,6 +32,7 @@
     "worktree-branch": { "place": "code", "checks": false, "engine": true },
     "note-refused": { "place": "code", "checks": false, "engine": true },
     "not-a-work-tree": { "place": "code", "checks": false, "engine": true },
-    "unknown-repo": { "place": "code", "checks": false, "engine": true }
+    "unknown-repo": { "place": "code", "checks": false, "engine": true },
+    "branch-missing": { "place": "code", "checks": false, "engine": true }
   }
 }
