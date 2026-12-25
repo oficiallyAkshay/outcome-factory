@@ -530,8 +530,8 @@ export function createController(db0, cfg) {
     step(there, far ? farVerdict(farMeter, db.now()) : null, machineSlots().remote);
     const m = machineSlots(), total = layoutOf(lanes, slots, pools).total;
     const machines = [...(here.hot ? [THIS_MACHINE] : []), ...(there.hot ? [farMeter?.name ?? OTHER_MACHINE] : [])];
-    db.setHeat(machines.length ? { total: Math.max(0, total - (m.local - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
-      slots: { local: { settings: m.local, total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
+    db.setHeat(machines.length ? { total: Math.max(0, total - (m["local"] - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
+      slots: { local: { settings: m["local"], total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
   }
   // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
@@ -646,7 +646,7 @@ export function createController(db0, cfg) {
     const at = cellsOf();
     if (!at.remote) return;
     const c = cells(db);
-    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
+    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c["local"].length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
   }
 
   // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
