@@ -782,6 +782,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
+    if (sp && !sp.far(t) && sp.localSlots <= 0) {
+      const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
+      const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
+      if (off) return `waits: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`}), and this machine has no slot${holds}${noCell(t)}${railOf?.(t) ? '; no Railway cell is free' : ''}${note}`;
+      if (railOf?.(t)) return `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}${note}`;
+    }
     if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = sp.own; return `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`; }
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;
