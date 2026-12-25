@@ -1,0 +1,1 @@
+A pull request closed without merging now sends the run back to its build step, within the step's redo rounds, instead of stopping the run with an engine fault; `pr-closed` stops it only once those rounds are spent.

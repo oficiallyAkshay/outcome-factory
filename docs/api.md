@@ -68,11 +68,16 @@ Lists take `?limit=` (1 to 1000) and `?offset=` (0 or more). The body stays a pl
 the `x-total-count` header gives the count before paging. Without `limit`, tickets return at most 100 and runs 200.
 
 `GET /api/tickets?closed=short` gives each closed ticket (stage `done` or `stopped`) as a short row: `id`, `title`, `stage`, `intent`,
-`parent`, `line`, `created`, `opened`, `updated` and `short: true`. Every ticket stays in the list at the same place, so the count,
+`parent`, `line`, `created`, `opened`, `updated`, `blockers` (the ids it waited on) and `short: true`. Every ticket stays in the list at the same place, so the count,
 the order and the pages do not change, and a reader still finds each blocker and counts each closed ticket. A short row has no text,
 lines, blockers, labels or reasons: `GET /api/tickets/:id` gives the whole ticket when it is opened. A closed ticket that a run works
 on now (its `now` is set) keeps its whole row. Use it for the first read of a large board: the text and lines of closed tickets are
 most of the list's bytes. Without `closed`, the list is the same as before; a value other than `short` answers `400`.
+
+The engine keeps the built list and gives every page from it. A write the list shows (a ticket, a line, a run, a question, an answer, a
+person's note, a check-in) builds it again at the next read. A note, a status or a proof the engine writes on a ticket changes no row, so
+the list stays. A field that only the clock or a stored engine mark moves (the time of a next check, the place of a run) can be up to
+30 seconds old.
 
 ## Runs
 
@@ -771,8 +776,8 @@ change sends `board`. The engine holds the rows it last sent, as the full ticket
 outcome, line or entry, a lane setting or a config reload) it sends a `ticket` message for each row that moved: the ticket the change
 touched and each other ticket whose lane, explain, order or lines it moved. The read of the stored marks every 10 seconds sends the
 rows a clock time moved (a capacity wait that ended, a look that fell due). A window that holds the full list and applies each `ticket`
-message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change, a number from before a
-restart, and the moment the change turns on send `reset`: read the whole list again.
+message holds the full list. A row the list no longer has sends `board`. A reconnect that missed a change or
+a row a clock time moved, any number from before a restart, and the moment the change turns on send `reset`: read the whole list again.
 Settings that are no row also send a message: after `POST /api/config` (pause), `PUT /api/lanes`, `POST /api/lanes/:id` or a
 config reload, the stream sends `config` (its `id:` is a new number from the same counter) and then `board`. Reload
 `/api/config`, `/api/lanes` and `/api/stats` on `config`; `GET /api/throughput` also on `throughput`. It is not replayed after a gap; a client that reconnects reloads them.

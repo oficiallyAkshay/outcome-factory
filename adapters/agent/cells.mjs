@@ -87,13 +87,14 @@ export function cellStopped(db, runId, why) {
   if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
   return true;
 }
+// The keys of the runs placed on a burst cell, from one read of every place.
+const placedOn = (db, cellId) => [...db.kvPrefixed(PLACE)].filter(([, at]) => at === `burst:${cellId}`).map(([k]) => k).sort();
 // The runs that wait for their own background work on a cell (the step's look says `background`, src/runner.mjs lookLater) and whose
 // look is not yet due: the cell holds that work, so it is not stopped by the idle rule, not given to another run, and counts as in
 // use. The wait is at most 2 hours (src/look-again.mjs BACKGROUND_MAX_MS). Each is { run, step, look, at }.
 export function backgroundOn(db, cellId) {
   const out = [];
-  for (const key of db.kvKeys(PLACE)) {
-    if (db.kv(key) !== `burst:${cellId}`) continue;
+  for (const key of placedOn(db, cellId)) {
     const id = key.slice(PLACE.length);
     if (db.run(id)?.state !== 'waiting') continue;
     const s = db.runSteps(id).findLast(x => x.state === 'waiting' && x.output?.look?.background);
@@ -126,7 +127,7 @@ export function cellGone(db, runId) {
   if (backgroundOn(db, id).some(b => b.run !== runId)) return true;
   if (c.run) return c.run !== runId;
   if (jobLeft(db, id, runId)) return true;
-  return db.kvKeys(PLACE).some(k => k !== `${PLACE}${runId}` && db.kv(k) === `burst:${id}` && db.run(k.slice(PLACE.length))?.state === 'running');
+  return placedOn(db, id).some(k => k !== `${PLACE}${runId}` && db.run(k.slice(PLACE.length))?.state === 'running');
 }
 
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job

@@ -6,12 +6,15 @@
 // Every call goes through the GitHub kernel (src/github-kernel.mjs): it picks the sign-in, asks a list again with its ETag (the last
 // body is then judged again by its age, so the limit still works while the list is unchanged) and waits on a spent limit, which ends
 // the pass. The writes take their turn through write() (src/github-write.mjs). Only a repository that can use a Railway runner (the
-// variable, or a workflow with the label) is read at each pass; that set is read again once an hour.
+// variable, or a workflow with the label) is read at each pass. Whether a workflow names the label is kept in the database for a day, or
+// until the engine sees another tip of main; that the login may write there for a day, and that it may not for an hour.
 import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
 import { statusIn } from '../adapters/outbound.mjs';
 import { processKernel } from './github-process.mjs';
 import { write, writeKind } from './github-write.mjs';
 import { isRateFault } from './error-kind.mjs';
+import { keptFacts, FACT_DAY } from './kept-facts.mjs';
+import { mainTip } from './main-red.mjs';
 // The variable itself is read again for every configured repository once its last read is over VAR_MS old, and the time of each read that answered is kept in work.db (`runner-read:<repo>`), where `alarms check runner` reads it.
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, ELIGIBLE_MS = 60 * 60_000, VAR_MS = 5 * 60_000;
 const REFUSED_HEAD = 'engine:refused:runner-watch:';
@@ -30,7 +33,7 @@ export function unreadRunnerCount(db, repos, now = Date.now()) {
 }
 
 export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(), limiter = null, now = () => Date.now(), log = () => {}, waitMs = WAIT_MS } = {}) {
-  const mine = new Map(), eligible = new Map(), vars = new Map(); // repo -> { at, yes }
+  const vars = new Map(), facts = keptFacts(db, { now }); // vars: repo -> { at, yes }
   const statusOf = e => e?.status ?? statusIn(e?.message);
   const json = async (path, opts) => (await kernel.get(path, opts)).body;
   // undefined for what is not there (404); any other fault is thrown.
@@ -42,23 +45,29 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
   async function canWrite(repo) {
     const body = await json(`repos/${repo}`, { own: true }); // the rights named are those of who asks: the writes go with the login
     const yes = body?.permissions ? !!(body.permissions.push || body.permissions.admin) : true; // no answer about rights: ask the variable
-    mine.set(repo, { at: now(), yes });
-    return yes;
+    return facts.set(repo, 'can-write', yes);
   }
-  // Whether a repository can use a Railway runner: its variable is set, or a workflow names the label. Read once an hour.
+  // Whether the variable is set, from the list of all variables: GitHub answers a list that did not change for free, and a variable that is
+  // not there ("not found") never. A list with more than one page: the variable is asked by its name.
+  async function isSet(repo) {
+    const all = await maybe(`repos/${repo}/actions/variables?per_page=30`), list = all?.variables;
+    if (Array.isArray(list) && (list.some(v => v.name === VARIABLE) || !(all.total_count > list.length))) return list.some(v => v.name === VARIABLE);
+    return (await maybe(`repos/${repo}/actions/variables/${VARIABLE}`)) !== undefined;
+  }
+  // Whether a repository can use a Railway runner: its variable is set, or a workflow names the label.
   async function usesRunner(repo) {
     let v = vars.get(repo);
     if (!v || now() - v.at >= VAR_MS) {
       // A repository the sign-in cannot write to has no variable to read or remove: the watch has nothing to do there, and GitHub would refuse the read.
-      const own = mine.get(repo);
-      if (own && now() - own.at < ELIGIBLE_MS ? !own.yes : !(await canWrite(repo))) { db.kv?.(READ_KEY + repo, now()); return false; }
-      v = { at: now(), yes: (await maybe(`repos/${repo}/actions/variables/${VARIABLE}`)) !== undefined };
+      const own = facts.get(repo, 'can-write', FACT_DAY);
+      if (!(own && (own.value || now() - own.at < ELIGIBLE_MS) ? own.value : await canWrite(repo))) { db.kv?.(READ_KEY + repo, now()); return false; }
+      v = { at: now(), yes: await isSet(repo) };
       vars.set(repo, v);
       db.kv?.(READ_KEY + repo, v.at); // a 200 or the 404 of a variable not set; a refused or skipped call never gets here
     }
     if (v.yes) return true;
-    const kept = eligible.get(repo);
-    if (kept && now() - kept.at < ELIGIBLE_MS) return kept.yes;
+    const tip = mainTip(db, repo), kept = facts.get(repo, 'runner-label', FACT_DAY)?.value;
+    if (kept && kept.tip === tip) return kept.yes;
     let yes = false;
     const files = ((await maybe(`repos/${repo}/contents/.github/workflows`)) ?? []).filter(f => /\.ya?ml$/.test(f.name));
     for (const f of files) {
@@ -66,8 +75,7 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
       const { content = '' } = await json(`repos/${repo}/contents/${f.path}`);
       yes = Buffer.from(content, 'base64').toString().includes(LABEL);
     }
-    eligible.set(repo, { at: now(), yes: !!yes });
-    return !!yes;
+    return facts.set(repo, 'runner-label', { yes: !!yes, tip }).yes;
   }
 
   // The jobs of one queued run that wait on the label past the limit.
