@@ -31,11 +31,12 @@ test('the diagnosed conflict is a merge of main with no rewrite, so the run may 
   assert.equal(rewriteDue(db, 'D-1'), false);
 });
 
-test('a repository that takes no merge commit still gets the order to rewrite, and the run stays here', async () => {
+test('a repository that takes no merge commit gets the same merge order, and the run may go to another machine', async () => {
   const { db, entry } = await diagnosed('D-2', { rebaseOnly: async () => true });
-  assert.match(entry.body.text, /rebase this branch on origin\/main/);
-  assert.equal(entry.body.rewrites, true);
-  assert.equal(rewriteDue(db, 'D-2'), true);
+  assert.match(entry.body.text, /merge origin\/main into this branch/);
+  assert.doesNotMatch(entry.body.text, /rebase this branch on origin\/main/);
+  assert.ok(!entry.body.rewrites);
+  assert.equal(rewriteDue(db, 'D-2'), false);
 });
 
 test('a waiting run with the old diagnosed text is freed at the update', () => {

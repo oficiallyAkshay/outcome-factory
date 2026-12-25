@@ -22,9 +22,12 @@ const notListed = at => { throw new Error(`${at} is not on the telemetry allowli
 // A file of our own code, relative to the source folder (src/engine.mjs): never absolute, never up a folder, never a space.
 const SOURCE = /^(?:src|bin|adapters)(?:\/[a-z0-9][a-z0-9_-]*)+\.m?js$/;
 const SYMBOL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+// A file of the Mac app or its pages (mac/Board.swift, web/views/status.js): the app's own type, since `source` refuses these folders.
+const APP_SOURCE = /^(?:mac|web)(?:\/[A-Za-z0-9][\w-]*)*\/[A-Za-z0-9][\w-]*\.(?:swift|m?js|html|css)$/;
 
 function check(f, v, at) {
   if (f.type === 'source') { if (typeof v !== 'string' || !SOURCE.test(v)) refuse(at, 'is not a file of our own code'); return v; }
+  if (f.type === 'app_source') { if (typeof v !== 'string' || !APP_SOURCE.test(v)) refuse(at, 'is not a file of the app\'s own code'); return v; }
   if (typeof v === 'string' && personal(v)) refuse(at, 'holds a path, an email or a title');
   switch (f.type) {
     case 'symbol': if (typeof v !== 'string' || v.length > 80 || !SYMBOL.test(v)) refuse(at, 'is not a function name'); return v;

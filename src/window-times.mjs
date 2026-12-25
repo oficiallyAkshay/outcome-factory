@@ -1,0 +1,54 @@
+import { readFileSync, writeFileSync, renameSync, mkdirSync, existsSync, unlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
+import { httpError } from './http-error.mjs';
+
+// The times the window measures (POST /api/window-times). The engine cannot time a wait alone: while its one thread is busy, a request
+// waits before the engine knows of it. The window or the menu bar sends batches; one JSON object a line lands in state/window-times.jsonl.
+export const KINDS = ['read', 'poll', 'save', 'held', 'draw', 'restart'];
+export const KEEP = { read: 20_000, other: 5_000 }; // the newest reads, and the newest rows of each other kind
+export const MAX_BATCH = 1000;
+const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what'];
+// `what` is a route pattern or a page name: no space, no ticket id, no long number, no uuid. A row never carries a title or a text.
+const WHAT = /^[\w/:.{}*-]{1,80}$/, ID = /[A-Za-z]{2,6}-\d+|\d{6,}|[0-9a-f]{8}-[0-9a-f]{4}-/i;
+const count = n => Number.isInteger(n) && n >= 0;
+
+export function check(row, jobs) {
+  if (row === null || typeof row !== 'object' || Array.isArray(row)) throw httpError(400, 'a row must be an object');
+  const extra = Object.keys(row).filter(k => !FIELDS.includes(k));
+  if (extra.length) throw httpError(400, `a row takes only ${FIELDS.join(', ')}: refused ${extra.join(', ')}`);
+  if (!KINDS.includes(row.kind)) throw httpError(400, `kind is one of ${KINDS.join(', ')}`);
+  if (!Number.isFinite(row.at) || row.at < 0) throw httpError(400, 'at is a time in milliseconds');
+  if (!Number.isFinite(row.ms) || row.ms < 0) throw httpError(400, 'ms is a number of milliseconds');
+  if (typeof row.ok !== 'boolean') throw httpError(400, 'ok is true or false');
+  if (typeof row.what !== 'string' || !WHAT.test(row.what) || ID.test(row.what)) throw httpError(400, 'what is a route pattern or a page name, never an id, a title or a text');
+  if (row.jobs !== undefined && !count(row.jobs)) throw httpError(400, 'jobs is a whole number of 0 or more');
+  return { at: row.at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what };
+}
+
+// A line that does not parse (a file torn by a crash of an older writer) is left out.
+export function load(file) {
+  if (!existsSync(file)) return [];
+  const rows = [];
+  for (const line of readFileSync(file, 'utf8').split('\n')) { try { const r = JSON.parse(line); if (r && typeof r === 'object') rows.push(r); } catch {} }
+  return rows;
+}
+
+export function trim(rows) {
+  const seen = {}; const out = [];
+  for (let i = rows.length - 1; i >= 0; i--) { // from the newest
+    const k = rows[i].kind === 'read' ? 'read' : rows[i].kind, cap = k === 'read' ? KEEP.read : KEEP.other;
+    if ((seen[k] = (seen[k] ?? 0) + 1) <= cap) out.push(rows[i]);
+  }
+  return out.reverse();
+}
+
+// The whole file is written beside itself and renamed over it: a restart in the middle of a write leaves the old file or the new one, never a torn line.
+export function record(file, batch, { jobs = 0, rename = renameSync } = {}) {
+  if (!Array.isArray(batch) || !batch.length || batch.length > MAX_BATCH) throw httpError(400, `rows is a list of 1 to ${MAX_BATCH} rows`);
+  const rows = batch.map(r => check(r, jobs)); // the whole batch or none
+  const all = trim([...load(file), ...rows]);
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  try { writeFileSync(tmp, all.map(r => JSON.stringify(r)).join('\n') + '\n'); rename(tmp, file); } catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
+  return rows.length;
+}

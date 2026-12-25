@@ -1,0 +1,6 @@
+# Design question
+
+The pictures passed review and are sealed. Ask the owner which look to take or whether to approve it. Use the same pictures, unchanged: a picture changed after the review needs a new review, and the engine refuses the question.
+
+End with RESULT: {"status":"blocked", ...} as the build runbook's asking part says: one whole short question, a choice for each direction with its picture in "image" and its impact in "description", a suggestion and its evidence. Draw each option as its own design; the engine puts one line under the question on which steps ran.
+When the owner has answered, end done and say what he picked.

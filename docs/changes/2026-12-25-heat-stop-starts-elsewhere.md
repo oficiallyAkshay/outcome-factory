@@ -1,0 +1,1 @@
+A ticket that heat stopped on one machine now starts again at once when another machine that is not hot, or Railway, has a free slot, and it never goes back to the hot machine while that is hot; a ticket that can run only on the hot machine waits, and its card names that machine.
