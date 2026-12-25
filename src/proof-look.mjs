@@ -28,8 +28,12 @@ export function lockOn(db, outcome, l) {
 
 // The ids of the fix tickets the proof check filed (src/fixes.mjs: kinds proof and unread), from their filing records: each open
 // record `proofwhy:open:…` and `proofunread:open:…` holds one ticket id. `db` is the store or the list's reader (one read for the board).
+// The store keeps the set until a stored value changes: each proof line asks for it. Shared: a reader does not change it.
 export const OWN_FIXES = ['proofwhy:open:', 'proofunread:open:'];
-export const ownFixes = db => new Set(OWN_FIXES.flatMap(p => [...db.kvPrefixed(p).values()]));
+export const ownFixes = db => {
+  const read = () => new Set(OWN_FIXES.flatMap(p => [...db.kvPrefixed(p).values()]));
+  return db.viewMemo ? db.viewMemo('ownFixes', ['intake'], read) : read();
+};
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
 export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }

@@ -1,1 +1,1 @@
-The engine does less work on each pass over the board. It reads the rows it already holds and no longer makes a copy of each one. So it uses less of the processor, and an answer or a finished job is acted on sooner.
+The engine does less work on each pass over the board. It reads the rows it already holds and no longer makes a copy of each one. So it uses less of the processor, and an answer or a finished job is acted on sooner. Writes by jobs that arrive close together are read in one pass.
