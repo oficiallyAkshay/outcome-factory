@@ -48,6 +48,7 @@ import { dropForeignPr } from './pr-home.mjs';
 import { walkEndChecks, mergeTargets, branchMoved, noteProof, redosOf } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
 import { heldAt } from './spread.mjs';
+import { errorText } from './error-text.mjs';
 
 export { mergeTargets };
 
@@ -1094,7 +1095,7 @@ function movingConflict(db, ticket, run, sid) {
 }
 
 function failStep(db, run, sid, e, classes) {
-  const error = String(e?.message ?? e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
+  const error = errorText(e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
   const cause = e?.faultCause ?? null, shape = !!(e?.shape || e?.reask); // an answer of the wrong shape sent back already: its repeat asks on this ticket alone
   db.setStep(run, sid, 'failed', { error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}) });
   // The record of the cause, from the same diagnosis the failure path reads next (src/diagnose.mjs); a record that cannot be written
@@ -1258,7 +1259,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       clearInterval(timer);
       throw e; // a locked or full database or disk: the claim lapses and the run starts again
     }
-    res = { state: 'failed', error: String(e.message ?? e) };
+    res = { state: 'failed', error: errorText(e) };
   }
   // A cancel ends the step's agent first, so the step fails: that failure is the cancel, never a question (a heartbeat may not have seen it).
   try { if (raw.run(runId)?.state === 'cancelling') cancelled = true; } catch {}
