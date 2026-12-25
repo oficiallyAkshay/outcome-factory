@@ -9,10 +9,16 @@ const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 
 // The tickets under line `line` at any depth, each stamped with that line: the outcome's children on the line and everything filed
 // under them, so a fixes outcome on a line holds its proof while its own build tickets are open.
+// Kept until a ticket changes: a pass asks for each line many times. Read only.
 export function ticketsUnder(db, outcome, line) {
+  if (!db.viewMemo) return readUnder(db, outcome, line);
+  const all = db.viewMemo('ticketsUnder', ['tickets'], () => new Map()), key = `${outcome}\n${line}`;
+  return all.get(key) ?? all.set(key, readUnder(db, outcome, line)).get(key);
+}
+function readUnder(db, outcome, line) {
   const out = db.children(outcome).filter(t => [t.line].flat().includes(line)), seen = new Set([outcome, ...out.map(t => t.id)]);
   for (let i = 0; i < out.length; i++) for (const t of db.children(out[i].id)) if (!seen.has(t.id)) { seen.add(t.id); out.push(t); }
-  return out.map(t => ({ ...t, line }));
+  return Object.freeze(out.map(t => Object.freeze({ ...t, line })));
 }
 
 // The one place that decides what open build tickets do to a line's proof (owner, 2026-12-24): { locked, waitsFor, open, holding }.
