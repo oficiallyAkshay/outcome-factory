@@ -4,6 +4,7 @@
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
+import { recordFault } from '../../src/fault-record.mjs';
 
 // The five named parts of the handover, in order. A part with nothing in it says `none`.
 export const HANDOVER_PARTS = ['Why the run stopped and when', 'What changed since', 'The saved commits and changed files', 'The note files', 'The last message of the session'];
@@ -100,10 +101,12 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
   const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
-  try { path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved); }
-  catch (e) {
-    if (e?.missingSaved && db?.alarm) db.alarm({ key: `saved:missing:${saved?.key ?? e.missingSaved}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${e.missingSaved} is on neither the local branch nor the remote branch, so the run does not start. The work may be lost.` });
-    throw e;
+  path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved);
+  const lost = saved && !empty ? wt.resumed?.(run)?.missingSaved : null;
+  if (lost && db) {
+    const text = `the saved commit ${lost} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
+    recordFault(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
+    db.alarm?.({ key: `saved:missing:${saved?.key ?? lost}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost} is on neither the local branch nor the remote branch. The run goes on from the branch without it. The work may be lost.` });
   }
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};

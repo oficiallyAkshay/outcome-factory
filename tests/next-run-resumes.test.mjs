@@ -109,16 +109,17 @@ test('a remote that cannot be read makes the step wait and builds no worktree fr
   assert.equal(existsSync(r.wt.path('R-1')), false);
 });
 
-test('a saved commit that is on neither side raises one alarm that names it, and the run does not start', async () => {
+test('a saved commit that is on neither side is recorded with its own cause code and one alarm, and the run goes on', async () => {
   const r = rig();
   await stop(r, 'R-1', { 'work.txt': 'edit\n' });
   g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
   g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
-  await assert.rejects(() => resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket }), e => !!e.missingSaved);
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
+  assert.ok(existsSync(got.path), 'the run starts');
+  assert.equal(r.db.keyed('fault:R-2:').filter(e => e.kind === 'fault')[0]?.body.code, 'saved-commit-missing');
   const alarm = r.db.alarms().find(a => a.key.startsWith('saved:missing:'));
   assert.ok(alarm?.text.includes(newestSaved(r.db, 'T-1').head));
-  assert.equal(existsSync(r.wt.path('R-2')), false);
 });
 
 test('a saved entry with no files and no commits resumes with nothing to carry; a branch already in main starts from main', async () => {
