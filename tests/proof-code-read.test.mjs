@@ -233,3 +233,11 @@ test('a command that prints its count and exits 1 with no error text (a zero cou
   assert.match((await readByCode(src('printf 3; echo broke >&2; exit 1'), ctx)).reason, /could not be read/);
   assert.match((await readByCode(src('exit 1'), ctx)).reason, /could not be read/);
 });
+
+test('a command that exits 1 with no output and no error text is counted as none for a match selector, and says why otherwise', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  const src = (command, select) => ({ readOn: 'engine Mac', source: { type: 'command', command, select } });
+  assert.equal((await readByCode(src('exit 1', 'match:x'), ctx)).value, 0);
+  assert.match((await readByCode(src('exit 1', 'number'), ctx)).reason, /exited 1 with no output and no error text/);
+});
