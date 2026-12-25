@@ -81,11 +81,18 @@ export function remoteHold(meter, guard, now) {
 }
 
 
+// A ticket of a repository only a Railway cell can host (remoteSlots.railwayOnly): it takes a free cell or waits, and never runs on the other machine or here.
+export const railwayOnly = (remote, ticket) => !!ticket?.repo && !!remote?.railwayOnly?.includes(ticket.repo);
+
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
 const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
 // A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
-export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && farOk(db, ticket, remote, longestMs) && !!ticket?.repo && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+export const burstOk = (db, ticket, remote, longestMs = 0) => {
+  if (!remote || noRoomHold(db) || !ticket?.repo) return false;
+  if (railwayOnly(remote, ticket)) return !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket.job) && !engineBound(ticket.body); // a mark that keeps a ticket here (HERE, NOCELL, a rewrite) never moves it off Railway
+  return farOk(db, ticket, remote, longestMs) && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+};
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,
 // adapters/agent/cells.mjs cellJob) takes no job: it is busy until it stops.
@@ -139,25 +146,26 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps.local ?? Infinity) - used.local.length };
-  const far = (ticket, longestMs = longestOf(ticket)) => open && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
+  const roomIn = kind => free[kind] > 0;
+  const far = (ticket, longestMs = longestOf(ticket)) => open && !railwayOnly(remote, ticket) && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
-    const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.local > 0 ? 'local' : null;
+    const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && roomIn('local') && !railwayOnly(remote, ticket) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
     return where;
   };
   // only(ticket): it can run nowhere but here, on no cell of the other machine and on no Railway cell.
-  const only = (ticket, longestMs = longestOf(ticket)) => !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
+  const only = (ticket, longestMs = longestOf(ticket)) => !railwayOnly(remote, ticket) && !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
   // hold(kind): the run already has a place (the other machine, or here) and needs a free cell of that kind: 'remote', 'local' or null. A place on the other machine has no free cell while that machine is held for load (as roomFar reads it).
   const hold = (kind, full = false) => (kind === 'local' && full) || (kind === 'remote' && held) || free[kind] <= 0 ? null : (free[kind]--, kind);
   // off(ticket): the ticket may go to the other machine, but that machine takes no new run now: { kind: 'down' | 'load', why, until }, else null.
   const off = (ticket, longestMs = longestOf(ticket)) => {
-    if (open || !farOk(db, ticket, remote, longestMs) || !(remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home))) return null;
+    if (open || railwayOnly(remote, ticket) || !farOk(db, ticket, remote, longestMs) || !(remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home))) return null;
     const until = Number(db.kv(DOWN) ?? 0);
     return until > db.now() ? { kind: 'down', why: db.kv(DOWN_WHY) || null, until } : { kind: 'load', why: 'its load is past the guard', until: null };
   };
   // railway(ticket): the ticket may take a Railway cell and none is free.
   const railway = (ticket, longestMs = longestOf(ticket)) => free.burst <= 0 && burstOk(db, ticket, remote, longestMs);
-  Object.assign(seat, { off, railway });
+  Object.assign(seat, { off, railway, railwayOnly: ticket => railwayOnly(remote, ticket) });
   return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free.local, own: used.local.map(x => x.id) });
 }
 
@@ -173,6 +181,7 @@ export function placeRun(db, ticket, { remote, total, longestMs = 0, held = null
 // is stopped, and nothing more goes on here until the count is back under. localCap: the local slots heat leaves (src/controller.mjs).
 // reserved: the local slots kept for urgent tickets that run only here and stand ahead of this run (src/controller.mjs hereFirst).
 export function roomHere(db, run, { remote, total, localCap = Infinity, reserved = 0 }) {
+  if (remote && !SIDE_JOBS.has(run.job) && !String(placeOf(db, run.id)).startsWith('burst:') && railwayOnly(remote, run.ticket ? db.ticket(run.ticket) : null)) return false; // only a Railway cell hosts it
   if (!remote || SIDE_JOBS.has(run.job) || isAway(db, run.id)) return true;
   return cells(db).local.length + reserved < Math.min(Math.max(0, total - remote.slots), localCap);
 }
@@ -182,6 +191,7 @@ export function roomHere(db, run, { remote, total, localCap = Infinity, reserved
 // 2026-12-23: waiting and interrupted runs went back to the other machine without it, '4 of 2 remote'.
 export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) {
   if (!remote || SIDE_JOBS.has(run.job) || placeOf(db, run.id) !== 'remote') return true;
+  if (railwayOnly(remote, run.ticket ? db.ticket(run.ticket) : null)) return false;
   return !held && cells(db).remote.length < Math.min(limitOf(db, 'remote', remote.slots), remoteCap);
 }
 
