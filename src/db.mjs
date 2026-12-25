@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
@@ -30,8 +30,7 @@ import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
-const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded']; // the states of a run that has ended (the ENDED list, as values)
-const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
+const OPEN = sqlList(OPEN_RUN), ENDED = sqlList(ENDED_RUN);
 const ADDED = {
   tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
     'priority INTEGER NOT NULL DEFAULT 0', `labels TEXT NOT NULL DEFAULT '[]'`],
@@ -752,7 +751,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
   db.exec(`PRAGMA cache_size=${job ? -8_192 : -65_536}`);
   let ticketsCache = null, tracker;
-  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
+  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
@@ -1762,7 +1761,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
-    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each

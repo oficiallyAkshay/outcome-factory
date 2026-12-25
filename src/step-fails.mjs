@@ -7,6 +7,7 @@
 //  - A failure in an owner class (money, client data, brand, security, accounts, deletion, release, owner) is asked at once.
 
 // A class the failed step stored (src/runner.mjs failStep: classOf keeps only the install's own list, else 'other'): any class but 'other' is his.
+import { CLOSED_TICKET } from './stage.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -72,7 +73,7 @@ export function clearStuckAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('engine:stuck:'))) {
     const t = db.ticket(a.ticket), sid = a.key.slice(`engine:stuck:${a.ticket}:`.length);
     const passed = !!t && lastPass(db, a.ticket, sid) > (a.first ?? 0);
-    const over = !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+    const over = !t || CLOSED_TICKET.includes(t.intent) || ['done', 'stopped'].includes(t.stage);
     // Only a pass of the step, or the ticket ending as Done, is a recovery. A step that only runs again, or a ticket that is stopped,
     // closed or cancelled with its step still failing, has not recovered: counting it filed a fix ticket for the alarm again and again.
     if (passed || t?.stage === 'done') db.clearAlarm(a.key);
@@ -100,6 +101,6 @@ export function releaseOldLookHolds(db) {
 export function clearEndedMergeAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('merge-stuck:'))) {
     const id = a.ticket ?? a.key.slice('merge-stuck:'.length), t = db.ticket(id);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage)) db.clearAlarm(a.key);
+    if (!t || CLOSED_TICKET.includes(t.intent) || ['done', 'stopped'].includes(t.stage)) db.clearAlarm(a.key);
   }
 }

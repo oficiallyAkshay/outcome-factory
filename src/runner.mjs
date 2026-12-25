@@ -29,7 +29,7 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless, CANCEL_CAUSES } from './stage.mjs';
+import { keyless, CANCEL_CAUSES, CLOSED_TICKET } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
@@ -461,7 +461,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const gone = [], still = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            (t && (['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent)) ? gone : still).push(b);
+            (t && (['done', 'stopped'].includes(t.stage) || CLOSED_TICKET.includes(t.intent)) ? gone : still).push(b);
           }
           if (gone.length && !still.length) {
             const state = gone.map(b => {
@@ -477,7 +477,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const loose = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            if (t && !['done', 'stopped'].includes(t.stage) && !['closed', 'cancelled'].includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
+            if (t && !['done', 'stopped'].includes(t.stage) && !CLOSED_TICKET.includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;

@@ -15,10 +15,11 @@
 //  - src/filing.mjs candidatesFor and src/steps.mjs laterHead also take a nested work ticket with work children as a head: they look for
 //    a group to extend or wait on, and the board groups work by its parent (src/router.mjs outcomeKey), whatever the parent's job.
 
+import { CLOSED_TICKET } from './stage.mjs';
 export const isGate = t => t?.kind === 'gate';
 
 // Ended: no such ticket, closed or cancelled in the tracker, or done or stopped on the board.
-export const ended = t => !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+export const ended = t => !t || CLOSED_TICKET.includes(t.intent) || ['done', 'stopped'].includes(t.stage);
 
 // An outcome: no gate, and a parent job (a review), or a ticket with no parent that holds work children.
 export const isOutcome = (db, t, parentJob = 'review') => !!t && !isGate(t) && (t.job === parentJob || (!t.parent && db.children(t.id).some(c => !isGate(c))));
@@ -30,7 +31,7 @@ export const hasReview = (t, parentJob = 'review') => !!t && !isGate(t) && t.job
 export const isOpenOutcome = (db, t, parentJob = 'review') => isOutcome(db, t, parentJob) && !ended(t);
 
 // A blocker that still holds the ticket that waits on it: one the board knows that is not done and not cancelled.
-export const holdsAsBlocker = t => !!t && t.stage !== 'done' && !['closed', 'cancelled'].includes(t.intent);
+export const holdsAsBlocker = t => !!t && t.stage !== 'done' && !CLOSED_TICKET.includes(t.intent);
 
 // Why a child may not go under `place`, or null. A question (gate) is never work's parent, and a closed ticket that is no outcome takes
 // no work: the child would sit in a group with no head and hold back every new filing of its work stream. kind: the child's kind (a

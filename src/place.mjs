@@ -3,6 +3,7 @@
 // remote slot, and so does a run with no repository when the settings name a home repository; when those slots are full a ticket of a
 // listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
+import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
@@ -14,7 +15,7 @@ import { liftMark, keptHere, pinnedHere, HEREMETA, HERETRY } from '../adapters/a
 
 export { rewriteDue, SIDE_JOBS, burstCells, limitOf, farLost };
 const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (goOn)
-const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these may go on: its place stays
+const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
 
 // The mark that keeps a ticket's runs here (HERE) is decided again at every start (liftMark): it goes when what it lacked is there now,
 // and when its ticket is done, cancelled or gone, so a finished ticket leaves no row and a ticket opened again is tried on the other machine again. A mark for a flag
