@@ -193,14 +193,14 @@ export const picturesNote = branch => `Pictures and reports: each picture your R
   `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
-// and only added picture files. Returns { parent, paths }.
+// and only added or changed picture files (a screenshot taken again over one an earlier job pushed). Returns { parent, paths }.
 export async function picturesCommit(git, dir, tip) {
   const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
   const parent = parents.trim().split(' ');
   if (subject !== PICTURES_MARK || parent.length !== 1 || !parent[0]) return null;
   const rows = String(await git(['-C', dir, 'diff-tree', '-r', '-z', '--no-renames', '--name-status', parent[0], tip])).split('\0').filter(Boolean);
   const paths = [];
-  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
+  for (let i = 0; i < rows.length; i += 2) { if (!['A', 'M'].includes(rows[i]) || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
   return paths.length ? { parent: parent[0], paths } : null;
 }
 
