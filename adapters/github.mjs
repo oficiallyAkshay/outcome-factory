@@ -688,7 +688,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (!added.length || added.length > 50) return false;
       const by = new Map((await paged(`${api}/pulls/${number}/commits?per_page=100`) ?? []).map(c => [c.sha, String(c.author?.login ?? '').toLowerCase()]));
       // A step on another machine commits as the engine's own identity, which GitHub names no login for (author and committer both).
-      const mine = new Set(String(await git('log', '--format=%H%x00%ae%x00%ce', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean).map(l => l.split('\0')).filter(([, a, c]) => a === ENGINE_EMAIL && c === ENGINE_EMAIL).map(([sha]) => sha));
+      // A merge of the base into the branch (GitHub's update, or a step's own) adds nothing the base does not hold.
+      const rows = String(await git('log', '--format=%H%x00%ae%x00%ce%x00%P', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean).map(l => l.split('\0'));
+      const mine = new Set();
+      for (const [sha, a, c, parents] of rows) {
+        const ps = parents.split(' ').filter(Boolean);
+        const clean = ps.length === 2 && await git('merge-base', '--is-ancestor', ps[1], `refs/remotes/${cfgRemote}/${b}`).then(() => true, () => false);
+        const baseMerge = clean && String(await git('merge-tree', '--write-tree', ps[0], ps[1]).catch(() => '')).trim().split('\n')[0] === String(await git('rev-parse', `${sha}^{tree}`)).trim();
+        if (baseMerge || (a === ENGINE_EMAIL && c === ENGINE_EMAIL)) mine.add(sha);
+      }
       return added.every(sha => by.get(sha) === owner || (!by.get(sha) && mine.has(sha)));
     } catch { return false; }
   };

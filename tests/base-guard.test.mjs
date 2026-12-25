@@ -564,7 +564,7 @@ for (const [who, moved] of [['o', false], ['someone-else', true]]) test(`base-gu
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const shas = git(host, 'rev-list', head, '--not', git(engine, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'origin/main').split('\n').filter(Boolean);
   const { g } = adapter(engine, line => {
-    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
     if (/pulls\/9\/commits/.test(line)) return shas.map(sha => ({ sha, author: { login: who } }));
     return null;
   });
@@ -590,7 +590,7 @@ for (const [email, moved] of [['noreply@outcome-factory.invalid', false], ['stra
   git(host, 'push', '-q', 'origin', 'of/b-ac3bcc02a596');
   const head = tip('refs/heads/of/b-ac3bcc02a596');
   const { g } = adapter(engine, line => {
-    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-ac3bcc02a596', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] };
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-ac3bcc02a596', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
     if (/pulls\/9\/commits/.test(line)) return [];
     return null;
   });
