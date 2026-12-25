@@ -167,7 +167,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (at === own) return true;
       if (!at.startsWith(prefix)) return false;
       try {
-        if (await has(own) && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', own, 'HEAD'])))) return false;
+        // The run's own branch holds commits the agent's branch lacks (a resumed run, an agent that re-made its branch from the base): they join it by a plain merge, never a force.
+        if (await has(own) && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', own, 'HEAD'])))) {
+          try { await run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', own]); }
+          catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+        }
         await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
         return true;
       } catch { return false; }
