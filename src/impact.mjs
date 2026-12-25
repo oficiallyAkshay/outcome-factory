@@ -3,6 +3,7 @@
 // time it was read. A source that fails gives the report's saved value with `stale: true` and the `error`; it never
 // fails the other measures or the report. A report command (kind command) that fails or prints no number leaves its measure out.
 import { exec } from '../adapters/exec.mjs';
+import { processKernel, asksWho } from './github-process.mjs';
 
 const MS = 15_000; // one source read; a slow source goes stale, the report still opens
 const day = at => String(at).slice(0, 10);
@@ -36,11 +37,11 @@ export const npmReader = (fetchFn = fetch) => async ({ ref, metric = 'downloads'
   return need((await getJson(fetchFn, `https://api.npmjs.org/downloads/point/${span}/${ref}`, signal)).downloads, 'downloads');
 };
 
-// GitHub, through the gh CLI the engine already signs in with: metric stars (default), forks, releases, or
+// GitHub, through the engine's GitHub kernel (src/github-kernel.mjs): metric stars (default), forks, releases, or
 // mergedPullRequests (in from..to when given). ref is owner/name.
-export const githubReader = (run = exec) => async ({ ref, metric = 'stars', from, to }, { signal } = {}) => {
+export const githubReader = (kernel = processKernel()) => async ({ ref, metric = 'stars', from, to }) => {
   if (!/^[\w.-]+\/[\w.-]+$/.test(ref)) throw new Error(`${ref} is not owner/name`);
-  const api = async path => JSON.parse(await run('gh', ['api', path], { timeout: MS, signal }));
+  const api = async path => (await kernel.get(path, { timeout: MS, own: asksWho(path) })).body;
   if (metric === 'stars' || metric === 'forks') return need((await api(`repos/${ref}`))[metric === 'stars' ? 'stargazers_count' : 'forks_count'], metric);
   if (metric === 'releases') {
     let n = 0;
@@ -101,7 +102,7 @@ export const commandReader = (commands = {}, run = exec) => async ({ ref, metric
   throw new Error(`${ref} printed no number labelled ${metric}`);
 };
 
-export const liveReaders = ({ db, fetchFn = fetch, run = exec, commands = {} } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(run), runlog: runlogReader(db), engine: engineReader(db), command: commandReader(commands, run) });
+export const liveReaders = ({ db, fetchFn = fetch, run = exec, kernel = processKernel(), commands = {} } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(kernel), runlog: runlogReader(db), engine: engineReader(db), command: commandReader(commands, run) });
 
 // The report with every impact measure read now, all sources at once. A measure whose source kind has no reader
 // keeps its saved value and is marked stale, so the owner sees it was not read again.

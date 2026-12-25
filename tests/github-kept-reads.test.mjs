@@ -1,12 +1,14 @@
-// The reads that cost less: a pull request in one GraphQL call and main in one GraphQL query with the lent token, REST when that budget
-// is spent, and a seldom-changing REST read asked again with its ETag.
+// The reads that cost less: a pull request and main over REST with the lent token, and a REST read asked again with its ETag.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { github, rateGuard, lender } from '../adapters/github.mjs';
-import { isKept, readAnswer } from '../src/kept-reads.mjs';
+import { github, lender, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { readAnswer } from '../src/kept-reads.mjs';
+
+useKernel(createKernel);
 
 const limits = JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
 const lease = () => JSON.stringify({ secret: 'ghs_lent', lease: 'L1', lease_ends_at: new Date(Date.now() + 3_600_000).toISOString() });
@@ -21,43 +23,28 @@ function world(answer, more = {}) {
     return typeof a === 'string' ? a : JSON.stringify(a);
   };
   const readToken = lender({ lend: ['pool', 'lend', 'reads'], report: ['pool', 'report'], run });
-  return { calls, g: github({ repo: 'o/r', run, guard: rateGuard(), requiredCheck: 'gate', readToken, ...more }) };
+  return { calls, g: github({ repo: 'o/r', run, requiredCheck: 'gate', readToken, ...more }) };
 }
-const spent = () => { throw new Error('gh exited 1: GraphQL: API rate limit already exceeded for user'); };
 // The error of `gh api -i`, as adapters/exec.mjs makes it: the headers are in its message and its output.
 const fault = (status, err, body = '') => {
   const out = `HTTP/2.0 ${status}\nAccess-Control-Expose-Headers: ETag, Retry-After, X-RateLimit-Limit\r\nX-Ratelimit-Remaining: 6378\r\n\r\n${body}`;
   return Object.assign(new Error(`gh exited 1: ${out}\n${err}`), { out, err: `${err}\n` });
 };
-const commit = (oid, ...suites) => ({ oid, checkSuites: { pageInfo: { hasNextPage: false }, nodes: suites.map(nodes => ({ c0: { pageInfo: { hasNextPage: false }, nodes } })) } });
-const history = nodes => ({ data: { repository: { ref: { target: { history: { nodes } } } } } });
-const run = (databaseId, status, conclusion) => ({ databaseId, status, conclusion, permalink: `https://x/${databaseId}`, detailsUrl: `https://x/actions/runs/${databaseId}/job/1` });
+const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', head: { ref: 'b', sha: 'abc', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } };
+const check = (id, status, conclusion) => ({ id, name: 'gate', status, conclusion, html_url: `https://x/${id}`, details_url: `https://x/actions/runs/${id}/job/1` });
 
-test('a pull request look is one GraphQL call with the lent token', async () => {
-  const { g, calls } = world(args => Object.fromEntries(args[4].split(',').map(f => [f, { state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', changedFiles: 2,
-    statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }[f] ?? null])));
+test('a pull request look is REST reads only, each once, with the lent token', async () => {
+  const { g, calls } = world(args => (/pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [check(1, 'completed', 'success')] } : { statuses: [] }));
   const p = await g.pr(7);
   assert.deepEqual([p.state, p.head, p.checks.failing, p.checks.pending], ['open', 'abc', [], []]);
-  assert.equal(calls.length, 1);
-  assert.match(calls[0], /^ghs_lent: gh pr view 7 --json /);
+  assert.deepEqual(calls, ['ghs_lent: gh api -i repos/o/r/pulls/7', 'ghs_lent: gh api -i repos/o/r/commits/abc/check-runs?per_page=100', 'ghs_lent: gh api -i repos/o/r/commits/abc/status?per_page=100']);
 });
 
-test('main is read in one GraphQL query: a running or cancelled commit is passed over, the newest finished run decides', async () => {
-  const { g, calls } = world(() => history([commit('m3', [run(9, 'IN_PROGRESS', null)]), commit('m2', [run(8, 'COMPLETED', 'CANCELLED')], []), commit('m1', [run(5, 'COMPLETED', 'SUCCESS')], [run(6, 'COMPLETED', 'FAILURE')])]), { base: 'main' });
+test('main is read over REST: a running or cancelled commit is passed over, the newest finished run decides', async () => {
+  const runs = { m3: [check(9, 'in_progress', null)], m2: [check(8, 'completed', 'cancelled')], m1: [check(5, 'completed', 'success'), check(6, 'completed', 'failure')] };
+  const { g, calls } = world(args => (/commits\?sha=/.test(args[2]) ? [{ sha: 'm3' }, { sha: 'm2' }, { sha: 'm1' }] : { check_runs: runs[/commits\/(\w+)\//.exec(args[2])[1]] }), { base: 'main' });
   assert.deepEqual(await g.mainRun(), { sha: 'm1', base: 'main', tip: 'm3', conclusion: 'failure', name: 'gate', run: '6', id: 6, url: 'https://x/6' });
-  assert.equal(calls.length, 1);
-  assert.match(calls[0], /^ghs_lent: gh api graphql /);
-});
-
-test('main is read over REST, with the same answer, when GraphQL is spent, has more pages or gives no history', async () => {
-  const more = commit('m1', [run(5, 'COMPLETED', 'SUCCESS')]);
-  more.checkSuites.pageInfo.hasNextPage = true;
-  for (const graph of [spent, () => history([more]), () => ({ data: { repository: { ref: null } } }), () => 'not json']) {
-    const { g, calls } = world(args => args[1] === 'graphql' ? graph() : /commits\?sha=/.test(args[1]) ? [{ sha: 'm1' }]
-      : { check_runs: [{ id: 6, status: 'completed', conclusion: 'failure', html_url: 'https://x/6', details_url: 'https://x/actions/runs/6/job/1' }] }, { base: 'main' });
-    assert.deepEqual(await g.mainRun(), { sha: 'm1', base: 'main', tip: 'm1', conclusion: 'failure', name: 'gate', run: '6', id: 6, url: 'https://x/6' });
-    assert.equal(calls.filter(c => c.includes('repos/o/r/commits')).length, 2);
-  }
+  assert.ok(calls.every(c => c.startsWith('ghs_lent: gh api -i ')), calls.join('\n'));
 });
 
 test('a seldom-changing read is asked again with its ETag: a 304 gives the kept answer, a change gives the new one, in any process', async t => {
@@ -95,8 +82,6 @@ test('a 404 of a kept read stays a 404: its headers never read as a spent limit'
   await assert.rejects(world(() => { throw fault('403 Forbidden', 'gh: API rate limit exceeded (HTTP 403)', '{"message":"API rate limit exceeded"}'); }, { keepDir }).g.archived(), /rate limit/i);
 });
 
-test('only paths with a fixed name are kept', () => {
-  for (const p of ['repos/o/r', 'repos/o/r/rules/branches/main', 'repos/o/r/commits/main/check-runs?per_page=100', 'repos/o/r/tags?per_page=50']) assert.ok(isKept(p), p);
-  for (const p of ['repos/{owner}/{repo}', 'repos/o/r/pulls/7', `repos/o/r/commits/${'a'.repeat(40)}/check-runs?per_page=100`, 'repos/o/r/actions/runs/5/jobs', 'user']) assert.ok(!isKept(p), p);
+test('the answer of gh api -i is read as its status, ETag and body', () => {
   assert.deepEqual(readAnswer('HTTP/2.0 200 OK\r\nEtag: "x"\r\n\r\n{}\r\n\r\n'), { status: 200, etag: '"x"', body: '{}\r\n\r\n' });
 });
