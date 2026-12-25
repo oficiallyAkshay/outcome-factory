@@ -12,7 +12,7 @@ import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from './fixtures/router-view.mjs';
-import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
+import { worktrees, branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
 import { github, rateGuard } from '../adapters/github.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -46,11 +46,12 @@ test("a run's worktree branches from a fresh fetch of the remote's default branc
   assert.equal(git(repo, 'log', '-1', '--format=%s', 'main'), 'one', 'the local main is left as it was');
 });
 
-test('one branch per ticket: named from the ticket id with the configured prefix, sanitized for git', () => {
-  assert.equal(branchFor('T-1'), 'of/T-1');
-  assert.equal(branchFor('T-1', 'build/'), 'build/T-1');
-  assert.equal(branchFor('team a/..x y.lock'), 'of/team-a-.x-y-lock');
-  assert.equal(branchFor('.hidden.'), 'of/hidden');
+test('one branch per ticket: the configured prefix and a digest of the ticket id, with no ticket number in the name', () => {
+  assert.equal(branchFor('T-1'), 'of/b-cd4a8a25abc2');
+  assert.match(branchFor('T-1', 'build/'), /^build\/b-[0-9a-f]{12}$/);
+  assert.match(branchFor('team a/..x y.lock'), /^of\/b-[0-9a-f]{12}$/);
+  assert.equal(ticketBranch('team a/..x y.lock'), 'of/team-a-.x-y-lock');
+  assert.equal(ticketBranch('.hidden.'), 'of/hidden');
 });
 
 test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commits and takes in fresh main; a resumed run keeps its own commits', async () => {
@@ -58,7 +59,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   const dir = tmp('of-builds-wt-');
   const wt = worktrees({ repo, dir, prefix: 'work/' });
   const p1 = await wt.open('T-2#1-1', 'T-2');
-  assert.equal(git(p1, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p1, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   git(p1, 'commit', '-q', '--allow-empty', '-m', 'first try');
   // The worktree vanished under the same run: it opens again with its commits.
   git(repo, 'worktree', 'remove', '--force', p1);
@@ -66,7 +67,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   assert.equal(git(again, 'log', '-1', '--format=%s'), 'first try');
   // A new run of the ticket (the first one left its worktree behind) gets the same branch, which keeps the first try and takes in fresh main.
   const p2 = await wt.open('T-2#2-1', 'T-2');
-  assert.equal(git(p2, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p2, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   const subjects = git(p2, 'log', '--format=%s');
   assert.match(subjects, /two/);
   assert.match(subjects, /first try/);
@@ -80,11 +81,11 @@ test('a run that ends removes its worktree; a done run whose branch reached the 
   git(p, 'commit', '-q', '--allow-empty', '-m', 'work');
   await wt.close('T-3#1-1', { done: false, ticket: 'T-3' });
   assert.ok(!existsSync(p));
-  assert.ok(git(repo, 'branch', '--list', 'of/T-3'), 'a failed run keeps the branch for its open pull request');
+  assert.ok(git(repo, 'branch', '--list', 'of/b-ad567e4e8cd1'), 'a failed run keeps the branch for its open pull request');
   const p2 = await wt.open('T-3#1-1', 'T-3');
-  await github({ run: (c, a, o) => Promise.resolve(execFileSync(c, a, o).toString()) }).push({ branch: 'of/T-3', cwd: p2 });
+  await github({ run: (c, a, o) => Promise.resolve(execFileSync(c, a, o).toString()) }).push({ branch: 'of/b-ad567e4e8cd1', cwd: p2 });
   await wt.close('T-3#1-1', { done: true, ticket: 'T-3' });
-  assert.equal(git(repo, 'branch', '--list', 'of/T-3'), '', 'a done run that pushed its work drops the local branch');
+  assert.equal(git(repo, 'branch', '--list', 'of/b-ad567e4e8cd1'), '', 'a done run that pushed its work drops the local branch');
 });
 
 // A git runner for the push tests: real git, in the given folder.
@@ -96,18 +97,18 @@ test('a push over a remote branch that is its ancestor fast-forwards it under th
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
   git(repo, 'fetch', '-q');
-  git(repo, 'checkout', '-q', '-b', 'of/T-4', 'origin/main');
+  git(repo, 'checkout', '-q', '-b', 'of/b-e51a27ff6c90', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a');
-  await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/T-4: ')), 'a new branch must not exist yet');
-  const first = git(remote, 'rev-parse', 'of/T-4');
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
+  assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/b-e51a27ff6c90: ')), 'a new branch must not exist yet');
+  const first = git(remote, 'rev-parse', 'of/b-e51a27ff6c90');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'b');
   calls.length = 0;
-  await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/T-4:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
-  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-4'), 'b');
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
+  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/b-e51a27ff6c90:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/b-e51a27ff6c90`), calls.join('\n'));
+  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/b-e51a27ff6c90'), 'b');
   calls.length = 0;
-  await hub.push({ branch: 'of/T-4' });
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
   assert.ok(!calls.some(c => c.startsWith('push')), 'nothing to push');
 });
 
@@ -117,32 +118,32 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
   git(repo, 'fetch', '-q');
-  git(repo, 'checkout', '-q', '-b', 'of/T-5', 'origin/main');
+  git(repo, 'checkout', '-q', '-b', 'of/b-96100a003ac1', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'first run');
-  await hub.push({ branch: 'of/T-5' });
-  const old = git(remote, 'rev-parse', 'of/T-5');
+  await hub.push({ branch: 'of/b-96100a003ac1' });
+  const old = git(remote, 'rev-parse', 'of/b-96100a003ac1');
   // The retry starts the branch again from main, with no tracking copy of the remote branch.
-  git(repo, 'checkout', '-q', '-B', 'of/T-5', 'origin/main');
-  git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/T-5');
+  git(repo, 'checkout', '-q', '-B', 'of/b-96100a003ac1', 'origin/main');
+  git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-96100a003ac1');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'second run');
-  await hub.push({ branch: 'of/T-5' });
-  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-5`), calls.join('\n'));
-  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-5'), 'second run');
+  await hub.push({ branch: 'of/b-96100a003ac1' });
+  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/b-96100a003ac1:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/b-96100a003ac1`), calls.join('\n'));
+  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/b-96100a003ac1'), 'second run');
 });
 
 test('a refused push carries a kind: a stale lease is transient, a hook that declines is refused', async () => {
   const fake = err => async (c, a) => {
     if (a[0] === 'rev-parse') return 'aaa\n';
     if (a[0] === 'rev-list') return 'r0\n';
-    if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/T-6\n';
+    if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/b-7d1326668317\n';
     if (a[0] === 'push') throw new Error(err);
     return '';
   };
-  const stale = await github({ run: fake('git exited 1: ! [rejected] of/T-6 -> of/T-6 (stale info)') }).push({ branch: 'of/T-6' }).catch(e => e);
+  const stale = await github({ run: fake('git exited 1: ! [rejected] of/b-7d1326668317 -> of/b-7d1326668317 (stale info)') }).push({ branch: 'of/b-7d1326668317' }).catch(e => e);
   assert.equal(stale.kind, 'transient');
-  const hook = await github({ run: fake('git exited 1: ! [remote rejected] of/T-6 -> of/T-6 (pre-receive hook declined)') }).push({ branch: 'of/T-6' }).catch(e => e);
+  const hook = await github({ run: fake('git exited 1: ! [remote rejected] of/b-7d1326668317 -> of/b-7d1326668317 (pre-receive hook declined)') }).push({ branch: 'of/b-7d1326668317' }).catch(e => e);
   assert.equal(hook.kind, 'refused');
-  assert.match(hook.message, /push of of\/T-6 refused/);
+  assert.match(hook.message, /push of of\/b-7d1326668317 refused/);
 });
 
 test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate limit are transient', async () => {
