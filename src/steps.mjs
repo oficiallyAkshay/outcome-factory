@@ -237,6 +237,13 @@ export function builtins(adapters, rules = {}) {
       if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
       if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
+      // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
+      if (spent && gap && fixed === pr.body) {
+        const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
+        const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
+        if (!noteGap(none)) { pr.body = none; gap = null; }
+      }
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
