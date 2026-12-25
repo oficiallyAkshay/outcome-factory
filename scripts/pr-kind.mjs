@@ -74,8 +74,22 @@ export function noteGap(body, { taken = [] } = {}) {
   if (!n.picture || !PICTURE.test(n.picture)) return 'This feature\'s note has no drawn picture: add "Picture: <a .svg, committed under .github/notes/ or a link>" (docs/design/illustrations.md). No motion or still is needed.';
   const place = noStepsPlace(n.steps);
   if (place) return saysPlace(n.note, place) ? null : `This feature's note says its control is "${place}" but its sentence does not say where the control is: name the place in the note.`;
-  if (!n.steps || !stepsOf(n.steps)) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:". A control outside the app window (the menu bar) has no step to mark: write "Steps: none, <where the control is>" and say the place in the note.';
-  return null;
+  const steps = n.steps && stepsOf(n.steps);
+  if (!steps) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:". A control outside the app window (the menu bar) has no step to mark: write "Steps: none, <where the control is>" and say the place in the note.';
+  return unreported(steps);
+}
+
+// A step that waits for an action the app does not report (docs/design/app-actions.json), by the listed selectors: the note check
+// would fail it on the gate, so it goes back to the build with the note. Null when every wait is listed (or the list cannot be read).
+function unreported(steps) {
+  let acts;
+  try { acts = JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')).actions; } catch { return null; }
+  const controls = acts.map(a => a.control), shows = acts.map(a => a.shows).filter(Boolean);
+  const bad = steps.find(s => s.until && !(s.until === 'click' ? controls.includes(s.target) : shows.includes(s.until)));
+  if (!bad) return null;
+  return bad.until === 'click'
+    ? `The step "${bad.text}" waits for a click on "${bad.target}", which is no control the app reports a click on: mark a control that docs/design/app-actions.json lists, or add the action there.`
+    : `The step "${bad.text}" waits for "${bad.until}", which is no action the app reports: use "click" on a control that docs/design/app-actions.json lists, or a part that it lists as shown.`;
 }
 
 // What the gate check refuses in a body, in its own words, or null when it passes. The push check (scripts/prepush.mjs) uses it too.
