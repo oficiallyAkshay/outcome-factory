@@ -40,6 +40,7 @@ test('a write held by the pace says so, with its next time', async () => {
   db.setStep(a.id, s.id, 'waiting', { ...s.output, kind: 'transient', error: 'GitHub writes go out at the engine pace, so GitHub does not refuse them: the next try is at 09:23 UTC', until: { kind: 'time', at } });
   assert.match(why('A-1'), /^waits its turn: GitHub writes go out at the engine pace/);
 });
+});
 
 test('a failed check never reads "waits for checks"; a passed one reads as before', async () => {
   const { db, run, why } = await setup();

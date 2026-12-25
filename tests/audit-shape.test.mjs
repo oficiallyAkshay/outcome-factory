@@ -52,3 +52,15 @@ test('proof shape --fix rewrites the flagged tickets and the count is then 0', (
   assert.equal(db.ticket('F').body, OLD);
   db.close();
 });
+
+test('the audit template says an audit that could not see the main view is not a pass', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /Look at the loaded product before you pass it/);
+  assert.match(t, /cannot draw the main view[\s\S]*is never a pass/);
+});
+
+test('the audit template fails a part not run and reads the skill from GitHub when the machine lacks it', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /A part that was not run[\s\S]*"gate":"fail"[\s\S]*never a pass/);
+  assert.match(t, /no audit skill or no `outcome-factory` command[\s\S]*read the skill from GitHub[\s\S]*"filing"/);
+});
