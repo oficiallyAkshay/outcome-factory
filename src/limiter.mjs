@@ -15,10 +15,12 @@
 export const SERVICES = {
   // GitHub names no number for new pull requests; it allows 80 content requests a minute and 500 an hour for the account, on
   // all endpoints together, and less on some. Live, 2026-12-23: it refused after 44 in an hour, though 72 had passed before.
+  // Live, 2026-12-25: it took 82 in an hour with no refusal.
   github: {
-    perMinute: 60, perHour: 400,
-    // 96 s apart is 37 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 40, under the 44 it refused at.
-    slow: { 'pr.new': { gap: 96_000, max: 4 * 60_000, carry: 3 * 96_000, min: 10_000 } },
+    perMinute: 60, perHour: 450,
+    // 60 s apart is 60 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 64, under the 82 it took. A refusal
+    // slows it by half again by itself, so a day on which GitHub allows less costs one short wait.
+    slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
     // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
     // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
