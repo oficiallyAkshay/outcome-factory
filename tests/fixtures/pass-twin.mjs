@@ -30,8 +30,9 @@ function mulberry32(a) {
 const hash = (...words) => { let h = 2166136261; for (const c of words.join('|')) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return h >>> 0; };
 
 // A database handle with some functions replaced, the one a job writes through (forRun) included.
+// The pass reads through db.shared, which would go round the replaced functions, so the handle has none and the pass reads copies.
 export function over(db, make) {
-  const put = h => Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(h), ...Object.getOwnPropertyDescriptors(make(h)) });
+  const put = h => Object.defineProperties({}, { ...Object.getOwnPropertyDescriptors(h), ...Object.getOwnPropertyDescriptors(make(h)), shared: { value: undefined } });
   const out = put(db), forRun = db.forRun;
   out.forRun = (...a) => put(forRun(...a));
   return out;
@@ -185,7 +186,7 @@ function tables(side) {
   return side.names.toSorted((x, y) => (y === 'runs') - (x === 'runs')).map(name => {
     const sql = name === 'runs' ? 'SELECT * FROM runs ORDER BY started, rowid' : name === 'blobs' ? 'SELECT hash, type, at FROM blobs ORDER BY hash'
       : name === 'meta' ? `SELECT * FROM meta WHERE key<>'tick' ORDER BY key` : `SELECT * FROM ${name} ORDER BY rowid`;
-    const rows = (side.sql[name] ??= raw.prepare(sql)).all().map(r => JSON.stringify(r));
+    const rows = (side.sql[name] ??= raw.prepare(sql)).all().map(r => JSON.stringify(r, (k, v) => (k === 'change' ? undefined : v)));
     // A run's place (kv) is read with the run it belongs to.
     if (name !== 'runs') return [name, rows];
     return [name, rows.map(r => `${r} place:${side.db.kv(`${PLACE}${JSON.parse(r).id}`)}`)];

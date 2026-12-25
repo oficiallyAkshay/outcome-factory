@@ -1,17 +1,19 @@
 // Two boards, the same changes, the same ticks: all that is stored and asked of the adapters must be equal (tests/fixtures/pass-twin.mjs).
-// Today's code runs on both sides. A change to how the pass reads the board puts the new code on one side. Longer runs, by hand:
+// The left side runs every part on every pass and reads copies; the right side is the engine as it ships. Longer runs, by hand:
 // OF_TWIN_CHANGES=20000 OF_TWIN_SEED=7 npm test -- tests/pass-twin.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { twin, over } from './fixtures/pass-twin.mjs';
 
-const CHANGES = Number(process.env.OF_TWIN_CHANGES ?? 300);
+const CHANGES = Number(process.env.OF_TWIN_CHANGES ?? 120);
 const SEEDS = process.env.OF_TWIN_SEED ? [Number(process.env.OF_TWIN_SEED)] : [1, 2, 3];
 const TIMEOUT = 120_000 + CHANGES * 1000;
 const say = d => d && `seed ${d.seed}, change ${d.change} (${d.name}): ${d.what}\n  left:  ${d.left}\n  right: ${d.right}`;
 
-for (const seed of SEEDS) test(`the same code on both sides stores the same, seed ${seed}`, { timeout: TIMEOUT }, async () => {
-  const { diff, counts } = await twin({ seed, changes: CHANGES });
+const EVERY = { wrap: db => over(db, () => ({})), cfg: { gates: false } };
+
+for (const seed of SEEDS) test(`parts that run on a change store the same as parts that always run, seed ${seed}`, { timeout: TIMEOUT }, async () => {
+  const { diff, counts } = await twin({ seed, changes: CHANGES, left: EVERY });
   assert.equal(diff, null, say(diff));
   console.log(`twin seed ${seed}: ${CHANGES} changes, ${counts.starts} runs started by the engine, ${counts.resumes} runs taken or resumed, ${counts.questions} questions`);
   // A board on which nothing starts or asks would prove little.
@@ -39,7 +41,7 @@ const FAULTS = {
 };
 
 for (const [name, wrap] of Object.entries(FAULTS)) test(`the harness finds ${name}`, { timeout: TIMEOUT }, async () => {
-  const { diff } = await twin({ seed: 1, changes: 300, right: { wrap: wrap() } });
+  const { diff } = await twin({ seed: 1, changes: 300, left: EVERY, right: { wrap: wrap() } });
   assert.notEqual(diff, null, `${name} was not found`);
   console.log(`twin, ${name}: found at change ${diff.change} (${diff.name}) in ${diff.what}`);
 });

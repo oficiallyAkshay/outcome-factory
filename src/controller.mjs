@@ -1014,7 +1014,7 @@ export function createController(db0, cfg) {
     try { await fullCheck.run('unserved', ['tickets', 'lines', 'runs', 'entries', 'alarms'], () => unservedPass(db, { open: t => isOpenOutcome(db, t), asked: id => holdsWork(db, id) })); } catch (e) { log(`unserved goals: ${e.message ?? e}`); }
     await slow('budget', budgetTick);
     await slow('moot', mootTick);
-    await fullCheck.run('oldwait', [], () => slow('old-waits', oldWaitTick)); // its age is 48 hours: the full check is soon enough
+    await slow('old-waits', oldWaitTick); // on every pass: a wait let go frees its slot, so a run may start
     let outage = false; // a run held on a machine-wide fault counts as busy: no new run starts beside it (its words are the pause reason)
     let wanted = 0; // the runs and tickets that wait for a cell and may take a burst cell: the cells to start (adapters/agent/railway.mjs)
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
