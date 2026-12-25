@@ -349,6 +349,21 @@ test('a half file that was written lately is left: another process may still mak
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a half file whose maker is gone is removed at once, one whose maker runs is left', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path); await db.snapshot();
+    const gone = spawnSync(process.execPath, ['-e', '']).pid;
+    const dead = [`000000000000001-v1.db.${gone}.part`, `000000000000001-v1.db.${gone}.part-journal`], live = `000000000000002-v1.db.${process.ppid}.part`;
+    for (const f of [...dead, live]) writeFileSync(join(folder, f), 'half');
+    await db.snapshot();
+    for (const f of dead) assert.ok(!existsSync(join(folder, f)), f);
+    assert.ok(existsSync(join(folder, live)));
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 const source = pathToFileURL(join(root, 'src/db.mjs')).href;
 const script = (dir, body) => { const f = join(dir, 'parent.mjs'); writeFileSync(f, `import { open, checkDamage } from ${JSON.stringify(source)};\n${body}`); return f; };
 

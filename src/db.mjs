@@ -422,12 +422,15 @@ function inChild(files, what, { timeout, onChild = null, onExit = null }) {
 // Resolves to null for a whole file and to the reason for a damaged one; it throws when the check did not run to its end.
 export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null } = {}) => (await inChild([file], `the damage check of ${file}`, { timeout, onChild })).file;
 // The longest one copy and its checks may take. A half file written less than this ago may belong to a copy that another process
-// is still making, so only an older one is a leftover.
+// is still making, so only an older one is a leftover. A name that holds the process number of its maker is one at once when that
+// process is gone: an engine that is killed again and again would else fill the disk.
 const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
-const LEFT = /^\d+-v\d+\.db(\.gz)?\.(part(-journal|-wal|-shm)?|bad)$/;
+const LEFT = /^\d+-v\d+\.db(\.gz)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
+const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 function sweep(dir) {
-  const fresh = f => f.includes('.part') && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
+  const maker = f => /\.(\d+)\.part/.exec(f)?.[1];
+  const fresh = f => f.includes('.part') && (!maker(f) || runs(+maker(f))) && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
   try { for (const f of readdirSync(dir)) if (LEFT.test(f) && !fresh(f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
 }
 // The whole copies of a damaged live file, newest first.
@@ -438,7 +441,7 @@ const heldIn = dir => { try { return readdirSync(dir).filter(f => f.endsWith('.d
 // for KEEP_DAYS days, also when later copies pass: they may come from an older file that was restored). The leftovers go first: a full disk must get their space back before the copy needs it.
 async function checkedSnapshot(path, version, copyTo) {
   for (const dir of [snapDir(path), copyTo]) if (dir) sweep(dir);
-  const to = newCopy(path, version), part = `${to}.part`, dir = snapDir(path);
+  const to = newCopy(path, version), part = `${to}.${process.pid}.part`, dir = snapDir(path);
   const drop = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true }); };
   busy.add(to); // prune leaves the files of a copy in work
   try {
