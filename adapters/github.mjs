@@ -832,6 +832,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const p = Array.isArray(got) && got.find(x => x.head?.ref === branch);
       return p ? { number: p.number, url: p.html_url, body: p.body ?? '' } : null;
     },
+    // A pull request by number, for the one a ticket says to continue: its state, branch and whether it comes from a fork. Null when unread.
+    async pullHead(number) {
+      const p = await get(`${api}/pulls/${number}`);
+      if (!p?.head) return null;
+      return { number: p.number, url: p.html_url, state: p.merged_at || p.merged ? 'merged' : p.state, branch: p.head.ref, fork: !!p.head.repo && p.head.repo.full_name !== p.base?.repo?.full_name };
+    },
     // What GitHub shows this repository got since a time (ms): new pull requests, issues, comments and releases, by whoever made them.
     // Each is { type, id, at, mark }; mark names what made it when it carries the factory's mark (a pull request on a factory branch,
     // a text with the factory's hidden mark), else '' (a person's write in a browser). Small listings, newest first, cut to `since`
