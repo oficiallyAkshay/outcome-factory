@@ -5,7 +5,7 @@ import { write } from '../../src/github-write.mjs';
 import { PRESETS, childEnv } from './presets.mjs';
 import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT } from '../../src/error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT, mainUnread } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -22,7 +22,7 @@ import { pushGuard } from './push-guard.mjs';
 import { ghEnv } from './job-gh.mjs';
 import { tmpdir } from 'node:os';
 import { makeRunTmp, removeRunTmp, runTmpVars, sweepRunTmp } from './run-tmp.mjs';
-import { checkRoots, mainUnread, oldHistoryLine } from '../../src/roots.mjs';
+import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
@@ -188,7 +188,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
       await farGit(dir, 'fetch', '-q', at, `+${main === 'HEAD' ? 'HEAD' : `refs/heads/${main}`}:refs/remotes/${at}/${main}`).catch(e => { throw mainUnread(branch, e); });
       await foldBeforePush(dir, branch, `refs/remotes/${at}/${main}`, { db, ticket });
-      await checkRoots((...a) => farGit(dir, ...a), { branch, commit: 'HEAD', main: `refs/remotes/${at}/${main}`, own: pushRules?.ownRootBranches });
+      await checkRoots((...a) => farGit(dir, ...a), { branch, commit: 'HEAD', main: `refs/remotes/${at}/${main}`, own: pushRules?.ownRootBranches }).catch(e => { throw e?.faultCause === 'remote-main-unread' ? mainUnread(branch, e.cause) : e; });
     }
     let tip = String(await farGit(dir, 'ls-remote', at, `refs/heads/${branch}`)).split(/\s/)[0] || null;
     // The branch follows its copy on the remote (-u, --set-upstream-to): a job runner may ask that the branch it is given is pushed.

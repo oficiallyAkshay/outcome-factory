@@ -7,7 +7,8 @@ import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { github } from '../adapters/github.mjs';
-import { retireOldHistory, checkRoots, mainUnread } from '../src/roots.mjs';
+import { retireOldHistory, checkRoots } from '../src/roots.mjs';
+import { mainUnread } from '../src/error-kind.mjs';
 
 // The session that runs this may carry a push guard in its environment: the test repositories take none.
 for (const k of Object.keys(process.env)) if (k.startsWith('GIT_CONFIG_')) delete process.env[k];
