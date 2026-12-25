@@ -245,3 +245,88 @@ test('one look fetches every pull head in one git fetch and reads the other chec
   assert.ok(rounds.slice(0, 9).every(n => n === 0), `never sooner than 5 minutes: ${rounds}`);
   assert.equal(fetches.length, 1, 'nothing new to fetch');
 });
+
+// Every read of one look at pull requests 7 and 8; more(path) answers first.
+const lookApi = (open, more = () => undefined) => path => more(path) ?? (/pulls\?state=open/.test(path) ? open : /pulls\/\d+$/.test(path) ? { ...open[0], mergeable: true }
+  : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {});
+
+test('a fetch that fails leaves the shared file unknown: the last one stands, the signature stays, and the next look finds it', async t => {
+  const w = world(t);
+  const head = w.pull(7, { 'a.txt': `${lines}\nmine`, 'b.txt': 'mine' });
+  let broken = false;
+  const api = lookApi([{ number: 7, ...pr(head), auto_merge: {} }]), hosts = [];
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'git') { if (broken && args[0] === 'fetch') throw new Error('git exited 128: could not read from remote'); return exec(cmd, args, opts); }
+    const path = args.find(a => a.startsWith('repos/'));
+    if (/pulls\/7$/.test(path)) hosts.push(path);
+    return JSON.stringify(api(path));
+  };
+  const g = github({ repo: 'o/r', run, cwd: w.work, base: 'main' }), look = async () => (await g.prStates([7]))[0];
+  // Main moves from another clone, so the new tip is here only after a fetch.
+  const other = join(dirname(w.work), 'other');
+  const elsewhere = (file, text) => {
+    execFileSync('git', ['clone', '-q', join(dirname(w.work), 'o', 'r.git'), other], { stdio: 'ignore' });
+    writeFileSync(join(other, file), text);
+    execFileSync('git', ['add', '.'], { cwd: other });
+    execFileSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', 'commit', '-qm', 'theirs'], { cwd: other });
+    execFileSync('git', ['push', '-q', 'origin', 'main'], { cwd: other });
+    rmSync(other, { recursive: true, force: true });
+  };
+  const first = await look();
+  assert.equal(first.clash, null);
+  elsewhere('a.txt', `theirs\n${lines}`);
+  broken = true;
+  assert.equal((await look()).signature, first.signature);
+  broken = false;
+  const found = await look();
+  assert.equal(found.clash, 'a.txt');
+  assert.notEqual(found.signature, first.signature);
+  elsewhere('c.txt', 'c'.repeat(3));
+  broken = true; hosts.length = 0;
+  const later = [await look(), await look()];
+  assert.deepEqual(later.map(p => [p.signature, p.clash]), [[found.signature, 'a.txt'], [found.signature, 'a.txt']], 'the file known before stands');
+  assert.equal(hosts.length, 1, 'the host is asked once for a tip');
+  // A checkout that stays broken wakes an armed one once for this tip, to ask about the shared file itself.
+  const woken = await look();
+  assert.notEqual(woken.signature, found.signature);
+  assert.equal((await look()).signature, woken.signature);
+  broken = false;
+  assert.equal((await look()).signature, found.signature);
+});
+
+test('one pull request that cannot be read does not stop the look for the others; a spent limit, or a fault of every one, does', async t => {
+  const w = world(t);
+  const open = [7, 8].map(n => ({ number: n, ...pr(w.pull(n, { [`f${n}.txt`]: 'x' })), auto_merge: null }));
+  let fail = null;
+  const { g } = hub(w.work, lookApi(open, path => { if (/check-runs/.test(path) && fail) { const e = fail(path); if (e) throw e; } }));
+  const bad = p => (p.includes(open[1].head.sha) ? new Error('gh exited 1: HTTP 502 Bad Gateway') : null);
+  fail = bad;
+  for (let i = 0; i < 2; i++) assert.deepEqual((await g.prStates([7, 8])).map(p => p.number), [7]);
+  await assert.rejects(g.prStates([8]), /502/);
+  fail = p => bad(p) && Object.assign(new Error('gh exited 1: API rate limit exceeded'), { rateLimited: true, retryAt: Date.now() + 60_000 });
+  await assert.rejects(g.prStates([7, 8]), e => e.retryAt > Date.now());
+});
+
+test('a merge joins no read already in hand: a main that turned red meanwhile holds it', async t => {
+  const w = world(t);
+  const head = w.pull(7, { 'b.txt': 'mine' });
+  const check = conclusion => ({ check_runs: [{ id: 1, name: 'gate', status: 'completed', conclusion }] });
+  let slow = null, red = false;
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'git') return exec(cmd, args, opts);
+    const path = args.find(a => a.startsWith('repos/')) ?? args.join(' ');
+    const body = JSON.stringify(/pulls\/7$/.test(path) ? { ...pr(head, { head: { ref: 'of/7', sha: head, repo: { full_name: 'o/r' } } }), title: 't', changed_files: 1 } : /commits\?sha=main/.test(path) ? [{ sha: 'm1' }]
+      : /m1\/check-runs/.test(path) ? check(red ? 'failure' : 'success') : /check-runs/.test(path) ? check('success') : /status/.test(path) ? { statuses: [] } : /actions\/runs/.test(path) ? { workflow_runs: [] } : {});
+    if (/m1\/check-runs/.test(path) && slow) { const wait = slow; slow = null; await wait; }
+    return body;
+  };
+  const g = github({ repo: 'o/r', run, cwd: w.work, base: 'main', requiredCheck: 'gate' });
+  let release;
+  slow = new Promise(ok => { release = ok; });
+  const old = g.mainRun(); // another caller's read, answered before main turned red and still on its way
+  await new Promise(r => setTimeout(r, 50));
+  red = true;
+  setTimeout(release, 1500);
+  await assert.rejects(g.merge(7, { method: 'squash' }), e => e.mainRed === true);
+  assert.equal((await old).conclusion, 'success');
+});

@@ -15,7 +15,7 @@ const sign = ({ behind: _, unknown: _u, clash: _c, ...p }) => (p.state === 'open
 // What the adapter says next to each signature.
 const flags = p => ({ closed: p.state !== 'open', conflict: !!p.conflicting, failed: p.checks.failing.length > 0, clash: !!p.clash });
 // A fake GitHub: each pull request's signature is what it is now. `behind` is every open pull request once main moves.
-function world({ count = COUNT, behind = false } = {}) {
+function world({ count = COUNT, behind = false, more = {} } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
   const prs = new Map(), reads = [], looks = [], updated = [], hooks = {};
@@ -30,9 +30,10 @@ function world({ count = COUNT, behind = false } = {}) {
       looks.push(t);
       await hooks.look?.();
       if (t < limit) throw Object.assign(new Error('rate limit'), { rateLimited: true, retryAt: limit });
-      return numbers.map(number => ({ number, signature: sign(prs.get(number)), main: tip, ...flags(prs.get(number)) }));
+      return numbers.filter(n => !hooks.skip?.(n)).map(number => ({ number, signature: sign(prs.get(number)), main: tip, ...flags(prs.get(number)) }));
     },
     requiredChecks: async () => [],
+    ...more,
   };
   // `reads` holds the pull request of each start of a merge wait (one job process in the engine), not the engine's own reads.
   const { waits } = builtins({ github: hub });
@@ -40,7 +41,7 @@ function world({ count = COUNT, behind = false } = {}) {
   waits['github.pr.merged'] = Object.assign(ctx => { reads.push(ctx.db.pr(ctx.run)); return merged(ctx); }, merged);
   const code = { opened: ({ db, run, ticket }) => { db.setPr(run, Number(ticket.id.split('-')[1]) + 100); return true; } };
   const runbooks = { ship: { id: 'ship', steps: [{ id: 'open', kind: 'code', run: 'opened' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] } };
-  const make = () => createController(db, { lanes, slots: 60, runbooks, code, waits, adapters: { github: hub } });
+  const make = () => createController(db, { lanes, slots: 60, runbooks, code, waits, adapters: { github: hub, ...(more.mainRun && { githubFor: () => hub }) } });
   const w = { db, c: make(), prs, reads, looks, updated, hooks, hub, restart: () => { w.c = make(); }, limited: ms => { limit = t + ms; }, later: ms => { t += ms; }, move: sha => { tip = sha; }, now: () => t };
   for (let i = 1; i <= count; i++) { prs.set(100 + i, fresh(100 + i)); db.upsertTicket({ id: `A-${i}`, source: 'test', job: 'ship', outcome: `A-${i}`, intent: 'open', repo: 'r' }); }
   w.settle = async () => { for (let i = 0; i < 4; i++) await turn(w.c); };
@@ -245,4 +246,45 @@ test('45 waiting pull requests, one merge a minute: the next one starts within a
   assert.equal(merges, 30);
   assert.ok(Math.max(...gaps) <= MIN, `a merge was followed by a start only after ${Math.max(...gaps) / 1000} s`);
   assert.ok(starts <= 200, `${starts} wake-ups for 30 merges`);
+});
+
+test('a main that turns red on a tip already looked at takes the armed merges off within 10 minutes, and nothing polls it when no merge waits', async () => {
+  let main = { sha: 'm0', tip: 'm0', conclusion: 'success' }, reads = 0;
+  const off = [];
+  const w = world({ count: 2, more: { requiredChecks: async () => ['gate'], mainRun: async () => { reads++; return main; }, runFailures: async () => ({ tests: [], log: '' }), disarmMerge: async n => { off.push(n); } } });
+  await w.settle(); w.later(MIN); await w.settle();
+  for (const run of w.db.runsIn('waiting')) w.db.setStep(run.id, 'open', 'done', 'armed');
+  const go = async minutes => { for (let i = 0; i < minutes * 2; i++) { w.later(MIN / 2); await turn(w.c); } };
+  main = { sha: 'm0', tip: 'm1', conclusion: 'success' }; w.move('m1'); // the new tip's checks still run
+  await go(11);
+  assert.deepEqual(off, []);
+  main = { sha: 'm1', tip: 'm1', conclusion: 'failure' };
+  await go(10.5);
+  assert.deepEqual(off.sort(), [101, 102]);
+  for (const p of w.prs.values()) p.state = 'merged';
+  await go(1); await w.settle();
+  assert.equal(w.db.runsIn('waiting').length, 0);
+  main = { sha: 'm1', tip: 'm2', conclusion: 'success' };
+  reads = 0;
+  await go(60);
+  assert.equal(reads, 0);
+});
+
+test('a finished green tip is read once in an hour while merges wait', async () => {
+  let reads = 0;
+  const w = world({ count: 2, more: { requiredChecks: async () => ['gate'], mainRun: async () => { reads++; return { sha: 'm0', tip: 'm0', conclusion: 'success' }; } } });
+  await w.settle(); w.later(11 * MIN); await w.settle();
+  reads = 0;
+  for (let i = 0; i < 80; i++) { w.later(MIN / 2); await turn(w.c); }
+  assert.equal(reads, 0);
+});
+
+test('a pull request the look could not read is not woken, and the others are', async () => {
+  const w = world({ count: 3 });
+  await w.settle(); w.later(MIN); await w.settle();
+  woke(w);
+  w.hooks.skip = n => n === 102;
+  w.prs.get(103).state = 'merged';
+  w.later(MIN / 2); await w.settle();
+  assert.deepEqual([...new Set(woke(w))], [103]);
 });
