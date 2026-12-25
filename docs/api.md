@@ -298,6 +298,8 @@ Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, t
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
 
+**Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason }` takes the proof off a line that only the owner's answer can meet. The line keeps the reason (`removed: { by, at, reason }`), its check-ins stay as history, and no check is scheduled. His recorded answer on a ticket under the line meets it as a waived line; a closed ticket with no answer does not. A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 with code `no_reason`; no proof, a met line or a closed outcome is 409.
+
 **Mark a line met by hand.** `POST /api/tickets/:id/lines/:line/met` with `{ by: "owner", reason }` stores one open line met, as a waived line: `settled: { kind: "waived", ticket, round: null, by, at, reason }`, so every reader shows who, when and why. The proof (target, hold and source) does not change. A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 with code `no_reason`; a met line or a closed outcome is 409.
 
 **Check a proof now.** `POST /api/tickets/:id/lines/:line/check` reads one unmet, unlocked proof at once. A typed proof is read by code: 200 with `{ read: "code", proof }`, the new check-in (a value, or unread with the reason) the last of `proof.checkIns`. A judged-text proof is queued, and the next tick starts the proof check run for it, in a paused or full work stream too: 202 with

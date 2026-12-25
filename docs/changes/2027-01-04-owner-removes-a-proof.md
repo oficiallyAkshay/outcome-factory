@@ -1,0 +1,1 @@
+The owner can take a proof off a line that only his answer can meet, with `DELETE /api/tickets/:id/lines/:line/proof`; the line keeps his reason and its check-ins, no check runs, and his recorded answer on a ticket under the line meets it.

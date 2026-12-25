@@ -237,6 +237,8 @@ function lineKeys(db) {
   // A line the owner's earlier answer waived or dropped (src/watch.mjs ownerAnswerFaults): { kind, ticket, round }. Its state is met,
   // so the outcome can close, and every reader that shows it says waived or dropped, never met. Null on every other line.
   if (!has('lines', 'settled')) db.exec('ALTER TABLE lines ADD COLUMN settled TEXT');
+  // A line whose proof the owner took off (src/proof-remove.mjs): { by, at, reason }. The line keeps the reason and its check-ins; no check is scheduled.
+  if (!has('lines', 'removed')) db.exec('ALTER TABLE lines ADD COLUMN removed TEXT');
 }
 // The typed proof is the line's only proof (owner, 2026-12-20: the old text proofs were moved, then their system removed). A line's
 // typed proof, kept in its own column beside the row read from the text, becomes its proof; a line with no typed proof has none. Each
@@ -302,8 +304,8 @@ function pastPrefix(prefix) {
   if (last === 0x10ffff) return `${prefix}\u{10ffff}`;
   return points.join('') + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
 }
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled';
-const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled'];
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled, removed';
+const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled', 'removed'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
@@ -1176,6 +1178,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The lines that carry a proof, by outcome: the proof scheduler's one read on each tick (src/proof-schedule.mjs), never the
     // whole board's lines.
     proofLines: () => linesBy('WHERE proof IS NOT NULL'),
+    // The lines whose proof the owner removed and that no answer has met yet, by outcome (src/proof-remove.mjs).
+    removedLines: () => linesBy("WHERE removed IS NOT NULL AND state != 'met'"),
+    // Takes the proof off line `line`: its reason is kept ({ by, at, reason }), its check-ins stay as history, nothing is scheduled.
+    removeProof(outcome, line, { by, reason }) {
+      api.tx(() => {
+        const l = api.lines(outcome).find(x => x.line === line);
+        if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+        st('UPDATE lines SET proof=NULL, mark=NULL, next=NULL, removed=? WHERE outcome=? AND line=?').run(JSON.stringify({ by, at: now(), reason }), outcome, line);
+        changed('line');
+      });
+    },
     // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
     // write builds the list again but changes no line). Shared: a reader does not change it.
     allLines: () => memo('allLines', ['lines'], () => linesBy('', allRead ??= db.prepare(linesSql('')))),
@@ -1736,7 +1749,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
@@ -1963,6 +1976,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lines: outcome => [...kept('lines', ['lines'], outcome, () => api.lines(outcome))],
     watched: () => kept('watched', ['lines'], '', () => api.watched()),
     proofLines: () => kept('proofLines', ['lines'], '', () => api.proofLines()),
+    removedLines: () => kept('removedLines', ['lines'], '', () => api.removedLines()),
     checkIns: (outcome, line, opts) => (opts ? api.checkIns(outcome, line, opts) : [...kept('checkIns', ['lines', 'entries'], `${outcome}\n${line}`, () => api.checkIns(outcome, line))]),
     waitingStep: run => kept('waitingStep', ['steps'], run, () => api.waitingStep(run)),
     runSteps: run => [...kept('runSteps', ['steps'], run, () => api.runSteps(run))],

@@ -46,6 +46,7 @@ import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
 import { lockOn } from './proof-look.mjs';
+import { removeLineProof } from './proof-remove.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
@@ -574,6 +575,19 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The owner takes a line's proof off: DELETE { by: "owner", reason }. The line keeps the reason, its check-ins stay as history, no
+    // check is scheduled, and his recorded answer on a ticket under the line meets it (src/proof-remove.mjs). 403 from a build session
+    // or any `by` but the owner, 400 with no reason, 409 for no proof, a met line or a closed outcome.
+    { method: 'DELETE', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
+      const c = await caller(req);
+      if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
+      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      try { removeLineProof(db, params.id, l, { by: b.by, reason: b.reason }); }
+      catch (e) { if (e.code) throw httpError({ owner_only: 403, no_reason: 400 }[e.code] ?? 409, e.message, { code: e.code }); throw e; }
+      db.wake();
+      json(res, 200, { line: l.line, proof: null, removed: db.lines(params.id).find(x => x.line === l.line).removed });
     } },
     // The owner marks one line met by hand: POST { reason } stores it met as a waived line (the record a review's waiver uses: `settled`),
     // with who, when and why. The proof, its target, hold and source stay as they were. A build session, or any `by` but the owner, is
