@@ -1,0 +1,1 @@
+A broken main is noticed within about a minute when GitHub sent no event for it. While a merge waits, the engine now reads a red main, or a main whose newest commit has no finished checks yet, every minute instead of every 10 minutes.
