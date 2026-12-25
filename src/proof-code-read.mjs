@@ -48,12 +48,32 @@ export const CODE_TIMEOUT = 60_000;
 const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
 // The folder can outlive its files (the system sweeps old temporary files): a missing shim means the older copy on the PATH answers.
 const NAMES = ['outcome-factory', 'of'];
+const TAR_SHIM = `#!/bin/sh
+me=$(dirname "$0")
+real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v tar)
+if "$real" --version 2>/dev/null | grep -q bsdtar; then
+  for a in "$@"; do shift; case "$a" in --wildcards|--no-wildcards) ;; *) set -- "$@" "$a" ;; esac; done
+fi
+exec "$real" "$@"
+`;
+// A command runs from the home folder, which is no repository: a bare git command there ends "not a git repository". The shim runs git in this
+// engine's own checkout then, and only then, so a command that changes into another repository first still reads that one.
+const ENGINE_ROOT = fileURLToPath(new URL('..', import.meta.url));
+const GIT_SHIM = root => `#!/bin/sh
+me=$(dirname "$0")
+real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v git)
+if "$real" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" "$@"; fi
+exec "$real" -C '${root.replace(/'/g, `'\\''`)}' "$@"
+`;
 let shims;
 export function ownCommandDir() {
-  if (shims && NAMES.every(n => existsSync(join(shims, n)))) return shims;
+  if (shims && [...NAMES, 'tar', 'git'].every(n => existsSync(join(shims, n)))) return shims;
   shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
   for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
+  writeFileSync(join(shims, 'tar'), TAR_SHIM, { mode: 0o755 });
+  writeFileSync(join(shims, 'git'), GIT_SHIM(ENGINE_ROOT), { mode: 0o755 });
   return shims;
 }
 

@@ -1,0 +1,1 @@
+A push that the pre-push screen refuses now goes back to the build once, with the screen's own lines, so the build takes the text out and the run goes on. Before, the refusal ended the step as an engine fault.
