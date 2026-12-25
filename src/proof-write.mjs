@@ -2,8 +2,7 @@
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';
-import { alwaysTrue } from './proof-standard.mjs';
-import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { alwaysTrue, proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings

@@ -3,25 +3,14 @@
 // and changes nothing. Each rule has a name and a fix. A met line is never listed.
 import { openOutcomes } from './proof-check.mjs';
 import { byCode } from './proof-read.mjs';
-import { selectFault, windowMs } from './proof-typed.mjs';
+import { selectFault, windowMs, alwaysTrue } from './proof-typed.mjs';
+
+export { alwaysTrue };
 
 const HOUR = 3_600_000;
 export const MAX_WINDOW_HOURS = 6;
 const LOOKBACK = /--(?:hours?|since|last|ago|window)\b/;
 const ADDS = [/\$\([^)]*\)\s*\+\s*\$\(/, /\$\(\(.*\+.*\)\)/, /\bpaste\s+-sd\s*\+/, /\bs\s*\+=/, /\bbc\b/, /\bexpr\b[^|;]*\s\+\s/];
-const NON_NEGATIVE = ['count', 'bytes', 'percent', 'seconds', 'minutes', 'hours', 'days', 'dollars'];
-
-// Whether a number target is true for every value its unit can take: at least 0, or at most 100 percent.
-export function alwaysTrue(t) {
-  if (!t || typeof t !== 'object' || !NON_NEGATIVE.includes(t.unit) || !Number.isFinite(t.number)) return false;
-  const { comparison: c, number: n } = t;
-  if (c === '>=') return n <= 0;
-  if (c === '>') return n < 0;
-  if (c === '!=') return n < 0 || (t.unit === 'percent' && n > 100);
-  if (c === '<=') return t.unit === 'percent' && n >= 100;
-  if (c === '<') return t.unit === 'percent' && n > 100;
-  return false;
-}
 
 export const RULES = {
   'no-measure': 'give "measure": plain words, at most 120 characters, for what the target counts or what is true',
