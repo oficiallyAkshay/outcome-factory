@@ -108,7 +108,7 @@ function world({ lendFails = false, noRoom = false, lentAnswer } = {}) {
   const standIn = async (cmd, args, opts) => {
     const token = opts?.env?.GH_TOKEN ?? 'login';
     calls.push(`${token}: ${cmd} ${args.join(' ')}`);
-    if (cmd === 'pool') { if (args[0] === 'lend' && lendFails) throw Object.assign(new Error('no app can lend'), { code: 3 }); return args[0] !== 'lend' ? '' : noRoom ? JSON.stringify({ reset_at: new Date(Date.now() + 600_000).toISOString() }) : lease(); }
+    if (cmd === 'pool') { if (args[0] === 'lend' && lendFails) throw Object.assign(new Error('no app can lend'), { code: 1 }); return args[0] !== 'lend' ? '' : noRoom ? JSON.stringify({ reset_at: new Date(Date.now() + 600_000).toISOString() }) : lease(); }
     if (args.includes('rate_limit')) return limits(5000, 5000);
     if (token !== 'login' && lentAnswer) return lentAnswer(args);
     if (args[0] === 'pr') return JSON.stringify({ state: 'OPEN', statusCheckRollup: [], headRefName: 'b', headRefOid: 'abc' });
