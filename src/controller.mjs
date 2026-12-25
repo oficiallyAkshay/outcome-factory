@@ -1017,7 +1017,21 @@ export function createController(db0, cfg) {
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
-    for (const r of db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now())) {
+    // A run found as running with a lapsed claim (a hard stop) still counts as a local cell, so the slot check of a resume would see
+    // every such run as holding one. Each is first saved and made interrupted, which frees its count; the pass below then lets back only
+    // as many as the machine has slots, and the others wait in the line with their reason (live, 2026-12-25: 7 runs of 1 local slot).
+    const cutLapsed = new Set();
+    if (!resumeRoom && !grace) {
+      for (const r of db.runsIn('running').filter(r => r.claim_until < db.now() && !live.has(r.id))) {
+        if (db.runSteps(r.id).length) db.cutRun(r.id, 'engine-killed');
+        await saveKept(r, 'engine-killed'); // before anything else touches its folder
+        if (reapJob(r)) log(`${r.id} earlier job killed on takeover`);
+        if (db.moveRun(r.id, ['running'], 'interrupted')) cutLapsed.add(r.id);
+      }
+    }
+    // The run that was already on this machine goes first; a run placed on the other machine keeps its place and asks no local cell.
+    const lapsedFirst = db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now()).sort((a, b) => Number(isAway(db, a.id)) - Number(isAway(db, b.id)));
+    for (const r of lapsedFirst) {
       if (resumeRoom) break;
       if (grace && r.state === 'running') continue;
       if (live.has(r.id)) {
@@ -1028,7 +1042,7 @@ export function createController(db0, cfg) {
         continue;
       }
       if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
-      await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
+      if (!cutLapsed.has(r.id)) await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
       let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
       if (again === 'kept' && r.state === 'interrupted') again = await placedAway(r, cut);
@@ -1041,7 +1055,7 @@ export function createController(db0, cfg) {
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
       // worktree: its group stops before the new job starts.
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
-      if (r.state === 'interrupted') { db.interruptSteps(r.id); saidResume(r, 'interrupted'); }
+      if (r.state === 'interrupted' && !cutLapsed.has(r.id)) { db.interruptSteps(r.id); saidResume(r, 'interrupted'); }
       launch(r.id); started++;
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer, or an event its wait names on its
