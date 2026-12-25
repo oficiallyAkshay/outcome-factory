@@ -2,7 +2,7 @@
 // beside this one and after it, snapshots, the second copy, restore and clean-up.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { spawn, execFileSync } from 'node:child_process';
+import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -12,6 +12,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { open, snapshots, restore, SCHEMA_VERSION } from '../src/db.mjs';
 import { filesDir, filePath } from '../src/blobs.mjs';
+import { claim, lock, release } from '../src/claim.mjs';
 
 const DAY = 86_400_000;
 const sha = d => createHash('sha256').update(d).digest('hex');
@@ -405,4 +406,35 @@ test('emptied rows carry a mark that older releases refuse, and files empty wait
   again.keepRows();
   assert.equal(version(again), SCHEMA_VERSION);
   again.close();
+});
+
+test('only the serving engine says that it reads stored files', t => {
+  const { path } = board(t);
+  open(path, { pack: true, check: true }).close(); // serve
+  const db = open(path);
+  assert.equal(db.meta('files_engine'), String(process.pid));
+  db.meta('files_engine', '99');
+  open(path, { pack: true }).close(); // tick and learn
+  open(path, { copyTo: join(dirname(path), 'away') }).close(); // files
+  assert.equal(db.meta('files_engine'), '99');
+  db.close();
+});
+
+test('files empty refuses while an engine lives and does not answer', t => {
+  const { dir } = board(t), home = join(dir, 'home');
+  const env = { ...process.env, OF_HOME: home, OF_PORT: '0' };
+  delete env.OF_CONFIG;
+  const of = (...args) => spawnSync(process.execPath, ['--no-warnings', fileURLToPath(new URL('../bin/of.mjs', import.meta.url)), ...args], { cwd: dir, env, encoding: 'utf8', timeout: 30_000 });
+  assert.equal(of('init', '.').status, 0);
+  const refused = () => {
+    const r = of('files', 'empty');
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, new RegExp(`pid ${process.pid}\\) runs but does not answer`));
+    assert.match(of('files').stdout, /rows are kept/);
+  };
+  claim({ home, port: 1, version: '1' }); refused(); release({ home }); // it hangs
+  assert.ok(lock({ home })); refused(); release({ home }); // it still boots
+  const r = of('files', 'empty');
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(of('files').stdout, /rows are emptied/);
 });
