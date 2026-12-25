@@ -40,6 +40,18 @@ test('a chain of three files no fourth ticket: the part is a Done when line of t
   assert.match(db.ticket(c.id).body, /## Done when[^]*- part three/);
 });
 
+test('a leftover whose build began takes no part of a later one: the part is filed as its own ticket', async () => {
+  const { db, add, adapters } = setup();
+  add('B-1', 'Build the desk', { intent: 'closed' });
+  const [a] = await fileUndone(db, adapters, db.ticket('B-1'), part('part one'));
+  db.startRun({ id: `${a.id}#1`, ticket: a.id, job: 'build' });
+  const [b] = await fileUndone(db, adapters, db.ticket(a.id), part('part two'));
+  const body = db.ticket(a.id).body, [c] = await fileUndone(db, adapters, db.ticket(b.id), part('part three'));
+  assert.ok(![a.id, b.id].includes(c.id));
+  assert.equal(db.ticket(a.id).body, body);
+  assert.deepEqual(db.ticket(c.id).blockers, [b.id]);
+});
+
 test('the update links an unbuilt leftover with an open source, once, and leaves a built one alone', async () => {
   const { db, add, adapters } = setup();
   add('B-1', 'Build the desk');

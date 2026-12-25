@@ -180,12 +180,13 @@ function chainUp(db, ticket) {
   return up;
 }
 export const CHAIN_MAX = 3;
-// A chain's third leftover is never filed: its open parts go into the newest open leftover of the chain as Done-when lines.
+// A chain's third leftover is not filed while another leftover of the chain has no build yet: its open parts go into the newest such one
+// as Done-when lines. One whose build began or ended never takes a part: its pull request would merge without it, and the part be lost.
 function chainTarget(db, ticket) {
   const up = chainUp(db, ticket);
   if (up.length < CHAIN_MAX - 1) return null;
   const root = sourceOf(up.at(-1)), inChain = t => { const u = chainUp(db, t); return u.length && sourceOf(u.at(-1)) === root; };
-  return db.tickets().filter(t => t.id !== ticket.id && !['done', 'stopped'].includes(t.stage) && inChain(t))
+  return db.tickets().filter(t => t.id !== ticket.id && !['done', 'stopped'].includes(t.stage) && !db.runsOf(t.id).length && inChain(t))
     .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || (b.id > a.id ? 1 : -1))[0] ?? null;
 }
 const WAITS = id => `Waits for ${id}: it starts once ${id} is merged and done. If ${id} stops without being done, this ticket says so here and does not start by itself.`;
