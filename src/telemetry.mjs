@@ -51,6 +51,19 @@ function check(f, v, at) {
   }
 }
 
+/** Whether a received property set holds a key the event does not list or a value its type refuses (keys in `skip`, PostHog's own, pass). */
+export function refusedProps(name, props, skip = []) {
+  const ev = ALLOWLIST.events[name];
+  if (!ev) return true;
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (skip.includes(k) || v === null) continue;
+    const f = ev.fields[k] ?? ALLOWLIST.common[k];
+    if (!f) return true;
+    try { check(f, v, k); } catch { return true; }
+  }
+  return false;
+}
+
 const testBuild = () => Boolean(process.env.NODE_TEST_CONTEXT) || process.env.OF_TELEMETRY_TEST === '1';
 
 /** One PostHog event, checked field by field against the allowlist; throws on anything not listed or personal. */
