@@ -21,6 +21,8 @@ export function namedWait(e) {
 }
 // What a failed write says, for the limiter's fault record: the HTTP status when there is one, then the first line of the words.
 export const causeOf = e => { const m = String(e?.message ?? e ?? ''), h = /HTTP (\d{3})/.exec(m); return `${h ? `http ${h[1]}: ` : ''}${m.split('\n')[0]}`.slice(0, 200); };
+// Our own push check refused the push and GitHub said nothing, so no write reached GitHub.
+export const keptHere = e => { const m = String(e?.message ?? e ?? ''); return /(?:^|exited \d+: )(?:spillproof pre-push|push guard): refused: /m.test(m) && !/remote: |\[(?:remote )?rejected\]/.test(m); };
 const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
 
 // Before the call: null when this run may ask GitHub, else the error that holds the step (its words are the card).
@@ -37,7 +39,7 @@ export const prLimitSettle = (db, run, error) => words(settle(db, SERVICE, KIND,
 // The limiter an adapter takes its turn from (adapters/github.mjs, `limiter`): one for each write kind, keyed by the write itself.
 export const writeLimiter = db => ({
   hold: (kind, key, { paced = true } = {}) => words(hold(db, SERVICE, kind, key, { paced }), kind),
-  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0, cause: error ? causeOf(error) : '' }), kind),
+  settle: (kind, key, error) => words(settle(db, SERVICE, kind, key, !error ? 'pass' : refused(error) ? 'refused' : 'other', { after: error ? namedWait(error) : 0, cause: error ? causeOf(error) : '', sent: !(kind === 'git.push' && error && keptHere(error)) }), kind),
   // The run ended or was lost: its turn goes back.
   giveBack: key => release(db, SERVICE, key),
 });
