@@ -15,7 +15,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { mergeTurn, releaseTurn, turnHolder, laterAt } from './merge-turn.mjs';
+import { mergeTurn, releaseTurn, turnHolder, laterAt, repairTurn, dropRepair } from './merge-turn.mjs';
 import { groupTurn, GROUP_HOLD_MS, GROUP_LOOK_MS } from './merge-group.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
@@ -375,6 +375,12 @@ export function builtins(adapters, rules = {}) {
         return true;
       }
       if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      // In conflict again after a round that settled it: it waits for one of the few places (src/merge-turn.mjs repairTurn).
+      if (!conflicting) dropRepair(db, run);
+      else if (!repairTurn(db, run, ticket)) {
+        ctx.said = { pr: n, on: 'repair', why: `main conflicts with pull request ${n} again: it is repaired when fewer others of its repository are` };
+        return false;
+      }
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
