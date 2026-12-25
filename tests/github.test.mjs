@@ -634,6 +634,54 @@ test('the GitHub adapter reads the failed jobs logs of a pull request', async ()
   assert.deepEqual(await bad.g.failedTests(3), []);
 });
 
+test('the log of a failed job is read once: a rerun, an empty log and a failed read are read again', async () => {
+  let job = 95, log = '';
+  const red = () => ({ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/5/job/${job}` });
+  const { g, calls } = gh([['pr view', () => JSON.stringify({ statusCheckRollup: [red()] })], ['run view 5 --log-failed', () => log]]);
+  const reads = () => calls.filter(c => c.includes('--log-failed')).length;
+  assert.deepEqual(await g.failedTests(3), []);
+  log = NODE_LOG;
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 2);
+  assert.match(await g.failedLog(3), /second one/);
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 2);
+  job = 96;
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 3);
+  // Main's check: read once for one failed check, and each time when the caller names none.
+  for (const id of [7, 7, 8, undefined, undefined]) assert.equal((await g.runFailures(5, id)).tests.length, 3);
+  assert.equal(reads(), 7);
+});
+
+test('the store of failed logs shares one read, drops the oldest over its size, and keeps no fault', async () => {
+  const { logStore } = await import('../adapters/github.mjs');
+  const asked = [];
+  const read = logStore(async run => { asked.push(run); if (run === 'bad') throw new Error('gone'); return run === 'big' ? 'x'.repeat(11) : 'x'.repeat(4); }, 10);
+  await Promise.all([read('1', ['a']), read('1', ['a'])]);
+  assert.deepEqual(asked, ['1']);
+  await read('2', ['b']); await read('1', ['a']); await read('3', ['c']);
+  await read('1', ['a']); await read('2', ['b']);
+  assert.deepEqual(asked, ['1', '2', '3', '2']);
+  await read('big', ['d']); await read('big', ['d']);
+  for (let i = 0; i < 2; i++) await assert.rejects(read('bad', ['e']), /gone/);
+  assert.deepEqual(asked.slice(4), ['big', 'big', 'bad', 'bad']);
+});
+
+test('the merged pull requests of the last days are listed once in five minutes, and a failed list is asked again', async () => {
+  let fail = true;
+  const { g, calls } = gh([['pr list --state merged', () => { if (fail) throw new Error('boom'); return JSON.stringify([{ number: 4, title: 'one', files: [{ path: 'src/a.mjs' }] }]); }]]);
+  const now = Date.parse('2026-12-25T08:00:00Z'), lists = () => calls.filter(c => c.includes('pr list --state merged')).length;
+  await assert.rejects(g.recentMerges(['src/a.mjs'], { now }));
+  fail = false;
+  const before = lists();
+  assert.deepEqual(await g.recentMerges(['src/a.mjs'], { now }), [{ number: 4, title: 'one' }]);
+  assert.deepEqual(await g.recentMerges(['src/b.mjs'], { now: now + 299_000 }), []);
+  assert.equal(lists(), before + 1);
+  await g.recentMerges(['src/a.mjs'], { now: now + 300_000 });
+  assert.equal(lists(), before + 2);
+});
+
 test('the checks-failed error carries the failing tests, and a failed log read falls back to none', async () => {
   const pr = async () => view({ head: 'abc', checks: { failing: ['gate'], pending: [], cancelled: [] } });
   const tests = [{ name: 'the kernel imports only leaves', file: 'tests/import-graph.test.mjs' }];

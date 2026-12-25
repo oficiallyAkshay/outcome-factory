@@ -51,7 +51,7 @@ export function readFacts(names, { db, settings = {} } = {}) {
     } else if (kind === 'cells' && !arg) {
       const c = cells(db), ids = l => l.map(r => r.id);
       const burst = db.kvKeys(CELL).map(k => { try { const { id, state, run } = JSON.parse(db.kv(k)); return { id, state, run: run ?? null }; } catch { return null; } }).filter(Boolean);
-      out.push(`cells: ${JSON.stringify({ local: ids(c.local), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
+      out.push(`cells: ${JSON.stringify({ local: ids(c["local"]), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
     } else if ((kind === 'ticket' || kind === 'outcome') && NAME.test(arg)) {
       const t = db.ticket(arg);
       if (!t) { no(name, 'no such ticket'); continue; }

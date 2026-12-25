@@ -36,6 +36,7 @@
     "branch-unread": { "place": "code", "checks": false, "engine": true },
     "pr-closed": { "place": "code", "checks": false, "engine": true },
     "unknown-revision": { "place": "code", "checks": false, "engine": true },
-    "push-screen-refused": { "place": "code", "checks": false, "engine": true }
+    "push-screen-refused": { "place": "code", "checks": false, "engine": true },
+    "saved-commit-missing": { "place": "code", "checks": false, "engine": false }
   }
 }
