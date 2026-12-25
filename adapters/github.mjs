@@ -1389,13 +1389,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // Merges only the head the engine pushed: never a fork's pull request, never a head that moved past the local
     // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
-    async merge(number, { auto = false, method, repair = false } = {}) {
+    // `at`: the head commit a group check read (src/merge-group.mjs); a pull request with another head is refused.
+    async merge(number, { auto = false, method, repair = false, at } = {}) {
       method ??= (await allowed())[0];
       const p = await prView(number, 'title,state,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,statusCheckRollup', { fresh: true });
       const refuse = (why, more = { kind: 'refused' }) => { throw Object.assign(new Error(`pull request ${number} not merged: ${why}`), more); };
       if (p?.state === 'MERGED') return 'merged';
       if (p?.state === 'CLOSED') refuse('it is closed');
       if (p?.isCrossRepository) refuse('it comes from a fork');
+      if (at && p?.headRefOid !== at) refuse(`its head ${p?.headRefOid} is not the one its group check read (${at})`, { kind: 'refused', faultCause: 'head-moved' });
       // A pull request with no changed file merges nothing: it repeats work main already holds.
       if (p?.changedFiles === 0) refuse('it changes no files', { kind: 'refused', faultCause: 'pr-empty' });
       // A run on another machine leaves the branch here only as the remote's copy (refs/remotes), which the engine fetched after the push.
@@ -1577,7 +1579,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const ref = views[0].baseRefName;
       await git(['fetch', '--quiet', cfgRemote, `+refs/heads/${ref}:refs/remotes/${cfgRemote}/${ref}`]);
       const base = String(await git(['rev-parse', `refs/remotes/${cfgRemote}/${ref}`])).trim();
-      const left = [], included = [];
+      const left = [], included = [], heads = {};
       let tip = base, workflows = false;
       for (const v of views) {
         const ours = String(await git(['rev-parse', '--verify', `refs/heads/${v.headRefName}`]).catch(() => '')).trim();
@@ -1590,15 +1592,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           if (!tree || tree === String(await git(['rev-parse', `${tip}^{tree}`])).trim()) throw new Error('no change');
           const [name, email, date] = String(await git(['log', '-1', '--format=%an%n%ae%n%aI', v.headRefOid])).trim().split('\n');
           tip = String(await git(['commit-tree', tree, '-p', tip, '-m', v.title ? `${v.title} (#${v.n})` : `Pull request #${v.n}`], { env: { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date } })).trim();
-          included.push(v.n);
+          included.push(v.n); heads[v.n] = v.headRefOid;
           workflows ||= touchesWorkflows(v.files);
         } catch { left.push(v.n); } // a conflict with the group, or nothing left to change
       }
       if (!included.length) return { pr: null, included, left };
       const branch = `of-group/${tip.slice(0, 12)}`;
       await put('git.push', `group:${branch}`, () => git(['push', '--quiet', cfgRemote, `${tip}:refs/heads/${branch}`]));
-      const url = String(await put('pr.new', `group:${branch}`, () => gh('pr', 'create', '--draft', '--head', branch, '--base', ref, '--title', `Group check of ${included.map(n => `#${n}`).join(' ')}`, '--body', 'One check of the base branch with these pull requests together. It closes when the group lands or splits.'))).trim();
-      return { pr: Number(/(\d+)\s*$/.exec(url)?.[1]), head: tip, base, ref, branch, included, left, workflows };
+      const url = String(await put('pr.new', `group:${branch}`, () => gh('pr', 'create', '--draft', '--head', branch, '--base', ref, '--title', `Group check of ${included.map(n => `#${n}`).join(' ')}`, '--body', 'One check of the base branch with these pull requests together. It closes when the group lands or splits.\n\nKind: fix'))).trim();
+      return { pr: Number(/(\d+)\s*$/.exec(url)?.[1]), head: tip, base, ref, branch, included, heads, left, workflows };
     },
     // The group's check: state 'pass', 'fail', 'pending' or 'none' (nothing reported yet); a cancelled check is listed apart from the failing ones.
     async groupState(number) {

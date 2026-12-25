@@ -112,3 +112,13 @@ test('a PostHog fault or refusal is reported, never thrown, and the default cons
   assert.equal((await send('engine_started', {}, { consentFile: file, key: 'phc_test', fetch: no })).error, 'PostHog answered 401');
   assert.equal(consentFile('/h'), join('/h', 'consent.json'));
 });
+
+test('an app fault may carry the exit code, the problem and the wider kind, step and error lists', () => {
+  const out = buildEvent('app_fault', {
+    kind: 'engine_exit', step: 'doctor', exit_code: 1, problem: 'port', error_name: 'typeerror', error_code: 'other',
+  }, opts);
+  assert.equal(out.properties.exit_code, 1);
+  assert.equal(out.properties.problem, 'port');
+  for (const bad of [{ exit_code: 'x' }, { exit_code: -1 }, { problem: 'a private message' }])
+    assert.throws(() => buildEvent('app_fault', { kind: 'crash', ...bad }, opts));
+});
