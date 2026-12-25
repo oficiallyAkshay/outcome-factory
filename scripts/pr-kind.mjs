@@ -7,7 +7,7 @@
 //   Note: <one sentence on what the user can now do>
 //   Picture: <a drawn .svg of it, no motion: a path committed under .github/notes/ or a link>
 //   Steps: <the walkthrough as one JSON list of {"target", "text", "until"?}: the control a step marks, what the step
-//          says, and the action that moves it on>
+//          says, and the action that moves it on; or "none, <where the control is>" for a control outside the app window>
 // (docs/design/illustrations.md). No motion or still is asked for. The note check (scripts/note-check.mjs) then draws the
 // note on the What's new page and holds it to the guide's checks.
 // The gate check fails a feature without them, or with a title or note that breaks the checked rules of
@@ -32,6 +32,19 @@ export function stepsOf(value) {
   const ok = s => s && typeof s === 'object' && !Array.isArray(s) && said(s.target) && said(s.text) && (s.until === undefined || said(s.until))
     && Object.keys(s).every(k => ['target', 'text', 'until'].includes(k));
   return Array.isArray(list) && list.length && list.every(ok) ? list.map(({ target, text, until }) => ({ target, text, ...(until && { until }) })) : null;
+}
+
+// A control outside the app window (the menu bar) has no step to mark. Its note says "Steps: none, <where the control is>".
+// The place of such a value, or null for any other value (a plain "none" with no place is no place).
+export function noStepsPlace(value) {
+  const m = /^none[ \t]*,[ \t]*(.+?)[ \t]*$/i.exec(String(value ?? ''));
+  return m ? m[1] : null;
+}
+// Whether the note's sentence says where the control is: it holds a word of the place (not a filler word).
+const FILLER = new Set(['the', 'in', 'on', 'of', 'a', 'an', 'at', 'from', 'to', 'and', 'its', 'it', 'is', 'app']);
+export function saysPlace(sentence, place) {
+  const text = String(sentence ?? '').toLowerCase();
+  return String(place ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !FILLER.has(w)).some(w => text.includes(w));
 }
 
 // 'feature', 'fix', or null when the body names none or both.
@@ -59,7 +72,9 @@ export function noteGap(body, { taken = [] } = {}) {
   const faults = [...titleFaults(n.title, taken), ...noteFaults(n.note)];
   if (faults.length) return `The note breaks the plain-writing guide (docs/plain-writing.md). ${faults.join(' ')}`;
   if (!n.picture || !PICTURE.test(n.picture)) return 'This feature\'s note has no drawn picture: add "Picture: <a .svg, committed under .github/notes/ or a link>" (docs/design/illustrations.md). No motion or still is needed.';
-  if (!n.steps || !stepsOf(n.steps)) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:".';
+  const place = noStepsPlace(n.steps);
+  if (place) return saysPlace(n.note, place) ? null : `This feature's note says its control is "${place}" but its sentence does not say where the control is: name the place in the note.`;
+  if (!n.steps || !stepsOf(n.steps)) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:". A control outside the app window (the menu bar) has no step to mark: write "Steps: none, <where the control is>" and say the place in the note.';
   return null;
 }
 

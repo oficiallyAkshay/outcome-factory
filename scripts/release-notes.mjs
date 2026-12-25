@@ -25,7 +25,7 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFi
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
+import { kindOf, noteOf, stepsOf, noStepsPlace, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
 import { mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
@@ -41,7 +41,7 @@ export function noteEntry(pr, { version, date, from, download }) {
   if (kindOf(pr.body) !== 'feature') return null;
   const n = noteOf(pr.body);
   if (!n.note) return null;
-  const steps = n.steps ? stepsOf(n.steps) : null;
+  const steps = n.steps && !noStepsPlace(n.steps) ? stepsOf(n.steps) : null;
   const pick = n.picture && PICTURE.test(n.picture) ? n.picture : n.still && STILL.test(n.still) && n.reason ? n.still : null;
   let picture = null, asset = null;
   if (pick && LINK.test(pick)) picture = pick;
