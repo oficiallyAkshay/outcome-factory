@@ -1860,7 +1860,9 @@ export function failedTestsIn(log) {
     const scripted = /^FAIL line \d+:\s*(.+?)(?::\s+got\b.*)?$/.exec(t);
     if (scripted && !name) name = scripted[1];
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);
-    if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
+    const numbered = /^FAIL line (\d+):\s*(.+)$/.exec(t); // a Swift runner's "FAIL line 12: what failed": the words are the name, not "line"
+    if (numbered) name = `${numbered[2]} (line ${numbered[1]})`;
+    else if (fail && !name) { name = fail[1]; at = file.exec(fail[1])?.[1] ?? null; }
     if (!name || /^failing tests:?$/i.test(name) || /^\d+\s+(?:tests?\s+)?failed/i.test(name) || /^\d+\s+problems?\b/i.test(name)) return; // a linter's "✖ 1 problem (1 error, 0 warnings)" summary is no test
     at ??= file.exec(name)?.[1] ?? lines.slice(i + 1, i + 8).map(x => /\btest at (\S+?)(?::\d+)*$/.exec(x.trim())?.[1] ?? null).find(Boolean)?.replace(/^file:\/\/.*?\/(?=tests?\/)/, '') ?? null;
     out.push({ name: name.slice(0, 300), file: at });
