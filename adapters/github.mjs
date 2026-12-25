@@ -1542,8 +1542,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return stray;
     },
     // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
-    async ownCommits(dir, from) {
-      try { return String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean); } catch { return []; }
+    // A commit that the base tip `to` already holds came in with a fresh base the branch took in during the step (a rebase or a
+    // merge): it is the base's own, never the step's, so it keeps the directPaths exemption.
+    async ownCommits(dir, from, to) {
+      try { return String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`, ...(to ? ['--not', to] : [])], { cwd: dir })).split('\n').filter(Boolean); } catch { return []; }
     },
     async recentMerges(paths, { days = 14, now = Date.now() } = {}) {
       if (!paths?.length) return [];

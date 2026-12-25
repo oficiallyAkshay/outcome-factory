@@ -546,3 +546,26 @@ test('base-guard: a head that is a clean update on top of the engine\'s push plu
   await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'transient' && e.notGreen === true && !e.faultCause);
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
+
+// The run record of OSS-5799 (build/make): the branch took in the base during the step, so the base's inbox-only commit sat in the
+// branch's history and counted as the step's own commit, which loses the directPaths exemption.
+test('base-guard: a base commit the branch took in is not the step\'s own; the step\'s own commit stays its own', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-own-'));
+  git(cwd, 'init', '-q', '-b', 'main');
+  writeFileSync(join(cwd, 'a'), '1');
+  git(cwd, 'add', 'a'); git(cwd, 'commit', '-q', '-m', 'first');
+  const from = git(cwd, 'rev-parse', 'HEAD').trim();
+  git(cwd, 'checkout', '-q', '-b', 'of/x');
+  writeFileSync(join(cwd, 'own'), '1');
+  git(cwd, 'add', 'own'); git(cwd, 'commit', '-q', '-m', 'step work');
+  git(cwd, 'checkout', '-q', 'main');
+  writeFileSync(join(cwd, 'inbox'), '1');
+  git(cwd, 'add', 'inbox'); git(cwd, 'commit', '-q', '-m', 'inbox note');
+  const to = git(cwd, 'rev-parse', 'HEAD').trim();
+  git(cwd, 'checkout', '-q', 'of/x');
+  git(cwd, 'rebase', '-q', 'main');
+  const mine = git(cwd, 'rev-parse', 'HEAD').trim();
+  const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['inbox'], run: async (cmd, args, o) => execFileSync(cmd, args, { ...o, encoding: 'utf8' }) });
+  assert.deepEqual(await g.ownCommits(cwd, from, to), [mine], 'only the step\'s commit');
+  assert.ok((await g.ownCommits(cwd, from)).includes(to), 'without the new tip the base commit is read as own (the old fault)');
+});
