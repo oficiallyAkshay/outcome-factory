@@ -660,6 +660,24 @@ export function pickedYes(db, run, ticket) {
   return { round: q.round, picked: picked.map(c => c.label) };
 }
 
+// A go-ahead he gave on this ticket to a question for his look that showed pictures (OSS-5837: "Learn from all of them" was his yes).
+// { round, picked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
+// choice that is no refusal, carry no words that ask for other work, and have no note or instruction of his after it.
+const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave)/i;
+export function approvedLook(db, id) {
+  const questions = db.entries(id, 'question');
+  const last = db.entries(id, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) })).filter(({ q }) => q && aboutLook(q.body)).at(-1);
+  if (!last) return null;
+  const { a, q } = last, body = { ...q.body, ...(db.questionView?.(id, a.round) ?? {}) };
+  if (q.body.approval || q.body.picks || q.body.screen || wordsOf(body, a.body)) return null;
+  const shown = picturesOf(body);
+  if (!shown.length && !body.page) return null;
+  const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+  if (!found.length || found.some(l => REFUSAL.test(l))) return null;
+  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: found.join(', '), pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+}
+
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
 // does not ask (owner, 2026-12-10). { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
 // answers again; "none" or "skip" to more fixes leaves the earlier pick standing; a no to a merge ends it.
