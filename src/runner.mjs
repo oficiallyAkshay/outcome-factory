@@ -1,5 +1,6 @@
 // The job runner. A job is a typed runbook of code, agent, wait and workflow steps.
 // Steps are durable: a finished step never runs again, so a crash resumes at the first unfinished step.
+import { failedReceipts, RECEIPT_BACK } from './evidence-files.mjs';
 import { recordStop } from './restart-gate.mjs';
 import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
@@ -868,6 +869,12 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   if (lacks) {
     if (refuse(`ask-lacks:${at}`, `Your question (${q.text.slice(0, 1500)}) left out ${lacks}. Ask it again with a suggestion (what you recommend) and its evidence.`)) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked without ${lacks}: ${q.text.slice(0, 1500)}`), { kind: 'fatal', shape: true }), rules.classes);
+  }
+  // A file of the run named as evidence is read: a receipt of a job that did not run is no evidence, and the question goes back.
+  const noRun = step.kind === 'agent' ? failedReceipts(await dirOf(), q.evidence) : [];
+  if (noRun.length) {
+    if (refuse(`ask-receipt:${at}`, RECEIPT_BACK(noRun, q.text.slice(0, 1500)))) return AGAIN;
+    return failStep(db, run, sid, Object.assign(new Error(`the blocked agent named a receipt of a job that did not run as evidence: ${noRun.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
   }
   // A question outside his classes with no choices gives the engine nothing to take: it goes back once, to take its own
   // suggestion or to give choices with each one marked. Asked so again, the suggestion is taken only when the run marked it
