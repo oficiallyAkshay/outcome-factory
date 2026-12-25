@@ -204,8 +204,11 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 // when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
 // after-build path only: an outcome reaches a review once a session ticket serves every line (holdReason's unfiled hold).
 function staleLeft(db, t, kids) {
+  // The notes first: they are kept until this ticket gets one, while a write to any run of the board has every ticket's runs read again.
+  const stale = db.entries(t.id, 'note').filter(e => e.key.startsWith('stale:'));
+  if (!stale.length) return false;
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
-  if (!last || !db.entries(t.id, 'note').some(e => e.key === `stale:${last.id}`)) return false;
+  if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
   const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }

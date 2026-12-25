@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, true, c);
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'unknown-revision', 'push-screen-refused']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -58,7 +58,7 @@ test('a release note that breaks the writing rules after every send-back no long
   db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
   db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
   assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
-  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
+  const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: 'Things are made better. Improves things.', picture: '.github/notes/search.svg', steps: [{ target: '.oc-card', text: 'See each match on the card.' }] };
   const hub = { changed: async () => true, changedFiles: async () => ['src/search.mjs'], push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' };
   const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => feature, dir: async () => dir } };
   const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };

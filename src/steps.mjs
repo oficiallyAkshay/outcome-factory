@@ -27,7 +27,7 @@ import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
-import { kindOf, noteGap, noteOf, OUTCOME } from '../scripts/pr-kind.mjs';
+import { kindOf, noteGap, noteOf, stepsOf, mendSteps, OUTCOME } from '../scripts/pr-kind.mjs';
 import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
@@ -122,10 +122,24 @@ const clashOf = async (h, n) => {
 };
 const clashWhy = (c, n) => (c.file ? `main changed ${c.file}${c.pr ? ` in pull request ${c.pr}` : ''} after the checks of pull request ${n} ran, so they run again on the newest main` : `the files of pull request ${n} cannot be read against main, so it looks again`);
 const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
+const EMPTY = Symbol('empty');
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
 
 export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
+  // A pull request that changes no file repeats work main already holds: the host refuses it (cause code pr-empty). It is closed
+  // and the run goes on as one with no pull request, so the refusal never stops the run or asks the owner.
+  const emptyIsDone = async (db, run, ticket, go) => {
+    try { return await go(); }
+    catch (e) {
+      if (e?.faultCause !== 'pr-empty') throw e;
+      const h = hub(ticket, run), n = pullOf(db, run);
+      const branch = (await h.pr?.(n).catch(() => null))?.branch;
+      await h.closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+      if (branch) await h.deleteBranch?.(branch);
+      return NO_CHANGE;
+    }
+  };
   const timeoutOf = step => step.timeout ? step.timeout * 1000 : rules.policy?.stepTimeout;
   // The output of the work's own command is content, not a fault of the transport: its text (a test that prints
   // 'connection refused' or 'database is locked') must not read as a network or local fault. A command that exits
@@ -228,7 +242,8 @@ export function builtins(adapters, rules = {}) {
       if (kind) pr.body += `\n\nKind: ${kind}`;
       // A feature's note is checked with the gate's own rules (scripts/pr-kind.mjs) before the pull request takes it: a note that
       // breaks them goes back to the build at once, so it spends no CI run and no fix round of the merge wait (pull request 251).
-      let gap = kind === 'feature' ? noteGap(pr.body) : null;
+      const checkSteps = step.with?.checkSteps !== false; // on unless a runbook turns it off: a board whose copy of the runbook lacks the line must not open a pull request the gate refuses
+      let gap = kind === 'feature' ? noteGap(pr.body, { checkSteps }) : null;
       // Once those send-backs are spent, a note of several sentences is cut to its first one that passes, so the run goes on.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${key.slice(run.length + 1)}:`)).length;
       const spent = gap && sent >= (step.maxRedo ?? 2), held0 = spent ? noteOf(pr.body) : {};
@@ -236,13 +251,20 @@ export function builtins(adapters, rules = {}) {
       let fixed = pr.body;
       if (mended) fixed = fixed.replace(`Note: ${was}`, `Note: ${mended}`);
       if (shorter) fixed = fixed.replace(`Title: ${held0.title}`, `Title: ${shorter}`);
-      if (fixed !== pr.body && !noteGap(fixed)) { pr.body = fixed; gap = null; }
+      // A walkthrough still on no control, or asking for an action with no until, loses those steps; with none left the note goes and
+      // the pull request says why (a feature with no walkthrough has no note to draw).
+      const steps = spent && checkSteps && held0.steps && stepsOf(held0.steps), mendedSteps = steps && mendSteps(steps);
+      if (mendedSteps && JSON.stringify(mendedSteps) !== JSON.stringify(steps)) {
+        fixed = mendedSteps.length ? fixed.replace(`Steps: ${held0.steps}`, `Steps: ${JSON.stringify(mendedSteps)}`)
+          : fixed.split('\n').filter(l => !/^\s*(Title|Note|Picture|Steps):/.test(l)).join('\n').replace(/\n*$/, '\nNo note: its walkthrough named no control of the app.\n');
+      }
+      if (fixed !== pr.body && !noteGap(fixed, { checkSteps })) { pr.body = fixed; gap = null; }
       // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
       // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
       if (spent && gap && fixed === pr.body) {
         const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
         const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
-        if (!noteGap(none)) { pr.body = none; gap = null; }
+        if (!noteGap(none, { checkSteps })) { pr.body = none; gap = null; }
       }
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
@@ -266,9 +288,9 @@ export function builtins(adapters, rules = {}) {
       // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
       // it up to date, arms it and merges it once its checks pass again (OSS-5217).
       if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
-      return hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }));
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) }),
+    'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) })),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
@@ -344,8 +366,24 @@ export function builtins(adapters, rules = {}) {
       const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed, unknown } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
+      // The host refuses to arm a pull request that changes no file (cause code pr-empty): it is closed and the run goes on as merged.
+      const arm = async () => {
+        try { return await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }); }
+        catch (e) { if (e?.faultCause === 'pr-empty') return EMPTY; throw e; }
+      };
+      const closeEmpty = async () => {
+        await hub(ticket, run).closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
+        clearMergeStuck(db, ticket.id);
+        if (branch) await hub(ticket, run).deleteBranch?.(branch);
+        return true;
+      };
       // Green pull requests of the repository merge as a group after one check of all of them together (src/merge-group.mjs).
-      const group = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length ? await groupTurn(db, hub(ticket), run, ticket, { behind }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
+      // Main changed one of its files since its checks ran: then it waits for the turn too, in a repository that does not ask for branches up to date.
+      let clash = null;
+      const settled = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length;
+      if (settled) clash = await clashOf(hub(ticket, run), n);
+      const mayStart = async () => { await adapters.lookMain?.(hub(ticket, run)); return !redWhy(db, hub(ticket, run).slug); };
+      const group = settled ? await groupTurn(db, hub(ticket), run, ticket, { behind, clash: !!clash?.file && !isRepair(ticket), ...(!behind && { mayStart }) }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
       if (group?.bad) throw Object.assign(new Error(`checks failed on pull request ${n} in the group check on pull request ${group.bad.check}: ${group.bad.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests: [], failedLog: group.bad.log });
       // The named deadlines of a merge wait. No timer repeats: each is set once for a head, and one that passed is not set again
       // (the engine wakes the run for every other change: src/controller.mjs mergeLookTick).
@@ -437,9 +475,17 @@ export function builtins(adapters, rules = {}) {
       let offWhy = null, rearmAt = 0, later = false; // later: an arm answered MERGE_LATER, so it is tried again
       // Main changed one of this pull request's files since its checks ran: GitHub's automatic merge is turned off (it would merge the
       // moment the checks pass), and the branch is brought up to date below, in its turn. It is armed again once no shared file is left.
-      const clash = state === 'open' ? await clashOf(hub(ticket, run), n) : null;
+      if (!settled && state === 'open') clash = await clashOf(hub(ticket, run), n);
       if (clash && armedOn !== false) await hub(ticket, run).disarmMerge?.(n).catch(() => {});
       if (clash) db.meta(`clash:${run}`, 1);
+      // Its group is checked: the automatic merge stays off (main may have moved so that no file is shared any more), or it would merge
+      // alone and leave the group. It is armed again below once it is in no group.
+      if (group?.on && !behind) {
+        if (!clash && armedOn !== false) { await hub(ticket, run).disarmMerge?.(n).catch(() => {}); db.meta(`clash:${run}`, 1); }
+        ctx.said = { pr: n, on: 'group', check: group.check, size: group.size };
+        ctx.soon = GROUP_LOOK_MS;
+        return false;
+      }
       // A spent limit waits for its reset (the merge is off by now). Any other fault is tried again, later each time.
       if (clash?.error && (clash.error.retryAt || clash.error.rateLimited)) throw clash.error;
       if (clash && !clash.file) {
@@ -451,7 +497,8 @@ export function builtins(adapters, rules = {}) {
       }
       if (!clash && armedOn === false && db.meta(`clash:${run}`)) {
         db.meta(`clash:${run}`, null);
-        const armed = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+        const armed = await arm();
+        if (armed === EMPTY) return closeEmpty();
         ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`)].filter(Boolean));
         return false;
       }
@@ -469,7 +516,8 @@ export function builtins(adapters, rules = {}) {
         else {
           offWhy = `GitHub turned the automatic merge of pull request ${n} off`;
           try {
-            const said = await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) });
+            const said = await arm();
+            if (said === EMPTY) return closeEmpty();
             if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts'; }
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
@@ -523,7 +571,11 @@ export function builtins(adapters, rules = {}) {
         if (clash) ctx.said.why = clashWhy(clash, n);
         return false;
       }
-      if (Object.values(outputs).includes(MERGE_LATER) && await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }) === MERGE_LATER) later = true;
+      if (Object.values(outputs).includes(MERGE_LATER)) {
+        const said = await arm();
+        if (said === EMPTY) return closeEmpty();
+        if (said === MERGE_LATER) later = true;
+      }
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
       let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
@@ -532,7 +584,7 @@ export function builtins(adapters, rules = {}) {
       const green = armed && !checks.pending.length && !checks.failing.length;
       if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
         try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); } }
-        catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+        catch (e) { if (e.faultCause === 'pr-empty') return closeEmpty(); if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
       if (checks.missing?.length) {
