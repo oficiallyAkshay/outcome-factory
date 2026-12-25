@@ -28,7 +28,7 @@ import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
 import { isRepair, redWhy } from './main-red.mjs';
-import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
+import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, coveredKeys, wholePlan, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordPull } from './pull-record.mjs';
 import { finishedLines } from './router.mjs';
@@ -764,7 +764,16 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const titled = plan => (target.title ? { ...plan, title: target.title } : plan);
     for (const x of plans) x.picks = x.ok && (only || [...accountedKeys(x.plan)].some(k => owedSet.has(k)));
     for (const x of plans) if (x.picks) x.plan = titled(namePicksPlan(x.plan, { sourceTitle: ticket.title ?? ticket.id, names }));
-    for (const { plan, line, answer, i, picks } of plans) {
+    // A pick is filed once: a plan keeps the repository and the whole text of the picks it covers, and a plan whose picks a ticket
+    // already covers files nothing (the other way round, the fallback below skips what a plan served).
+    const covered = coveredKeys(db), every = pending.flatMap(p => p.findings);
+    for (const x of plans) if (x.picks) {
+      x.plan = wholePlan(x.plan, every);
+      const keys = [...accountedKeys(x.plan)];
+      if (keys.length && keys.every(k => covered.has(k))) x.served = true;
+    }
+    for (const { plan, line, answer, i, picks, served } of plans) {
+      if (served) continue;
       const x = await fileTree(db, adapters, rules, { key: `outcome:${run}:${i}`, parent: ticket.id, source: ticket.id, plan, answer, line, candidates: seen, ...(picks ? { ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine } : {}) });
       filed.push(x); refused.push(...x.refused);
     }
@@ -772,7 +781,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     await raiseAsks();
     // A pick the plan left out (after the re-ask) is filed by the fallback.
     if (missing.length) {
-      const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key)));
+      const left = pending.flatMap(p => p.findings.filter(f => missing.includes(f.key) && !covered.has(f.key)));
       if (left.length) filed.push(await fileTree(db, adapters, rules, { key: `outcome:${run}:rest`, parent: ticket.id, source: ticket.id, plan: titled(picksPlan({ auditTitle: ticket.title ?? ticket.id, sourceTitle: ticket.title ?? ticket.id, findings: left, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) })), candidates: seen, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine }));
     }
     // The owner's picks: marked filed by the plan's first outcome, or filed by the fallback (per the audit-pick preference) when the review gave no plan. Never dropped.
@@ -782,8 +791,10 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       if (pickFiled(db, p.ticket, p.round)) continue;
       const first = pickNeedKey(p.ticket, p.round), key = db.entries(p.ticket, 'need').some(n => n.key === first) ? `${first}:again` : first;
       let head = plannedHead, plan = planned;
-      if (!head) {
-        plan = titled(picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: p.findings, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }));
+      const fresh = p.findings.filter(f => !covered.has(f.key));
+      if (!head && !fresh.length) { head = covered.get(String(p.findings[0]?.key)) ?? ticket.id; plan = { covered: true }; }
+      else if (!head) {
+        plan = titled(picksPlan({ auditTitle: p.title ?? p.ticket, sourceTitle: ticket.title ?? ticket.id, findings: fresh, names, prefs: preferencesFor(rules, db, ticket, ['review', 'audit-pick']) }));
         const x = await fileTree(db, adapters, rules, { key: `pick:${p.ticket}:${p.round}`, parent: ticket.id, source: p.ticket, answer: p.answer, plan, candidates: seen, need: false, ...picksOpts, into: picksTarget(rules, db, ticket.id).into, line: fixLine });
         filed.push(x); head = x.head;
         // The link from this source to the outcome, so the next pick extends it.
@@ -1036,9 +1047,12 @@ async function filePicksHere({ db, adapters, rules, ticket, run, plans, pending,
   }
   // A review plan that names no `covers` stands for every pick, as a plan always has: nothing more is filed for them.
   const standsFor = plans.length > 0 && !plans.some(x => x.ok && usesCovers(x.plan)) ? filed[0]?.head ?? null : null;
-  const planned = plans.filter(x => x.picks).flatMap(x => planLeaves(x.plan));
+  // A pick is filed once (owner, 2026-12-25): a leaf keeps the repository and the whole text of the picks it covers; a leaf whose picks
+  // a ticket already covers, and a pick a ticket already covers, file nothing more, whichever of the plan and the fallback came first.
+  const served = coveredKeys(db), every = pending.flatMap(p => p.findings);
+  const planned = plans.filter(x => x.picks).flatMap(x => planLeaves(wholePlan(x.plan, every))).filter(c => !(c.covers?.length && c.covers.every(k => served.has(String(k)))));
   const covered = new Set(planned.flatMap(c => c.covers ?? []));
-  const rest = standsFor ? [] : planned.length ? pending.flatMap(p => p.findings.filter(f => missing.includes(f.key) && !covered.has(f.key))) : pending.flatMap(p => p.findings);
+  const rest = (standsFor ? [] : planned.length ? pending.flatMap(p => p.findings.filter(f => missing.includes(f.key) && !covered.has(f.key))) : pending.flatMap(p => p.findings)).filter(f => !served.has(String(f.key)));
   const skipped = plans.filter(x => x.picks).flatMap(x => x.plan.skipped ?? []);
   const first = c => Math.min(...(c.covers?.length ? c.covers : [c.key]).map(k => order.get(k) ?? Infinity));
   const leaves = [...planned.map(c => ({ ...c, agent: true })), ...mergeFindings(rest)].sort((a, b) => first(a) - first(b));

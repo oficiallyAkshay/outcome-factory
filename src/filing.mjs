@@ -413,3 +413,31 @@ export function pendingByHolder(db) {
   }
   return out;
 }
+
+// ---- A picked finding is filed once, with its repository and its full text ---------------------------------------------------
+// The picked findings a ticket of the board already covers, key to ticket id (any depth, beside or under a holder): a pick the plan or the
+// fallback filed is never filed again by the other.
+export function coveredKeys(db) {
+  const keys = new Map();
+  for (const t of db.tickets()) for (const e of db.entries(t.id, 'covers')) for (const k of e.body?.keys ?? []) if (!keys.has(String(k))) keys.set(String(k), t.id);
+  return keys;
+}
+// A plan for picked findings, made whole from the picks it covers: a ticket with no repository takes the one repository its picks
+// name (when they agree), and its body and Done-when keep each pick's text (impact, fix and evidence) and its done lines.
+export function wholePlan(plan, findings) {
+  const by = new Map(findings.map(f => [String(f.key), f]));
+  const walk = n => {
+    const got = (n.covers ?? []).map(k => by.get(String(k))).filter(Boolean);
+    const out = { ...n };
+    if (!out.repo) { const repos = [...new Set(got.map(f => f.repo).filter(Boolean))]; if (repos.length === 1) out.repo = repos[0]; }
+    if (Array.isArray(n.children) && n.children.length) { out.children = n.children.map(walk); return out; }
+    if (got.length) {
+      const body = text(out.body);
+      const more = got.map(f => text(f.body)).filter(t => t && !body.includes(t));
+      if (more.length) out.body = [body, ...more].filter(Boolean).join('\n\n');
+      if (!out.done?.length) { const done = [...new Set(got.flatMap(f => f.done ?? []))]; if (done.length) out.done = done; }
+    }
+    return out;
+  };
+  return walk(plan);
+}
