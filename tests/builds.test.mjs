@@ -287,7 +287,8 @@ test('a run ended outside its job loses its worktree', async () => {
 });
 
 test('a worktree removal that failed is retried on a later sweep, and a done run whose removal never ran is swept too', async () => {
-  const db = open(':memory:');
+  let t = 1_000_000_000;
+  const db = open(':memory:', { now: () => t });
   const calls = [];
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
@@ -300,8 +301,15 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-22#1'), 'a done run is swept');
+  // Each failed try waits longer than the one before: a pass can come many times a minute, and each try is a push.
+  const tries = [];
+  for (let s = 5; s <= 8 * 3600; s += 5) { t += 5000; calls.length = 0; await c.tick(); await c.settle(); if (calls.includes('T-21#1')) tries.push(s); }
+  assert.deepEqual(tries.slice(0, 4), [60, 180, 420, 900]);
+  assert.ok(tries.length < 14, `eight hours of a failing removal make few tries, not ${tries.length}`);
+  assert.ok(tries.at(-1) - tries.at(-2) <= 3605, 'and never more than an hour apart');
   fail = false;
   calls.length = 0;
+  t += 3_600_000;
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-21#1'), 'the failed removal is tried again');
   calls.length = 0;

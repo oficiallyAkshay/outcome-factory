@@ -199,6 +199,10 @@ export function createController(db0, cfg) {
   let tmpSwept = false;
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
+  // A folder that could not be cleared is tried again after a minute, then after twice as long each time, up to an hour: each try saves the
+  // branch with a push, and a push that a hook refuses uses the turn of every other push. A restart of the engine tries once at once.
+  const SWEEP_AGAIN_MS = 60_000, SWEEP_AGAIN_MAX_MS = 3_600_000;
+  const sweepLater = new Map(); // run id -> { wait, at }: the last wait, and when the next try is due
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
@@ -449,8 +453,11 @@ export function createController(db0, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      if (db.now() < (sweepLater.get(r.id)?.at ?? 0)) { unswept.add(r.id); continue; }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); sweepLater.delete(r.id); }
       catch (e) {
+        const wait = Math.min(2 * (sweepLater.get(r.id)?.wait ?? SWEEP_AGAIN_MS / 2), SWEEP_AGAIN_MAX_MS);
+        sweepLater.set(r.id, { wait, at: db.now() + wait });
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
       }
