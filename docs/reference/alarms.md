@@ -62,6 +62,8 @@ The number adds three parts.
 | No alarm | 1 for each call that is still refused (no good answer since) when no standing alarm names the call and the answer. |
 | No planted refusal | 1 when no planted refusal in the last hour was stopped on its second try. A paused engine runs none, so the command then prints at least 1. |
 
+Each time the planted check runs, the engine also settles every call whose last row is a refusal with no standing alarm. A call the guard still holds as refused gets its alarm again, naming the call and the answer. A call that is no longer made (its alarm recovered, or its target left the settings) gets a closing row in the log, and the check counts nothing past it.
+
 Every 30 minutes the engine sends one made-up call, answered 403 with no network, through the live guard twice, and logs whether the second try was stopped. It raises no alarm and sends no alert.
 
 A call that goes around the guard shows here: its second refused answer adds 1, and so does its refusal when no alarm stands.
