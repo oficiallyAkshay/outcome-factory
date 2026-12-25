@@ -461,7 +461,14 @@ export function builtins(adapters, rules = {}) {
         catch (e) { if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
-      if (checks.missing?.length) why = `required check never started on the head: ${checks.missing.join(', ')}`;
+      if (checks.missing?.length) {
+        why = `required check never started on the head: ${checks.missing.join(', ')}`;
+        // With no workflow run at all for the head nothing else starts the checks: after 5 minutes they are started again, once for each head.
+        if (past(`nostart:${run}:${head}`, 5) && !db.alarmed(`restarted:${run}:${head}`).count) {
+          db.alarm({ key: `restarted:${run}:${head}`, until: db.now() + 86_400_000 });
+          try { if (await hub(ticket, run).startChecks?.(n)) why += ' (the pull request was closed and opened again to start them)'; } catch { /* the next look reads it again */ }
+        }
+      }
       // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
       // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
       let repairFiled = false;
