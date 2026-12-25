@@ -37,7 +37,7 @@ const ASKS = [
   /\band ask (?:which|what to build|whether to build)\b/i,
   /\bbring (?:the owner|him) (?:the |a |an |two |three |four |five |\d+ )?(?:options|directions|ways|designs)\b/i,
   /\bbring (?:it|them) to (?:the owner|him)\b/i,
-  /^[^\n]*\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
+  /^[^\n]*(?<!\bwait(?:s|ed|ing)? )\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
   /^\s*[-*]\s*\[[ xX]\]\s*(?:The owner|He) (?:picks?|picked|chooses|chose)\b/im,
   // His ruling from a written finding is the goal ("The owner rules keep or drop on X from one written finding"); "until he rules",
   // "the owner ruled", "per his ruling" and "a goal that says the owner rules" only tell of a ruling.
