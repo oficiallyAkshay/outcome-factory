@@ -31,11 +31,15 @@ export function retryRefused(db, key) {
   try { forget(db, id.slice(0, at), id.slice(at + 1), 'try again'); } catch {}
   return true;
 }
+// The closing row of a call that is no longer made: its last refusal in the log is closed.
+function close(db, name, target) {
+  try { if (db.outboundLogs({ call: name }).filter(r => r.target === target && ['refused', 'good'].includes(r.event)).at(-1)?.event === 'refused') db.outboundLog({ call: name, target, event: 'good', why: 'call stopped' }); } catch {}
+}
 // A target taken out of the settings has no refusal: its alarm and its stored inputs go.
 export function pruneRefused(db, name, targets) {
   const keep = new Set([...targets].map(t => `${name}:${t}`)), head = `${STORE}${name}:`;
   try {
-    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`, { force: true }); }
+    for (const k of db.kvKeys(head)) if (!keep.has(k.slice(STORE.length))) { db.kvDelete(k); db.kvDelete(`${PARTS}${k.slice(STORE.length)}`); db.clearAlarm(`engine:${REFUSED}${k.slice(STORE.length)}`, { force: true }); close(db, name, k.slice(STORE.length + name.length + 1)); }
   } catch {}
 }
 

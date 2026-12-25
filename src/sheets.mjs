@@ -12,6 +12,7 @@ export const FRESH_MS = 3_600_000; // a sent sheet counts for an hour
 export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
 export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
 export const NO_FRESH = 'no fresh sheet';
+export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
@@ -41,8 +42,9 @@ function shape(sheet, machine, far) {
 
 // A sheet a machine sent: runner names become keys through remoteSlots.repos (an unmapped name is left out), then the whole sheet is
 // checked. Throws the field it refuses.
-export function fromRunner(body, machine, ctx) {
+export function fromRunner(body, machine, ctx, build = null) {
   const far = ctx.far;
+  if (build && body && typeof body === 'object' && !Array.isArray(body) && typeof body.build === 'string' && !body.build.trim()) body = { ...body, build }; // a cell runner that does not know its build: the cell's own commit stands for it
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('sheet is not an object');
   const known = Object.fromEntries(Object.entries(body).filter(([k]) => !SHEET_FIELDS.includes(k)));
   if (Object.keys(known).length) throw new Error(`sheet field "${Object.keys(known)[0]}" is not a known field`);
@@ -87,9 +89,16 @@ export function repoKeysAlarm(db, far, repoKeys) {
   return bad;
 }
 
+// A repos name of a sent sheet that maps to no key of remoteSlots.repos is left out of the stored sheet: one alarm names it.
+function namesAlarm(db, machine, body, ctx) {
+  const key = `sheet-names:${machine}`, lost = (Array.isArray(body.repos) ? body.repos : []).filter(n => n !== 'none' && !keyOfName(n, ctx.far, ctx.repoNames));
+  if (!lost.length) { db.clearAlarm?.(key); return; }
+  if (!db.alarmed(key).count) db.alarm({ key, text: `the sheet of ${machine} names ${lost.length === 1 ? 'a repository' : 'repositories'} that remoteSlots.repos does not map to a key: ${lost.join(', ')}. ${lost.length === 1 ? 'It is' : 'They are'} left out of the sheet.` });
+}
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
-async function one(db, machine, host, ctx, ask) {
+async function one(db, machine, host, ctx, ask, build = null) {
   const a = await ask(host).catch(() => null);
   let body = null;
   if (a && a.code === 0) { const line = String(a.out ?? '').trim().split('\n').filter(Boolean).pop(); try { body = line ? JSON.parse(line) : null; } catch { body = null; } }
@@ -97,21 +106,27 @@ async function one(db, machine, host, ctx, ask) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
-  try { put(db, machine, fromRunner(body, machine, ctx), true); db.clearAlarm?.(alarmKey(machine)); }
+  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); namesAlarm(db, machine, body, ctx); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }
 
 // One ask of every machine: the engine's own sheet, the other Mac and each Railway cell that is up. Each ask has its own 30 second limit.
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
+// A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
+// and the next ask always starts.
+const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
-  put(db, ENGINE, engineSheet(ctx), true);
+  putEngine(db, ctx);
   if (!ctx.far) return;
-  const cells = (ctx.cells ?? []).filter(c => c.state === 'up' && c.url);
-  await Promise.allSettled([one(db, OTHER, undefined, ctx, ask), ...cells.map(c => one(db, cellName(c.id), c.url, ctx, ask))]);
+  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
 }
 
-// The cells of the engine's records that are up.
-export const upCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(c => c && c.state === 'up');
+// A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway
+// gave no answer) is not a running cell, and no sheet is expected of it.
+export const isUp = (c, now) => !!c && c.state === 'up' && ((c.checkedAt ?? c.upAt) === undefined || now - (c.checkedAt ?? c.upAt) <= UP_STALE_MS);
+export const upCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(c => isUp(c, db.now()));
 
 // `slots check --counts`'s sibling: the expected machines (the engine Mac, the other Mac when its count is over 0, each cell that is up)
 // with no sheet of their own sent in the last hour, plus 1 when the counts or the cell records cannot be read.

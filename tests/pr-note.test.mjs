@@ -63,13 +63,13 @@ test('no motion or still is asked for: a motion alone fails, and the gate names 
 });
 
 test('a feature with a drawn picture and its walkthrough steps passes; a picture that is no .svg or steps that are no list fail', () => {
-  const steps = 'Steps: [{"target": "#stop-sign", "text": "Pick Stop sign.", "until": "click"}, {"target": "#graph", "text": "The cards after it wait."}]';
+  const steps = 'Steps: [{"target": ".tbtn.gsign", "text": "Pick Stop sign.", "until": "click"}, {"target": "#graph", "text": "The cards after it wait."}]';
   const note = 'Title: Stop work at a card\nNote: Stop work at a card and every card after it\n';
   for (const body of [`${note}Picture: .github/notes/stop-sign.svg\n${steps}\nKind: feature`, `${note}Picture: https://example.com/stop.svg\n${steps}\nKind: feature`]) {
     assert.equal(noteGap(body), null, body);
     assert.deepEqual(gate(body), { code: 0, out: 'kind: feature\n' });
   }
-  assert.deepEqual(stepsOf(steps.slice(7)), [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }, { target: '#graph', text: 'The cards after it wait.' }]);
+  assert.deepEqual(stepsOf(steps.slice(7)), [{ target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }, { target: '#graph', text: 'The cards after it wait.' }]);
   const bad = {
     'picture that moves': `${note}Picture: .github/notes/stop-sign.gif\n${steps}\nKind: feature`,
     'picture with no steps': `${note}Picture: .github/notes/stop-sign.svg\nKind: feature`,
@@ -107,12 +107,12 @@ test('the build result carries the note and the engine writes it into the featur
     outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } }),
   e => /no drawn picture/.test(e.sendBack));
   assert.equal(body, undefined, 'no pull request took the refused note');
-  const steps = [{ target: '#stop-sign', text: 'Pick Stop sign.', until: 'click' }];
+  const steps = [{ target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }];
   const drawn = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps })}`);
   assert.match(CONTRACT, /"picture"/);
   await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {}, outputs: { make: { ...drawn, motion: '.github/notes/stop.gif' } } });
   assert.doesNotMatch(body, /Motion|\.gif/, 'an older result\'s motion is not written');
-  assert.match(body, /\nPicture: \.github\/notes\/stop\.svg\nSteps: \[\{"target":"#stop-sign","text":"Pick Stop sign\.","until":"click"\}\]\n/);
+  assert.match(body, /\nPicture: \.github\/notes\/stop\.svg\nSteps: \[\{"target":"\.tbtn\.gsign","text":"Pick Stop sign\.","until":"click"\}\]\n/);
   assert.equal(noteGap(body), null, 'a drawn picture and its steps pass the gate check');
 });
 
