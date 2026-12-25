@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync, utimesSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, readFileSync, existsSync, rmSync, utimesSync, readdirSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -299,6 +299,23 @@ test('a worktree the agent moved to another branch stops the run, and with no wo
   const plain = branch => cliAgent({ run: async () => named(branch) }).run({ run: 'r', index: 'i.md', ticket: { id: 'T-9' }, outputs: {} });
   assert.equal((await plain('production')).branch, undefined);
   assert.equal((await plain('of/b-f5d132d4bb1d')).branch, 'of/b-f5d132d4bb1d');
+});
+
+test('a worktree left on the ticket-named branch comes back to the run branch with its commits, and the run goes on', async () => {
+  const { repo } = gitRepo();
+  const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
+  const moved = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => {
+    execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']);
+    writeFileSync(join(o.cwd, 'made.txt'), 'x');
+    execFileSync('git', ['-C', o.cwd, 'add', 'made.txt']);
+    execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '-m', 'made']);
+    return sample;
+  } });
+  const r = await moved.run({ run: 'T-9#1-1', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
+  assert.equal(r.branch, 'of/b-f5d132d4bb1d');
+  const p = join(dir, readdirSync(dir)[0]);
+  assert.equal(execFileSync('git', ['-C', p, 'branch', '--show-current']).toString().trim(), 'of/b-f5d132d4bb1d');
+  assert.equal(execFileSync('git', ['-C', p, 'log', '-1', '--format=%s']).toString().trim(), 'made');
 });
 
 test('a run branch is named for its ticket, and a resumed run keeps the branch its worktree already has', async () => {

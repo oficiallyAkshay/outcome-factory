@@ -158,6 +158,15 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
+    // The worktree is on another branch: when the run's own branch is an ancestor of its HEAD, the own branch moves to HEAD and is checked out.
+    async reattach(id, ticket) {
+      const path = join(root, name(id)), own = branch(id, ticket);
+      try {
+        await run('git', ['-C', path, 'merge-base', '--is-ancestor', own, 'HEAD']);
+        await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
+        return true;
+      } catch { return false; }
+    },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },

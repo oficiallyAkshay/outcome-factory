@@ -1,0 +1,1 @@
+A run whose agent leaves its worktree on the branch named for the ticket now goes on. Before, the engine stopped the run with a branch fault and pushed nothing. Now it moves the commits back onto the run's own branch when that branch holds nothing the worktree lacks, and any other branch still stops the run.
