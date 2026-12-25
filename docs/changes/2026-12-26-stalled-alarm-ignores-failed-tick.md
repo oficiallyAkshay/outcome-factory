@@ -1,0 +1,1 @@
+The stalled-engine alarm no longer fires when ticks keep failing fast. A tick that threw never restarted the clock, so after 10 minutes of failing ticks the engine raised engine:stalled although nothing hung, then cleared it at the next good tick. A tick that ends by throwing now restarts the clock and leaves only its own engine:tick alarm.

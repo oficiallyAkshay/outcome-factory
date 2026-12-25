@@ -15,10 +15,12 @@
 export const SERVICES = {
   // GitHub names no number for new pull requests; it allows 80 content requests a minute and 500 an hour for the account, on
   // all endpoints together, and less on some. Live, 2026-12-23: it refused after 44 in an hour, though 72 had passed before.
+  // Live, 2026-12-25: it took 82 in an hour with no refusal.
   github: {
     perMinute: 60, perHour: 400,
-    // 96 s apart is 37 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 40, under the 44 it refused at.
-    slow: { 'pr.new': { gap: 96_000, max: 4 * 60_000, carry: 3 * 96_000, min: 10_000 } },
+    // 60 s apart is 60 an hour; carrying 3 turns over a quiet stretch keeps the most in any hour at 64, under the 82 it took. A refusal
+    // slows it by half again by itself, so a day on which GitHub allows less costs one short wait.
+    slow: { 'pr.new': { gap: 60_000, max: 4 * 60_000, carry: 3 * 60_000, min: 10_000 } },
     wait: { first: 5 * 60_000, max: 30 * 60_000 },
     // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
     // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
@@ -145,8 +147,9 @@ export function hold(db, service, kind, run, { paced = true, rows = SERVICES, ra
 
 // After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
 // A refusal returns { kind: 'wait', at } to hold the step; the rest return null.
+// sent: false is a write that never left this machine (our own push check refused it): its turn goes back to the caps.
 // after: the wait in ms the service itself named (Retry-After); the wait is never shorter than that, and never longer than the row's longest.
-export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '' } = {}) {
+export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '', sent = true } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
     const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
@@ -166,7 +169,14 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
       return null;
     }
     if (result === 'other') db.limitFault(service, kind, run, cause || 'unknown');
-    if (result !== 'refused') { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return null; }
+    if (result !== 'refused') {
+      // The caps count turns, not runs, so the newest one spent stands for this one.
+      const spent = sent ? -1 : s.stamps.findLastIndex(x => x <= now);
+      if (spent >= 0) s.stamps.splice(spent, 1);
+      if (s.trial?.run === run) s.trial = null; else if (spent < 0) return null;
+      write(db, service, s);
+      return null;
+    }
     record(db, service, kind, 'refusal');
     // The wait doubles only on the refusal of the run that tried after it ended; a late refusal of a run that asked before the first one came back changes nothing.
     const named = Number.isFinite(after) && after > 0 ? Math.min(r.wait.max, after) : 0;

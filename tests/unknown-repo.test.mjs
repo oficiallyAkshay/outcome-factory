@@ -59,3 +59,25 @@ test('an open ticket with an unknown repository label says so on its card and ra
   await unstick(db, L, {}, { repos: KEYS });
   assert.equal(db.alarms('T-1').length, 0);
 });
+
+test('a repo label the ticket schema cannot hold is refused, so the ticket still upserts', () => {
+  const parts = labels => ticketParts({ title: 'Fix it', body: 'x', labels, kids: 0, parent: null, state: {}, rules: { ...rules, isGate: () => false }, map: { stageOf: () => 'ready', intentOf: () => 'open', unmapped: () => false }, repos: KEYS, parentJob: 'review' });
+  for (const bad of ['acme/web', 'my repo', '']) {
+    const read = parts([`repo:${bad}`]);
+    assert.equal(read.repo, undefined, bad);
+    assert.equal(read.job, null, bad);
+    assert.match(read.tail.refused, /is no repository name/, bad);
+  }
+  assert.equal(parts(['repo:web']).repo, 'web');
+});
+
+test('a stored event whose repo the schema cannot hold still upserts, with the reason as a finding', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks: {} });
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'T-9', payload: { id: 'T-9', source: 'linear', title: 'x', repo: 'acme/web', job: 'build' } });
+  await c.tick(); await c.settle();
+  assert.ok(db.ticket('T-9'), 'the ticket is stored');
+  assert.equal(db.ticket('T-9').repo ?? null, null);
+  assert.equal(db.alarms().filter(a => a.key.startsWith('event:')).length, 0);
+});

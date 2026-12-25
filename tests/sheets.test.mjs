@@ -109,3 +109,44 @@ test('a new remoteSlots key that names no repository is refused when settings ar
   const next = { adapters: { ...was.adapters, agent: { remoteSlots: { repos: ['alpha', 'old', 'nope'] } } } };
   assert.throws(() => refuseRepoKeys(next, was), /nope/);
 });
+
+test('a cell that turns up gets a sent sheet from its own runner, even when the runner leaves its build empty', async () => {
+  const db = mk(), c = ctx({ cells: [{ id: 'c9', state: 'up', url: 'https://c9.example.test', ref: 'abc123', checkedAt: clock.t }] });
+  await askSheets(db, c, async host => answer(good({ build: '' }))());
+  const row = db.sheetRows().find(r => r.machine === cellName('c9'));
+  assert.equal(row.sent, true);
+  assert.equal(JSON.parse(row.body).build, 'abc123');
+  assert.equal(db.alarms().filter(a => a.key === 'sheet:cell:c9').length, 0);
+});
+
+test('a cell record that is not running is not counted as up and is not expected to send', async () => {
+  const db = mk();
+  db.kv(`${CELL}old`, JSON.stringify({ id: 'old', state: 'up', url: 'https://old.example.test', checkedAt: clock.t - 2 * HOUR }));
+  db.kv(`${CELL}live`, JSON.stringify({ id: 'live', state: 'up', url: 'https://live.example.test', checkedAt: clock.t }));
+  db.slotCount?.('total');
+  const asked = [];
+  await askSheets(db, ctx({ cells: [JSON.parse(db.kv(`${CELL}old`)), JSON.parse(db.kv(`${CELL}live`))] }), async host => { asked.push(host); return answer(good())(); });
+  assert.ok(!asked.includes('https://old.example.test'));
+  assert.ok(asked.includes('https://live.example.test'));
+  const { upCells } = await import('../src/sheets.mjs');
+  assert.deepEqual(upCells(db).map(x => x.id), ['live']);
+});
+
+test('a refused cell sheet raises one alarm that names the field', async () => {
+  const db = mk(), c = ctx({ cells: [{ id: 'c7', state: 'up', url: 'https://c7.example.test', checkedAt: clock.t }] });
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ vault: 'yes' })));
+  const a = db.alarms().filter(x => x.key === 'sheet:cell:c7');
+  assert.equal(a.length, 1);
+  assert.match(a[0].text, /"vault"/);
+});
+
+test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
+  const db = mk(), c = ctx();
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
+  const alarm = db.alarms().filter(a => a.key === 'sheet-names:other Mac');
+  assert.equal(alarm.length, 1);
+  assert.match(alarm[0].text, /unmapped/);
+  assert.doesNotMatch(alarm[0].text, /alpha-repo|beta/);
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'beta'] })));
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0);
+});

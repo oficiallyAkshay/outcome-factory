@@ -7,7 +7,13 @@ import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { hold, settle, release, SERVICES } from '../src/limiter.mjs';
 import { writeLimiter, namedWait } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const MIN = 60_000, { first: FIRST, max: MAX } = SERVICES.github.wait, { gap: GAP, max: GAPMAX, min: LEAST, carry: CARRY } = SERVICES.github.slow['pr.new'];
 // The n-th turn asked for together from a quiet start: the carried ones come the least gap apart, then one gap apart.
@@ -184,7 +190,8 @@ test('a write whose answer was lost looks on GitHub first: no second pull reques
   let lose = true;
   const run = async (cmd, args) => {
     calls.push(args.slice(0, 2).join(' '));
-    if (args[0] === 'pr' && args[1] === 'list') return JSON.stringify(prs.filter(p => args.includes(p.head) && (args.includes('open') ? p.state === 'open' : true)).map(p => ({ number: p.number, url: p.url, body: p.body })));
+    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
+    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
     if (args[0] === 'pr' && args[1] === 'create') {
       prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
       if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost
@@ -214,4 +221,20 @@ test('a comment whose answer was lost is found by its mark and not posted again'
   const issue = await tracker.read('GH-1');
   const n = JSON.stringify(issue).split('hello').length - 1;
   assert.ok(n <= 1, 'one comment holds the text');
+});
+
+test('a push our own check refuses gives its turn back to the hour; one GitHub refuses, or any other write that fails, keeps it spent', () => {
+  const c = clock(), db = mem(c), l = writeLimiter(db), stamps = () => stateOf(db).stamps.length;
+  const here = new Error('git exited 1: spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: owner-remark x3\nerror: failed to push some refs');
+  const go = (kind, e) => { assert.equal(l.hold(kind, 'push:a', {}), null); l.settle(kind, 'push:a', e); c.at(1000); };
+  go('git.push', null);
+  assert.equal(stamps(), 1);
+  for (let i = 0; i < 500; i++) go('git.push', here); // more than the hour allows: none is spent
+  assert.equal(stamps(), 1);
+  go('git.push', new Error('git exited 1: push guard: refused: 1 key found in the new commits of a private repository'));
+  assert.equal(stamps(), 1);
+  go('git.push', new Error('git exited 1:  ! [rejected]          HEAD -> b (non-fast-forward)'));
+  go('git.push', new Error('git exited 1: spillproof pre-push: 1 new commit scanned, clean\nremote: error: GH013: Repository rule violations\n ! [remote rejected] HEAD -> b'));
+  go('comment', here);
+  assert.equal(stamps(), 4);
 });

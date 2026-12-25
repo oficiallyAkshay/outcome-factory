@@ -30,7 +30,7 @@ function apiKind(args) {
     const a = rest[i];
     if (METHOD_FLAGS.has(a)) method = String(rest[++i] ?? '').toUpperCase();
     else if (FIELD_FLAGS.has(a)) { fields = true; const v = String(rest[++i] ?? ''); if (/^query=/.test(v) && /\bmutation\b/.test(v)) mutation = true; }
-    else if (/^--(method|field|raw-field|input)=/.test(a) || /^-[XfF]./.test(a)) { fields = true; if (/^(--method=|-X)/.test(a)) { method = a.replace(/^(--method=|-X)/, '').toUpperCase(); fields = false; } }
+    else if (/^--(method|field|raw-field|input)=/.test(a) || /^-[XfF]./.test(a)) { fields = true; if (/^(-[fF]=?|--(raw-)?field=)query=[^]*\bmutation\b/.test(a)) mutation = true; if (/^(--method=|-X)/.test(a)) { method = a.replace(/^(--method=|-X)/, '').toUpperCase(); fields = false; } }
     else if (!a.startsWith('-') && !path) path = a;
   }
   if (path === 'graphql') return mutation ? 'graphql.mutation' : null;
