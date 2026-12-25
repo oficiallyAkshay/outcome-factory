@@ -104,6 +104,15 @@ export function restartNeeded(db, keys) {
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 // A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
+// A tick that ends by throwing has ended too: it is no hung tick, so the clock restarts and the stalled alarm clears. It is no
+// good tick, so engine:tick stands and counts up.
+export async function endingTick(db, fn) {
+  let out;
+  try { out = await fn(); }
+  catch (e) { tickProgress(db); healed(db, 'stalled'); throw e; }
+  tickFinished(db);
+  return out;
+}
 export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
@@ -172,7 +181,7 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
   tickProgress(db);
   try {
     const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
-    tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
+    tellStuckProofs(db.shared ?? db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
   } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
