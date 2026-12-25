@@ -1534,6 +1534,7 @@ export function failedTestsIn(log) {
   const out = [];
   lines.forEach((l, i) => {
     const t = l.trim();
+    if (/^not ok \d+ .*#\s*todo\b/i.test(t)) return; // a TAP todo that fails does not fail the suite
     let name = /^✖\s+(.+?)(?:\s+\([\d.]+m?s\))?$/.exec(t)?.[1] ?? /^not ok \d+ - (.+?)(?:\s+#.*)?$/.exec(t)?.[1];
     let at = null;
     const fail = /^(?:FAIL|✕)\s+(\S+)/.exec(t);

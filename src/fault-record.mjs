@@ -32,6 +32,7 @@ export const RAISED = {
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
   'pr-closed': 'The pull request of the run was closed without merging, so its work did not land',
   'unknown-revision': 'Git refused a revision or branch name that this checkout does not hold',
+  'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.

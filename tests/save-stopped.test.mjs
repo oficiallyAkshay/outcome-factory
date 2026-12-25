@@ -29,8 +29,8 @@ function repoWith(extra = {}) {
 const savedEntries = db => db.raw.prepare("SELECT key, body FROM entries WHERE kind='saved' ORDER BY key").all().map(r => ({ key: r.key, ...JSON.parse(r.body) }));
 const tracked = (repo, branch) => g(repo, 'ls-tree', '-r', '--name-only', branch).trim().split('\n');
 
-function rig(wt) {
-  const db = open(':memory:');
+function rig(wt, { now } = {}) {
+  const db = open(':memory:', { ...(now && { now }) });
   db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- It works\n' });
   filed(db, 'T-1');
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], slots: 1, runbooks: { review: REVIEW }, adapters: { agent: {
@@ -142,17 +142,18 @@ test('a failed copy and a failed commit keep the worktree and write no entry; th
   const run = (cmd, args, o) => (failCommit && args.includes('commit') ? Promise.reject(new Error('commit refused')) : exec(cmd, args, o));
   const copy = (from, to) => { if (failCopy) throw new Error('disk full'); mkdirSync(join(to, '..'), { recursive: true }); writeFileSync(to, readFileSync(from)); };
   const { repo, wt } = repoWith({ run, copy });
-  const { db, ctl } = rig(wt);
+  let later = 0;
+  const { db, ctl } = rig(wt, { now: () => Date.now() + later });
   const path = await wt.open('R-1', 'T-1');
   writeFileSync(join(path, 'work.txt'), 'edit\n'); writeFileSync(join(path, 'local.env'), 'X=1\n');
   db.startRun({ id: 'R-1', ticket: 'T-1', job: 'review', lane: 'x' });
   db.moveRun('R-1', ['running'], 'cancelled', { reason: 'withdrawn', by: 'order' });
   await ctl.tick(); await ctl.settle(); // the commit fails
   assert.equal(existsSync(path), true); assert.equal(savedEntries(db).length, 0); assert.ok(db.alarms().some(a => a.key === 'saved:R-1'));
-  failCommit = false;
+  failCommit = false; later += 60_000; // the wait after the first failed try
   await ctl.tick(); await ctl.settle(); // the copy fails
   assert.equal(existsSync(path), true); assert.equal(savedEntries(db).length, 0);
-  failCopy = false;
+  failCopy = false; later += 120_000; // the wait after the second
   await ctl.tick(); await ctl.settle();
   assert.equal(existsSync(path), false);
   const [e] = savedEntries(db);
