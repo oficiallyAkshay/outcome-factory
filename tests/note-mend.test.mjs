@@ -16,7 +16,7 @@ import { noteOf, noteGap, kindFault } from '../scripts/pr-kind.mjs';
 const base = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
 const checked = { id: 'build', steps: base.steps.map(x => (x.id === 'pr' ? { ...x, with: { checkSteps: true } } : x)) };
 const NOTE = 'Search the loads list by city name. The list shows each match at once.';
-const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: NOTE, picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
+const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: NOTE, picture: '.github/notes/search.svg', steps: [{ target: '.oc-card', text: 'See each match on the card.' }] };
 
 function board(answer = () => feature, build = base) {
   const db = open(':memory:');
@@ -113,4 +113,18 @@ test('a walkthrough with no step left becomes a pull request with no note', asyn
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.equal(noteOf(opened[0].body).none?.startsWith('its walkthrough'), true);
   assert.equal(noteGap(opened[0].body), null);
+});
+
+// A board whose runbook copy has no checkSteps line opened a pull request whose walkthrough the gate refused, twice, and filed an
+// engine fix. The check now runs unless the runbook turns it off.
+test('a walkthrough with no until and a control the app lacks is mended on a runbook with no checkSteps line, with no question', async () => {
+  const note = { ...feature, note: 'A proof card shows when its next check runs.', title: 'See a proof\'s next check',
+    steps: [{ target: '.oc-card', text: 'Open a proof card from the board.' }, { target: '.lc-pf', text: 'Read when the next check happens.' }] };
+  const { db, run, opened, go } = board(() => note);
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(opened.length, 1);
+  assert.equal(noteGap(opened[0].body, { checkSteps: true }), null, 'the gate passes the body');
+  assert.equal(db.openQuestion('ABC-1'), null);
 });
