@@ -43,11 +43,11 @@ export function addGoal(db, input, { repos = null, job = undefined, id = undefin
 // A goal from the engine's doors (POST /api/goals, the goal command through it) while an outside tracker is connected: the outcome is
 // filed in the tracker first and stored under the tracker's id. A tracker that cannot be reached is the answer, with nothing stored;
 // the tracker's create is keyed, so the same key sent again files nothing twice. g: the goal planGoal made.
-export async function fileGoal(db, tracker, g, { key = null, job, proofs = null, machines, stream = null } = {}) {
+export async function fileGoal(db, tracker, g, { key = null, job, proofs = null, machines, stream = null, teamFrom = null } = {}) {
   if (!tracker?.create || tracker.name !== db.tracker()) throw httpError(409, `this engine cannot reach ${db.tracker()} to file the goal in; nothing is stored`);
   let made;
   try {
-    const { refused: _r, unmapped: _u, stage: _s, ...rest } = await tracker.create({ title: g.title, body: g.body, parent: null, job: job || REVIEW_JOB, kind: 'work', repo: g.repo, key: `goal:${key ?? randomUUID()}`, ...(stream && { stream }) });
+    const { refused: _r, unmapped: _u, stage: _s, ...rest } = await tracker.create({ title: g.title, body: g.body, parent: null, job: job || REVIEW_JOB, kind: 'work', repo: g.repo, key: `goal:${key ?? randomUUID()}`, ...(stream && { stream }), ...(teamFrom && { teamFrom }) });
     made = rest;
   } catch (e) { throw httpError(502, `${tracker.name} could not file the goal, and nothing is stored: ${String(e?.message ?? e).slice(0, 200)}`); }
   return db.tx(() => {
