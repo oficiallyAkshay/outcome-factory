@@ -20,7 +20,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { askBuildFindings, redosOf, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -259,7 +259,7 @@ async function heldList(c) {
   return GO;
 }
 // A redo of this run (a conflict or failed checks sends the build again) opens a send-back once more: the earlier round used it up.
-const redoTag = c => { const n = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length; return n ? `:redo${n}` : ''; };
+const redoTag = c => { const n = redosOf(c.db, c.ticket.id, c.run); return n ? `:redo${n}` : ''; };
 const bareGateFail = c => doneAgent(c) && !c.found.length && !c.carry && gateFailed(c.out);
 
 // A report that says its gate failed and gives no `findings` list goes back once for that list, open items only, before any
@@ -328,7 +328,7 @@ async function undoneBack(c) {
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
   // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
   // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
-  const redos = c.db.entries(c.ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${c.run}:`)).length;
+  const redos = redosOf(c.db, c.ticket.id, c.run);
   return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 

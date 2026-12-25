@@ -60,3 +60,17 @@ test('a Try again that sends the work back to an earlier agent step gives that s
   assert.equal(calls, 2, 'the build is sent back once more before it stops');
   assert.ok(db.entries('ABC-2', 'instruction').some(x => x.key === `gate-fail:${run}:build/make~try1:redo1`));
 });
+
+test('a redo sent by a diagnosed conflict gives the build its gate-fail send-back again', async () => {
+  const db = open(':memory:');
+  const book = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  db.upsertTicket({ id: 'ABC-3', source: 'local', title: 'Fix the count', job: 'build', intent: 'open' });
+  const run = 'ABC-3#1';
+  assert.ok(db.startRun({ id: run, ticket: 'ABC-3', job: 'build', runbook: bundleOf({ build: book }, 'build') }));
+  // An earlier round used the send-back; the conflict redo is keyed `diagnosed:`, not `redo:`.
+  db.addEntry({ ticket: 'ABC-3', kind: 'instruction', key: `gate-fail:${run}:build/make`, body: { text: 'Your result says the gate failed and gives no findings list.' } });
+  db.addEntry({ ticket: 'ABC-3', kind: 'instruction', key: `diagnosed:${run}:build/check:update-conflict`, body: { text: 'The pull request conflicts with main.', conflict: true } });
+  const adapters = { tracker: local({ db }), agent: { run: async () => ({ status: 'done', result: 'The gate failed.', gate: 'fail' }) } };
+  await runJob(db, { run, runbook: book, ticket: db.ticket('ABC-3'), adapters, waits: {} });
+  assert.ok(db.entries('ABC-3', 'instruction').some(x => x.key === `gate-fail:${run}:build/make:redo1`));
+});
