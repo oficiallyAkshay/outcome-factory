@@ -100,5 +100,5 @@ test('counterFacts reads the workflows that run the counter, their last run and 
   const none = await g.counterFacts();
   assert.deepEqual(none.workflows, []);
   answers['repos/o/r'].private = true;
-  assert.deepEqual(await g.counterFacts(), { visibility: 'private', fork: false, archived: false, workflows: [], readme: '' });
+  assert.deepEqual(await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts(), { visibility: 'private', fork: false, archived: false, workflows: [], readme: '' });
 });

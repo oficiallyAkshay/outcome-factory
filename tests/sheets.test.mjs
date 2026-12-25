@@ -139,3 +139,14 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
   assert.equal(a.length, 1);
   assert.match(a[0].text, /"vault"/);
 });
+
+test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
+  const db = mk(), c = ctx();
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
+  const alarm = db.alarms().filter(a => a.key === 'sheet-names:other Mac');
+  assert.equal(alarm.length, 1);
+  assert.match(alarm[0].text, /unmapped/);
+  assert.doesNotMatch(alarm[0].text, /alpha-repo|beta/);
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'beta'] })));
+  assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0);
+});
