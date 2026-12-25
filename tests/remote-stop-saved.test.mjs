@@ -98,7 +98,7 @@ function world(mode = {}) {
     db.moveRun('T-1#1', ['running'], 'cancelled');
   };
   const finish = () => agent.finish({ run: 'T-1#1', db, done: false, ticket: db.ticket('T-1') });
-  const branchFiles = () => sh(repo, 'ls-tree', '-r', '--name-only', 'of/T-1').trim().split('\n');
+  const branchFiles = () => sh(repo, 'ls-tree', '-r', '--name-only', 'of/b-cd4a8a25abc2').trim().split('\n');
   return { root, origin, repo, db, agent, said, stopped, finish, done, here, branchFiles, now: () => t, wait: ms => { t += ms; } };
 }
 
