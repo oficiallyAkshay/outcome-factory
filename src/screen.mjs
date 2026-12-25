@@ -203,7 +203,7 @@ export const found = (words, s) => [...new Set(words.flatMap(w => { const g = ne
 export const GENERIC = 'a private repository';
 export const generalize = (text, words = []) => words.reduce((t, w) => t.replace(new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`), GENERIC), String(text ?? ''));
 
-export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
+export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => (l.pushed ? [l.path, l.sign, l.text, 'pushed'] : [l.path, l.sign, l.text]))]))).digest('hex');
 
 export function screenState(screen = {}) {
   let words;
