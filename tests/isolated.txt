@@ -4,3 +4,5 @@
 # shuffled runs in a row on Linux (Node 22 and 24) and macOS (Node 24), with no hang, so the list is empty.
 tests/github-call-count.test.mjs # sets Date.now to its own clock
 tests/pass-twin.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
+tests/pass-twin-2.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
+tests/pass-twin-3.test.mjs # minutes of engine ticks, each long and synchronous: in the shared process they would starve other files' timers
