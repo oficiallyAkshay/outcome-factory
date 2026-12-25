@@ -76,6 +76,11 @@ for each part ([file](reference/file.md)).
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
   A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
+- **A review's plan.** A plan a review files (verdict `files`, `schemas/plan.json`) takes `reasons` on an outcome head, one
+  `{ "line": <its number in the head's `lines`>, "reason": "<one sentence, at most 200 characters>" }` each, the same form as the filing door,
+  and `proofs` as before. The engine stores each reason with the proofs. A bad reason (an unknown line, an empty or too long reason, a
+  second reason for one line) sends the plan back once with the fault. A line with neither is still filed, so no weekly round stops;
+  the note on the filed outcome names each such line.
 - **Proof or reason: three questions, in this order.**
   1. **Does the line need a proof?** Ask if the claim could still be false after its tickets merged and passed their tests and
      review. If not, give a reason that names what settles it. A screen that matches its design, a feature its tests cover, a
