@@ -19,7 +19,7 @@ import { standIn, world as burstWorld, TOKEN, RAILWAY } from './fixtures/railway
 noHooks({ before, after });
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
-const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
+const until = async (ok, ms = 20000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. `run` works in a clone of the ticket branch, leaves one edit no commit holds and
 // waits. CANCEL: saves (a cancel commits the edit, pushes it and answers "cancelled; saved <commit>"), nothing (answers "cancelled; nothing
@@ -92,7 +92,8 @@ function world(mode = {}) {
     const abort = new AbortController();
     const going = agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {}, signal: abort.signal });
     assert.ok(await until(() => existsSync(join(root, 'branch'))), 'the job started');
-    await new Promise(r => setTimeout(r, 400)); // the job line is read
+    // The job line is read: the engine knows the job id only then, and a stop before it has nothing to cancel (a fixed wait failed on a loaded runner).
+    assert.ok(await until(() => String(db.kv('lastacts:T-1#1') ?? '').includes('abc12345'), 20000), 'the job line was read');
     abort.abort();
     await assert.rejects(going, e => e.aborted === true);
     db.moveRun('T-1#1', ['running'], 'cancelled');
