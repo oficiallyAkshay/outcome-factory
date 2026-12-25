@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
@@ -160,4 +160,49 @@ test('a failed copy and a failed commit keep the worktree and write no entry; th
   assert.equal(e.whole, true);
   assert.ok(tracked(repo, 'of/b-cd4a8a25abc2').includes('work.txt'));
   assert.equal(db.alarms().some(a => a.key === 'saved:R-1'), false);
+});
+
+test('a save of a folder with most tracked files gone commits no deletion and says it is not whole', async () => {
+  const { repo, wt } = repoWith();
+  for (let i = 0; i < 12; i++) writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
+  g(repo, 'add', '.'); g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'more');
+  const path = await wt.open('R-9', 'T-9');
+  for (let i = 0; i < 12; i++) rmSync(join(path, `f${i}.txt`));
+  writeFileSync(join(path, 'work.txt'), 'edit\n');
+  const saved = await wt.save('R-9', 'T-9').catch(e => e.saved);
+  assert.equal(saved.whole, false);
+  assert.ok(saved.files.some(f => /^not whole: 12 of 14 tracked files are gone/.test(f.path) && f.where === 'failed'));
+  const head = g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
+  assert.ok(head.includes('f0.txt') && head.includes('work.txt'));
+});
+
+test('a save after a run deleted a few files on purpose still commits those deletions', async () => {
+  const { repo, wt } = repoWith();
+  for (let i = 0; i < 12; i++) writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
+  g(repo, 'add', '.'); g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'more');
+  const path = await wt.open('R-8', 'T-8');
+  rmSync(join(path, 'f0.txt')); rmSync(join(path, 'f1.txt'));
+  const saved = await wt.save('R-8', 'T-8');
+  assert.equal(saved.whole, true);
+  const head = g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
+  assert.ok(!head.includes('f0.txt') && !head.includes('f1.txt') && head.includes('f2.txt'));
+});
+
+test('a next run that finds a commit on its branch that only deletes most of the files drops it and says so', async () => {
+  const { repo, wt } = repoWith();
+  for (let i = 0; i < 12; i++) writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
+  g(repo, 'add', '.'); g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'more');
+  const path = await wt.open('R-7', 'T-7');
+  writeFileSync(join(path, 'work.txt'), 'edit\n');
+  g(path, 'add', 'work.txt'); g(path, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'real work');
+  for (let i = 0; i < 12; i++) rmSync(join(path, `f${i}.txt`));
+  g(path, 'add', '-A'); g(path, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'bad save');
+  const branch = wt.branch('R-7', 'T-7');
+  await wt.close('R-7', { ticket: 'T-7' });
+  const again = await wt.open('R-7b', 'T-7');
+  const head = g(again, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
+  assert.ok(head.includes('f0.txt') && head.includes('work.txt'));
+  assert.match(g(again, 'log', '-1', '--format=%s'), /real work/);
+  assert.match(wt.resumed('R-7b').dropped[0].why, /only deleted 12 of 15 files/);
+  assert.equal(g(repo, 'rev-parse', branch).trim(), g(again, 'rev-parse', 'HEAD').trim());
 });
