@@ -241,3 +241,8 @@ test('a step that points at the Open preview link is a control the app reports',
   const seen = await render(page([]), steps, { widths: [1440] });
   assert.deepEqual(seen[1440].missing, []);
 });
+
+test('the controls page lists the Home pause bar, so a Home step can mark it', () => {
+  const controls = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8');
+  assert.match(controls, /class="hx-gap"/);
+});
