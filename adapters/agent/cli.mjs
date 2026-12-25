@@ -10,7 +10,7 @@ import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees, branchFor } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
@@ -60,7 +60,7 @@ const lostIn = (root, paths) => (Array.isArray(paths) ? paths : []).filter(p => 
 const wordsOf = choices => choices?.map(c => (typeof c === 'string' ? c : (({ image, ...words }) => words)(c)));
 
 // The branches a run may push: its own, review/<its ticket>, and a review branch of a ticket its text names.
-const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => branchFor(id, 'review/'))])];
+const allowedBranches = (ticket, own) => [...new Set([own, ...[ticket?.id, ...(`${ticket?.title ?? ''}\n${ticket?.body ?? ''}`.match(/\b[A-Za-z][A-Za-z0-9]*-\d+\b/g) ?? [])].filter(Boolean).map(id => ticketBranch(id, 'review/'))])];
 
 // The private words of a public repository, as the agent reads them (each a case-insensitive regular expression).
 export const privateWordsPart = words => 'This repository is public. Never write a text that one of these private word patterns matches ' +
