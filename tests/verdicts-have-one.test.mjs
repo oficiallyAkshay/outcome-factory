@@ -45,3 +45,9 @@ test('opening a database no longer scans stored steps for the old met boolean', 
   db.close();
   assert.doesNotMatch(readFileSync(join(root, 'src/db.mjs'), 'utf8'), /verdictResults/);
 });
+
+test('a result with a null conflict is valid: the agent gives null when its step had none', () => {
+  assert.deepEqual(validate('result', { status: 'done', result: 'ok', commit: null, conflict: null }), []);
+  assert.deepEqual(validate('result', { status: 'failed', result: 'x', conflict: 'a.txt, branch b' }), []);
+  assert.deepEqual(validate('result', { status: 'done', result: 'ok', conflict: 3 }).map(e => e.path), ['$.conflict']);
+});

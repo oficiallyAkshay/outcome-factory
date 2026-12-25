@@ -17,10 +17,10 @@ import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
-const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const MERGED = { measure: 'the dark mode change is merged', target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
 const NAMED = { ...MERGED, measure: 'the pull request is merged' };
 const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
-const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
+const FREE = { measure: 'free disk space on the dev Mac', target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
   trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
 
@@ -116,6 +116,9 @@ test('the ticket door takes a typed proof on the line', () => {
 });
 
 test('the one prompt text asks for a typed proof, with one check-in by default and no long window in its example', () => {
+  const asks = ['Does it need a proof?', 'What live thing can code count?', 'Only when nothing can be counted'].map(q => PROOF_ASK.indexOf(q));
+  assert.ok(asks[0] > 0 && asks[0] < asks[1] && asks[1] < asks[2], 'need first, then a live count, then a yes or no question');
+  assert.match(PROOF_ASK, /A time window comes last/);
   assert.match(PROOF_ASK, /One check-in meets it by default/);
   assert.match(PROOF_ASK, /the number each check reads is the very thing "measure" names/);
   assert.match(PROOF_ASK, /50 real cases in a row/);
@@ -136,7 +139,7 @@ test('a target no reading can miss is refused at the doors, and a stored one is 
 });
 
 test('a new outcome with a proof that has no measure is refused, naming its line', () => {
-  const measure = 'of the disk is free', bare = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
+  const measure = 'of the disk is free', { measure: _, ...bare } = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
   assert.match(coverFaults([{ line: 1, proof: bare }], undefined, lines).join(), /line 1 proof is refused: measure: missing/);
   assert.deepEqual(coverFaults([{ line: 1, proof: { ...bare, measure } }], undefined, lines), []);
 });
@@ -171,11 +174,12 @@ test('a proof may say in words what it counts: at most 120 characters, and no ed
 
 test('a save with no measure keeps the line\'s words while the target and source stay, and drops them when one changes', () => {
   const db = open();
+  const { measure: _m, ...BARE } = MERGED;
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Dark mode is merged' });
   writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, measure: 'dark mode is in the app' } }]);
-  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, trigger: { type: 'clock', every: 6, unit: 'hours' } } }]);
+  writeProofs(db, 'O', [{ line: 1, proof: { ...BARE, trigger: { type: 'clock', every: 6, unit: 'hours' } } }]);
   assert.equal(db.lines('O')[0].proof.measure, 'dark mode is in the app');
-  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, source: { ...MERGED.source, number: 13 } } }]);
+  writeProofs(db, 'O', [{ line: 1, proof: { ...BARE, source: { ...MERGED.source, number: 13 } } }]);
   assert.equal(db.lines('O')[0].proof.measure, undefined);
 });
 
@@ -192,4 +196,25 @@ test('the planner drops a new judged-text proof with a number target and says wh
   const out = cleanPlan({ reply: 'ok', lines: ['Lines stay few'], proofs: [{ line: 1, proof }], plan: [] });
   assert.equal(out.proofs, undefined);
   assert.match(out.refused.join(), /judged-text source takes the target "yes"/);
+});
+
+test('a review plan stores a reason on a line, names a line with neither, and refuses a bad reason', async () => {
+  const { fileTree } = await import('../src/outcome-file.mjs');
+  const mk = (reasons) => ({ title: 'Disk work', lines: ['Page renders\nThe page shows.', 'Disk stays free\nThe disk holds.'], proofs: [], ...(reasons ? { reasons } : {}), children: [{ key: 'a', title: 'A', body: 'b', done: ['d'], repo: 'r' }] });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'C-1', source: 's', title: 'Conductor', body: 'Goal.\n\n## Done when\n- It holds\n', job: 'review', intent: 'open' });
+  const ad = { tracker: local({ db }) };
+  const ok = mk([{ line: 1, reason: 'A test of the page shows it.' }]);
+  assert.deepEqual(planErrors(ok), []);
+  const r = await fileTree(db, ad, {}, { key: 'k1', parent: 'C-1', source: 'C-1', plan: ok });
+  const { reasonsOf } = await import('../src/proof-write.mjs');
+  assert.deepEqual([...reasonsOf(db, r.head).values()], ['A test of the page shows it.']);
+  const note = db.entries(r.head, 'note').find(e => e.key === `bare:${r.head}`);
+  assert.match(note.body.text, /line 2 \("Disk stays free"\)/);
+  assert.doesNotMatch(note.body.text, /line 1/);
+  const both = await fileTree(db, ad, {}, { key: 'k2', parent: 'C-1', source: 'C-1', plan: { ...mk([{ line: 1, reason: 'x' }, { line: 2, reason: 'y' }]), title: 'Other work' } });
+  assert.equal(db.entries(both.head, 'note').some(e => e.key.startsWith('bare:')), false);
+  assert.match(planErrors(mk([{ line: 9, reason: 'x' }])).join(), /not a Done-when line/);
+  assert.match(planErrors(mk([{ line: 1, reason: ' ' }])).join(), /empty reason/);
+  assert.match(planErrors(mk([{ line: 1, reason: 'x'.repeat(201) }])).join(), /longer than 200/);
 });

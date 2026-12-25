@@ -420,6 +420,8 @@ export async function revertFixes(db, watcher, reverts, adapters) {
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
     const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
+    // The fix ticket keeps why it was reverted, as a held fix keeps why it holds.
+    try { await adapters.tracker?.comment?.(fix, `Reverted: ${fp} is still seen${state ? ` on ${state}` : ''}, a state that holds this fix. ${id} reverts pull request ${n}.`, `reverted:${fix}`); } catch { /* the note on the watcher is the record */ }
     made.push({ fingerprint: fp, fix, id, state });
   }
   return made;

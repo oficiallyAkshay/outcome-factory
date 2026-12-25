@@ -82,7 +82,7 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
-  if (select && alwaysTrue(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
+  if (select && neverMissed(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
   const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
@@ -111,8 +111,21 @@ export function judgedTargetFault(proof) {
   return `a judged-text source takes the target "yes"; a number target is read by code from a typed source: ${Object.keys(SOURCES).filter(t => t !== 'judged-text').join(', ')}`;
 }
 
+const NON_NEGATIVE = ['count', 'bytes', 'percent', 'seconds', 'minutes', 'hours', 'days', 'dollars'];
+// Whether a number target is true for every value its unit can take: at least 0, or at most 100 percent.
+export function alwaysTrue(t) {
+  if (!t || typeof t !== 'object' || !NON_NEGATIVE.includes(t.unit) || !Number.isFinite(t.number)) return false;
+  const { comparison: c, number: n } = t;
+  if (c === '>=') return n <= 0;
+  if (c === '>') return n < 0;
+  if (c === '!=') return n < 0 || (t.unit === 'percent' && n > 100);
+  if (c === '<=') return t.unit === 'percent' && n >= 100;
+  if (c === '<') return t.unit === 'percent' && n > 100;
+  return false;
+}
+
 // A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
-const alwaysTrue = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
+const neverMissed = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
 
 // What a new proof must also say (the doors of a new outcome): the plain words its card shows after "Goal:". One sentence, or null.
 export const measureFault = proof => (isObj(proof) && !('measure' in proof)
@@ -304,8 +317,11 @@ const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
 // How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. Its standard
 // is that the cell counts what the goal names, cases are counted and not time, and a proof measures from its filing.
-export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
-  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) gets a short reason instead, one sentence on why merged code alone shows it; a line with neither is refused. '
+export const PROOF_ASK = 'Every line has a proof or a reason; a line with neither is refused. Ask three questions of each line, in this order. '
+  + '(1) Does it need a proof? Could the claim still be false after its tickets merged and passed their tests and review? If not, it gets a reason and no proof: one short sentence that names what settles it (a test, the design review, a file the change adds, the owner\'s pick). '
+  + 'A screen that matches its design, a feature its tests cover, a one-time move or clean-up, a release or a hand-over needs no proof. A line needs one when only live use can show it: real cases, a value in a live system, a thing a person must do, or a state that can come back or break later. '
+  + '(2) What live thing can code count? Count real cases or things left, as they happen: messages sent, updates installed, old repositories still open. When nothing records the cases yet, a ticket of the line writes one record for each case, and the proof counts the records and reads 0 until then. '
+  + '(3) Only when nothing can be counted, ask a yes or no question of a judged-text source once a day, {"type":"clock","every":1,"unit":"days"}, or on an event. A clock faster than a day holds a judged-text proof until its tickets are done. A time window comes last. '
   + 'A proof is a JSON record, never text in a line: '
   + '{"target":"yes" or {"comparison":"=|!=|<|<=|>|>=","number":<n>,"unit":"<count|percent|seconds|minutes|hours|days|bytes|dollars>"},'
   + '"window":null,"trigger":{...},"source":{"type":"<type>",...its fields},"readOn":"anywhere" or "<machine>"}. '
@@ -315,10 +331,10 @@ export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a pro
   + 'Count cases, not time. One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why no case can be counted>"}, '
   + 'only when no case can be counted, as short as the claim allows, and never beside a command that already looks back over hours or days. '
   + 'A proof measures from the day it is filed and never waits for a merge, a ticket or a release: before the work lands it reads the low number that is true now. '
-  + 'For a source code reads, use a clock of every 15 minutes or faster (every hour for a slow search), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
+  + 'For a source code reads, use a clock of every 15 minutes or faster, or every hour when it calls GitHub (every proof and build shares one GitHub limit), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
   + 'Use an event trigger, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
   + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof), only for a judged-text source. '
-  + 'A line that needs only the owner\'s pick or yes takes no proof: its reason says that his answer meets it. A proof never checks that a ticket closed. '
+  + 'A proof never checks that a ticket closed. '
   + 'A proof that watches a live limit (free disk, memory, CPU, a queue that must stay under a bound) is a command source whose command prints only that number, with a number target and a clock of every 10 minutes or faster, {"type":"clock","every":5,"unit":"minutes"}, and a window with its reason when the limit must keep holding: on "engine Mac" the engine runs that command itself, with no model, so a fast clock costs nothing. '
   + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
   + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question, evidence). '
