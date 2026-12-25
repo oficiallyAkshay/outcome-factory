@@ -91,6 +91,7 @@ export function lender({ lend, report, run = outRun('lender'), now = Date.now, r
     const end = Date.parse(j?.lease_ends_at), room = Date.parse(j?.reset_at ?? j?.retry_at);
     broken = null;
     if (!j?.secret && room > now()) { lent.until = retryAt = room; return null; }
+    if (!j?.secret && how === 'exit 3') { lent.until = retryAt = now() + retryMs; return null; } // exit 3: no lane has room, a wait like a spent limit
     if (how || !j?.secret || !Number.isFinite(end)) { broken = how ?? 'it lent no token'; retryAt = now() + retryMs; throw failure(); }
     const token = j.secret, lease = j.lease;
     const tell = (remaining, at) => {
