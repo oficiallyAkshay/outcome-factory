@@ -1,20 +1,75 @@
-// The cell's start: reads the settings from the environment, picks the key source, and serves. A cell has no private name: the
-// repositories it serves, the token and the keys' names all come from variables the engine sets when it starts the cell.
-import { serve } from './index.mjs';
+// The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
+// then the service listens. A cell has no private name: the repositories, the token and the keys' names are all variables.
+//   CELL_TOKEN  CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
+//   CELL_SLOTS  CELL_SCRATCH  PORT
+import fs from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { createService, jobEnv } from './index.mjs';
+import { createCheckouts } from './checkout.mjs';
+import { importLogins } from './login.mjs';
+import { sheet } from './sheet.mjs';
+import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
+import { exec, stateFolder, writeState } from './lib.mjs';
 
-const env = process.env;
-const config = {
-	name: 'cell',
-	stateDir: env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark',
-	service: {
-		port: Number(env.PORT ?? 8000), host: '0.0.0.0', tokenField: 'CELL_TOKEN', maxConcurrent: Number(env.CELL_SLOTS ?? 1), maxLoad: null, minFreeMemMb: 512,
-		repos: JSON.parse(env.CELL_REPOS ?? '{}'), keys: (env.CELL_KEYS ?? '').split(',').filter(Boolean),
-	},
-};
-// The private list reaches the cell as salted hashes in one variable; it is written to a file only this user reads, and never logged.
-if (writeList(env.CELL_SPILLPROOF_HASHES, '/var/lib/poolshark/spillproof/list')) env.SPILLPROOF_LIST = '/var/lib/poolshark/spillproof/list';
-const ac = new AbortController();
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => ac.abort());
-process.exit(await serve({ config, token: env.CELL_TOKEN, command: ['poolshark'], keys: keyProvider(env), signal: ac.signal, stderr: t => process.stderr.write(t), env }));
+const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
+
+/** Pool Shark's settings: the pool of logins through cswap, or with none imported the machine's own login. */
+export const poolConfig = cswapPath => ({ ...(cswapPath ? { cswapPath } : { ownLogin: true }), secrets: { adapter: 'env' }, settingsChannelEnv: 'CELL_JOB_SETTINGS', updates: 'off', claims: { mode: 'off' } });
+
+const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d => path.join(d, name)).find(f => path.isAbsolute(f) && fs.existsSync(f));
+
+async function main(env = process.env) {
+	const log = text => process.stderr.write(`[cell] ${text}\n`);
+	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
+	const login = await importLogins({ env, exec });
+	for (const name of LOGIN_VARS) delete env[name];
+	const stateDir = env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark';
+	const scratch = env.CELL_SCRATCH || '/scratch';
+	stateFolder(stateDir);
+	env.POOLSHARK_STATE_DIR = stateDir;
+	env.POOLSHARK_CONFIG = path.join(stateDir, 'cell-poolshark.json');
+	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(login.accounts ? onPath('cswap', env) : null))}\n`);
+	// The private list arrives as salted hashes only, goes to a file and leaves the environment.
+	writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list'));
+	delete env.CELL_SPILLPROOF_HASHES;
+
+	const repos = JSON.parse(env.CELL_REPOS || '{}');
+	const config = {
+		stateDir, scratch, slots: Math.max(1, Number(env.CELL_SLOTS) || 1),
+		keys: (env.CELL_KEYS ?? '').split(/[\s,]+/).filter(Boolean), repoKeys: JSON.parse(env.CELL_REPO_KEYS || '{}'),
+		service: { repos },
+	};
+	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
+	const checkouts = createCheckouts({ root: scratch, stateDir, exec, env: { ...jobEnv(env), CELL_REPOS: env.CELL_REPOS || '{}' } });
+	await checkouts.sweep();
+
+	const provider = keyProvider(env);
+	const tools = toolList();
+	let toolsOk = false; // a passing tool check is kept for the life of the process; the disk and the keys are read each time
+	const preflight = async () => {
+		const failed = toolsOk ? [] : await toolFailures({ tools, env, run: exec });
+		toolsOk = !failed.length;
+		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : login.accounts ? [] : loginFailures({ env });
+		return [...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
+	};
+	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
+
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), health, preflight, sheet: () => sheet({ config, env }), log });
+	const port = Number(env.PORT ?? 8000);
+	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
+	log(`job service listening on ${port}`);
+	// The first stop signal drains; a second one stops the running jobs.
+	await new Promise(resolve => {
+		let signals = 0;
+		const stop = () => { if (signals++) service.stopAll(); else service.drain().then(resolve); };
+		process.on('SIGTERM', stop);
+		process.on('SIGINT', stop);
+	});
+	await service.close();
+	return 0;
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href) process.exit(await main());

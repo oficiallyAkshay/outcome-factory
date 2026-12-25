@@ -5,6 +5,7 @@
 // argv: <remote name> <remote url>; stdin: git's pre-push lines. Environment: SPILLPROOF_CLI, SPILLPROOF_LIST.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
 
 export const LIST_HEADER = '# spillproof wordlist v2';
 export const repoOf = url => {
@@ -36,7 +37,7 @@ export function writeList(text, file) {
 	fs.writeFileSync(file, text.startsWith(LIST_HEADER) ? text : `${LIST_HEADER}\n${text}`, { mode: 0o600 });
 	return true;
 }
-if (process.argv[1] && fs.realpathSync(process.argv[1]) === new URL(import.meta.url).pathname) {
+if (process.argv[1] && fs.realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
 	const lines = fs.readFileSync(0, 'utf8');
 	const r = await screen({ url: process.argv[3], lines });
 	if (r.code) process.stderr.write(`[cell] push refused: ${r.why}\n`);
