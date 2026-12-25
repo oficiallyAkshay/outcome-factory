@@ -150,7 +150,7 @@ test('a version is the same from any root path that holds the same files', () =>
 });
 
 test('only the changes the engine uses have a switch', () => {
-  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes']);
+  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes', 'reader']);
   assert.deepEqual(Object.keys(READERS), CHANGES);
   assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
 });
