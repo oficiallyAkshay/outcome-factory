@@ -92,3 +92,23 @@ test('files the outbound screen stops keep the run here with a log line and no a
   assert.equal(db.alarms().some(a => a.key === `handoff:${r}`), false, JSON.stringify(db.alarms()));
   assert.ok(w.logs.some(l => l.startsWith(`${r} stays: 1 edited file(s)`)), w.logs.join('\n'));
 });
+
+test('a long worktree path never cuts the reason off the handoff alarm', async () => {
+  const db = open(':memory:', { now: clock() });
+  const path = `/home/x/.of/board/wt/engine/${'d'.repeat(120)}`;
+  const w = rig(db, () => { throw new Error(`the worktree ${path} was kept: branch of/t1 could not be saved (push refused: remote rejected the update)`); });
+  const r = w.waiting('d1');
+  await w.ctl.tick();
+  const said = db.alarms().find(a => a.key === `handoff:${r}`);
+  assert.ok(said && /remote rejected the update/.test(said.text), JSON.stringify(db.alarms()));
+  assert.ok(!said.text.includes(path), 'the path is not repeated in the alarm');
+});
+
+test('a network outage while saving keeps the run here with no alarm', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, () => { throw new Error("the worktree /w was kept: branch of/t1 could not be saved (push refused: fatal: unable to access 'https://example.test/r.git/': Could not resolve host: example.test)"); });
+  const r = w.waiting('e1');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.equal(db.alarms().find(a => a.key === `handoff:${r}`), undefined);
+});
