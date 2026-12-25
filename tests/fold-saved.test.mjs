@@ -80,7 +80,12 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
 test('a saved commit the outbound screen stops pushes nothing, and the step runs on this machine', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
-  const out = await go(w, { words: async () => [/bluefalcon/i] });
+  const cfg = { words: async () => [/bluefalcon/i] };
+  const waits = await go(w, cfg).catch(e => e);
+  assert.equal(waits.movedHere, true, 'the move to this machine waits for a free local cell first');
+  assert.deepEqual(w.here, [], 'nothing ran while it waited');
+  w.db.kvDelete(`cell:moved:T-1#1`); // the controller admits it (src/place.mjs goOn)
+  const out = await go(w, cfg);
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
@@ -94,6 +99,10 @@ test('a saved commit the outbound screen stops pushes nothing, and the step runs
 test('a kept picture keeps the step on this machine, with the reason', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'the work\n', '.proof/shot.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 1, 2]) });
+  const waits = await go(w).catch(e => e);
+  assert.equal(waits.movedHere, true, 'the move to this machine waits for a free local cell first');
+  assert.deepEqual(w.here, [], 'nothing ran while it waited');
+  w.db.kvDelete(`cell:moved:T-1#1`); // the controller admits it (src/place.mjs goOn)
   const out = await go(w);
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), []);
