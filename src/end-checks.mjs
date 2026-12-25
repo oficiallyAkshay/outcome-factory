@@ -185,7 +185,7 @@ const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave;
 // A Linux cell cannot build or open a Mac app: the step runs again on a Mac (a local cell), from the commits on its branch.
 function seenMac(c) {
   if (!seenLacks(c) || !String(placeOf(c.db, c.run) ?? '').startsWith('burst:') || !c.seen.ask.files.some(f => /\.swift$/i.test(f))) return GO;
-  return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run) });
+  return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run, 'its step needs a Mac app the cells lack') });
 }
 
 // A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this, and on this
@@ -198,7 +198,7 @@ function seenBuild(c) {
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
   if (n >= SEEN_TRIES) return fail(error);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
-    { extra: last ? { session: '' } : undefined, otherwise: error, ...(last ? { sent: () => stayHere(c.db, c.run) } : {}) });
+    { extra: last ? { session: '' } : undefined, otherwise: error, ...(last ? { sent: () => stayHere(c.db, c.run, 'its pictures could not be taken on a cell') } : {}) });
 }
 
 // The findings are read before the output is cut to its cap: the question holds their full text. The run's pictures are kept as
