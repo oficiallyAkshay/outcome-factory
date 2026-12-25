@@ -363,21 +363,33 @@ function snapshot(db, path, version) {
   renameSync(tmp, to);
   return to;
 }
+// The child ends itself when its parent is gone (a kill or a crash runs no exit handler) or its time is up. A thread of its own
+// watches, as VACUUM INTO and quick_check hold the thread they run on.
+const WATCH = `const { parent, limit } = require('node:worker_threads').workerData;
+const end = () => process.kill(process.pid, 'SIGKILL');
+setTimeout(end, limit);
+setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
 // The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
 // copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile) and checks the copy. It then runs the
 // damage check (quick_check) on the file itself: a copy is built anew, so damage in the page map of the file does not show in it.
 const CHILD = `const { DatabaseSync } = require('node:sqlite');
-const [file, to] = process.argv.slice(1);
+const [parent, limit, file, to] = process.argv.slice(1);
+new (require('node:worker_threads').Worker)(${JSON.stringify(WATCH)}, { eval: true, workerData: { parent: Number(parent), limit: Number(limit) } }).unref();
 require('node:fs').statSync(file); // a missing file is never made here
 const open = path => { const db = new DatabaseSync(path); db.exec('PRAGMA busy_timeout=5000'); return db; };
-// null for a whole file, else the reason
-const check = path => {
+// null for a whole file, else the reason. A copy must also be there, with bytes and its schema version: an open makes a missing
+// file, and quick_check calls an empty one ok.
+const check = (path, copy) => {
+  const size = copy && require('node:fs').statSync(path).size; // throws for a missing copy, before the open
+  if (size === 0) return 'is empty';
   try {
     // Not opened read-only: quick_check then leaves out the CHECK rules. query_only still refuses every write.
     const db = open(path);
     db.exec('PRAGMA query_only=ON');
     const r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]);
+    const unmarked = copy && r[0] === 'ok' && !(db.prepare("SELECT 1 FROM pragma_table_info('meta')").get() && db.prepare("SELECT 1 FROM meta WHERE key='version'").get());
     db.close();
+    if (unmarked) return 'holds no schema version';
     return r.length === 1 && r[0] === 'ok' ? null : 'failed its integrity check (' + r.slice(0, 3).join('; ').replace(/\\s+/g, ' ') + ')';
   } catch (e) {
     if (![11, 26].includes(e.errcode & 255)) throw e; // only a damaged file or one that is no database says so: a lock or a full disk is no damage
@@ -385,15 +397,15 @@ const check = path => {
   }
 };
 const said = {};
-if (to) try { const db = open(file); db.prepare('VACUUM INTO ?').run(to); db.close(); said.copy = check(to); }
+if (to) try { const db = open(file); db.prepare('VACUUM INTO ?').run(to); db.close(); said.copy = check(to, true); }
 catch (e) { said.failed = { message: e.message, code: e.code, errcode: e.errcode, errstr: e.errstr }; }
 said.file = check(file);
 console.log(JSON.stringify(said));`;
-function inChild(files, what, { timeout, onChild = null }) {
+function inChild(files, what, { timeout, onChild = null, onExit = null }) {
   return new Promise((ok, no) => {
-    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, ...files], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
+    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...files], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
     try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
-    const end = () => child.kill('SIGKILL'); // the child never outlives a caller that exits
+    const end = () => { child.kill('SIGKILL'); onExit?.(); }; // a caller that exits takes the child, and its half file, with it
     process.once('exit', end);
     onChild?.(child);
     let out = '', err = '';
@@ -409,22 +421,28 @@ function inChild(files, what, { timeout, onChild = null }) {
 }
 // Resolves to null for a whole file and to the reason for a damaged one; it throws when the check did not run to its end.
 export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null } = {}) => (await inChild([file], `the damage check of ${file}`, { timeout, onChild })).file;
+// The longest one copy and its checks may take. A half file written less than this ago may belong to a copy that another process
+// is still making, so only an older one is a leftover.
+const COPY_LIMIT = 30 * 60_000;
 // Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
 const LEFT = /^\d+-v\d+\.db(\.gz)?\.(part(-journal|-wal|-shm)?|bad)$/;
 function sweep(dir) {
-  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  const fresh = f => f.includes('.part') && Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs < COPY_LIMIT;
+  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && !fresh(f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
 }
+// The whole copies of a damaged live file, newest first.
+const heldIn = dir => { try { return readdirSync(dir).filter(f => f.endsWith('.db.held')).sort().reverse(); } catch { return []; } };
 // A copy counts as good only after its damage check: until then it stays a .part, which no list, prune, pack or mirror reads as a copy.
 // It throws when the copy or the live file fails, and the older copies then stay as they are. A copy that fails is kept aside as
 // <name>.bad. A whole copy of a damaged live file may hold the newest rows: it is kept aside as <name>.held (the newest such one only,
-// until a later copy passes). The leftovers go first: a full disk must get their space back before the copy needs it.
+// for KEEP_DAYS days, also when later copies pass: they may come from an older file that was restored). The leftovers go first: a full disk must get their space back before the copy needs it.
 async function checkedSnapshot(path, version, copyTo) {
   for (const dir of [snapDir(path), copyTo]) if (dir) sweep(dir);
   const to = newCopy(path, version), part = `${to}.part`, dir = snapDir(path);
-  const dropHeld = () => { for (const f of readdirSync(dir)) if (f.endsWith('.db.held')) rmSync(join(dir, f), { force: true }); };
+  const drop = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true }); };
   busy.add(to); // prune leaves the files of a copy in work
   try {
-    const said = await inChild([path, part], 'the snapshot', { timeout: 30 * 60_000 });
+    const said = await inChild([path, part], 'the snapshot', { timeout: COPY_LIMIT, onExit: drop });
     const live = said.file && `the work database ${said.file}`;
     if (said.failed) {
       const { message, ...codes } = said.failed; // the codes tell a short fault (a full disk) from others (src/error-kind.mjs)
@@ -435,21 +453,22 @@ async function checkedSnapshot(path, version, copyTo) {
       throw new Error(`${live ? `${live}, and ` : ''}the new snapshot ${said.copy}: it is kept as ${to}.bad, and the older snapshots stay`);
     }
     if (live) {
-      dropHeld();
+      for (const f of heldIn(dir)) rmSync(join(dir, f), { force: true });
       renameSync(part, `${to}.held`);
       throw new Error(`${live}: the copy taken from it is kept as ${to}.held, and the older snapshots stay`);
     }
     renameSync(part, to);
-    dropHeld();
     return to;
-  } finally { busy.delete(to); for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true }); }
+  } finally { busy.delete(to); drop(); }
 }
 // What a folder of copies keeps: the newest KEEP, the newest pre-migration copy (one from an older schema version) and
-// the newest copy of each of the last KEEP_DAYS days; the leftovers (sweep) go too.
+// the newest copy of each of the last KEEP_DAYS days; an older .held copy and the leftovers (sweep) go too.
 function prune(dir, now = Date.now()) {
   const files = copiesIn(dir), at = f => Number(basename(f).split('-')[0]), days = new Set();
   const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db(\.gz)?$/.exec(f)[1]) < SCHEMA_VERSION)]);
-  for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
+  const age = f => Math.floor(now / DAY) - Math.floor(at(f) / DAY);
+  for (const f of heldIn(dir)) if (age(f) >= KEEP_DAYS) rmSync(join(dir, f), { force: true });
+  for (const f of files) { const d = age(f); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
   // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
   sweep(dir);
@@ -494,8 +513,9 @@ function mirror(path, dir) {
 }
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
 function refuse(path, why) {
-  const newest = snapshots(path)[0];
-  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
+  const newest = snapshots(path)[0], held = heldIn(snapDir(path))[0];
+  const later = held && (!newest || held > basename(newest)) ? `. ${join(snapDir(path), held)} is newer and holds later rows (a whole copy of the damaged file): keep it, or restore it in place of the snapshot` : '';
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}${later}`);
 }
 // The damage check reads the whole file, so only the engine start runs it (and an opener that is about to climb, which never
 // migrates a damaged file). A job process or a command skips it: the engine checked at its start, and checks each hourly snapshot.

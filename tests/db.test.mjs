@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, readFileSync, writeFileSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -398,6 +398,7 @@ test('a snapshot that was cut off leaves no half-written copy or journal behind:
     const folder = `${path}.snapshots`;
     writeFileSync(join(folder, '000000000000001-v1.db.part'), 'half');
     writeFileSync(join(folder, '000000000000001-v1.db.part-journal'), 'half');
+    for (const f of ['.part', '.part-journal']) utimesSync(join(folder, `000000000000001-v1.db${f}`), 1, 1); // no copy writes them any more
     await db.snapshot();
     assert.deepEqual(readdirSync(folder).filter(f => f.includes('.part')), []);
     assert.ok(snapshots(path).length >= 1);

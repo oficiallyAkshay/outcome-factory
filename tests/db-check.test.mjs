@@ -1,10 +1,10 @@
 // The damage check of the work database: at the engine start and on each snapshot, not in a job process or a command.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync, utimesSync, existsSync, statSync, renameSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -15,7 +15,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bin = join(root, 'bin/of.mjs');
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-check-'));
 const MARK = 'page-to-damage';
-const fill = db => { for (let i = 0; i < 200; i++) db.raw.prepare(`INSERT INTO events (key,source,type,at,payload) VALUES (?,'test','note',?,?)`).run(`k${i}`, i, JSON.stringify({ text: `${MARK} ${'x'.repeat(600)}` })); };
+// A half file that no copy has written for two hours.
+const aged = f => utimesSync(f, Date.now() / 1000 - 7200, Date.now() / 1000 - 7200);
+const fill = (db, rows = 200) => { const put = db.raw.prepare(`INSERT INTO events (key,source,type,at,payload) VALUES (?,'test','note',?,?)`); for (let i = 0; i < rows; i++) put.run(`k${i}`, i, JSON.stringify({ text: `${MARK} ${'x'.repeat(600)}` })); };
 // Overwrites the header of one page of the events table, which no open reads.
 function damage(path) {
   const buf = readFileSync(path), size = buf.readUInt16BE(16) || 65536, page = Math.floor(buf.lastIndexOf(MARK) / size) * size;
@@ -176,7 +178,7 @@ test('leftovers of earlier copies are swept before the next copy, also when it c
     const made = open(path, { copyTo: away }); fill(made); await made.snapshot(); made.close();
     const good = snapshots(path);
     const left = ['000000000000001-v1.db.part', '000000000000001-v1.db.part-journal', '000000000000002-v1.db.gz.part', '000000000000003-v1.db.bad'];
-    for (const f of left) { writeFileSync(join(folder, f), 'half'); writeFileSync(join(away, f), 'half'); }
+    for (const f of left) for (const d of [folder, away]) { writeFileSync(join(d, f), 'half'); aged(join(d, f)); }
     damage(path); // the copy now fails, as on a full disk
     const db = open(path, { copyTo: away });
     await snapshotPass(db);
@@ -268,3 +270,121 @@ test('tick and learn do not run the check: only serve does', () => {
     assert.match(of('serve').stderr, /failed its integrity check/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+const heldIn = folder => readdirSync(folder).filter(f => f.endsWith('.held'));
+
+test('the copy of a damaged live file outlives a later passing copy, the refusal names it while it is newer, and it goes after 7 days', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    let db = open(path); fill(db); await db.snapshot(); await later(); db.kv('new-row', 'only-in-held'); db.close();
+    const [good] = snapshots(path);
+    damagePageMap(path);
+    db = open(path); await snapshotPass(db); db.close();
+    const [held] = heldIn(folder);
+    assert.throws(() => open(path, { check: true }), e => e.message.includes(good) && e.message.includes(join(folder, held)) && /later rows/.test(e.message));
+    // The owner restores the older snapshot, as the refusal says.
+    for (const end of ['-wal', '-shm']) rmSync(`${path}${end}`, { force: true });
+    copyFileSync(good, path);
+    db = open(path, { check: true }); await later(); await db.snapshot();
+    assert.deepEqual(heldIn(folder), [held]);
+    breakRule(db); db.close();
+    assert.throws(() => open(path, { check: true }), e => !e.message.includes('.held'), 'a later snapshot holds newer rows');
+    db = open(path); mended(db);
+    const old = held.replace(/^\d+/, String(Date.now() - 8 * 86_400_000).padStart(15, '0'));
+    renameSync(join(folder, held), join(folder, old));
+    await db.snapshot();
+    assert.deepEqual(heldIn(folder), []);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a copy that is removed while it is made is never called good', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path); db.raw.exec('BEGIN'); fill(db, 40_000); db.raw.exec('COMMIT');
+    const copy = db.snapshot();
+    // Removed once the copy is whole (its size has stopped growing), so that only the check is left to find it gone.
+    let removed = false, size = 0;
+    const timer = setInterval(() => {
+      for (const f of readdirSync(folder)) if (f.endsWith('.part') && !removed) {
+        const now = statSync(join(folder, f)).size;
+        if (now > 25e6 && now === size) { rmSync(join(folder, f)); removed = true; }
+        size = now;
+      }
+    }, 5);
+    try { await assert.rejects(copy, /ENOENT|disk I\/O error/); } finally { clearInterval(timer); }
+    assert.ok(removed);
+    assert.deepEqual(snapshots(path), []);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a copy with no schema version row is never called good', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path);
+    db.raw.exec(`DELETE FROM meta WHERE key='version'`);
+    await assert.rejects(db.snapshot(), /new snapshot holds no schema version/);
+    assert.deepEqual(snapshots(path), []);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a half file that was written lately is left: another process may still make it', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const db = open(path); await db.snapshot();
+    const names = ['000000000000001-v1.db.part', '000000000000001-v1.db.gz.part'];
+    for (const f of names) writeFileSync(join(folder, f), 'half');
+    await db.snapshot();
+    for (const f of names) assert.ok(existsSync(join(folder, f)), f);
+    for (const f of names) aged(join(folder, f));
+    await db.snapshot();
+    for (const f of names) assert.ok(!existsSync(join(folder, f)), f);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+const source = pathToFileURL(join(root, 'src/db.mjs')).href;
+const script = (dir, body) => { const f = join(dir, 'parent.mjs'); writeFileSync(f, `import { open, checkDamage } from ${JSON.stringify(source)};\n${body}`); return f; };
+
+test('a stop of the engine takes its half file with it', () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+    const f = script(dir, `import { readdirSync } from 'node:fs';
+      const db = open(${JSON.stringify(path)});
+      db.raw.exec('BEGIN'); for (let i = 0; i < 20000; i++) db.raw.prepare("INSERT INTO events (key,source,type,at,payload) VALUES (?,'test','note',1,?)").run('k' + i, 'x'.repeat(2000)); db.raw.exec('COMMIT');
+      db.snapshot();
+      setInterval(() => { if (readdirSync(${JSON.stringify(folder)}).some(f => f.endsWith('.part'))) { console.log('cut'); process.exit(0); } }, 1);`);
+    assert.match(spawnSync(process.execPath, ['--no-warnings', f], { encoding: 'utf8', timeout: 60_000 }).stdout, /cut/);
+    assert.deepEqual(readdirSync(folder), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A check that waits 5 s on a locked file: the child of a parent script, its pid printed by the parent.
+async function lockedCheck(body, then) {
+  const dir = tmp(), path = join(dir, 'other.db');
+  const lock = new DatabaseSync(path); lock.exec('CREATE TABLE t (a); BEGIN EXCLUSIVE');
+  const parent = spawn(process.execPath, ['--no-warnings', script(dir, body(JSON.stringify(path)))], { stdio: ['ignore', 'pipe', 'inherit'] });
+  try {
+    const pid = Number(await new Promise(ok => parent.stdout.once('data', d => ok(String(d)))));
+    await then(parent);
+    // A child whose parent is blocked stays in the process table as a zombie (state Z) until it is read: it has ended.
+    const alive = () => /^[^Z]/.test(spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8' }).stdout.trim());
+    for (const end = Date.now() + 2000; alive() && Date.now() < end;) await new Promise(ok => setTimeout(ok, 50));
+    assert.equal(alive(), false, 'the child has ended');
+  } finally { parent.kill('SIGKILL'); lock.exec('ROLLBACK'); lock.close(); rmSync(dir, { recursive: true, force: true }); }
+}
+
+test('the child ends when its parent is killed', () => lockedCheck(
+  path => `checkDamage(${path}, { onChild: c => console.log(c.pid) }).catch(() => {});`,
+  async parent => { await new Promise(ok => setTimeout(ok, 500)); parent.kill('SIGKILL'); }));
+
+test('the child has a time limit of its own', () => lockedCheck(
+  path => `checkDamage(${path}, { timeout: 500, onChild: c => { process.stdout.write(String(c.pid)); setImmediate(() => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20_000)); } }).catch(() => {});`,
+  () => new Promise(ok => setTimeout(ok, 700))));

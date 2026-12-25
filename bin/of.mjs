@@ -533,9 +533,10 @@ const commands = {
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(() => plantedRefusal(b.db))) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
-    // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
+    // The hourly copy runs paused too, and counts from the last good copy kept in the database: a start more than an hour after it takes
+    // one now, so a copy that a stop cut is taken again. A failed one is tried again after 15 minutes.
     // Run prompts of runs that ended long ago are dropped first, so the copy does not keep them.
-    const copies = periodic({ snapshot: { hours: () => 1, first: 0, run: work.track('snapshot', () => snapshotPass(b.db)) } }, { db: b.db });
+    const copies = periodic({ snapshot: { hours: () => 1, first: 0, retry: 15 * 60_000, run: work.track('snapshot', () => snapshotPass(b.db)) } }, { db: b.db });
     copies();
     sched.interval(copies, 30_000).unref();
     // The memory of each part with the number of running jobs, every 5 minutes (src/memory-log.mjs).
