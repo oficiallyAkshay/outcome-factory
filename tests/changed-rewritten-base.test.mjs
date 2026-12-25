@@ -22,7 +22,7 @@ function repos() {
   git(work, 'push', '-q', 'origin', 'main');
   commit('b.txt', '2', 'second'); commit('c.txt', '3', 'third');
   git(work, 'push', '-q', 'origin', 'main');
-  git(work, 'branch', 'of/T-1'); // the run's branch, cut from main before the rewrite
+  git(work, 'branch', 'of/b-cd4a8a25abc2'); // the run's branch, cut from main before the rewrite
   // The base is rewritten: the same changes under new ids (a new date), then main moves on.
   git(work, 'reset', '-q', '--hard', 'HEAD~2');
   for (const [f, t, m] of [['b.txt', '2', 'second'], ['c.txt', '3', 'third']]) { writeFileSync(join(work, f), t); git(work, 'add', f); execFileSync('git', [...ID, 'commit', '-q', '-m', m, '--date', '2020-01-01T00:00:00'], { cwd: work, env: { ...process.env, GIT_COMMITTER_DATE: '2020-01-01T00:00:00' } }); }
@@ -33,12 +33,12 @@ function repos() {
 
 test('a branch that holds only the old copies of a rewritten base\'s commits has no change', async () => {
   const { g } = repos();
-  assert.equal(await g.changed({ branch: 'of/T-1', base: 'main' }), false);
+  assert.equal(await g.changed({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), false);
 });
 
 test('a commit of its own on that branch is still a change', async () => {
   const { g, git, work } = repos();
-  git(work, 'checkout', '-q', 'of/T-1');
+  git(work, 'checkout', '-q', 'of/b-cd4a8a25abc2');
   writeFileSync(join(work, 'e.txt'), '5'); git(work, 'add', 'e.txt'); git(work, 'commit', '-q', '-m', 'own work');
-  assert.equal(await g.changed({ branch: 'of/T-1', base: 'main' }), true);
+  assert.equal(await g.changed({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), true);
 });

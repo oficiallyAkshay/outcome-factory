@@ -24,7 +24,7 @@ test('a run worktree of a bare clone is a work tree', async () => {
   assert.equal(g(path, 'status', '--porcelain').trim(), '', 'git works in the folder');
   writeFileSync(join(path, 'a.txt'), 'work\n');
   assert.ok((await wt.save('T-1#1')).whole, 'the edits are saved');
-  assert.equal(g(path, 'branch', '--show-current').trim(), 'of/T-1');
+  assert.equal(g(path, 'branch', '--show-current').trim(), 'of/b-cd4a8a25abc2');
 });
 
 test('a kept worktree of a bare clone that still inherits core.bare is repaired on reuse, and the old fault has its own cause code', async () => {
