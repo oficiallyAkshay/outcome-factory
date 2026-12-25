@@ -6,6 +6,19 @@ import { httpError } from './http-error.mjs';
 
 export const MODES = ['live', 'off'];
 export const modeOf = l => l.mode ?? 'live';
+// The name people read for a work stream: the one set on it, else one made from its id ("app-public" reads "App Public").
+export const NAME_MAX = 40;
+export const idName = id => String(id).split(/[-_.\s]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+export const nameOf = l => l.name || idName(l.id);
+// The faults of a name for lane `id` among `lanes`, in plain words (none when it is fine). The name is trimmed first by the caller.
+export function nameFaults(lanes, id, name) {
+  const out = [];
+  if (name.length > NAME_MAX) out.push(`the name is ${name.length} characters long: use ${NAME_MAX} or fewer`);
+  if (/[\r\n\u2028\u2029]/.test(name)) out.push('the name holds a line break: write it on one line');
+  const low = name.toLowerCase(), same = lanes.find(l => l.id !== id && nameOf(l).toLowerCase() === low);
+  if (name && same) out.push(`another work stream (${same.id}) already reads as "${nameOf(same)}": pick a different name`);
+  return out;
+}
 export const KEYS = ['repo', 'team'];
 // A factory always has a workstream: a config with none (an earlier version's, or one written by hand) gets this one.
 // A lane with no key: it holds only the outcomes labelled for it, and such lanes share the machine total.
