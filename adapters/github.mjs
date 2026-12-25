@@ -675,6 +675,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // repository owner's own login, as GitHub names the author. The owner pushing to the branch is no stranger: that head is merged
   // once its checks pass, and GitHub still refuses the merge if it moves after the read. A commit with no login, or any other
   // login, is foreign and keeps the pull request refused.
+  const ENGINE_EMAIL = 'noreply@outcome-factory.invalid';
   const ownerOnTop = async (ours, p, number) => {
     const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
     try {
@@ -686,7 +687,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const added = String(await git('rev-list', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean);
       if (!added.length || added.length > 50) return false;
       const by = new Map((await paged(`${api}/pulls/${number}/commits?per_page=100`) ?? []).map(c => [c.sha, String(c.author?.login ?? '').toLowerCase()]));
-      return added.every(sha => by.get(sha) === owner);
+      // A step on another machine commits as the engine's own identity, which GitHub names no login for (author and committer both).
+      const mine = new Set(String(await git('log', '--format=%H%x00%ae%x00%ce', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean).map(l => l.split('\0')).filter(([, a, c]) => a === ENGINE_EMAIL && c === ENGINE_EMAIL).map(([sha]) => sha));
+      return added.every(sha => by.get(sha) === owner || (!by.get(sha) && mine.has(sha)));
     } catch { return false; }
   };
   const openPulls = () => paged(`${api}/pulls?state=open&per_page=100`);
