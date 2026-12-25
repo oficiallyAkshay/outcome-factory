@@ -96,7 +96,6 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
   const wt = worktrees({ repo, dir: join(root, 'wt') });
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- It works\n' });
-  const { resumeStart } = await import('../adapters/agent/resume.mjs');
   const path = await wt.open('R-1', 'T-1');
   writeFileSync(join(path, 'work.txt'), 'edit\n');
   const saved = await wt.close('R-1', { ticket: 'T-1' });
@@ -105,7 +104,7 @@ test('a saved commit on neither the local branch nor the remote ends as saved-co
   g(origin, 'branch', '-D', branch).toString();
   g(repo, 'branch', '-D', branch);
   g(repo, 'reflog', 'expire', '--expire=now', '--all'); g(repo, 'gc', '-q', '--prune=now');
-  const e = await resumeStart({ db, wt, run: 'R-2', ticket: { id: 'T-1', title: 'Goal' } }).then(() => null, x => x);
+  const e = await wt.open('R-2', 'T-1', undefined, { ...saved, key: 'saved:R-1:1' }).then(() => null, x => x);
   assert.ok(e?.missingSaved, 'the real start raised the error');
   assert.match(e.message, /is on neither the local branch nor/);
   assert.equal((await recordOf(e)).code, 'saved-commit-missing');
