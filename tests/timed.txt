@@ -5,3 +5,4 @@ tests/serve-idle-clients.test.mjs # the live client load keeps the engine under 
 tests/serve-idle-live.test.mjs # the live board and app keep the engine under 60 calibration loops of CPU in 10 s
 tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets reads under 19,500 rows and runs under 19,500 statements (counted)
 tests/stop-update.test.mjs # a stop while the timed update runs
+tests/load-live-board.test.mjs # the window of a 6,400-ticket board with 8 jobs writing waits within 5 loops at the slowest 1 in 100 (reports only until the switch-on ticket)

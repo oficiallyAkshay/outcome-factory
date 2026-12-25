@@ -424,7 +424,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let handover = null;
       let dir;
       if (wt && runId) {
-        if (db?.entries && ticket?.id) { const r = await resumeStart({ db, wt, run: runId, ticket, note, saved: was, instructions, last, copy: cfg.copy }); dir = r.path; handover = r.handover; }
+        if (db?.entries && ticket?.id) { const r = await resumeStart({ db, wt, run: runId, ticket, note, saved: was, instructions, last, copy: cfg.copy, recordFault: cfg.recordFault }); dir = r.path; handover = r.handover; }
         else dir = await wt.open(runId, ticket?.id, note);
       }
       // The branch again, after the stopped job's limit: its saver's commit leaves the branch, its edits stay in the worktree.
@@ -750,6 +750,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // the engine pushes only the branch it made. With no worktree only the engine's own branch name stands.
         if (dir) {
           await wt.adopt(runId, ticket?.id).catch(() => false); // the ticket's own branch name holds the commits: they move to the run's branch
+          await wt.adoptLegacy?.(runId, ticket?.id);
           const at = await wt.branchAt(runId, ticket?.id), own = wt.branch(runId, ticket?.id);
           if (at !== own) throw Object.assign(new Error(`the run's worktree is on branch ${at}, not its own branch ${own}; nothing is pushed`), { kind: 'fatal', proof, faultCause: 'worktree-branch' });
           r.branch = at;
