@@ -12,6 +12,7 @@ import { foldSaved } from './agent/fold-saved.mjs';
 import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT } from '../src/error-kind.mjs';
+import { sleep } from '../src/time.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -316,7 +317,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     let p = had && Date.now() - had.at < NEAR_MS ? had.p : await get(`${api}/pulls/${number}`, how);
     // settle: a second and a third look while GitHub has not worked out whether it merges.
     for (let again = 0; settle && again < 2 && unsettled(p); again++) {
-      await new Promise(r => setTimeout(r, unknownMs));
+      await sleep(unknownMs);
       p = await get(`${api}/pulls/${number}`, how);
     }
     if (!p) return p;
@@ -1694,7 +1695,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A pull request merged by rebase is linked to its first commits late (live, 2026-12-24: AST-3623 failed with base-moved for one):
       // the commits left over are read once more after a short wait, and only those still held by no merged pull request are stray.
       if (loose.length && settleMs > 0) {
-        await new Promise(r => setTimeout(r, settleMs));
+        await sleep(settleMs);
         closed = undefined;
         const again = [];
         for (const k of loose) if (!(await held(k))) again.push(k);

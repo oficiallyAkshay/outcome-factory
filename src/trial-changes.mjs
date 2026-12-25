@@ -11,6 +11,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
+import { sleep } from './time.mjs';
 
 const PAGE = 1000; // the most tickets one read of the list gives
 
@@ -106,7 +107,7 @@ async function openWindow(base, full) {
 // How many tickets differ between the window and a full read; waits up to `wait` ms for the stream to arrive.
 export async function differences(w, full, wait = 30_000) {
   let want, n = Infinity;
-  for (const until = Date.now() + wait; ; await new Promise(r => setTimeout(r, 20))) {
+  for (const until = Date.now() + wait; ; await sleep(20)) {
     want = await full();
     const ids = new Set(want.map(r => r.id));
     n = want.filter(r => JSON.stringify(r) !== JSON.stringify(w.held.get(r.id))).length + [...w.held.keys()].filter(id => !ids.has(id)).length;

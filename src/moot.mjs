@@ -10,8 +10,9 @@ import { startOf } from './proc-start.mjs';
 import { OPEN_RUN } from './stage.mjs';
 import { WATCHABLE } from './thing.mjs';
 import { LOOK_MAX_MS } from './look-again.mjs';
+import { HOUR } from './time.mjs';
 
-export const HOUR = 3_600_000;
+export { HOUR };
 // The things read at most once an hour: each needs a call to another service.
 export const SLOW = ['pull-request', 'repository', 'release'];
 export const CHECK_KEY = 'moot:check', CHECK_EVERY_MS = 60_000;
