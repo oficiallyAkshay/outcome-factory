@@ -103,6 +103,10 @@ const HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
 export const WITHDRAWN_ALARM = 5;
 export { THIS_MACHINE };
+// A job's wrapper holds about 100 MB each, 8 or more at once (OSS-6183): V8's young generation grows to 16 MB per half by default and its
+// collector runs helper threads, each with its own stacks. One small half and one thread keep the wrapper near the size of its code.
+export const JOB_FLAGS = ['--max-semi-space-size=1', '--single-threaded-gc'];
+export const jobArgs = (script, rest) => ['--disable-warning=ExperimentalWarning', ...JOB_FLAGS, script, ...rest];
 export const OTHER_MACHINE = 'the other machine';
 
 // Where the heat verdict is read, in order: SwarmJanitor's file, then Virama's until the swap.
@@ -337,7 +341,7 @@ export function createController(db0, cfg) {
       handle.done = done; live.set(runId, handle);
       return;
     }
-    const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
+    const args = jobArgs(JOB_PROCESS, ['--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)]);
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
