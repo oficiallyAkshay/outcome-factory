@@ -10,6 +10,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, write
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { failedTestsIn } from '../adapters/github.mjs';
+import { gateOf } from './release-scope.mjs';
 
 export const LOOK_BACK = 100; // commits looked at for the last pass
 export const MATRIX_MAX = 256; // entries of one matrix job
@@ -87,6 +88,20 @@ export function newerGreen(main, failed, passed) {
   return main.slice(0, at).find((sha) => set.has(sha)) ?? null;
 }
 
+// The commit of `passed` that really ran the tests, newest first in `commits`: a gate run that skipped them (an older main commit,
+// .github/workflows/gate.yml) is success too, but it says nothing about the commit. `tested(sha)` is asked for passed commits only,
+// until one answers yes; an unreadable answer counts as not tested. Returns the list to give pickRange or newerGreen.
+export async function testedPasses(commits, passed, tested) {
+  const set = new Set(passed), out = [];
+  for (const sha of commits) {
+    if (!set.has(sha)) continue;
+    let ok = false;
+    try { ok = await tested(sha); } catch { /* not known */ }
+    if (ok) { out.push(sha); break; }
+  }
+  return out;
+}
+
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
 
 // Every entry of the range matrix: each commit with each check that failed again.
@@ -130,13 +145,17 @@ const readResults = (dir) => (existsSync(dir) ? readdirSync(dir).filter((f) => f
 const split = (entries) => [entries.filter((e) => !e.os.startsWith('macos')), entries.filter((e) => e.os.startsWith('macos'))];
 const tooMany = (n, what) => { if (n > MATRIX_MAX) throw new Error(`${n} ${what} do not fit a matrix of ${MATRIX_MAX}`); };
 
+// Whether a commit's gate run ran its Linux tests and passed them (scripts/release-scope.mjs gateOf).
+const tested = async (sha) => gateOf(JSON.parse(await gh('api', `repos/${process.env.GITHUB_REPOSITORY}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {id, name, status, conclusion}]'))) === 'success';
+
 const commands = {
   // plan: the failed checks and the commits between the last pass and the failed commit. Env: FAILED_SHA, RUN_ID.
   async plan() {
     const repo = process.env.GITHUB_REPOSITORY, failed = process.env.FAILED_SHA;
     const passedNow = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
     const mainNow = JSON.parse(await gh('api', `repos/${repo}/commits?sha=main&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
-    const green = newerGreen(mainNow, failed, passedNow);
+    const at = mainNow.indexOf(failed);
+    const green = newerGreen(mainNow, failed, at < 0 ? [] : await testedPasses(mainNow.slice(0, at + 1), passedNow, tested));
     if (green) { // stale: no job after plan runs, as each waits for a result of `again`
       console.log(`the red of ${failed} is repaired on main: ${green} passed the gate after it`);
       out('checks', []); out('order', []); out('again', []); out('green', green);
@@ -148,7 +167,7 @@ const commands = {
     const commits = JSON.parse(await gh('api', `repos/${repo}/commits?sha=${failed}&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
     if (commits[0] !== failed) throw new Error('the commit list does not start at the failed commit');
     const passed = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
-    const order = pickRange(commits, passed);
+    const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
     tooMany(checks.length, 'checks');
     out('checks', checks);
     out('order', order);
