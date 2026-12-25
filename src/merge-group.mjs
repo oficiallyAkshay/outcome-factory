@@ -121,9 +121,9 @@ async function drive(db, hub, key, st, ticket) {
     db.addEvent({ key: `engine:grouped:${r}:${sub.prs[i]}`, source: 'engine', type: 'pr.merged', ticket: db.run(r)?.ticket ?? ticket.id, payload: { number: sub.prs[i], group: sub.group.pr } }, { handled: true });
   }
   // The trial of group merging: size, whether the group check passed (as it stood, before any split), the splits it needed and the time from
-  // the first wait to the last merge, kept as a finding on the ticket; a single merge keeps its time the same way.
+  // the first wait to the last merge, kept under the key trial:group:<check> (a single merge under trial:single:<run>:<pr>).
   const first = Math.min(...sub.runs.map(r => Number(db.meta(`armed:${r}`)) || st.began));
-  db.addEntry({ ticket: ticket.id, kind: 'finding', key: `group-trial:${sub.group.pr}`, body: { trial: 'group', size: sub.runs.length, passed: !st.splits, splits: st.splits ?? 0, ms: db.now() - first } });
+  db.kv(`trial:group:${sub.group.pr}`, JSON.stringify({ ticket: ticket.id, trial: 'group', size: sub.runs.length, passed: !st.splits, splits: st.splits ?? 0, ms: db.now() - first }));
   st.runs = st.runs.filter(r => !sub.runs.includes(r));
   st.queue.shift();
   save();

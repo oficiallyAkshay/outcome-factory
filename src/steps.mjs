@@ -356,7 +356,7 @@ export function builtins(adapters, rules = {}) {
       if (state === 'merged' || group?.landed) {
         clearMergeStuck(db, ticket.id);
         // The trial of group merging compares with this: the time of a single merge, from the first wait for its turn.
-        if (!group?.landed && db.meta(`armed:${run}`)) db.addEntry({ ticket: ticket.id, kind: 'finding', key: `merge-time:${run}:${n}`, body: { trial: 'single', size: 1, ms: db.now() - Number(db.meta(`armed:${run}`)) } });
+        if (!group?.landed && db.meta(`armed:${run}`)) db.kv(`trial:single:${run}:${n}`, JSON.stringify({ ticket: ticket.id, trial: 'single', size: 1, ms: db.now() - Number(db.meta(`armed:${run}`)) }));
         // The pull request link on the tracker ticket, so the owner still sees it there (one comment for each pull request).
         if (tracked(ticket, adapters.tracker?.name)) try { await adapters.tracker.comment?.(ticket.id, `Pull request merged: https://github.com/${hub(ticket, run).slug}/pull/${n}`, `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).

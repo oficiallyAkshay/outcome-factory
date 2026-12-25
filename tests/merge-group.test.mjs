@@ -84,7 +84,7 @@ test('one bad pull request in a group of 5 is found and sent back, and the other
 test('each group keeps its size, split count and time for the trial', async () => {
   const s = setup(['A-1', 'A-2', 'A-3'], { bad: [101] });
   await settle(s);
-  const e = ['A-1', 'A-2', 'A-3'].flatMap(id => s.db.entries(id, 'finding')).filter(x => x.body.trial === 'group');
+  const e = s.db.kvKeys('trial:group:').map(k => ({ body: JSON.parse(s.db.kv(k)) }));
   assert.ok(e.length >= 1);
   assert.ok(e.every(x => x.body.size >= 1 && x.body.splits >= 1 && x.body.ms > 0 && x.body.passed === false));
 });
