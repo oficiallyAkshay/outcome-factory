@@ -75,6 +75,7 @@ for each part ([file](reference/file.md)).
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
 - **Proof or reason: three questions, in this order.**
   1. **Does the line need a proof?** Ask if the claim could still be false after its tickets merged and passed their tests and
      review. If not, give a reason that names what settles it. A screen that matches its design, a feature its tests cover, a
