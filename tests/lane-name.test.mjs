@@ -95,3 +95,9 @@ test('saving the repositories, the slots or the order keeps the name', async () 
     assert.equal(JSON.parse(readFileSync(g, 'utf8')).lanes[0].name, 'The web');
   } finally { b.srv.close(); }
 });
+
+test('person text names a stream by its set name, and by its id when it has none', async () => {
+  const { shownOf } = await import('../src/lanes.mjs');
+  assert.equal(shownOf({ id: 'app-public', name: 'The public app' }), 'The public app');
+  assert.equal(shownOf({ id: 'app-public' }), 'app-public');
+});

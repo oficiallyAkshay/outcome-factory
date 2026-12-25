@@ -9,6 +9,8 @@ export const modeOf = l => l.mode ?? 'live';
 // The name people read for a work stream: the one set on it, else one made from its id ("app-public" reads "App Public").
 export const NAME_MAX = 40;
 export const idName = id => String(id).split(/[-_.\s]+/).filter(Boolean).map(w => w[0].toUpperCase() + w.slice(1)).join(' ');
+// Person text names a stream by its set name; one with none keeps its id, as before.
+export const shownOf = l => l.name || l.id;
 export const nameOf = l => l.name || idName(l.id);
 // The faults of a name for lane `id` among `lanes`, in plain words (none when it is fine). The name is trimmed first by the caller.
 export function nameFaults(lanes, id, name) {
