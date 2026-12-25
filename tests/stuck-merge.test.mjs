@@ -223,3 +223,15 @@ test('a check that still runs after the hour is cancelled and started again, onc
   assert.deepEqual(restarts, [7]);
   assert.match(s.db.alarms('T')[0].text, /checks still pending: gate/);
 });
+
+test('a check that is pending itself, with no running list, is also cancelled and started again after the hour', async () => {
+  const restarts = [];
+  const s = setup({ checks: { failing: [], pending: ['gate'], cancelled: [] } }, 'the host says blocked', { restartStuck: async n => { restarts.push(n); } });
+  await s.look('armed');
+  assert.deepEqual(restarts, []);
+  s.later(61);
+  await s.look('armed');
+  s.later(5);
+  await s.look('armed');
+  assert.deepEqual(restarts, [7]);
+});

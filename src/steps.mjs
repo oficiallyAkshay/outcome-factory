@@ -524,8 +524,8 @@ export function builtins(adapters, rules = {}) {
       // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
       if (repairFiled) clearHeldAlarm(db, ticket);
       if (!repairFiled) hourAlarm(why);
-      // A check that still runs an hour on is stuck: its run is cancelled and started again, once for each head. The alarm stays until the merge.
-      if (!repairFiled && checks.running?.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
+      // A check that is still pending an hour on (running or never picked up by a runner) is stuck: its run is cancelled and started again, once for each head. The alarm stays until the merge.
+      if (!repairFiled && checks.pending.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
         db.alarm({ key: `restuck:${run}:${head}`, until: db.now() + 86_400_000 });
         try { await hub(ticket, run).restartStuck?.(n); } catch { /* the next look reads it again */ }
       }
