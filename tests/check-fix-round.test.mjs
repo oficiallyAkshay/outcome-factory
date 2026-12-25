@@ -565,11 +565,11 @@ test('a linter summary line in a failed log is no failed test, so the fix round 
 test('a branch that falls behind main after its fix rounds is brought up to date once more: no fault, no fix ticket, no question', async () => {
   const { db, run } = board();
   let prompts = 0, round = 0, behind = true, updates = 0, updated = false;
-  const failedTests = [{ name: 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
+  const failedTests = () => [{ name: round >= 2 ? 'another timing-bound test' : 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
   const engine = { runbooks: { build }, rules,
     waits: { merged: () => {
       if (updated) return true;
-      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests, failedLog: '' }); } },
+      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests: failedTests(), failedLog: '' }); } },
     adapters: { tracker: local({ db }),
       github: { behindBase: async () => behind, updateBranch: async () => { updates++; behind = false; updated = updates > 1; }, rerunFailed: async () => { if (round >= 2) behind = true; } },
       agent: { run: async () => { prompts++; if (prompts > 1) round++; return { status: 'done', result: 'ok' }; } } } };
@@ -583,4 +583,43 @@ test('a branch that falls behind main after its fix rounds is brought up to date
   assert.equal(updates, 2, 'the branch was brought up to date on the first head and again on the last head');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
+
+// Replay of live pull requests 1196, 1296 and 1281 (OSS-5955): the same test failed before and after an update, and main kept moving,
+// so each new head earned another update and another rerun, and no agent was sent the failure.
+const named = n => () => Object.assign(new Error('checks failed on pull request 9: gate'), { checksFailed: true, kind: 'checks-failed', pr: 9, head: n.head ?? `h${n.i++}`, failedTests: [{ name: n.test }], failedLog: '' });
+test('a test that fails again after an update goes to its fix round with its name: no second update, no rerun', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'held-card: a held fault that stops every start' };
+  let updates = 0, reruns = 0; const prompts = [];
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { reruns++; } },
+      agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  let res = await executeRun(db, run, engine);
+  assert.equal(res.state, 'waiting'); assert.equal(updates, 1);
+  assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+  res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make', 'the fix round');
+  assert.equal(updates, 1, 'no second update'); assert.equal(reruns, 0, 'no rerun');
+  assert.ok(db.entries('S-1', 'finding').some(x => x.key.startsWith('catchup:') && x.body.tests.includes(n.test)), 'the names are kept with the update');
+});
+
+test('other tests failing after an update allow a second update, never a third', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'a' }; let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => {} }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const go = async () => { const r = await executeRun(db, run, engine); db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); return r; };
+  await go(); n.test = 'b'; await go(); assert.equal(updates, 2); n.test = 'c'; n.head = 'last';
+  assert.equal((await go()).redo, undefined, 'the failed jobs run again once, as before'); assert.equal((await go()).redo, 'make'); assert.equal(updates, 2, 'no third update');
+});
+
+test('an update recorded without names goes to its fix round at the next failure', async () => {
+  const { db, run } = board();
+  db.addEntry({ ticket: 'S-1', kind: 'finding', key: `catchup:${run}:build/merged:old`, body: { updated: 9, head: 'old' } });
+  let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named({ i: 1, test: 'x' })(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { updates += 10; } }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make'); assert.equal(updates, 0);
 });
