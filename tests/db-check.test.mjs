@@ -1,7 +1,7 @@
 // The damage check of the work database: at the engine start and on each snapshot, not in a job process or a command.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync, readdirSync, cpSync, appendFileSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -185,6 +185,41 @@ test('leftovers of earlier copies are swept before the next copy, also when it c
     assert.deepEqual(snapshots(path), good);
     db.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the copy is taken off the thread of the caller', async () => {
+  const dir = tmp();
+  try {
+    const path = join(dir, 'work.db');
+    const db = open(path); fill(db);
+    const ran = [], exec = db.raw.exec.bind(db.raw);
+    db.raw.exec = sql => { ran.push(sql); return exec(sql); };
+    let turns = 0;
+    const beat = setInterval(() => turns++, 1);
+    try {
+      const copy = db.snapshot();
+      assert.deepEqual(readdirSync(`${path}.snapshots`), [], 'no copy was made before the call returned');
+      db.kv('written-meanwhile', 1); // the engine still writes while the copy runs
+      assert.match(await copy, /\.db$/);
+    } finally { clearInterval(beat); }
+    assert.ok(turns > 0, 'the event loop turned');
+    assert.deepEqual(ran.filter(s => /VACUUM/i.test(s)), []);
+    db.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a copy that the child cannot write raises the same alarm, with the reason SQLite gave', { skip: process.platform === 'win32' || process.getuid?.() === 0 }, async () => {
+  const dir = tmp(), path = join(dir, 'work.db'), folder = `${path}.snapshots`;
+  try {
+    const db = open(path); await db.snapshot();
+    const good = snapshots(path);
+    chmodSync(folder, 0o500);
+    await assert.rejects(db.snapshot(), e => /unable to open/.test(e.message) && e.code === 'ERR_SQLITE_ERROR');
+    await snapshotPass(db);
+    assert.match(alarm(db), /^snapshot: unable to open/);
+    assert.deepEqual(snapshots(path), good);
+    db.close();
+  } finally { chmodSync(folder, 0o700); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('the mark of the engine start is the code that was loaded, not the file on disk later', async () => {
