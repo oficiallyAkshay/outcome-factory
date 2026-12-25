@@ -14,7 +14,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
-import { placeOf } from '../adapters/agent/cells.mjs';
+import { placeOf, MOVED } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
@@ -65,6 +65,11 @@ test('a seen build with no images is sent back until its tries are used, then th
 test('a run placed away that forgets its pictures three times takes its fresh try on this machine and ends done with no question', async () => {
   const none = { status: 'done', result: 'Built.' };
   const { go, calls, db } = build([none, none, none, { ...none, images: SHOT }], { burst: 'c1' });
+  const waits = await go();
+  assert.equal(waits.state, 'waiting', 'the move to this machine waits for a free local cell');
+  assert.equal(waits.movedHere, true);
+  assert.equal(calls(), 3);
+  db.kvDelete(`${MOVED}ABC-1#1`); // the controller admits it (src/place.mjs goOn)
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 4);
@@ -303,6 +308,10 @@ test('a changed line inside a view in the same file still asks, and "seen": fals
 test('a build on a Linux cell that owes a Mac picture runs its next try on a Mac', async () => {
   const files = ['mac/Sources/CountView.swift'];
   const { go, calls, db, asked } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }], { files, texts: { [files[0]]: VIEW }, burst: 'c1' });
+  const waits = await go();
+  assert.equal(waits.state, 'waiting', 'the move to a Mac waits for a free local cell');
+  assert.equal(calls(), 1);
+  db.kvDelete(`${MOVED}ABC-1#1`); // the controller admits it (src/place.mjs goOn)
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 2);

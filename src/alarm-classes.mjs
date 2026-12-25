@@ -28,6 +28,7 @@ export const ALARM_CLASSES = {
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
+  'railway-only': owner('Set the Railway slots above 0, or take the repository out of remoteSlots.railwayOnly.'),
   'spillproof': owner('Remove the leak Spillproof found in the repository, then ask for the switch to public again.'),
   // wait: ends by itself at its `until`
   'engine:github-limit': WAIT,
@@ -44,7 +45,7 @@ export const ALARM_CLASSES = {
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
   'disarm': FIX, 'disarmfail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
   'merge-stuck': FIX, 'done-write': FIX, 'rearm': FIX, 'behind': FIX, 'held': FIX, 'clonometer': FIX, 'ci-runner': FIX, 'question': FIX,
-  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
+  'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
 };
 
 export const CLASSES = ['owner', 'wait', 'fix'];
