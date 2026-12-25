@@ -460,7 +460,7 @@ const commands = {
       dueTimer = setTimeout(() => wake(), Math.max(ms + 5, 1000)); dueTimer.unref?.();
     };
     const p = sched.own(joinPasses(() => wake())); // wakes from other processes join the next pass
-    const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); } faults.slow(Date.now() - t0); };
+    const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); try { api.publish(); } catch (e) { console.error(`engine facts: ${e.message}`); } } faults.slow(Date.now() - t0); };
     const loop = one(async () => { try { platform.rotateLog(); await endingTick(b.db, timed); } finally { arm(); } });
     const wake = one(async () => { try { await endingTick(b.db, () => timed({ pull: false })); } finally { arm(); } });
     sched.listen(b.db, 'event', ev => (ev?.joined ? p.soon() : p.go()));
