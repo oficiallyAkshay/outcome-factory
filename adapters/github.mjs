@@ -671,6 +671,24 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return true;
     } catch { return false; }
   };
+  // Whether every commit on the pull request's head that the engine did not push (and the base does not hold) was made by the
+  // repository owner's own login, as GitHub names the author. The owner pushing to the branch is no stranger: that head is merged
+  // once its checks pass, and GitHub still refuses the merge if it moves after the read. A commit with no login, or any other
+  // login, is foreign and keeps the pull request refused.
+  const ownerOnTop = async (ours, p, number) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      const owner = String(repo ?? '').split('/')[0].toLowerCase();
+      if (!owner) return false;
+      const b = bare(p.baseRefName ?? baseName ?? 'HEAD', cfgRemote);
+      await git('fetch', '--quiet', cfgRemote, p.headRefOid, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:refs/remotes/${cfgRemote}/${b}`);
+      await git('merge-base', '--is-ancestor', ours, p.headRefOid);
+      const added = String(await git('rev-list', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean);
+      if (!added.length || added.length > 50) return false;
+      const by = new Map((await paged(`${api}/pulls/${number}/commits?per_page=100`) ?? []).map(c => [c.sha, String(c.author?.login ?? '').toLowerCase()]));
+      return added.every(sha => by.get(sha) === owner);
+    } catch { return false; }
+  };
   const openPulls = () => paged(`${api}/pulls?state=open&per_page=100`);
   let methods;
   // The merge methods are read with the login: GitHub shows them only to a token that may push.
@@ -1393,6 +1411,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
       // goes back to the engine's own tip, and the merge waits for the checks of that head.
       if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true, head: ours });
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await ownerOnTop(ours, p, number)) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held until every check of the head has reported and passed, and every workflow GitHub started for it has finished. With no
       // branch protection GitHub merges at once on any merge call (gh's --auto included), and right after a push the head has no
