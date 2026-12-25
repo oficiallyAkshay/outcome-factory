@@ -28,6 +28,7 @@ export const RAISED = {
   'worktree-branch': 'The run worktree is on a branch other than its own',
   'note-refused': 'The release note still broke the writing rules after every send-back',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
+  'branch-missing': 'The branch to check is on neither the local repository nor the remote',
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
