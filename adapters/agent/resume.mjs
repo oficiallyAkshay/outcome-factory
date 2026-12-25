@@ -100,10 +100,24 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
   const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
+  const newest = saved;
+  const alarmKey = k => `saved:missing:${k}`;
   try { path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved); }
   catch (e) {
-    if (e?.missingSaved && db?.alarm) db.alarm({ key: `saved:missing:${saved?.key ?? e.missingSaved}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${e.missingSaved} is on neither the local branch nor the remote branch, so the run does not start. The work may be lost.` });
-    throw e;
+    if (!e?.missingSaved) throw e;
+    // The newest saved commit is on no branch: the run goes on from the newest older entry whose commit is reachable; with none, one alarm stays.
+    const lost = e;
+    for (const old of db?.entries ? db.entries(ticket.id, 'saved').filter(x => x.key !== saved?.key).reverse() : []) {
+      const older = { key: old.key, at: old.at, ...old.body };
+      if (!older.head) continue;
+      try { path = await wt.open(run, ticket.id, note, older); saved = older; break; }
+      catch (again) { if (!again?.missingSaved) throw again; }
+    }
+    if (!path) {
+      if (db?.alarm) db.alarm({ key: alarmKey(saved?.key ?? lost.missingSaved), ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost.missingSaved} is on neither the local branch nor the remote branch, and no older saved entry is reachable, so the run does not start. The work may be lost.` });
+      throw lost;
+    }
+    if (db?.clearAlarm && lost.missingSaved) db.clearAlarm(alarmKey(newest?.key ?? lost.missingSaved));
   }
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};
