@@ -1182,3 +1182,14 @@ test('startChecks closes and reopens a pull request whose head has no workflow r
   assert.equal(await some.g.startChecks(3), false);
   assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
 });
+
+// A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
+test('a not-ok test marked TODO is no failing test in a CI log', async () => {
+  const { failedTestsIn } = await import('../adapters/github.mjs');
+  const log = [
+    'not ok 22 - the check has run on every extra case',
+    'not ok 23 - the bar of the pool # TODO the search budget ran out with 24 cases done',
+    'not ok 24 - lower case todo # todo later',
+  ].join('\n');
+  assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
+});
