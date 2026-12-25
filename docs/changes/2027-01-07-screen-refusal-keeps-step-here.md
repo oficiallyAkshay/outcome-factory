@@ -1,0 +1,1 @@
+A branch push that the push screen refuses before a step goes to the other machine now keeps that step on this machine. Before, the refusal went back to an agent that never started, and the step broke again and again. Now the build runs here and takes the private text out.
