@@ -140,6 +140,33 @@ test('a refused cell sheet raises one alarm that names the field', async () => {
   assert.match(a[0].text, /"vault"/);
 });
 
+test('a machine that is up and whose sheet has not changed has a sent sheet under 30 minutes old: the engine Mac, the other Mac and a cell', async () => {
+  const db = mk(), c = ctx({ cells: [{ id: 'c9', state: 'up', url: 'https://c9.example.test' }] });
+  cell(db, 'c9'); db.slotCount && db.slotCount('other-mac');
+  const ask = answer(good({ os: 'mac' })), ages = () => Object.fromEntries(db.sheetRows().filter(r => r.sent).map(r => [r.machine, clock.t - r.at]));
+  await askSheets(db, c, ask);
+  for (let i = 0; i < 6; i++) { clock.t += 600_000; await askSheets(db, c, ask); } // every 10 minutes for an hour, the sheet never changes
+  const a = ages();
+  for (const m of [ENGINE, OTHER, cellName('c9')]) assert.ok(a[m] !== undefined && a[m] <= 1_800_000, `${m} sent within 30 minutes`);
+});
+
+test('an ask that hangs is let go: the engine sheet and the next ask are not held', async () => {
+  const db = mk(), c = ctx({ limitMs: 20, runnerRepos: () => new Promise(() => {}) });
+  const before = clock.t; clock.t += 5000;
+  await askSheets(db, c, async () => ({ code: 2, out: '' })); // composed path waits on runnerRepos forever
+  assert.equal(db.sheetRows().find(r => r.machine === ENGINE).at, before + 5000);
+});
+
+test('a sheet the machine did not send, an empty sheet and an unknown word are not recorded as sent', async () => {
+  const db = mk(), c = ctx();
+  await askSheets(db, c, async () => ({ code: 2, out: '' }));
+  await askSheets(db, c, answer(good({ build: '' })));
+  await askSheets(db, c, answer(good({ os: 'beos' })));
+  await askSheets(db, c, answer({}));
+  assert.equal(db.sheetRows().filter(r => r.machine === OTHER && r.sent).length, 0);
+  assert.equal(checkSheets(db) >= 0, true);
+});
+
 test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
   const db = mk(), c = ctx();
   for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
