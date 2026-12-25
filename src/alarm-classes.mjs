@@ -18,6 +18,8 @@ export const ALARM_CLASSES = {
   'slot-counts': owner('Set the count with outcome-factory slots set <name> <n>, or put the settings file back to the number the alarm names.'),
   'engine:instructions-edited': owner('Keep or revert the edited instruction line in the board folder.'),
   'engine:instructions-unreadable': owner('Make the instruction file readable by the engine.'),
+  'engine:blob-disk': owner('Free disk space, or set minFreeGb lower: the move of stored files goes on at the next hourly pass.'),
+  'engine:blob-lost': owner('Copy the named file back from the files folder of a snapshot, or of the second copy.'),
   'engine:phone-public': owner('Turn the public phone address off: tailscale funnel --https=<port> off.'),
   'budget': owner('Raise the GitHub Actions budget, or wait for the next billing month.'),
   'capacity': owner('Add an account or credit, or wait: new runs start again at the time the alarm names.'),
