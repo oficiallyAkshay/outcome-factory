@@ -1,0 +1,1 @@
+A goal filed with a work stream through `POST /api/goals` now goes to the team that holds most of that stream's outcomes, the same team `outcome-factory file` picks. A Linear label name that exists in the team or the workspace is used, and so is one made by another filing at the same moment, so a second goal no longer fails with "duplicate label name".
