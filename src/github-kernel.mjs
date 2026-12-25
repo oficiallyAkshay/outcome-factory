@@ -25,7 +25,7 @@ const PAUSE_MS = 60_000, PAUSE_MAX_MS = 15 * 60_000;
 // another host are refused.
 const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'repo', 'label', 'search', 'ruleset', 'cache']);
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
-const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = Infinity, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
+const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = 1e15 /* kept as a number: Infinity would be saved as null */, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
 const NO_ACCESS_KEY = 'github:no-access'; // kept, so an engine that starts again does not have each such read refused once more
 
