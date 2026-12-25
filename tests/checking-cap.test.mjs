@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { createController, MAX_CHECKING } from '../src/controller.mjs';
+import { createController, LOOKS_AT_ONCE as MAX_CHECKING } from '../src/controller.mjs';
 
 const lanes = [{ id: 'main', catchAll: true, slots: 80 }];
 const turn = async c => { await c.tick(); await c.settle(); };

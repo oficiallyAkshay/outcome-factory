@@ -72,13 +72,17 @@ const CLAUDE_LOGIN_KEY = 'engine:claude-login', CLAUDE_CREDIT_KEY = 'engine:clau
 const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit, or sign in with your Claude plan.';
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
-// At most this many runs that only re-check a wait have a job process at once; the others stay in line and start as one ends.
-export const MAX_CHECKING = 8;
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
+// A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
+// moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
+// seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
+// (a slow host) no longer counts, so it never holds the others up.
+export const LOOKS_AT_ONCE = 8;
+export const LOOK_LONG_MS = 60_000;
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -308,11 +312,15 @@ export function createController(db0, cfg) {
     try { cfg.mapStatus?.(status.name, meaning); } catch (e) { log(`the status "${status.name}" is not saved: ${e.message}`); }
   }
 
-  function launch(runId, { check = false } = {}) {
+  // When each look that still counts stops counting, the first one first (LOOKS_AT_ONCE).
+  const looksGoing = () => [...live.values()].filter(h => h.look && h.look + LOOK_LONG_MS > db.now()).map(h => h.look + LOOK_LONG_MS).sort((a, b) => a - b);
+  let looksWait = false; // a look that is due waits for one that goes (nextDue)
+
+  function launch(runId, look = false) {
     sayFirst('job start or resume');
     awake?.acquire();
     const launched = db.now();
-    const handle = { check }; // this launch's own entry: an end acts on the run only while the entry is still this one
+    const handle = { look: look ? launched : 0 }; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
       const done = executeRun(db0, runId, { runbooks, code, waits, adapters, rules, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
@@ -1088,6 +1096,7 @@ export function createController(db0, cfg) {
     // Railway; 'any': it may take a cell of another kind. far: it may take a slot of the other machine now (seats().far).
     await gap('walk');
     const lacking = [];
+    looksWait = false;
     const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
     const lack = (r, who, ms) => { markSlotWait(db, r.id); lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) }); };
     // Urgent here means what the plan counts (src/router.mjs hereFirst): the owner's mark, or a hold on an Urgent ticket. A ticket the plan
@@ -1095,15 +1104,14 @@ export function createController(db0, cfg) {
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
     mergeLookTick();
-    // A run that only re-checks its wait starts a job process of its own, so at most MAX_CHECKING of them run together (a merge woke 60 at
-    // once and filled the memory). Work that goes back into a slot comes first and has no such limit; the checking runs follow in line:
-    // the holder of the merge turn or a repair of a red main, then an urgent ticket, then the wait that began first.
-    const checkOnly = r => { const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h); };
+    // Work that goes back into a slot comes first. The looks follow in line: the holder of the merge turn or a repair of a red main, then an
+    // urgent ticket, then the wait that began first.
+    const isLook = r => { const h = db.waitingStep(r.id); return !!h && !resumesIntoWork(db, r, h); };
     const lineRank = r => { const t = db.ticket(r.ticket); return turnHolder(db, t ?? { id: r.ticket }) === r.id || repairTicket(t) ? 0 : urgentByTree(db, t) ? 1 : 2; };
-    const byWork = slotOrder(db), inLine = new Map(db.runsIn('waiting').filter(checkOnly).map(r => [r.id, { rank: lineRank(r), at: db.waitingStep(r.id).at }]));
-    const walk = db.runsIn('waiting').sort((a, b) => (inLine.has(a.id) - inLine.has(b.id))
-      || (inLine.has(a.id) ? inLine.get(a.id).rank - inLine.get(b.id).rank || inLine.get(a.id).at - inLine.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
-    const checkingNow = () => [...live.values()].filter(h => h.check).length;
+    const looksIn = new Map(db.runsIn('waiting').filter(isLook).map(r => [r.id, { rank: lineRank(r), at: db.waitingStep(r.id).at }]));
+    const byWork = slotOrder(db);
+    const walk = db.runsIn('waiting').sort((a, b) => (looksIn.has(a.id) - looksIn.has(b.id))
+      || (looksIn.has(a.id) ? looksIn.get(a.id).rank - looksIn.get(b.id).rank || looksIn.get(a.id).at - looksIn.get(b.id).at || (a.id < b.id ? -1 : 1) : byWork(a, b)));
     for (const r of walk) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || live.has(r.id) || !moves(r)) continue; // a job still ends: its exit settles first
       const held = db.waitingStep(r.id);
@@ -1116,14 +1124,15 @@ export function createController(db0, cfg) {
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
-      const checking = inLine.has(r.id);
-      if (checking && checkingNow() >= MAX_CHECKING) continue; // it stays in line, waiting as before: its card keeps its reason
       const may = mayGo(r, held, dead);
       mayAnswers.set(r.id, may); // nextDue reads the answer of this pass
       // 'cell': ready, and no free cell of its kind. It is kept in `lacking` like any run without a cell, with its mark of when it began
       // to wait, so a slot that frees up after this walk goes to it, not to a new build (live, 2026-12-23, OSS-4412). Any other no is not.
       if (may === 'cell') { const w = db.ticket(r.ticket) ?? { id: r.ticket }; lack(r, w, longestOf(r)); continue; }
       if (!may) continue;
+      const look = !resumesIntoWork(db, r, held);
+      // Too many looks go now: this one keeps its wait, and goes when one of them ends (its exit wakes the loop).
+      if (look && looksGoing().length >= LOOKS_AT_ONCE) { mayAnswers.set(r.id, 'later'); looksWait = true; continue; }
       const back = may === 'far' ? await placedBack(r) : null;
       if (may === 'far' && !back) continue; // it keeps its place on the other machine and waits there
       const full = overRuns.has(r.id);
@@ -1145,7 +1154,7 @@ export function createController(db0, cfg) {
       db.kvDelete(`${SLOT_WAIT}${r.id}`); db.kvDelete(`${FAR_HELD}${r.id}`);
       saidResume(r, 'waiting');
       db.kvDelete(`${MERGE_WAKE}${r.id}`); // the last answer stays: a change made while this run reads is seen by the next look
-      launch(r.id, { check: checking }); started++;
+      launch(r.id, look); started++;
     }
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
@@ -1716,6 +1725,7 @@ export function createController(db0, cfg) {
     const clock = paused || idle ? null : proofClockDue(db, now);
     if (clock != null) at.push(clock);
     if (!paused && !idle && lookNext != null) at.push(lookNext);
+    if (!paused && !idle && looksWait) at.push(looksGoing()[0] ?? now);
     const moves = mover();
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
