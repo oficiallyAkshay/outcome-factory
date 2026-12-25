@@ -77,6 +77,7 @@ import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, turnHolder } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
+import { sleep } from './time.mjs';
 const JOB_PROCESS = join(dirname(fileURLToPath(import.meta.url)), 'job-process.mjs');
 // Virama writes its verdict about every 10 s; one older than three writes means Virama is down, and counts as no verdict.
 const VERDICT_FRESH = 30_000;
@@ -165,8 +166,8 @@ export function createController(db0, cfg) {
     if (passes > 1) return p;
     // One budget for the whole first pass, counted from the start: 50 reads of 1 s each must not add up to 50 s.
     const left = Math.max(0, FIRST_PASS_MS - (Date.now() - startedAt));
-    let timer;
-    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, left); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    const nap = sleep(left, { unref: true });
+    return Promise.race([p, nap]).finally(nap.stop);
   };
   const sayFirst = what => {
     if (firstLogged) return; firstLogged = true;
@@ -1691,15 +1692,14 @@ export function createController(db0, cfg) {
   async function shutdown({ grace = pol('grace') } = {}) {
     stopping = true;
     for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
-    let timer;
-    const timeout = new Promise(ok => { timer = setTimeout(ok, grace); timer.unref?.(); });
+    const timeout = sleep(grace, { unref: true });
     await Promise.race([settle(), timeout]);
-    clearTimeout(timer);
+    timeout.stop();
     for (const [id, h] of live) {
       if (h.child) signal(h.child, 'SIGKILL', true);
       if (db.moveRun(id, ['running'], 'interrupted')) { const r = db.run(id); if (r) await saveKept(r, 'engine-shutdown'); }
     }
-    await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
+    await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), sleep(2000, { unref: true })]);
     return { left: live.size };
   }
 

@@ -72,6 +72,7 @@ export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } 
 import { fault, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
+import { sleep } from './time.mjs';
 
 // A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit (owner, 2026-12-19): one
 // alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
@@ -173,7 +174,7 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
     };
     let open = PULLS.get(db);
     if (!open) { open = reads().finally(() => { PULLS.delete(db); db.wake?.(); }); PULLS.set(db, open); open.catch(() => {}); }
-    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); let timer; await Promise.race([open, new Promise(ok => { timer = setTimeout(ok, FIRST_PULL_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer)); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
+    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); const nap = sleep(FIRST_PULL_MS, { unref: true }); await Promise.race([open, nap]).finally(nap.stop); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
     else await open;
   }
   tickProgress(db);

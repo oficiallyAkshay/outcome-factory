@@ -93,6 +93,7 @@ import { noteRunnerFile } from '../src/caller.mjs';
 import * as phone from '../src/phone.mjs';
 import { createAlerts } from '../src/push.mjs';
 import { messagesCount } from '../src/owner-alerts.mjs';
+import { sleep } from '../src/time.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -314,7 +315,7 @@ const commands = {
       }
       if (Date.now() >= until) { console.error('no engine serves here: start it with outcome-factory serve, then file the plan again'); process.exitCode = 1; return; }
       if (!said) { said = true; console.error(`no engine serves now: waiting up to ${Math.round(wait / 60000)} minutes for it to start, then filing the plan (a plan filed twice files nothing twice)`); }
-      await new Promise(ok => setTimeout(ok, poll));
+      await sleep(poll);
     }
     const answer = await r.json().catch(() => ({}));
     if (!answer.receipt) { console.error(answer.error ?? `the engine answered ${r.status}`); process.exitCode = 1; return; }
@@ -388,7 +389,7 @@ const commands = {
     const except = [Number(process.env.OF_REPLACES_PID)].filter(Boolean);
     let why = await standDown({ except });
     // The last engine is still stopping: wait for it, a little past its own 60 s limit.
-    for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await new Promise(ok => setTimeout(ok, 500));
+    for (const end = Date.now() + 70_000; why && isStopping() && Date.now() < end; why = await standDown({ except })) await sleep(500);
     if (why) return console.log(why);
     process.once('exit', () => release());
     // Engine faults to PostHog (src/faults.mjs), only with usage sharing on: a hard exit leaves a crash marker, sent at the next start.
@@ -472,7 +473,7 @@ const commands = {
       idle: () => !b.cfg.paused && !b.ctl.isPaused() && b.db.openRuns().length === 0 && schedule(b.db, layoutOf(b.cfg.lanes ?? [], b.cfg.machineSlots ?? b.cfg.slots ?? 1, b.cfg.pools ?? [])).length === 0 });
     sched.interval(serial(e => console.error(`alerts: ${e.message}`))(() => alerts.look()), 10_000).unref();
     let restarting = false; // a stop sets it too: an update that ends while the engine stops never starts a new engine
-    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), new Promise(r => setTimeout(r, 3000))]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
+    const stop = () => (restarting = true, markStopping(), Promise.race([alerts.stopping(), sleep(3000)]).then(() => stopEngine({ sched, api, ctl: b.ctl, db: b.db, release, drain: async () => { await work.drain(); await endGithub(); }, endBrowser: () => reapBrowser(b.cfg.adapters?.agent?.browser, { force: true }), supervised: process.env.OF_SUPERVISED, exit: code => process.exit(code) })));
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);
     // Updates: check now and then; a newer release is installed and the engine restarts on it at once. Running jobs

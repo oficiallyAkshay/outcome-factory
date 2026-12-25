@@ -9,8 +9,8 @@ import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
 import { proofFaults, faultText, judgedTargetFault } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
+import { DAY } from './time.mjs';
 
-const DAY = 86_400_000;
 // waived and dropped: the owner's earlier answer settles the line with no check (ownerAnswerFaults); the line is stored met with `settled`.
 export const SETTLED = ['waived', 'dropped'];
 export const RESULTS = ['met', 'wait', 'not met', ...SETTLED];
