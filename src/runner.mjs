@@ -18,7 +18,7 @@ import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
-import { stayHere, isAway, placeOf } from '../adapters/agent/cells.mjs';
+import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
@@ -314,6 +314,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
+      // A run that moved to this machine (stayHere) goes on only into a local cell the controller gives it (src/place.mjs goOn): it
+      // waits here, which gives its cell back, and the controller's resume asks for a free one like any waiting run's.
+      if (step.kind === 'agent' && movedHere(db, run)) {
+        db.setStep(run, sid, 'waiting', { until: time(db.now()), movedHere: true });
+        return { state: 'waiting', step: sid, movedHere: true };
+      }
       db.setStep(run, sid, 'running');
       db.startedStep(run, sid, why);
       why = 'send-back';
