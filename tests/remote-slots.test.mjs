@@ -198,7 +198,8 @@ function world() {
 
 test('remote slots are off without a command or with 0 slots, and the settings get their defaults', () => {
   assert.equal(remoteOf(undefined), null);
-  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }), null);
+  assert.equal(remoteOf({ cmd: ['x'] }), null);
+  assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
   assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 } });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
