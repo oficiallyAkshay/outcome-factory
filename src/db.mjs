@@ -914,6 +914,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     now,
     // Whether a transaction is open: what it wrote may still be rolled back.
     inTx: () => depth > 0,
+    // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
+    writes: () => ownWrites.get()[0],
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -1721,7 +1723,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
-        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
