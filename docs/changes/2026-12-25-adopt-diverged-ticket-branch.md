@@ -1,0 +1,1 @@
+A run whose agent left its worktree on the ticket branch name, apart from commits the run branch already held, no longer stops with a worktree-branch fault. Before, the engine gave up moving the work back and pushed nothing. Now it merges the run branch in, so no commit is dropped, and the run goes on. A merge that conflicts still stops the run.

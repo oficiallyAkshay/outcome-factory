@@ -179,7 +179,13 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
       if (at === own || !ticket || at !== `of/${ticket}`) return false;
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
-      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) return false;
+      if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
+        // The agent's branch lacks commits the run's branch holds (an earlier try of the run): take them in with a plain merge, so none is dropped.
+        // A conflict is left as it was: the run stops as before.
+        const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
+        try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', tip]); }
+        catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); return false; }
+      }
       await run('git', ['-C', path, 'checkout', '-q', '-B', own]);
       return true;
     },
