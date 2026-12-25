@@ -21,7 +21,7 @@ import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/ag
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
-import { askSheets, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
+import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
@@ -148,7 +148,7 @@ export function createController(db0, cfg) {
   const mayAnswers = new Map(); // run id -> what mayGo answered it in the last pass (nextDue reads it, and plans nothing of its own)
   const PICK_WAIT = 'pickwait:'; // ticket -> when a pick first left a slot to waiting runs: its own wait, so older waits go first
   const leftSaid = new Map(); // ticket -> the last 'leaves a free slot' state said for it, so the line comes once for each ticket and state
-  let sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
+  let engineAt = 0, sheetAt = 0, sheetBusy = false, sheetSig = null, runnerVer = null; // the last ask of the sheets (src/sheets.mjs), whether one runs now, the remote settings it saw, the job runner's version
   let runnerAt = 0; // when the job runner's version was last read: every 10 minutes (adapters/agent/here.mjs)
   // The first pass after a start must not wait for slow reads: a read that is not done after FIRST_PASS_MS goes on beside the tick, and
   // the resumes and starts go ahead from the stored state (OSS-4916). The same call is never made twice at once: a later tick waits for
@@ -1042,6 +1042,7 @@ export function createController(db0, cfg) {
     if (far) repoKeysAlarm(db, far, Object.keys(cfg.repoMap ?? {}));
     else db.clearAlarm?.('sheet:repos');
     const sig = JSON.stringify(far ?? null);
+    if (engineAt === 0 || db.now() - engineAt >= ASK_EVERY_MS) { engineAt = db.now(); putEngine(db0, { far, repoKeys: Object.keys(cfg.repoMap ?? {}), version: VERSION }); } // the engine Mac sends its own sheet every ask interval, whatever the other asks do
     if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
