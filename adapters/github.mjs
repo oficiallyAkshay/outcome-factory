@@ -1544,9 +1544,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (id) await rerunRun(id);
     },
     async disarmMerge(number) {
+      // A pull request GitHub cannot resolve (a number that was never one, or one removed) has no merge to disarm.
+      const gone = e => /Could not resolve to a PullRequest/i.test(String(e?.message ?? e));
       // One GitHub says is not armed needs no write: GitHub refuses it, and the refused call counts as a write all the same.
-      try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch { /* read failed: try the disarm itself */ }
-      await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto']));
+      try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch (e) { if (gone(e)) return; /* read failed: try the disarm itself */ }
+      try { await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto'])); } catch (e) { if (!gone(e)) throw e; }
     },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
     // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.

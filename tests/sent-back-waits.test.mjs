@@ -27,7 +27,7 @@ function rig({ rebase = true } = {}) {
   const waits = { merged: async ({ ticket }) => {
     if (!ticket.id.startsWith('R') || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('the branch conflicts with main'), { conflict: true });
+    throw Object.assign(new Error('the outbound screen refused a commit of the branch'), { checksFailed: true, failedLog: 'spillproof ci: refused: a word in a commit' });
   } };
   const github = { rebaseOnly: async () => rebase };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
