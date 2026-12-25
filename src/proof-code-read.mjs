@@ -61,7 +61,9 @@ export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
-  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } }),
+  // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
+  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } })
+    .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e; }),
   ...extra,
 });
 

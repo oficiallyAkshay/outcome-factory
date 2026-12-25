@@ -224,3 +224,12 @@ test('the usage line of a release that knew only the wait form is option-unrelea
   const { causeOf } = await import('../src/proof-unread.mjs');
   assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
 });
+
+test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  const src = command => ({ readOn: 'engine Mac', source: { type: 'command', command, select: 'number' } });
+  assert.equal((await readByCode(src('printf 0; exit 1'), ctx)).value, 0);
+  assert.match((await readByCode(src('printf 3; echo broke >&2; exit 1'), ctx)).reason, /could not be read/);
+  assert.match((await readByCode(src('exit 1'), ctx)).reason, /could not be read/);
+});
