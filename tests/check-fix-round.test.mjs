@@ -161,7 +161,7 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const fixed = { ...live, note: 'A work stream now shows which outcomes in other streams wait on its work.' };
   const results = [live, fixed];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
@@ -222,7 +222,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
     { ...base, result: 'note shortened', note: 'A work stream now shows which outcomes in other streams wait on its work.', steps: goodSteps },
   ];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
