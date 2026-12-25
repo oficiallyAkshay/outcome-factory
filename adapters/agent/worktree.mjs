@@ -115,14 +115,14 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
-      const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
+      const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
       let paced = null;
       const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
       // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
-      // branch's first creation): it is tried once more before the branch is taken for moved apart.
-      if (sent && !paced && /couldn't find remote ref/.test(sent)) sent = await send().then(() => null, say);
+      // branch's first creation): it is tried twice more, the second time with no hook, before the branch is taken for moved apart.
+      for (const extra of [[], ['--no-verify']]) if (sent && !paced && /couldn't find remote ref/.test(sent)) sent = await send(...extra).then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {

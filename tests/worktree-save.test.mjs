@@ -301,3 +301,13 @@ test('save sends the branch again when the first push only failed on a fetch of 
   assert.equal(saved.whole, true);
   assert.equal(n, 2);
 });
+
+test('save sends the branch a third time, with no hook, when two pushes failed on a fetch of a missing branch', async () => {
+  let n = 0;
+  const { wt } = withRemote(async () => { if (n++ < 2) throw new Error("git exited 128: fatal: couldn't find remote ref refs/heads/of/b-new"); });
+  const path = await wt.open('T-12#1', 'T-12');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-12#1', 'T-12');
+  assert.equal(saved.whole, true);
+  assert.equal(n, 3);
+});
