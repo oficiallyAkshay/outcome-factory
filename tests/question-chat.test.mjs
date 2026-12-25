@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask, answer, takeNote } from '../src/questions.mjs';
-import { readChat, sendChat, sessionRead } from '../src/question-chat.mjs';
+import { readChat, sendChat, sessionRead, chatPrompt } from '../src/question-chat.mjs';
 
 const Q = text => ({ text, choices: ['Blue', { label: 'Green', description: 'darker' }], need: { kind: 'ticket' }, suggestion: 'Blue', evidence: ['a test'] });
 const agentSays = (reply = 'It is blue because of the document.') => ({ prompts: [], complete(p) { this.prompts.push(p); return JSON.stringify({ reply }); } });
@@ -100,7 +100,7 @@ test('a long session record is cut: every result stays, the newest part of the r
   const db = board();
   const a = agentSays();
   await sendChat(db, a, 'A-1', { text: 'What happened?' });
-  assert.match(a.prompts[0], /Question: .*Which colour\?/);
+  assert.match(a.prompts[0], /\[question\] .*Which colour\?/);
   assert.match(a.prompts[0], /Owner: What happened\?/);
 });
 
@@ -119,4 +119,51 @@ test('the routes read and send, 404 on an unknown ticket', async () => {
     assert.equal(g.messages.length, 2);
     assert.equal((await fetch(`${base}/api/questions/A-1/chat`, { method: 'POST', headers: h, body: '{}' })).status, 400);
   } finally { srv.close(); }
+});
+
+// A run the engine started, with the transcript its step recorded (a step on another machine records it the same way).
+function withSession(db, { far = false, transcript = 'The agent chose blue because the grid is cold.', result = 'Built the blue theme.' } = {}) {
+  assert.ok(db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'build', lane: 'x', owner: 'me' }));
+  if (far) db.kv('place:A-1#1', 'remote');
+  db.recordInputs('A-1#1', 'make', { transcript });
+  db.setStep('A-1#1', 'make', 'done', { result });
+}
+
+test('the reply prompt holds each source with its fact: option, document, session, earlier round and the no-source rule', async () => {
+  const db = board();
+  const doc = db.putBlob(Buffer.from('# Plan\nThe palette has 7 hues.'), 'text/markdown');
+  assert.ok(answer(db, 'A-1', { round: 1, choice: 'Blue' }));
+  ask(db, 'A-1', Q('Which size?'));
+  const q = db.openQuestion('A-1');
+  q.body.attachments = [{ hash: doc, name: 'plan.md', type: 'text/markdown' }, { hash: 'x', name: 'shot.png', type: 'image/png' }];
+  withSession(db, { far: true });
+  const p = chatPrompt(db, 'A-1', q, [{ from: 'owner', text: 'Why?' }]);
+  assert.match(p, /\[document plan\.md\]\n# Plan\nThe palette has 7 hues/);
+  assert.match(p, /\[option 2\] Green: darker/);
+  assert.match(p, /\[session A-1#1, ran on another machine\] transcript, its end:\nThe agent chose blue because the grid is cold/);
+  assert.match(p, /Built the blue theme/);
+  assert.match(p, /Pictures: shot\.png/);
+  assert.match(p, /Round 1: Which colour\? Options: Blue \| Green\. Answer: Blue/);
+  assert.match(p, /When no source above holds the fact asked for, say so/);
+  assert.match(p, /you have no tool/);
+});
+
+test('the reply agent is called with the prompt only: no tool, and it cannot write', async () => {
+  const db = board();
+  const calls = [];
+  const agent = { complete(...a) { calls.push(a); return JSON.stringify({ reply: 'Nothing holds that.' }); } };
+  await sendChat(db, agent, 'A-1', { text: 'What is the budget?' });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(Object.keys(calls[0][1] ?? {}).filter(k => k !== 'signal'), []);
+  assert.deepEqual(db.entries('A-1', 'answer'), []);
+});
+
+test('a long transcript is cut to its newest part and the reply is told it is a part', async () => {
+  const db = board();
+  withSession(db, { transcript: `${'old '.repeat(5000)}NEWEST` });
+  const s = sessionRead(db, 'A-1', 1500);
+  assert.equal(s.partial, true);
+  assert.match(s.text, /Built the blue theme/);
+  const p = chatPrompt(db, 'A-1', db.openQuestion('A-1'), []);
+  assert.match(p, /NEWEST/);
 });
