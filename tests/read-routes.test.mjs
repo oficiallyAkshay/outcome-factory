@@ -79,5 +79,5 @@ test('the API opened on the database alone, with no controller, answers each rou
     assert.equal((await answer(b, '/api/update')).body.latest, '0.3.1');
     assert.equal((await answer(b, '/api/config/slots')).body.used['other-mac'], 2);
     assert.equal((await answer(b, '/api/lanes')).body.heat.machines[0], 'this Mac');
-  } finally { engine.close(); alone.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { engine.close(); alone.close(); engine.closeAllConnections?.(); alone.closeAllConnections?.(); rmSync(dir, { recursive: true, force: true }); }
 });
