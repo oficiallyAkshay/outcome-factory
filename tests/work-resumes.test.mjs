@@ -81,6 +81,7 @@ test('a run stopped by a new blocker resumes on its branch with its commit, its 
   assert.equal(db.ticket('W').stage, 'ready');
   const after = await r.resumed();
   assert.equal(db.ticket('B').stage, 'done', 'the blocker ran first');
+  await ctl.settle();
   sameWork(after, first, r.wt);
 });
 
@@ -96,5 +97,7 @@ test('a run stopped by a stop sign resumes on its branch with its commit, its ed
   assert.equal(await ctl.tick(), 0, 'nothing starts while the sign is on');
   assert.equal(db.ticket('W').stage, 'ready', 'no status of a held ticket changes');
   db.upsertTicket({ id: 'O', source: 'test', intent: 'open', signed: false });
-  sameWork(await r.resumed(), first, r.wt);
+  const after = await r.resumed();
+  await ctl.settle(); // the resumed run's finish step has ended, so no child process or timer outlives the test
+  sameWork(after, first, r.wt);
 });
