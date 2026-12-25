@@ -15,7 +15,7 @@ import { keep, pictured, unpictured, unpaired, doubtful, dropCode, ASK_AGAIN, AS
 import { noPick } from './roles.mjs';
 import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld } from './picks.mjs';
 import { giveInstructions, pickedBefore } from './questions.mjs';
-import { keepDocument, textOf } from './documents.mjs';
+import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
@@ -135,6 +135,19 @@ async function noPictureFiles(c) {
   const files = reviewPictures(added);
   if (!files.length) return GO;
   return back(`picture-files:${c.at}`, PICTURES_BACK(files), { otherwise: fatal(`blocked: the branch holds picture files that belong on the ticket: ${files.join(', ')}`) });
+}
+
+// A run's own notes (.proof/, .report/) are never in a pull request: the engine keeps them. A branch that adds one goes back once to
+// take it off, the same file again fails the step. A file the repository already holds there is not added, so it is not named.
+export const RUN_FILES_BACK = files => `Your branch adds files of the run folders: ${files.join(', ')}. The notes of a run (.proof/ and .report/) are never committed: the engine keeps them. Take them off the branch (git rm --cached them and commit), keep the files in your folder, and send the whole RESULT line again.`;
+async function noRunFolderFiles(c) {
+  const pushAt = doneAgent(c) && c.out.noChange !== true ? pushAfter(c) : null;
+  if (!pushAt) return GO;
+  const hub = hubOf(c), branch = pushAt.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const added = await Promise.resolve(hub?.addedFiles?.({ branch, base: pushAt.base, cwd: pushAt.cwd })).catch(() => null);
+  const files = (Array.isArray(added) ? added : []).filter(inRunFolder);
+  if (!files.length) return GO;
+  return back(`run-files:${c.at}`, RUN_FILES_BACK(files), { otherwise: fatal(`blocked: the branch adds files of the run folders: ${files.join(', ')}`) });
 }
 
 // A build of something the owner sees ends with screenshots of the built app, and a mock comparison when the outcome has an
@@ -494,7 +507,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
 

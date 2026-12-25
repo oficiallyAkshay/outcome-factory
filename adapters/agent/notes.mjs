@@ -2,11 +2,21 @@
 // that machine, and git must never carry them (a kept file is one the commit left out): the text notes of the run (.proof/, .report/)
 // go in the prompt with their paths, the way ./pack.mjs sends rule files. Any other kept file, a file that is not text, a file that
 // cannot be read, or notes past the budget keep the step on the engine machine, with the reason.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { inRunFolder } from '../../src/documents.mjs';
 import { PACK_MAX } from './pack.mjs';
+
+// Does a commit of the checkout hold the file with exactly this content? Then the file is the repository's, not a note of the run.
+export function heldByCommit(dir, refs, rel, buf) {
+  if (!dir) return false;
+  for (const ref of refs.filter(Boolean)) {
+    try { return execFileSync('git', ['cat-file', 'blob', `${ref}:${rel}`], { cwd: dir, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).equals(buf); } catch { /* not in that commit */ }
+  }
+  return false;
+}
 
 const isText = buf => !buf.includes(0) && Buffer.from(buf.toString('utf8'), 'utf8').equals(buf);
 
@@ -22,11 +32,13 @@ export function keptNotes({ saved, dir, room = PACK_MAX }) {
     const at = [saved.kept && join(saved.kept, f.path), dir && join(dir, f.path)].find(p => p && existsSync(p));
     let buf;
     try { buf = at ? readFileSync(at) : null; } catch { buf = null; }
+    if (buf && heldByCommit(dir, [saved.head, 'HEAD'], f.path, buf)) continue; // the commit holds it: no note, no size
     if (!buf) return { how: 'on this machine', reason: `the saved note ${f.path} cannot be read here, so it cannot go to the other machine` };
     if (!isText(buf)) return { how: 'on this machine', reason: `the saved file ${f.path} is not text, so it cannot go to the other machine` };
     size += buf.length;
     files.push({ name: f.path, text: buf.toString('utf8') });
   }
+  if (!files.length) return { how: 'none' };
   if (size <= room) return { how: 'in prompt', files, text: notesText(files) };
   // Over the room: the same files go whole, compressed (gzip, base64) with the one command that writes them back at their paths.
   const packed = packedText(files);
