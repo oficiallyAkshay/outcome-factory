@@ -993,7 +993,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // For each wanted pull request { number, signature, main, closed, conflict, failed, clash }: main is the base branch's tip,
     // signature holds what a merge wait reacts to (state, head, armed, every workflow run of the head, whether it conflicts, the
-    // other checks, and a file that both it and main changed). It does not change because main moved alone (except for an armed
+    // other checks, and a file that both it and main changed). A run that goes from queued to started is no change: nothing can be
+    // done with it, and each change starts a job that reads the pull request again. It does not change because main moved alone (except for an armed
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
@@ -1046,7 +1047,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         }
         const all = [...k.runs.values()].sort((a, b) => (a.flow === b.flow ? a.id - b.id : a.flow < b.flow ? -1 : 1));
         const unseen = p.auto_merge && k.blind ? tips.get(p.base?.ref) : null;
-        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion, v.attempt]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
+        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status === 'completed' ? 'completed' : 'open', v.conclusion, v.attempt]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
           closed: false, conflict: k.conflict, failed: k.otherFailed || deciding(all).some(v => redConclusion(v.conclusion)), clash: k.clash };
       };
       // One that cannot be read is left out, so the others are still told; a spent limit stops the look, and so does a fault of every one.
