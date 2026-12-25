@@ -1455,7 +1455,7 @@ export function createController(db0, cfg) {
       const key = hub?.slug ?? '';
       if (!groups.has(key)) groups.set(key, { hub, runs: [] });
       const { pr: n, on, red } = held.output.said;
-      groups.get(key).runs.push({ id: r.id, ticket, n, on, red: on === 'main' || !!red });
+      groups.get(key).runs.push({ id: r.id, ticket, n, on, at: held.at, red: on === 'main' || !!red });
     }
     return groups;
   }
@@ -1479,14 +1479,21 @@ export function createController(db0, cfg) {
     if (!group) return;
     const got = new Map(list.map(p => [p.number, p])), closed = new Set();
     let disagree = 0; // waiting runs whose wait says checks while the read says failed, and no change woke them
-    for (const { id, n, on } of group.runs) {
+    for (const { id, n, on, at } of group.runs) {
       if (!asked.has(n)) continue; // it began to wait while this read ran: the next one reads it
       const p = got.get(n);
       if (!p) continue; // it could not be read: no change
       const sig = p.signature ?? 'unread', flags = FLAGS.filter(f => p[f] || (f === 'closed' && sig === 'closed'));
       if (flags.includes('closed')) closed.add(id);
       const now = JSON.stringify([sig, flags]);
-      if (db.kv(`${MERGE_SIG}${id}`) === now) { if (flags.includes('failed') && on === 'checks') disagree++; continue; }
+      if (db.kv(`${MERGE_SIG}${id}`) === now) { if (flags.includes('failed') && on === 'checks') {
+        // The stored wait says checks, the read says failed, and the change is already marked seen: a reaction that did not store its
+        // new state. The run is woken again (not within a look of its own last change, which the checks may still be catching up with).
+        disagree++;
+        if (db.now() - at > 2 * MERGE_LOOK_MS) wakeMerge(id);
+      }
+      continue;
+    }
       // The wake and the seen mark are stored together: a stop between them never leaves a change seen and no run woken.
       db.tx(() => { if (on !== 'turn' || flags.length) wakeMerge(id); db.kv(`${MERGE_SIG}${id}`, now); });
     }

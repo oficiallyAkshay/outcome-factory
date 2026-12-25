@@ -36,3 +36,19 @@ test('a rerun that throws with no retryAt still leaves a next time on the waitin
   assert.ok(s.output.retryAt > Date.now(), 'a growing wait is stored');
   assert.equal(db.step('r', 'b/build')?.state, 'done');
 });
+
+// Each GitHub call in the handling of a wait throws, with and without retryAt: a next time lands on the waiting step, never on a done one.
+for (const call of ['behindBase', 'updateBranch', 'rerunFailed', 'rebaseOnly'])
+  for (const withAt of [true, false]) {
+    test(`${call} throwing ${withAt ? 'with' : 'without'} retryAt leaves a next time on the waiting step`, async () => {
+      const fail = async () => { throw Object.assign(new Error('GitHub did not answer'), withAt ? { retryAt: Date.now() + 90_000 } : { code: 'ECONNRESET' }); };
+      const db = open(':memory:');
+      const github = { rerunFailed: async () => {}, behindBase: async () => true, updateBranch: async () => {}, rebaseOnly: async () => false, [call]: fail };
+      const w = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head: 'aaa' }); } };
+      await runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits: w, adapters: { agent: { run: async () => 'built' }, github } }).catch(() => {});
+      const s = db.step('r', 'b/checks');
+      assert.equal(s.state, 'waiting');
+      assert.ok(s.output.retryAt > Date.now() || s.output.until, 'a next time is stored');
+      assert.equal(db.step('r', 'b/build')?.state, 'done');
+    });
+  }

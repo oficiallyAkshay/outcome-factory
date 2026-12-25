@@ -14,6 +14,7 @@ import { HERE, NOCELL, PLACE, STAYS } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold } from './restart-gate.mjs';
+import { turnHolder } from './merge-turn.mjs';
 
 export { signOf };
 
@@ -689,7 +690,14 @@ function waitWhy(db, t) {
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
-      if (n && o.said?.on === 'turn') return `waits for pull request ${o.said.ahead} to merge first, then pull request ${n} is brought up to date`;
+      // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
+      // never words stored when the wait began.
+      let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
+      if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
+      if (n && o.said?.on === 'turn') {
+        const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
+        return ahead ? `waits for pull request ${ahead} to merge first, then pull request ${n} is brought up to date` : `waits for its turn, then pull request ${n} is brought up to date`;
+      }
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
