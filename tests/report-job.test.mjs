@@ -264,14 +264,14 @@ test('outcome-factory report <id> queues the report of a closed outcome and refu
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the config carries the report job, with the engine\'s own runbook when the config has none', () => {
+test('the config carries the report job, with the config\'s index path and the engine\'s shipped runbook beside it', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-report-cfg-'));
   try {
     const config = join(dir, 'outcome-factory.json');
     writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], adapters: { tracker: { kind: 'local' } } }));
     const step = loadConfig(config).runbooks[REPORT_JOB].steps.find(s => s.kind === 'agent');
-    assert.ok(step.index.endsWith(join('template', 'index', 'report.md')));
-    assert.ok(existsSync(step.index), 'the report runbook is committed');
+    assert.equal(step.index, join(dir, 'index', 'report.md'));
+    assert.ok(existsSync(join(import.meta.dirname, '..', 'template', 'index', 'report.md')), 'the shipped report runbook is committed');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

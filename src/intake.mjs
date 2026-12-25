@@ -3,6 +3,7 @@
 import { board, settled, outcomeKey } from './router.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { ticketOfPull } from './pull-record.mjs';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
 import { backoff } from './runner.mjs';
@@ -35,7 +36,7 @@ export const readBytes = (req, limit = LIMIT) => new Promise((ok, no) => {
 
 export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
-  const sources = Object.fromEntries(hookSources({ tracker, prefix }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
+  const sources = Object.fromEntries(hookSources({ tracker, prefix, ticketFor: ticketOfPull(db, prefix) }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
   return Object.assign(async (req, res, name) => {
     const s = sources[name];
     if (!s) return reply(res, 404, { error: 'no hook', code: 'not_found' });
@@ -67,7 +68,7 @@ export function serial(onError = () => {}) {
 }
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
-export { fault, faultChanged, faultSoon, healed, retired, RECUR } from './engine-alarm.mjs';
+export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } from './engine-alarm.mjs';
 import { fault, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
@@ -103,6 +104,15 @@ export function restartNeeded(db, keys) {
 }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 // A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
+// A tick that ends by throwing has ended too: it is no hung tick, so the clock restarts and the stalled alarm clears. It is no
+// good tick, so engine:tick stands and counts up.
+export async function endingTick(db, fn) {
+  let out;
+  try { out = await fn(); }
+  catch (e) { tickProgress(db); healed(db, 'stalled'); throw e; }
+  tickFinished(db);
+  return out;
+}
 export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
@@ -135,6 +145,9 @@ export function trackerHealth(db) {
 // applies only ticket data and the owner's commands and starts nothing) and the push does not. A failing pull or push logs one line, is recorded for status
 // and /api/stats, and never stops the tick, so events posted to /api/events still become tickets and jobs. After a failed pull the
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
+// The first turn of an engine waits at most this long for the tracker pull.
+export const FIRST_PULL_MS = 3000;
+const PULLS = new WeakMap(), FIRST = new WeakSet(), CHECKED = new WeakSet();
 export function pullAndTick(b, opts) { return inTick(b.db, () => tickOnce(b, opts)); } // every outbound call of the turn that ends moves the stalled clock (src/outbound.mjs)
 async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
   const pull = trackerHealth(db)?.pull;
@@ -147,16 +160,28 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
   const refusable = (name, call) => guarded(db, { name, target: adapters.tracker.name, settings: cfg.adapters?.tracker ?? null, named: true }, call);
   if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
-    try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
-    // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
-    try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
+    // The first turn of an engine does not wait for a slow pull: the tick starts and resumes from the stored state, and the pull ends
+    // beside it and wakes the controller. A pull still open when the next turn comes is waited for, never made twice (OSS-4916).
+    const reads = async () => {
+      try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
+      // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
+      // Once per engine start: an open ticket the tracker holds closed (closed while the engine was down) closes here. A normal tick adds no read.
+      if (!CHECKED.has(db) && typeof adapters.tracker.closedAmong === 'function') {
+        try { const found = await refusable('tracker-pull', () => adapters.tracker.closedAmong(db)); if (found !== SKIPPED) { CHECKED.add(db); db.tx(() => { for (const ev of found) db.addEvent(ev); }); } } catch (e) { warn(`closed tickets not checked: ${e.message}`); }
+      }
+      try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
+    };
+    let open = PULLS.get(db);
+    if (!open) { open = reads().finally(() => { PULLS.delete(db); db.wake?.(); }); PULLS.set(db, open); open.catch(() => {}); }
+    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); let timer; await Promise.race([open, new Promise(ok => { timer = setTimeout(ok, FIRST_PULL_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer)); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
+    else await open;
   }
   tickProgress(db);
   const started = await ctl.tick();
   tickProgress(db);
   try {
     const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
-    tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
+    tellStuckProofs(db.shared ?? db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
   } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
@@ -174,13 +199,15 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
 // it runs nothing. Call it from one timer. A change to an interval takes effect at the next call.
 // With `db`, each task's last run is kept in its kv (periodic:<name>) and counted from after a restart, so an engine that an update restarts
 // more often than the interval still runs the task; a task never seen before counts from this start (and its `first`) once.
+// With `retry` (ms), a run is kept only once it succeeds (resolves to anything but false): one that a stop cuts leaves the last
+// success, so the next start runs it at once, and one that fails runs again after `retry`.
 export function periodic(tasks, { paused = () => false, now = Date.now, db = null } = {}) {
   const start = now();
   const last = {}, fresh = {};
   for (const name of Object.keys(tasks)) {
     const kept = Number(db?.kv(`periodic:${name}`) ?? NaN);
     if (Number.isFinite(kept)) last[name] = kept;
-    else { fresh[name] = true; db?.kv(`periodic:${name}`, start); }
+    else { fresh[name] = true; if (!tasks[name].retry) db?.kv(`periodic:${name}`, start); }
   }
   return async function due() {
     if (paused()) return [];
@@ -191,10 +218,13 @@ export function periodic(tasks, { paused = () => false, now = Date.now, db = nul
       const since = last[name] ?? start;
       if (now() - since < (last[name] === undefined || fresh[name] ? (t.first ?? ms) : ms)) continue;
       last[name] = now(); delete fresh[name];
-      db?.kv(`periodic:${name}`, last[name]);
+      const at = last[name], keep = () => db?.kv(`periodic:${name}`, at);
+      if (!t.retry) keep();
+      const done = ok => { if (!t.retry) return; if (ok === false) last[name] = now() - ms + t.retry; else keep(); };
+      const failed = e => { done(false); console.error(`${name}: ${e?.message ?? e}`); };
       ran.push(name);
       // Not awaited: one slow task (a learning pass, a hung update) never holds the others. Each run has its own serial wrapper.
-      try { Promise.resolve(t.run()).catch(e => console.error(`${name}: ${e?.message ?? e}`)); } catch (e) { console.error(`${name}: ${e?.message ?? e}`); }
+      try { Promise.resolve(t.run()).then(done).catch(failed); } catch (e) { failed(e); }
     }
     return ran;
   };

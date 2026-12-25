@@ -3,7 +3,7 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
-import { FIELDS, issuesQuery, LINKS } from './linear-queries.mjs';
+import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -51,11 +51,11 @@ export function linear({
     const i = await issueOf(id, 'parent{identifier} createdAt'); if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
   const recent = recentStates(now); // the state a read or write just saw: a write to that same state sends nothing, and the read after a write is its answer
   const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
-  // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
-  // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
-  const labelId = async (teamId, name) => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]})
-    {nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
-      ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+  // A label's id by name, created in the team when missing. Linear keeps one label of a name across the team and workspace, so a workspace
+  // label is used; a refusal as a duplicate means it appeared since the read (a second filing at once): use that one.
+  const labelId = async (teamId, name) => {
+    const find = async () => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id;
+    try { return await find() ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id; } catch (e) { if (/duplicate/i.test(String(e?.message ?? e))) { const again = await find(); if (again) return again; } throw e; } };
   const teamIdOf = async key => (teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id)
     ?? (() => { throw new Error(`linear: no team ${key}`); })();
   const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`,
@@ -86,7 +86,7 @@ export function linear({
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
     limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
-    repoFallback: id => teamRepos[teamOfId(id)] ?? null,
+    repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);

@@ -18,7 +18,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `outcome-factory.json` | The settings. Every top-level field is below, with the main `adapters` fields; a test keeps the top-level list whole. The schema (`schemas/config.json`) names the rest, such as `agent.timeout`, `agent.model`, `agent.permissionMode` and `agent.silent`. |
 | `runbooks/*.json` | One runbook per job kind: the steps that make a ticket's goal true. |
 | `workflows/*.json` | A workflow: a runbook made of other runbooks, run in order. |
-| `index/*.md` | The index file an agent step starts from: what to read and what to do. |
+| `index/*.md` | Your own lines for an agent step's instructions. The engine ships the instructions themselves and reads them at each step; this file holds only the lines you add, and the engine never writes it. |
 | `tools.json` | The tools this config needs. `install` checks each one. |
 
 ## `outcome-factory.json`
@@ -44,12 +44,12 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
+| `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
 | `update` | `{}` | `auto` (default true) installs a newer release; `everyMinutes` (default 5, at least 5) is the check interval; `everyHours` still works and wins when set. |
 | `updaters` | `[]` | Tools that update themselves on a machine: each `{ "tool", "machine", "version" }`, where `version` is the `sh` command that prints the installed version. A blocked question of how a listed tool's version reaches its machine is not asked: the step waits, `serve` reads the version back every 5 minutes, and a match logs a `release-wait` entry and resumes the run. See `outcome-factory serve`. |
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
-| `proofCanary` | off | A private throwaway repository (`repo`, also in `adapters.repos`) and a work stream (`stream`, default `OF-System`): the live proof canary runs there once after each engine update and raises an alarm on a failure. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |
 | `screen` | `{}` | The outbound screen: `protected` paths, known `hosts`, `wordsFile`, the private word list, and `wordsSources`, the files it is made from (a list older than them refuses). |
@@ -116,12 +116,12 @@ A review judges work only, never a line that has a proof. The `proof-check` runb
 proofs, the engine starts one run of it on that outcome, on one of its work stream's slots, beside the outcome's own run. One
 session reads every due proof (the cheapest model, `models.check`; a judged-text source uses `models.judge`, else the configured
 model) and gives one check-in for each; the engine counts them, sets each line's state and closes a met line. Its instructions are
-`index/proof-check.md` (the engine's own copy when the config has none). A paused work stream, or one with 0 slots, starts no check
+`index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
 and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
 
 When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
-ticket under the line; the proof locks until it is done, then is checked again), cannot read (an unread check-in with the reason; a
+ticket under the line; the proof keeps counting while it is open, and the line closes once it is done and a good reading follows), cannot read (an unread check-in with the reason; a
 ticket only when the same reason repeats) or proof is wrong (the corrected proof is saved through the edit route; a looser target is
 one question to the owner). It investigates and files, and never writes a fix itself. At most one open ticket filed by a proof is under
 a line at a time.
@@ -183,7 +183,7 @@ says `kind: "gate"`.
 | `id` | The step name, unique in the runbook. |
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
 | `run` | For `code`: the call, such as `github.pr.open`, `github.pr.arm`, `tracker.comment`. |
-| `index` | For `agent`: the index file, relative to this folder. `doctor` fails when it is missing. |
+| `index` | For `agent`: the index file, relative to this folder. `doctor` fails when neither the engine nor this folder has one of that name. |
 | `when` | For `agent`: the id of a built-in check, such as `watch.fresh`. The agent starts only when the check says yes; else the step is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
@@ -200,7 +200,7 @@ says `kind: "gate"`.
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `denyServers` | For `agent`: a list of tool server names this step does not start. Overrides `agent.denyServers`. |
 | `silent` | For `agent`: seconds without output before the step fails. |
-| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The earlier step outputs are not counted and are never cut. |
+| `promptBudget` | For `agent`: the most characters of input to send; the largest inputs are cut first. The instruction text counts but is never cut, and neither are the earlier step outputs. |
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |

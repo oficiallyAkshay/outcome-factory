@@ -58,7 +58,7 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 
 | Setting | Value | Meaning |
 | --- | --- | --- |
-| `cells` | 4 | The cells the burst may run. |
+| `cells` | 4 | The cells the burst may run. After the first start this is the `railway` slot count in the change record ([slots](slots.md)): `PUT /api/cells/limits` and `outcome-factory slots set railway <n>` write it, 0 to `maxCells`, and a hand edit of the file does not apply. |
 | `maxCells` | 4 | The most cells alive at once, whatever asks. |
 | `endsAt` | `2027-01-03T19:00:00-05:00` | Jan 3 2027, 7 PM Eastern: every cell stops and no burst opens after it. |
 | `idleMinutes` | 20 | A cell with no run for 20 minutes stops. |
@@ -80,6 +80,8 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 7. When the burst limit is lower than the cells alive, free cells stop; a busy cell finishes its run.
 
 When the last cell has stopped, the burst stays open: the next ticket that waits starts a cell.
+
+A cell that turns healthy is asked for its own sheet (`<cmd> sheet --host <cell address>`) before a step goes to it; a cell never holds `none`. A Railway slot with no running cell uses the newest sheet any cell sent, whatever its age. See [lanes](lanes.md#sheets).
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

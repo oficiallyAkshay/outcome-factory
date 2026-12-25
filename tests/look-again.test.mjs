@@ -13,6 +13,8 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
+import { writeProofs } from '../src/proof-write.mjs';
+import { releaseOldLookHolds } from '../src/step-fails.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
@@ -122,6 +124,16 @@ test('a look-again on a process that has already ended is refused with the news'
   assert.equal(s.db.runsOf('W-1')[0].state, 'done');
 });
 
+test('a look-again on an ended process given again after its send-back is no fault: the engine sets the look itself', async () => {
+  const gone = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the export job runs', watches: { type: 'process', pid: 2147483000 } } }); };
+  const s = world([gone, gone, 'The job had ended. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.ok(!s.held()?.output.failure, 'the second answer is no fault and asks nothing');
+  assert.equal(s.held().output.thing.type, 'time', 'the engine names the time');
+  assert.deepEqual(s.filed(), []);
+});
+
 test('the RESULT line takes the look, and the prompt says when to use it', () => {
   const r = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":120}');
   assert.equal(r.waitsFor, LOOK);
@@ -183,10 +195,11 @@ test('a part that is other work is still filed beside a part that still runs, an
 const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
   { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
 const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason, watches: { type: 'process', pid: process.pid } } }); };
-function shipping(answers, { commits = true } = {}) {
+function shipping(answers, { commits = true, proof = false } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app', ...(proof && { parent: 'O', line: 1 }) });
+  if (proof) { db.upsertTicket({ id: 'O', source: 'local', title: 'Outcome', body: '## Done when\n- The count is zero', job: 'review', intent: 'open' }); writeProofs(db, 'O', [{ line: 1, proof: PAGE }]); }
   const s = { db, told: [], prs: [], bodies: [], ahead: commits, starts: 0, add: ms => (t += ms) };
   const hub = {
     changed: async () => s.ahead, push: async () => 'pushed',
@@ -295,10 +308,9 @@ test('a build that waits only for time is held until that time, does not fail an
   assert.deepEqual(s.filed(), []);
 });
 
-test('a wait for time with no reason, a time past or a time more than a day away is sent back, then fails as a wrong shape', async () => {
+test('a wait for time with no reason or a time more than a day away is sent back, then fails as a wrong shape', async () => {
   for (const [name, mk, why] of [
     ['no reason', db => timeWait(db.now() + 60_000, ''), /gives no reason/],
-    ['past', db => timeWait(db.now() - 1), /already passed/],
     ['too far', db => timeWait(db.now() + 25 * 3600_000), /more than a day away/],
     ['no time', () => timeWait('soon'), /no end time/],
   ]) {
@@ -308,6 +320,27 @@ test('a wait for time with no reason, a time past or a time more than a day away
     assert.match(s.told[1], why, name);
     assert.match(s.held()?.output.failure?.error ?? '', /names no typed thing it watches/, name);
   }
+});
+
+test('a wait for a time that has passed is sent back once, then the engine sets the look itself and the step does not fail', async () => {
+  let s; const a = () => timeWait(s.db.now() - 1)(); s = world([a, a, 'Done. Tests: export 6/6.']);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.match(s.told[1], /already passed/);
+  assert.ok(!s.held()?.output.failure, 'no fault');
+  assert.equal(s.held().output.thing.type, 'time');
+});
+
+test('a hold from the old look-again shape fault ends now, and other holds stay', async () => {
+  const s = world([() => timeWait(s.db.now() + 60_000)()]), { db } = s;
+  await s.turn();
+  const held = db.waitingStep(db.runsOf('W-1')[0].id), later = db.now() + 3600_000;
+  const old = msg => db.setStep(db.runsOf('W-1')[0].id, held.id, 'waiting', { failure: { error: msg }, holds: 6, until: { kind: 'time', at: later } });
+  old('disk image is malformed');
+  assert.equal(releaseOldLookHolds(db), 0);
+  old('the agent waits to look again and names no typed thing it watches: it names no thing');
+  assert.equal(releaseOldLookHolds(db), 1);
+  assert.equal(db.waitingStep(db.runsOf('W-1')[0].id).output.until.at, db.now());
 });
 
 test('a redo of the run gives the look-again send-back once more, so the redo\'s own bare look is sent back, not failed', async () => {
@@ -324,4 +357,84 @@ test('a redo of the run gives the look-again send-back once more, so the redo\'s
 test('both look-again instructions name a time watch, so an agent that only waits for time gives a typed thing', () => {
   assert.match(lookCame({ n: 1 }), /"type":"time","at"/);
   assert.match(LOOK_BACK([], []).join ? LOOK_BACK([], []).join(' ') : String(LOOK_BACK([], [])), /"type":"time","at"/);
+});
+
+// A wait for time alone on a line with a proof repeats the proof's own check (live, 2026-12-23: a merged fix waited 720 minutes).
+const PAGE = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'web-page', url: 'https://example.test/', read: 'the title', select: 'field:count' }, readOn: 'anywhere' };
+const wait = watches => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 90, reason: 'the count must run over 12 hours', watches } }); };
+const hours = () => ({ type: 'time', at: 1_000_000_000 + 12 * 3600_000 });
+
+test('a time-only wait on a line with a proof goes back once, and the done that follows ends the ticket with no wait', async () => {
+  const s = world([wait(hours()), 'The fix is merged; the proof reads the count over time.']), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.match(s.told[1], /Done when line has a proof, which reads a number over time/);
+  assert.ok(!db.runsOf('W-1').some(r => r.state === 'waiting'), 'no wait is set');
+  assert.equal(db.runsOf('W-1')[0].state, 'done');
+});
+
+test('a time-only wait answered a second time stands: real work is left', async () => {
+  const s = world([wait(hours()), wait(hours())]), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2);
+  assert.ok(s.held(), 'the second answer stands and the ticket waits');
+});
+
+test('a time-only wait on a line with no proof waits at once, as before', async () => {
+  const s = world([wait(hours()), 'done']);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1);
+  assert.ok(s.held());
+});
+
+test('a wait for a process on a line with a proof waits at once, as before', async () => {
+  const s = world([wait({ type: 'process', pid: process.pid }), 'done']), { db } = s;
+  writeProofs(db, 'O', [{ line: 1, proof: PAGE }]);
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1);
+  assert.ok(s.held());
+});
+
+// Live, 2026-12-24: a run waited "for owner approval of the 10 remaining pictures" with a look in hours and no question was open.
+const ownerWait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 240, reason: 'owner approval of the 10 remaining pictures', watches: { type: 'time', at: 1_000_000_000 + 4 * 3600_000 } } }); };
+
+test('a wait for time whose reason names the owner is sent back once, then opens a question on its card', async () => {
+  const s = world([ownerWait, ownerWait]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 2, 'sent back once');
+  assert.match(s.told[1], /your reason says the owner must answer/);
+  const q = db.openQuestion('W-1');
+  assert.ok(q, 'a question is open');
+  assert.match(q.body.text, /owner approval of the 10 remaining pictures/);
+  assert.equal(s.held().output.asked, q.round);
+});
+
+// Live, 2026-12-24 (OSS-5164): a merged ticket on a line with a proof waited two looks only to read the proof's own number.
+test('a merged ticket whose looks only wait for time on a line with a proof ends done, with no further look', async () => {
+  const s = shipping([wait(hours()), wait(hours()), wait(hours())], { proof: true }), { db } = s;
+  const first = await s.go();
+  assert.equal(first.state, 'done', 'the merge ends it done, with no look set');
+  assert.ok(s.prs[0].merged);
+  assert.equal(s.prs.length, 1);
+});
+
+test('a merged time-only wait on a line with no proof still waits for its look', async () => {
+  const s = shipping([wait(hours())]);
+  const res = await s.go();
+  assert.equal(res.state, 'waiting');
+  assert.ok(s.prs[0].merged);
+});
+
+test('a merged ticket that names only a running part on a line with a proof ends done at the merge', async () => {
+  const s = shipping([RUNS], { proof: true });
+  const res = await s.go();
+  assert.equal(res.state, 'done');
+  assert.ok(s.prs[0].merged);
+});
+
+test('a running part on a line with no proof still waits for its look', async () => {
+  const s = shipping([RUNS, RUNS]);
+  assert.equal((await s.go()).state, 'waiting');
 });

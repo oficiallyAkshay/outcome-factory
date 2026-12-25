@@ -24,7 +24,7 @@ import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
 import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
 import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs';
-import { lookMethod, noteLook, staleMethod, readsLocked } from './proof-look.mjs';
+import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
@@ -128,7 +128,12 @@ export async function readDue(db, ticket, { run, sync = syncCheckouts, ctx } = {
       // A judged proof is read by an agent only when the fingerprint of its evidence changed (src/proof-print.mjs); a skipped read stores nothing.
       const l = lines.find(x => x.line === p.line), print = await fingerprint(p.source, { ...context(run, ctx), onEngine: p.readOn === ENGINE_MACHINE });
       if (print) prints[p.line] = print;
-      if (!manual && l && !decideRead(db, ticket.id, l, print).read) { skipped.push(p.line); continue; }
+      const d = !manual && l ? decideRead(db, ticket.id, l, print) : { read: true };
+      if (!d.read) {
+        // A proof read at most once a day says so on its line, with the next read (it is the line's last look, not a check-in).
+        if (d.next) noteLook(db, ticket.id, l, { at: db.now(), result: `not read now: ${d.why}; the next read is ${new Date(d.next).toISOString()}`, refusals: [], next: d.next });
+        skipped.push(p.line); continue;
+      }
       rest.push(p); continue;
     }
     const c = await codeRead(p, { run, sync, ctx }), stays = c.code === BOARD_CAUSE ? stayReason(db, ticket.id, lines.find(x => x.line === p.line), p) : null;
@@ -168,10 +173,10 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       const p = [...due.proofs, ...coded].find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
       const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
       if (old) older.add(n);
-      // A line locked while the run read (a build ticket filed under it) takes no check-in, unless its proof is read while locked
-      // (src/proof-typed.mjs readsLocked): that check-in is stored and shown, and never counts until the lock opens.
-      if (manual && lockOn(db, id, l).locked && !readsLocked(l.proof)) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]);
-      else if (!lockOn(db, id, l).locked || readsLocked(l.proof)) db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}) }]);
+      // A line locked while the run read (src/proof-typed.mjs locksReads: a judged-text proof on a clock faster than a day, and a build
+      // ticket filed under its line) takes no check-in. Every other proof takes its check-in whatever tickets are open.
+      if (lockOn(db, id, l).locked) { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
+      else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
@@ -183,7 +188,8 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     // clears the causes of the machine and its checkouts for every line held by them (src/proof-unread.mjs).
     for (const p of coded) {
       const l = lines.find(x => x.line === p.line);
-      if (!l?.proof || older.has(p.line) || lockOn(db, id, l).locked) continue;
+      // An unread source files no fix while a build ticket is open: the source may not exist yet.
+      if (!l?.proof || older.has(p.line) || lockOn(db, id, l).open) continue;
       if (p.checkIn.unread !== true) { if (p.source.type === 'command') for (const code of MACHINE_CODES) clearUnread(db, code); continue; }
       await fileUnreadFix(db, adapters, id, l, run, p.readOn ?? l.proof.readOn, rules.filing?.alarms);
     }
@@ -226,7 +232,7 @@ export async function checkNow(db, outcome, l, { run, paused = false, sync = syn
   const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
   if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
   if (!l.proof) no('no_proof', `line ${l.line} has no proof`);
-  if (l.state === 'met' || l.mark?.state === 'met') no('met', `the proof of line ${l.line} is met`);
+  if (l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock)) no('met', `the proof of line ${l.line} is met`);
   const lock = lockOn(db, outcome, l);
   if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
   if (asked(db, outcome).has(l.line)) no('held', `an open question watches line ${l.line}: its proof waits for the answer`);

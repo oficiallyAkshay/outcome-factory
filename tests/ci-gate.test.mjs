@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { FILES_LEG_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
+import { FILES_LEG_LIMIT, MAIN_MAC_LIMIT, MAC_SHARDS, SHARDS, changedTests, legs, macChanged, stages } from '../scripts/gate-legs.mjs';
 
 const dir = fileURLToPath(new URL('../.github/workflows/', import.meta.url));
 const gate = readFileSync(dir + 'gate.yml', 'utf8');
@@ -61,10 +61,17 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
 const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
 const LINUX = [22, 24].flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
 
-test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on both', () => {
+test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on the other', () => {
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
   assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
+  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1']);
+});
+
+test('ci-gate: main\'s whole macOS legs get 25 minutes, and the Linux legs keep the limit of the job', () => {
+  const rows = legs('push', false);
+  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT]);
+  assert.equal(MAIN_MAC_LIMIT, 25);
+  assert.ok(rows.filter((r) => r.os !== 'macos-latest').every((r) => r.limit === undefined));
 });
 
 test('ci-gate: a pull request that changes tests gets one macOS leg with only those files and a 5 minute limit; a platform change gets today\'s legs and no extra one; no test change gets none', () => {
@@ -124,8 +131,8 @@ test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full com
 
 test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
   const mac = block(gate, 'test-mac');
-  assert.match(mac, /needs: \[scope, test\]/, 'macOS waits for the Linux job');
-  assert.match(mac, /if: needs\.test\.result == 'success'/, 'a failed Linux leg leaves macOS unstarted');
+  assert.match(mac, /needs: \[scope, test, newest\]/, 'macOS waits for the Linux job and the newest check');
+  assert.match(mac, /if: needs\.test\.result == 'success' && needs\.newest\.outputs\.run == 'true'/, 'a failed Linux leg or an older main commit leaves macOS unstarted');
   assert.match(mac, /fromJSON\(needs\.scope\.outputs\.mac\)/);
   assert.match(block(gate, 'test'), /fromJSON\(needs\.scope\.outputs\.legs\)/);
   assert.match(block(gate, 'scope'), /mac: \$\{\{ steps\.legs\.outputs\.mac \}\}/);
@@ -136,6 +143,20 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   assert.deepEqual(names(tests.after), ['macos-latest 24 1/1']);
   assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
   const push = stages('push', false);
-  assert.deepEqual(names(push.first), [...LINUX, 'macos-latest 22 1/1', 'macos-latest 24 1/1']);
-  assert.deepEqual(push.after, []);
+  assert.deepEqual(names(push.first), LINUX);
+  assert.deepEqual(names(push.after), ['macos-latest 22 1/1']);
+});
+
+test('ci-gate: an older main commit skips its macOS test and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
+  const n = block(gate, 'newest');
+  assert.match(n, /needs: \[scope, test\]/);
+  assert.match(n, /commits\/main/);
+  assert.match(n, /\$head" = "\$GITHUB_SHA"/, 'compares main\'s head with this run\'s commit');
+  assert.match(n, /\$EVENT" != push \]; then echo run=true/, 'a pull request always runs it');
+  assert.match(n, /unreadable: the macOS test runs/, 'an unreadable main runs it');
+  assert.doesNotMatch(n, /cancel/i);
+  assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
+  const g = block(gate, 'gate');
+  assert.match(g, /needs: \[[^\]]*newest[^\]]*\]/);
+  assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
 });

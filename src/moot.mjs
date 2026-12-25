@@ -136,11 +136,12 @@ export function readersOf({ db, adapters = {}, rules = {} }) {
 // A wait only for time to pass (no ticket, pull request, release or process ends it): { type: 'time', at } with `at` a time in the future,
 // as epoch milliseconds or an ISO date, and the reason the result gives. It must end within a day, so it never goes on for ever. The wait
 // is held until `at` ({ thing, ms }); a time that has passed, one too far off or one with no reason is a fault.
+export const PAST_TIME = 'the time to wait for has already passed, so a wait would end at once: go on with the work';
 function timeLook(db, w, reason) {
   const at = typeof w.at === 'string' ? Date.parse(w.at) : w.at, now = db.now();
   if (!Number.isFinite(at)) return { fault: 'a time to wait for names no end time: give "at" as a date or as milliseconds' };
   if (!String(reason ?? '').trim()) return { fault: 'a wait for time gives no reason: say in "result" what the time is for' };
-  if (at <= now) return { fault: 'the time to wait for has already passed, so a wait would end at once: go on with the work' };
+  if (at <= now) return { fault: PAST_TIME };
   if (at - now > LOOK_MAX_MS) return { fault: 'the time to wait for is more than a day away: a wait for time ends within 24 hours, and looks again then' };
   return { thing: { type: 'time', at }, ms: at - now };
 }
@@ -148,8 +149,15 @@ function timeLook(db, w, reason) {
 // What a "look-again" result names as the thing it watches (`watches`): { thing } when it is a ticket, pull request, release or process that
 // is still open; { fault } when it names no typed thing; { gone, thing } when the thing has ended (the agent gets its state and where its result is).
 export const NO_THING = 'it names no thing';
+// An agent often sends its one thing in a wrapper: a list of one, or a JSON text. Both name the thing; anything else names none.
+export function oneThing(w) {
+  if (typeof w === 'string') { try { w = JSON.parse(w); } catch { return null; } }
+  if (Array.isArray(w)) w = w.length === 1 ? w[0] : null;
+  return w && typeof w === 'object' && !Array.isArray(w) ? w : null;
+}
 export async function lookThing(db, w, { readers = {}, ticket, machine = hostname(), reason = '' } = {}) {
-  if (!w || typeof w !== 'object' || Array.isArray(w)) return { fault: NO_THING };
+  w = oneThing(w);
+  if (!w) return { fault: NO_THING };
   const t = { ...w };
   if (t.type === 'process') {
     t.machine ??= machine;

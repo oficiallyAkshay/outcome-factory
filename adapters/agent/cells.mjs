@@ -51,9 +51,12 @@ export function dropWrongStays(db) {
   return n;
 }
 
-// The cell limits the owner set in the app (PUT /api/cells/limits), else the settings: remoteSlots.slots and burst.cells. Read on
+// The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.
-export const limitOf = (db, kind, fallback) => { const v = db.kv(`${LIMIT}${kind}`); return v === null ? fallback : Number(v); };
+export const limitOf = (db, kind, fallback) => {
+  const v = db.slotCount?.(kind === 'remote' ? 'other-mac' : 'railway') ?? db.kv(`${LIMIT}${kind}`); // the slot count table; a row of an earlier version until the first start folds it in
+  return v === null ? fallback : Number(v);
+};
 
 // The burst cells (adapters/agent/railway.mjs) the engine knows, each { id, state, url, startedAt, upAt, idleSince, run }.
 export const burstCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(Boolean);
@@ -133,6 +136,7 @@ export function cellGone(db, runId) {
 export function farLost(db, runId, e, downSec, ticketId = null) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
+  db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
@@ -150,7 +154,7 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
-  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message);
+  } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
 
@@ -161,10 +165,13 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
 // than 2 x downSec after the last one starts a new count: no work went there between them, so nothing says it was out all that time.
 // farUp, a finished step there, ends the count and clears the alarm (the cleared alarm is the one line that says it is back).
 export const OUT = 'remote:out';
-function farHold(db, downSec, why) {
+// A host that answers "no lane with room" is up and full, not out (live, 2026-12-24: the alarm stood an hour on logins not read):
+// `full` holds it the same way, so runs go here, but starts no outage count and raises no alarm.
+function farHold(db, downSec, why, full = false) {
   const now = db.now(), win = downSec * 1000;
   db.kv(DOWN, now + win);
   db.kv(DOWN_WHY, String(why).slice(0, 600));
+  if (full) return;
   const was = (() => { try { return JSON.parse(db.kv(OUT) ?? 'null'); } catch { return null; } })();
   const since = was && now - was.last <= 2 * win ? was.since : now;
   db.kv(OUT, JSON.stringify({ since, last: now }));
@@ -185,6 +192,7 @@ export function farUp(db) {
 // connection that timed out as a job that may have started, exit 5), not to farLost.
 export const REPLAYED = /an identical request settled/i;
 export function farFailed(db, runId, e, downSec, branch = null) {
+  if (e?.remote) db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   // An answer the job runner gave again from its store (the same request, sent again) says nothing of the machine or the link.
   if (!e?.remote || e.pushRefused || e.limitHit || REPLAYED.test(String(e.message ?? '')) || String(placeOf(db, runId) ?? '').startsWith('burst:')) return;
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);

@@ -24,6 +24,7 @@ jobs:
       checks: ${{ steps.plan.outputs.checks }}
       order: ${{ steps.plan.outputs.order }}
       again: ${{ steps.plan.outputs.again }}
+      green: ${{ steps.plan.outputs.green }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -33,7 +34,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-  # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then no job after it runs.
+  # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then only the culprit job runs, and it answers "repaired".
   again:
     needs: plan
     if: needs.plan.outputs.again != '[]'
@@ -142,7 +143,7 @@ jobs:
   # The answer. It runs only when nothing before it failed (a failed checkout or setup gives no answer) and ends successfully.
   culprit:
     needs: [plan, again, decide, range, range-macos]
-    if: ${{ !cancelled() && needs.decide.result == 'success' && !contains(needs.*.result, 'failure') }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && (needs.decide.result == 'success' || needs.plan.outputs.again == '[]') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -158,3 +159,4 @@ jobs:
           CHECKS: ${{ needs.plan.outputs.checks }}
           ORDER: ${{ needs.plan.outputs.order }}
           REPEATED: ${{ needs.decide.outputs.repeated }}
+          REPAIRED_BY: ${{ needs.plan.outputs.green }}

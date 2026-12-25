@@ -98,8 +98,9 @@ export const CASES = [
       close(w.db, 'B1');
       await w.pass();
       expect(w.line().mark?.lock === undefined, 'the proof stayed locked after its build ticket was done');
+      expect(w.reads().length === 1, 'the unlocked proof was not read at once after its last ticket');
       await w.later(HOUR);
-      expect(w.reads().length === 1, 'the unlocked proof was not read on its clock');
+      expect(w.reads().length === 2, 'the unlocked proof was not read on its clock');
       return w;
     } },
   { name: 'a clock trigger is due at its time, not before',

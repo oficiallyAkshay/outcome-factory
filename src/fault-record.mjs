@@ -28,8 +28,26 @@ export const RAISED = {
   'worktree-branch': 'The run worktree is on a branch other than its own',
   'note-refused': 'The release note still broke the writing rules after every send-back',
   'not-a-work-tree': 'Git refused a command because the run folder is not a work tree',
+  'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
+// Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.
+export const REPORTERS = new Set(['src/faults.mjs', 'src/diagnose.mjs', 'src/posthog-watch.mjs']);
+const SKIP = [...REPORTERS].map(f => ROOT + f);
+// The names of the failed checks in the words of a checks-failed error, for an error that carries no `failing` list.
+const checkNames = m => (/^checks failed on pull request \d+: (.+)$/i.exec(String(m ?? ''))?.[1] ?? '').split(',').map(x => x.trim()).filter(Boolean);
+
+// Whether one record is untyped: a code outside the list, no step or last run, no place and no reason for none, a place where there can
+// be none, a place in a reporter, or a failed check without its check name or log lines. The idle engine has no step by its nature.
+export function untypedRecord(b) {
+  const row = CODES[b?.code];
+  if (!row) return true;
+  if (b.code !== 'idle' && (!b.step || b.step === NONE || !b.lastRun || b.lastRun === NONE)) return true;
+  if (!b.place?.file && !b.noPlace) return true;
+  if (b.place?.file && (row.place === 'none' || b.thrown === false || REPORTERS.has(b.place.file))) return true;
+  if (row.checks && (!b.checks?.names?.length || !String(b.checks?.log ?? '').trim())) return true;
+  return false;
+}
 
 let commit;
 function commitOf() {
@@ -80,8 +98,9 @@ export function recordFault(db, spec) {
     if (!row) throw new Error(`no fault code ${spec.code}`);
     const { run, sid, e } = spec;
     const def = run && sid ? stepDef(db, run, sid) : {};
-    const thrown = !!spec.from?.thrown || (spec.from === undefined && e instanceof Error && typeof e.stack === 'string');
-    const place = spec.place ?? (row.place === 'code' && thrown ? codePlace(e.stack) : {});
+    // An error built to carry a verdict and never thrown (`notThrown`) has no place: its stack names only the detector that built it.
+    const thrown = !!spec.from?.thrown || (spec.from === undefined && e instanceof Error && typeof e.stack === 'string' && !e.notThrown);
+    const place = spec.place ?? (row.place === 'code' && thrown ? codePlace(e.stack, { skip: SKIP }) : {});
     const noPlace = place.file ? null : spec.from?.noPlace ?? (row.place === 'none' ? 'verdict' : thrown ? 'no-frame' : 'not-thrown');
     const tried = run && sid ? db.failCount?.(run, sid) ?? 0 : 0;
     const key = spec.key ?? `fault:${run}:${sid}:${tried}`;
@@ -94,7 +113,7 @@ export function recordFault(db, spec) {
       ...errorKind(e), thrown,
       ...(place.file ? { place } : { noPlace }),
       error: String(spec.error ?? e?.message ?? e ?? '').slice(0, TEXT),
-      ...(row.checks ? { checks: { names: e?.failing ?? [], tests: (e?.failedTests ?? []).map(t => t?.name ?? t).filter(Boolean), log: tail(e?.failedLog, LOG_LINES) } } : {}),
+      ...(row.checks ? { checks: spec.checks ?? checksOf(e, spec.error) } : {}),
       ...(spec.code === 'unknown' ? { retriesSpent: spec.retriesSpent ?? 0 } : {}),
       ...(spec.extra ?? {}),
     };
@@ -103,6 +122,14 @@ export function recordFault(db, spec) {
     try { db.alarm({ key: 'fault-record', text: `a fault record was not written: ${String(err?.message ?? err).slice(0, 200)}` }); } catch { /* the failure path goes on */ }
     return null;
   }
+}
+
+// The check evidence of a failed check: its names (from the error, else from its words), the failing tests, and the last log lines; with
+// no log read, the error's own words, marked, so the record still holds what the engine knew.
+function checksOf(e, error) {
+  const text = String(e?.message ?? error ?? e ?? '');
+  const log = tail(e?.failedLog, LOG_LINES);
+  return { names: e?.failing?.length ? e.failing : checkNames(text), tests: (e?.failedTests ?? []).map(t => t?.name ?? t).filter(Boolean), log: log || (text.trim() ? `log not read: ${text.slice(0, 300)}` : '') };
 }
 
 /** A step that failed: the record of its cause. `found` is what diagnose gave (null: none). */
@@ -120,7 +147,7 @@ export function recordWatched(db, kind, { run, step, idleSince, why } = {}) {
     const base = { code: kind, ticket: run?.ticket ?? NONE, run: run?.id, sid, source: kind, key: kind === 'idle' ? `fault:idle:${idleSince}` : `fault:${tag}`, extra: why ? { why } : undefined };
     if (kind === 'loop' && sid) {
       const last = db.keyed(`fault:${run.id}:${sid}:`).at(-1)?.body;
-      if (last) return recordFault(db, { ...base, code: last.code, suffix: last.suffix, from: { thrown: last.thrown, noPlace: last.noPlace }, error: last.error, place: last.place ?? {}, extra: why ? { why } : undefined });
+      if (last) return recordFault(db, { ...base, code: last.code, suffix: last.suffix, from: { thrown: last.thrown, noPlace: last.noPlace }, error: last.error, place: last.place ?? {}, checks: last.checks, extra: why ? { why } : undefined });
       return recordFault(db, { ...base, from: { thrown: false, noPlace: 'send-back' } });
     }
     if (kind === 'idle') return recordFault(db, { ...base, run: undefined, sid: undefined });

@@ -1,0 +1,1 @@
+A job that starts without the left-out tool servers and does not lack a tool now writes one clean live reading for the `jobs` trial, so `trial check jobs` keeps printing 1 while jobs run, not only after a trial run.

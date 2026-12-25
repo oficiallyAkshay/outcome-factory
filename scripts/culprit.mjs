@@ -82,7 +82,9 @@ export function pickRange(commits, passed, look = LOOK_BACK) {
 // commit means the red is repaired (or was never main's own), so a culprit run for the failed commit has nothing left to name.
 export function newerGreen(main, failed, passed) {
   const at = main.indexOf(failed), set = new Set(passed);
-  return at <= 0 ? null : main.slice(0, at).find((sha) => set.has(sha)) ?? null;
+  if (at < 0) return null;
+  if (set.has(failed)) return failed; // its own gate run passed on a rerun: the red is gone, and a rerun of the culprit run finds no failed job
+  return main.slice(0, at).find((sha) => set.has(sha)) ?? null;
 }
 
 export const label = (c) => [c.job, c.os, `node ${c.node}`, c.job === 'pack' ? (c.step === 'leak' ? 'leak scan' : 'npm pack') : c.tests.join('; ') || `shard ${c.shard}`].join(', ');
@@ -100,6 +102,10 @@ export function findCulprit({ failed, order, checks, results }) {
   if (results.length !== order.length * checks.length) throw new Error(`${results.length} results, ${order.length * checks.length} expected`);
   return order.find((sha) => failing.has(sha)) ?? failed;
 }
+
+// The answer for a failed commit whose red a newer green commit of main already repaired: there is nothing left to name, and the
+// answer is written all the same, so the commit does not count as unanswered.
+export const repairedAnswer = (failed, green) => ({ failed, culprit: 'repaired', pull: null, check: `repaired by ${green}` });
 
 export const answerOf = ({ failed, culprit, pull = null, checks }) => ({ failed, culprit, pull, check: checks.map(label).join(' | ') });
 
@@ -133,7 +139,7 @@ const commands = {
     const green = newerGreen(mainNow, failed, passedNow);
     if (green) { // stale: no job after plan runs, as each waits for a result of `again`
       console.log(`the red of ${failed} is repaired on main: ${green} passed the gate after it`);
-      out('checks', []); out('order', []); out('again', []);
+      out('checks', []); out('order', []); out('again', []); out('green', green);
       return;
     }
     const jobs = JSON.parse(await gh('api', `repos/${repo}/actions/runs/${process.env.RUN_ID}/jobs?per_page=100`, '--jq', '.jobs'));
@@ -157,8 +163,8 @@ const commands = {
       run: (cmd, args, env) => new Promise((ok) => {
         const chunks = [];
         const c = execFile(cmd, args, { env: { ...process.env, ...env }, maxBuffer: 256 * 1024 * 1024 }, () => {});
-        c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(d); });
-        c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(d); });
+        c.stdout.on('data', (d) => { process.stdout.write(d); chunks.push(Buffer.from(d)); }); // data is a string unless encoding is unset: Buffer.from takes both
+        c.stderr.on('data', (d) => { process.stderr.write(d); chunks.push(Buffer.from(d)); });
         c.on('close', (code) => ok({ code: code ?? 1, out: Buffer.concat(chunks).toString('utf8') }));
       }),
     };
@@ -179,8 +185,14 @@ const commands = {
     out('linux', linux);
     out('mac', mac);
   },
-  // answer <again folder> <range folder>: writes the annotation and the summary. Env: FAILED_SHA, CHECKS, ORDER, REPEATED.
+  // answer <again folder> <range folder>: writes the annotation and the summary. Env: FAILED_SHA, CHECKS, ORDER, REPEATED; REPAIRED_BY alone for a stale plan.
   async answer(againDir, rangeDir) {
+    if (process.env.REPAIRED_BY) { // a stale plan: no check ran, and the answer says the red is repaired
+      const answer = repairedAnswer(process.env.FAILED_SHA, process.env.REPAIRED_BY);
+      console.log(annotation(answer));
+      if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, `### broken-by\n\n\`${JSON.stringify(answer)}\`\n`);
+      return;
+    }
     const failed = process.env.FAILED_SHA, checks = JSON.parse(process.env.CHECKS), order = JSON.parse(process.env.ORDER), repeated = JSON.parse(process.env.REPEATED);
     const culprit = repeated.length ? findCulprit({ failed, order, checks: repeated, results: readResults(rangeDir) }) : 'did not repeat';
     const sha = /^[0-9a-f]{40}$/.test(culprit) ? culprit : failed;

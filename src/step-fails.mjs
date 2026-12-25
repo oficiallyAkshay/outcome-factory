@@ -63,11 +63,36 @@ export function parkIfStale(db, { ticket, sid, cause }, adapters = {}) {
 }
 
 // The alarm of a held step stays across runs until the step passes or the ticket ends.
+// A step no longer fails when it runs again or waits with no failure kept (a look-again, a question), whatever its state of passing.
+const failingNow = (db, ticket, sid, since) => {
+  const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
+  return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
+};
 export function clearStuckAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('engine:stuck:'))) {
     const t = db.ticket(a.ticket), sid = a.key.slice(`engine:stuck:${a.ticket}:`.length);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage) || lastPass(db, a.ticket, sid) > (a.first ?? 0)) db.clearAlarm(a.key);
+    const passed = !!t && lastPass(db, a.ticket, sid) > (a.first ?? 0);
+    const over = !t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage);
+    // Only a pass of the step, or the ticket ending as Done, is a recovery. A step that only runs again, or a ticket that is stopped,
+    // closed or cancelled with its step still failing, has not recovered: counting it filed a fix ticket for the alarm again and again.
+    if (passed || t?.stage === 'done') db.clearAlarm(a.key);
+    else if (over) db.clearAlarm(a.key, { counted: false });
+    else if (!failingNow(db, a.ticket, sid, a.first ?? 0)) db.clearAlarm(a.key, { counted: false });
   }
+}
+
+// A step held for a look-again that named no thing, or a time already past, failed on a shape the engine now accepts (it sets the look
+// itself). Its hold ran up to a day and kept the alarm. The hold ends now, so the step runs again under the current code.
+const OLD_LOOK_SHAPE = /waits to look again and names no typed thing it watches: (?:it names no thing|the time to wait for has already passed)/;
+export function releaseOldLookHolds(db) {
+  let n = 0;
+  for (const r of db.runsIn('waiting')) {
+    const held = db.waitingStep(r.id), u = held?.output?.until;
+    if (!held || u?.kind !== 'time' || u.at <= db.now() || !OLD_LOOK_SHAPE.test(String(held.output?.failure?.error ?? ''))) continue;
+    db.setStep(r.id, held.id, 'waiting', { ...held.output, until: { ...u, at: db.now() } });
+    n++;
+  }
+  return n;
 }
 
 // A merge-stuck alarm belongs to a ticket whose pull request waits. When the ticket ends (Done, closed or cancelled, by any path,

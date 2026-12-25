@@ -13,6 +13,9 @@ export const TYPES = {
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.vtt': 'text/vtt',
 };
+// The no-token address a question's page opens at: its own host name, which reaches only that page and plays its videos. Never stored:
+// the engine's port can change. `port` is the engine's port, or empty.
+export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
@@ -99,4 +102,30 @@ export function rangeOf(header, size) {
   let start, end;
   if (m[1] === '') { const n = Number(m[2]); if (n === 0) return 'bad'; start = Math.max(0, size - n); end = size - 1; } else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1); }
   return start > end || start >= size ? 'bad' : { start, end };
+}
+
+// A question that asks the owner to judge a page or a site names one the owner can open: a kept page or a preview. A localhost
+// address or a path on this machine is no way to see the work (the owner's browser is not on this machine).
+const LOCAL = /(?:\b(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/[^\s"'`)]*)?|\bfile:\/\/[^\s"'`)]+|(?<![\w.])\/(?:Users|home|private|tmp|var\/folders)\/[^\s"'`)]+)/gi;
+const HTML_PATH = /[\w./-]+\.html?\b/i;
+const ABOUT_PAGE = /\b(?:pages?|sites?|web\s?sites?|screens?|layouts?|designs?|mock-?ups?|looks?)\b/i;
+export function pageLack({ text = '', body = '', choices = [], page = null, preview = null } = {}, { html = false } = {}) {
+  const all = [text, body, ...(choices ?? []).map(c => (typeof c === 'string' ? c : `${c?.label ?? ''} ${c?.description ?? ''}`))].map(String).join('\n');
+  const faults = [];
+  const local = [...new Set(all.match(LOCAL) ?? [])];
+  if (local.length) faults.push(`your question gives ${local.slice(0, 3).map(l => `"${l.slice(0, 80)}"`).join(', ')}, a localhost address or a path on this machine, and the owner cannot open that`);
+  const named = !!(page?.path || preview?.commit);
+  if (!named && (local.length || HTML_PATH.test(all) || (html && ABOUT_PAGE.test(all)))) faults.push('it asks him to judge or pick from a page or a site, and names no page and no preview');
+  return faults;
+}
+export const PAGE_ASK = (faults, text) => `The engine refused your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
+  + 'Ask it again (status blocked) with the page the owner opens: "page": {"path": "<the HTML file in your folder>", "title": "<a short title>"}, or "preview": {"commit": "<the commit sha you pushed>"} when the repository has a preview command. Give pictures beside it, never in its place, and write no localhost address or path of this machine in the question.';
+
+// The HTML files the branch adds or changes against the default branch, or [] when git cannot say.
+export async function changedHtml(dir, exec) {
+  if (!dir) return [];
+  for (const base of ['origin/main', 'main', 'origin/master', 'master']) {
+    try { return String(await exec(dir, ['diff', '--name-only', `${base}...HEAD`])).split('\n').filter(f => MARKUP.test(f)); } catch { /* next base */ }
+  }
+  return [];
 }

@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
-    'filePlan', 'capOut', 'pickedOnce', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -167,6 +167,14 @@ test('gateFailBack: a failed gate with no findings list goes back for the list',
   assert.deepEqual(entry('gateFailBack')(mk({ out: { status: 'done', gate: 'pass' } }).c), GO);
 });
 
+test('gateFailBack: a redo of the run opens the gate-fail send-back again, so the redo is sent back, not stopped', async () => {
+  const { c, db } = mk({ out: { status: 'done', gate: 'fail' } });
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:build/merged:1', body: { text: 'The checks failed' } });
+  assert.equal(entry('gateFailBack')(c).back.key, 'gate-fail:r1:build/make:redo1');
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+});
+
 test('gateAgree: a failed gate with an empty findings list goes back', () => {
   assert.equal(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c).back.key, 'gate-agree:r1:build/make');
   assert.deepEqual(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [], leftOut: ['x'] } }).c), GO);
@@ -275,4 +283,76 @@ test('buildFindings: findings of a passed gate that are nobody\'s call stay in t
   const { c } = mk({ found: [{ key: 'k', title: 'K', needsOwner: false }], out: { status: 'done', gate: 'pass' } });
   assert.deepEqual(await entry('buildFindings')(c), GO);
   assert.deepEqual(c.out, { status: 'done', gate: 'pass' });
+});
+
+// A ticket that owes tickets after the owner's yes cannot close before they are filed (replays the case: the owner approved, the
+// build ended done saying the tickets come later, and gave no plan).
+function owing(out) {
+  const m = mk({ out: { status: 'done', result: 'Build tickets for lines 2 to 4 are filed after his ruling', noChange: true, ...out } });
+  m.db.upsertTicket({ id: 'G-1', source: 'test', title: 'The goal', body: '## Done when\n- Line one\n- Line two\n- Line three', job: 'review', intent: 'open' });
+  m.db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The owner rules on the design\n- After his ruling it files the build tickets for the next lines', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  m.c.ticket = m.db.ticket('T-1');
+  return m;
+}
+
+test('filingOwed: a done result that says the tickets come later, with no plan, goes back once', async () => {
+  const { c } = owing({});
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make');
+  assert.match(a.back.text, /owes tickets/);
+});
+
+test('filingOwed: the same result a second time raises one alarm naming the goal and its lines, and the step fails', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  const a = await entry('filingOwed')(c);
+  assert.ok(a.fail);
+  const al = db.alarms().filter(x => x.key === 'filing-owed:T-1');
+  assert.equal(al.length, 1);
+  assert.match(al[0].text, /goal G-1/);
+});
+
+test('filingOwed: a result with a filing receipt closes as before', async () => {
+  const { c } = owing({ filingReceipt: ['G-2'] });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a ticket whose Done when owes no filing is left alone', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'built' } });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: an alarm-fix ticket whose text says the engine files no other ticket owes no filing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'fixed' } });
+  c.db.upsertTicket({ id: 'T-9', source: 'test', title: 'Fix the recurring alarm x', body: 'Goal\n\n## Done when\n- The engine files no other ticket for filing-owed while this one is open\n- The alarm stops being raised', job: 'build', intent: 'open' });
+  c.ticket = c.db.ticket('T-9');
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
+  const { unservedGoals, unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  db.upsertTicket({ id: 'G-1', source: 'test', title: 'The goal', body: '## Done when\n- Line one\n- Line two\n- Line three\n  No ticket builds this line', job: 'review', intent: 'open' });
+  const opts = { open: t => t.id === 'G-1', asked: () => false };
+  const got = unservedGoals(db, opts);
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0].lines.map(l => l.line), [2]);
+  assert.ok(!got[0].lines.some(l => /three/i.test(l.text)));
+  unservedPass(db, opts); unservedPass(db, opts);
+  assert.equal(db.alarms().filter(a => a.key === 'unserved:G-1').length, 1);
+});
+
+test('unservedPass: a filing-owed alarm stands while its ticket owes filing, and clears once the ticket owes none', async () => {
+  const { unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  const opts = { open: () => false, asked: () => false };
+  db.alarm({ key: 'filing-owed:T-1', ticket: 'T-1', text: 'T-1 ended done with tickets owed and none filed.' });
+  unservedPass(db, opts);
+  assert.ok(db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The engine files no other ticket while this one is open', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.alarm({ key: 'filing-owed:GONE-1', ticket: 'GONE-1', text: 'x' });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:GONE-1'));
 });

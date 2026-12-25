@@ -39,7 +39,25 @@ export function setNotesHow(db, ticket, run, how) {
   return true;
 }
 
+// One instruction in the handover, whole up to INSTRUCTION_CHARS. An answer (src/questions.mjs answerInstruction) puts the choice and the
+// words first and the question after; a long question loses its end. Any other long instruction keeps its end and says what was left out.
+export const INSTRUCTION_CHARS = 4000;
+const ANSWER = /^You asked: ([\s\S]*?)\nThe owner answered: ([\s\S]*)$/;
+export function instructionText(i, max = INSTRUCTION_CHARS) {
+  const t = String(i), m = ANSWER.exec(t);
+  if (m) {
+    const [, q, a] = m, room = Math.max(0, max - a.length);
+    const asked = q.length <= room ? q : `${q.slice(0, room)} [${q.length - room} characters of the question left out]`;
+    return `The owner answered: ${a}\nYou had asked: ${asked}`;
+  }
+  return t.length <= max ? t : `[the first ${t.length - max} characters are left out] ${t.slice(-max)}`;
+}
+const fromOwner = i => ANSWER.test(String(i));
+
 const list = (a, n = 30) => (a.length ? a.slice(0, n).join(', ') + (a.length > n ? ` and ${a.length - n} more` : '') : 'none');
+
+// The instructions of the owner and the answers first, newest first; the others after them in the order they came.
+const ordered = all => [...all.filter(fromOwner).reverse(), ...all.filter(i => !fromOwner(i))];
 
 // The handover text. saved: the entry used. info: what open did (worktree.mjs resumed). restored: restoreKept's result.
 // changed: { instructions: [...], ticketChanged: bool }. last: the last message the engine saw from the session (masked), or null.
@@ -47,8 +65,8 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
   const at = saved.at ? new Date(saved.at).toISOString() : 'an unknown time';
   const why = `${saved.cause ?? 'unknown'} at ${at}${saved.machine ? ` on ${saved.machine}` : ''}${saved.minutes != null ? `, after ${saved.minutes} minutes` : ''}`;
   const since = [
-    changed.ticketChanged ? 'the ticket text or its fields changed' : null,
-    ...(changed.instructions ?? []).map(i => `instruction: ${String(i).slice(0, 300)}`),
+    changed.ticketChanged ? (changed.ticket ? `the ticket changed since the save. Its new title: ${changed.ticket.title ?? ''}\nIts new text, whole:\n${changed.ticket.body ?? ''}\n` : 'the ticket text or its fields changed') : null,
+    ...ordered(changed.instructions ?? []).map(i => `instruction: ${instructionText(i)}`),
     info.brought?.length ? `main brought in ${info.brought.length} commit${info.brought.length > 1 ? 's' : ''}: ${list(info.brought, 8)}` : null,
     info.conflicts?.length ? `taking in main conflicted and was undone, so the branch stays at the saved work; the conflicting files are ${list(info.conflicts)}. Settle them first` : null,
     info.reachedMain ? 'the work of the branch already reached main, so this run starts from main' : null,
@@ -69,6 +87,11 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
 
 // Every named part is in the text.
 export const handoverWhole = text => typeof text === 'string' && HANDOVER_PARTS.every((n, i) => text.includes(`${i + 1}. ${n}:`));
+
+// A session of the stopped run is cut off on the machine of its stop: the start that writes its record before the agent call says so until the
+// call goes on in that session (adapters/agent/cli.mjs), so a start stopped on the way (a shutdown, a kill) still gives its reason.
+export const UNBEGUN = 'the start was stopped before the session began';
+export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { machine: saved.machine, runs: [saved.run] }).length ? UNBEGUN : undefined);
 
 // Opens the worktree through the real resume path. db: when given, the entry is written and the alarm is raised. Returns
 // { path, handover, entry } (handover and entry are null when the ticket has no saved entry, or this start was already written).
@@ -100,15 +123,26 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const restored = restoreKept(path, saved, copy ? { copy } : {});
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
   const again = before.some(e => e.body.saved === saved.key);
-  const handover = handoverText({ saved, info, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
-  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)));
-  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved) };
+  const handover = handoverText({ saved, info, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
+  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
+  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }) };
   let entry = null;
   if (db && !again) {
     entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
     db.addEntry(entry);
+    nameOlder(db, ticket, run, saved, handover);
   }
   return { path, handover: again ? null : handover, entry: entry ?? { body }, restored };
+}
+
+// Every earlier saved stop of the ticket that no start names is named by this start too, so a stop saved after a newer one (or while a
+// start was under way) never reads as a start with no resumed record (src/stops-cold.mjs).
+function nameOlder(db, ticket, run, saved, handover) {
+  const all = db.entries(ticket.id, 'resumed');
+  for (const e of db.entries(ticket.id, 'saved')) {
+    if (e.key === saved.key || e.body.run === run || all.some(r => r.body.saved === e.key)) continue;
+    db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(x => x.body.run === run).length + 1}`, body: { run, saved: e.key, start: null, handover, how: 'handover', holds: true, why: 'a later saved stop of the ticket carries this work on', notes: notesHow(saved) } });
+  }
 }
 
 // A run with no repository: its kept files come back into its own folder, and one entry is written.
@@ -116,10 +150,61 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   if (!saved) return { handover: null, entry: null };
   const restored = restoreKept(folder, saved, copy ? { copy } : {});
   const before = db.entries(ticket.id, 'resumed').filter(e => e.body.run === run);
-  const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved) };
+  const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
+  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
   const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
   db.addEntry(entry);
+  nameOlder(db, ticket, run, saved, handover);
   return { handover, entry, restored };
 }
+
+// ---- The agent session of a cut-off step ----
+// Every agent call writes a `session:<run>:<step>:<n>` entry when its first (init) line arrives: the session id, the machine, the account and
+// the folder it runs in. A session that is killed leaves no result line, so this entry is the only record of its id.
+export function recordSession(db, { ticket, run, step, sessionId, machine, account = null, folder = null }) {
+  const mine = db.entries(ticket, 'session').filter(e => e.body.run === run && e.body.step === step);
+  if (mine.at(-1)?.body.sessionId === sessionId) return null; // a send-back resumes the same session: it is on record
+  const entry = { ticket, kind: 'session', key: `session:${run}:${step}:${mine.length + 1}`, body: { run, step, sessionId, machine, account, folder } };
+  db.addEntry(entry);
+  return entry;
+}
+
+// A session ended when the step got an answer from it (its proof entry, written by the runner) or a fatal stop of the session itself. A
+// passing fault (a rate limit, an outage, a lost login) leaves it cut off.
+const ended = p => !p.isError || /^error_/.test(p.subtype ?? '');
+
+// The newest cut-off session of this step on this machine: one of this run (a restart inside the run) or of the run the saved entry names
+// (a new run). A step that ended with an answer or a fatal fault is not continued. Returns the session entry's body, or null.
+export function cutSession(db, { ticket, step, run, machine, saved = null }) {
+  return cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { step, machine, runs: [run, saved?.run] }).at(-1)?.body ?? null;
+}
+
+// The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of
+// the stopped run on the machine of its stop): the session entries on that machine, of one of `runs`, of `step` when given, that no answer
+// or fatal stop of the session ended. sessions, proofs: entries of one ticket ({ body }).
+export function cutSessionOf(sessions, proofs, { step, machine, runs }) {
+  const answered = new Map(proofs.filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
+  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r)
+    && !(answered.has(e.body.sessionId) && ended(answered.get(e.body.sessionId))));
+}
+
+// Every start writes a record for the newest saved stop, whichever way it began (no repository, or a stop saved after the start's own record).
+// A stop that some record already names is left alone. Returns the entry written, or null.
+export function ensureResumed({ db, run, ticket, saved, instructions = [], last = null }) {
+  if (!saved || db.entries(ticket.id, 'resumed').some(e => e.body.saved === saved.key)) return null;
+  const handover = handoverText({ saved, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
+  const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === run).length + 1}`, body: { run, saved: saved.key, start: null, handover, how: 'handover', holds: true, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) } };
+  db.addEntry(entry);
+  return entry;
+}
+
+// The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
+export function patchResumed(db, key, patch) {
+  const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(key);
+  if (!row) return;
+  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+}
+
+// The newest `resumed` entry of a run: { key, body } or null.
+export const newestResumed = (db, ticket, run) => db.entries(ticket, 'resumed').filter(e => e.body.run === run).at(-1) ?? null;

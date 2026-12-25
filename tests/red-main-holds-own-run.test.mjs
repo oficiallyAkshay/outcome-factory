@@ -35,6 +35,23 @@ test('a run that waits for the checks of its own pull request lets a new run sta
   assert.ok(seen.has('B-1'));
 });
 
+test('an agent that worked past its step time holds its own run only', async () => {
+  const { seen, reason } = await held({ kind: 'transient', timedOut: true }, 'claude timed out after 3600000 ms');
+  assert.ok(seen.has('B-1'));
+  assert.doesNotMatch(reason, /so no new run starts/);
+});
+
+test('an agent past the runner limit waits to try again and a new ticket starts in the same pass', async () => {
+  const { seen, reason } = await held({ kind: 'transient', agentTimeout: true }, 'agent step make did not finish within 3610 s');
+  assert.ok(seen.has('B-1'));
+  assert.doesNotMatch(reason, /so no new run starts/);
+});
+
+test('a git command that timed out still holds new starts', async () => {
+  const { seen } = await held({ kind: 'transient', timedOut: true }, 'git timed out after 60000 ms');
+  assert.ok(!seen.has('B-1'));
+});
+
 test('a real fault of the machine still holds new starts', async () => {
   const { seen, reason } = await held({ kind: 'transient', code: 'ENOTFOUND' }, 'fetch failed: getaddrinfo ENOTFOUND api.example.com');
   assert.ok(!seen.has('B-1'));

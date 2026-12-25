@@ -4,7 +4,7 @@ One page per command of the `outcome-factory` CLI.
 
 | Command | What it does |
 | --- | --- |
-| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow and index files, copied from `template/`. The board is local unless Linear is asked for. |
+| [init](init.md) | Writes a starting config folder: the config file, runbooks, a workflow, copied from `template/`. The board is local unless Linear is asked for. |
 | [goal](goal.md) | Types a goal onto the local board. It becomes a ticket that runs the outcome review. |
 | [file](file.md) | Files a whole outcome from one filing plan through the engine's door, and prints the receipt. |
 | [open-stream](open-stream.md) | Opens a work stream for a new repository: seeds it, protects it, clones it, makes the tracker labels, and adds it and its lane to the config. |
@@ -23,8 +23,10 @@ One page per command of the `outcome-factory` CLI.
 | [memory](memory.md) | Prints the resident memory of serve, the app, its web view and each job's wrapper, agent and tool servers, by part. |
 | [trial](trial.md) | Prints `1` when a memory change is on with a valid trial record and clean live readings, else `0`; `--unproved` counts the changes on without a valid record. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
+| [slots](slots.md) | Sets one slot count (total, other Mac, Railway) with a change record, and checks the counts. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
+| [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
 | [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
 | [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
@@ -37,6 +39,7 @@ One page per command of the `outcome-factory` CLI.
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |
+| [files](files.md) | Shows the stored files beside the work database; `files empty` drops their second copy from the database, `files keep` puts it back, `files shrink` returns the freed space to the disk. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)

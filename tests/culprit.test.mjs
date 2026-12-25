@@ -104,7 +104,7 @@ test('the failed legs and the pack steps that can run again become checks', asyn
     { id: 8, name: 'test (ubuntu-latest, 24, 2/5)', conclusion: 'success' },
     { id: 9, name: 'pack', conclusion: 'failure', steps: [{ name: 'Run node scripts/leak-scan.mjs', conclusion: 'failure' }] },
   ];
-  const log = 'x\n✖ parses a row (3ms)\n  test at file:///home/runner/work/r/r/tests/b.test.mjs:10:3\n';
+  const log = 'x\n✖ parses a row (3ms)\n  test at file:///srv/work/r/r/tests/b.test.mjs:10:3\n';
   const r = await parseFailed(jobs, async (id) => (id === 7 ? log : ''));
   assert.deepEqual(r.unrunnable, []);
   assert.deepEqual(r.checks[0], { job: 'test', os: 'ubuntu-latest', node: 22, shard: '2/5', tests: ['parses a row'], files: ['tests/b.test.mjs'] });
@@ -150,7 +150,38 @@ test('a culprit run stops when a newer commit of main passed the gate, and runs 
   assert.equal(newerGreen(main, 'C', ['A', 'D']), 'D', 'the repair on main is a newer green commit');
   assert.equal(newerGreen(main, 'C', ['A', 'B']), null, 'older passes say nothing');
   assert.equal(newerGreen(main, 'E', ['D']), null, 'the failed commit is the newest');
+  assert.equal(newerGreen(main, 'E', ['E']), 'E', 'the failed commit passed on a rerun of its gate run');
   assert.equal(newerGreen(main, 'Z', ['E']), null, 'a commit outside the list is not judged');
   assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
   assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
+});
+
+test('exec writes a result and exits 0 for a check that prints and fails, or passes', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const script = fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url));
+  const run = (body) => {
+    const dir = mkdtempSync(join(tmpdir(), 'culprit-exec-'));
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts/leak-scan.mjs'), body);
+    const r = spawnSync('node', [script, 'exec', join(dir, 'out/r.json')], { cwd: dir, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: '22', step: 'leak' }), SHA: 'a'.repeat(40), ENTRY: '0' } });
+    return { status: r.status, result: JSON.parse(read(join(dir, 'out/r.json'), 'utf8')) };
+  };
+  const bad = run("console.log('out'); console.error('err'); process.exit(1);");
+  assert.equal(bad.status, 0);
+  assert.equal(bad.result.reproduced, true);
+  const good = run("console.log('fine');");
+  assert.equal(good.status, 0);
+  assert.equal(good.result.reproduced, false);
+});
+
+test('a failed commit whose red is repaired still gets an answer from the culprit job', async () => {
+  const { repairedAnswer } = await import('../scripts/culprit.mjs');
+  assert.deepEqual(repairedAnswer('C', 'D'), { failed: 'C', culprit: 'repaired', pull: null, check: 'repaired by D' });
+  assert.match(workflow, /green: \$\{\{ steps\.plan\.outputs\.green \}\}/, 'plan hands the repairing commit on');
+  assert.match(workflow, /needs\.plan\.result == 'success'[^\n]*needs\.plan\.outputs\.again == '\[\]'/, 'the culprit job runs after a stale plan');
+  assert.match(workflow, /REPAIRED_BY: \$\{\{ needs\.plan\.outputs\.green \}\}/);
+  assert.match(readFileSync(fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'utf8'), /out\('green', green\)/);
 });

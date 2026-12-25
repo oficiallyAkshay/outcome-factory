@@ -66,7 +66,7 @@ test('a conflict that outlives its send-back is held and resolved in fresh round
   assert.equal(db.entries('D-4', 'question').length, 0);
   assert.ok(rounds >= 5, `rounds: ${rounds}`);
   const hows = db.keyed('stephandled').map(e => e.body.how);
-  assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold'), `handled: ${hows}`);
+  assert.ok(hows.length > 0 && hows.every(h => h === 'conflict-hold' || h === 'send-back'), `handled: ${hows}`);
 });
 
 // OSS-4724 replay: main moved on faster than the build resolved, so every round pushed a new head and the pull request conflicted
@@ -86,4 +86,23 @@ test('a conflict whose every round pushes a new head keeps being held, with no f
   assert.equal(db.entries('D-5', 'question').length, 0);
   const hows = db.keyed('stephandled').map(e => e.body.how);
   assert.ok(hows.filter(h => h === 'conflict-hold').length > 3 && !hows.includes('hold'), `handled: ${hows}`);
+});
+
+// OSS-4943 replay (run of OSS-4927, step build/push): main moved on while the build merged it, so the push was refused twice for not
+// building on main. The build is sent back with fresh rounds; the run ends with no engine fix and no question to the owner.
+test('a push refused for not building on main is sent back in fresh rounds, with no fix ticket and no question', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D-6', source: 'test', job: 'merge', outcome: 'a' });
+  const run = 'r-D-6';
+  assert.ok(db.startRun({ id: run, ticket: 'D-6', job: 'merge', runbook: bundleOf({ merge }, 'merge') }));
+  let rounds = 0, checks = 0;
+  const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { if (++checks <= 4) throw Object.assign(new Error('push of of/OSS-4927 refused: it does not build on origin/main, so nothing was pushed; make the branch again from the current origin/main'), { kind: 'refused' }); return true; } };
+  const engine = { runbooks: { merge }, adapters: { agent }, waits };
+  let res = await executeRun(db, run, engine);
+  for (let i = 0; i < 20 && res.state === 'waiting'; i++) { db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); res = await executeRun(db, run, engine); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(db.entries('D-6', 'question').length, 0);
+  assert.ok(rounds >= 4, `rounds: ${rounds}`);
+  assert.ok(db.keyed('stephandled').some(e => e.body.how === 'not-on-main-hold'));
 });

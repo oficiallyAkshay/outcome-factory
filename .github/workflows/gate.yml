@@ -48,9 +48,27 @@ jobs:
         env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
   # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner. The legs
   # are the same as before; this job only waits. It is skipped when a Linux leg failed or the pull request gets no macOS leg.
-  test-mac:
+  # On a push to main the macOS test runs only for the newest main commit. An older run skips it, and a skipped job counts as passed in
+  # the gate job (never cancelled, which read as a failed check on main). A pull request always runs it.
+  newest:
     needs: [scope, test]
-    if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
+    if: needs.test.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    outputs:
+      run: ${{ steps.newest.outputs.run }}
+    steps:
+      - id: newest
+        run: |
+          if [ "$EVENT" != push ]; then echo run=true >> "$GITHUB_OUTPUT"; exit 0; fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) || { echo "main unreadable: the macOS test runs"; echo run=true >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$head" = "$GITHUB_SHA" ]; then echo run=true >> "$GITHUB_OUTPUT"; else echo "a newer main commit exists: the macOS test is skipped"; echo run=false >> "$GITHUB_OUTPUT"; fi
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
+  test-mac:
+    needs: [scope, test, newest]
+    if: needs.test.result == 'success' && needs.newest.outputs.run == 'true' && needs.scope.outputs.mac != '[]'
     strategy:
       fail-fast: false
       matrix:
@@ -73,8 +91,6 @@ jobs:
         with: { fetch-depth: 0 }
       - uses: actions/setup-node@v4
         with: { node-version: 22 }
-      # CI runs the general rules only (key shapes, addresses). The private words are checked before the push, by the guard on each machine.
-      - run: node scripts/leak-scan.mjs
       - run: npm pack --dry-run
       # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
       # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
@@ -115,10 +131,10 @@ jobs:
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [scope, test, test-mac, pack, kind, note]
+    needs: [scope, test, newest, test-mac, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
       - run: |
-          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
-          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
+          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && [ "${{ needs.newest.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} newest=${{ needs.newest.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1

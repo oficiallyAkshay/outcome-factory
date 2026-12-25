@@ -3,7 +3,7 @@
 ```bash
 outcome-factory stops --repeats [--hours <n>] [--config <file>]
 outcome-factory stops --hours <n> --unsaved [--config <file>]
-outcome-factory stops --hours <n> --cold [--config <file>]
+outcome-factory stops --hours <n> --cold [--list] [--config <file>]
 outcome-factory stops --hours <n> [--config <file>]
 outcome-factory stops --no-cause [--hours <n>] [--config <file>]
 outcome-factory stops --canceled [--hours <n>] [--config <file>]
@@ -47,7 +47,7 @@ A start with none of these is refused. The card reads `held: nothing changed sin
 
 `stops --unsaved` prints one number: how many stops lost work, or may have. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24).
 
-Each cut of a run writes one `stopped` entry on its ticket, with its cause. A cut is a stop sign, a blocker, heat, a pause, a changed order, a cancel by the tracker, a time limit of a step, and a job that died (found at the next start). A run that ends by its own step's result is no cut. A second cut of one run is `stopped:<run id>:<n>`. The save of a stop writes its own `saved:<run id>:<n>` entry, marked `whole` only when every listed file was read back.
+Each cut of a run writes one `stopped` entry on its ticket, with its cause. A cut is a stop sign, a blocker, heat, a pause, a changed order, a cancel by the tracker, a time limit of a step, and a job that died (found at the next start). A run that ends by its own step's result is no cut. A second cut of one run is `stopped:<run id>:<n>`. The save of a stop writes its own `saved:<run id>:<n>` entry, marked `whole` only when every listed file was read back and, for a run with a remote, the saved head was pushed to the run's own branch (a refused push leaves the save not whole, and the worktree is kept for the next try).
 
 The number adds two parts:
 
@@ -60,6 +60,8 @@ The number adds two parts:
 
 Once a day the engine makes a throwaway repository and run folder in its scratch space. It writes a tracked edit, an untracked file, an ignored file, a `.proof/` file and a file that holds a key shape built at run time. It stops that run through the save a real stop calls, reads each file back, records the result with its time and removes the throwaway. It starts no agent and uses no run slot. A failed test stop raises one alarm. A test stop that cannot make its folder counts as not passed. A test stop that a restart cut runs again and leaves no folder behind. A day with no stops prints 0 only when the test stop passed.
 
+The test stop runs by default, within an hour of the engine's start and then once a day. Set `selfTest: false` in the engine config to turn it off; the number then keeps its 1 until the test stop runs again.
+
 ## The start from saved work
 
 A ticket that starts again uses the newest `saved:` entry of the ticket. This holds for a new run and for an interrupted run that goes on under the same id.
@@ -69,11 +71,23 @@ A ticket that starts again uses the newest `saved:` entry of the ticket. This ho
 3. The prompt gets a handover, built by code with no model call. It has five parts: why the run stopped and when; what changed since; the saved commits and changed files; the names of the note files; the last message of the session (masked; a step on another machine gives its step lines). A part with nothing in it says `none`.
 4. The start writes one `resumed:<run id>:<n>` entry: the saved entry it used, the head it started at before main was taken in, the handover, `how: handover`, and `holds: true` only when the saved commit is an ancestor of that head and every kept file is back. A second start of the same run from the same saved entry writes nothing again.
 
+### The session of a cut-off step
+
+Every agent call writes a `session:<run id>:<step>:<n>` entry when the first (init) line of its stream arrives: the session id, the machine, the account and the folder it runs in. A session that is killed leaves no result line, so this entry is the only record of its id.
+
+A step of the ticket that starts again, in the same run or in a new one, goes on in its own session when that session is on the machine that runs the step, the preset has a resume flag (only `claude-code` has one) and no answer ended it. The call sends the resume flag with that session id and the handover only, and the `resumed` entry says `how: session` and names the session. A session that ended with an answer or a fatal stop of the session itself is not continued. A passing fault (a rate limit, an outage, a lost login) leaves it cut off. A second cut continues the same session again and writes a new `resumed` entry.
+
+A session that does not start (another account, cleaned history, too long to continue) falls back once, in the same step, to a new session with the whole prompt and the handover. The entry keeps `how: handover` and `why` holds the reason. A step cut off before its init line has no session. A preset with no resume flag, a step on another machine and a Railway cell take the handover path and give their reason in `why`.
+
+The Claude Code CLI (2.1.357) keeps a session under the folder it ran in, and it also resumes that session from another folder, so the new run keeps its own worktree folder.
+
 A remote branch that cannot be read is a passing fault: the step waits and tries again, and it never starts from main. A saved commit that is on neither side raises one alarm that names it, and the run does not start. A saved entry with no files and no commits counts as resumed with nothing to carry.
 
 ## stops --cold
 
-`stops --hours <n> --cold` prints one number. The goal is 0. It reads the database and changes nothing. It counts each `saved` entry in the window whose ticket started again with no `resumed` entry that names it with `holds: true` and a handover with all five parts. It adds 1 when the test stop did not start again from its saved work whole in the last 24 hours. The test stop stops its throwaway run, moves main, starts the run again through the same path with no agent, and checks the commit, the kept files and the five parts. A failed check raises the same alarm as a failed save.
+`stops --hours <n> --cold` prints one number. The goal is 0. It reads the database and changes nothing. It counts each `saved` entry in the window whose ticket started again with no `resumed` entry that names it with `holds: true` and a handover with all five parts. It also counts a saved entry whose stopped run left a cut-off session on its machine when the start neither continued it (`how: session`) nor gave a reason (`why`). It adds 1 when the test stop did not start again from its saved work whole in the last 24 hours. The test stop stops its throwaway run, moves main, starts the run again through the same path with no agent, and checks the commit, the kept files and the five parts. A failed check raises the same alarm as a failed save.
+
+`stops --hours <n> --cold --list` prints one row for each cold start in the window instead of the number: the ticket, the time of its saved entry, whether that entry is `before the fix` or `after the fix` (the whole-handover fix, pull request 1065), and what is missing: `no resumed record`, `handover part missing`, or `session dropped with no reason`. The test stop's 1 has no row. `--cold` alone still prints the one number.
 
 `stops --hours <n>` with no other flag prints a table: stops by cause, the build hours and tokens of the stopped runs, and how many stops were resumed by session, by handover, or not at all.
 

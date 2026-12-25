@@ -43,7 +43,7 @@ export function findingsOf(out) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
-      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
+      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}), ...(Number.isInteger(f.rank) ? { rank: f.rank } : {}),
       ...askFieldsOf(f),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);

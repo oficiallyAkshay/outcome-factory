@@ -76,7 +76,13 @@ export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
   const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
   if (held) return teamOf(db.ticket(held));
-  const o = planOutcome(p, parentJob), stream = streamsFor(o, [])(o)?.id;
+  const o = planOutcome(p, parentJob);
+  return streamTeam(db, streamsFor(o, [])(o)?.id, { inStream, parentJob });
+}
+
+// The team that holds most of a work stream's outcomes (the first such team on a tie), or null for no stream or no outcome yet.
+// The one rule of `outcome-factory file` and POST /api/goals.
+export function streamTeam(db, stream, { inStream = () => [], parentJob = 'review' } = {}) {
   const count = new Map();
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id), team = isOutcome(db, t, parentJob) ? teamOf(t) : null;
@@ -118,7 +124,7 @@ function order(tickets, fault) {
 //  - repos, labels, team: as the filing check reads them. screen: the config's screen rules. machines: the config's filing.machines,
 //    the machines a typed proof may be read on (src/proof-write.mjs).
 // Returns { key, ok, faults, notes, shaped, order }.
-export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, home: fixHome = null, streams = [] } = {}) {
+export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = () => [], repos = [], labels = null, team = null, screen = {}, parentJob = 'review', defaultJob = 'build', machines, repoInfo, home: fixHome = null, streams = [] } = {}) {
   const key = planKey(plan), p = shapePlan(plan), extra = [];
   const fault = (ticket, rule, text) => extra.push({ ticket, rule, text });
   const round = roundOf(db, p.parent, parentJob), moved = round ? [{ ticket: PLAN_OUTCOME, rule: 'parent', text: `the parent ${p.parent} is a work ticket: the outcome is filed under its outcome ${round}` }] : [];
@@ -126,7 +132,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A proof is a typed record on its line (outcome.proofs: [{ line, proof }]), checked by the one proof writer's rule.
   // Each line of a new outcome gives a proof or a reason (src/proof-write.mjs coverFaults); a plan with `into` adds tickets to lines already filed.
   const lineRows = p.lines.map((text, i) => ({ line: i + 1, text }));
-  for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines })) fault(PLAN_OUTCOME, 'proof', f);
+  for (const f of p.into ? [] : coverFaults(p.proofs, p.reasons, lineRows, { machines, repoInfo })) fault(PLAN_OUTCOME, 'proof', f);
   if (p.into && (p.proofs.length || p.reasons.length)) fault(PLAN_OUTCOME, 'proof', 'a plan with into adds tickets only: give proofs and reasons on the outcome that holds the lines');
   if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
   const keys = new Set();
@@ -226,7 +232,7 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     db.kv(`${K}:outcome`, got.outcome);
     // Its typed proofs, through the one proof writer: a line that holds a proof already (an earlier send) keeps it.
     const lines = db.lines(got.outcome), todo = p.proofs.filter(x => !lines.find(l => l.line === x.line)?.proof);
-    if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines });
+    if (todo.length) writeProofs(db, got.outcome, todo, { machines: ctx.machines, repoInfo: ctx.repoInfo });
     if (!p.into) writeReasons(db, got.outcome, p.reasons, p.lines);
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);

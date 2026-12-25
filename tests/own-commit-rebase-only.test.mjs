@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { commitOnMain } from '../adapters/agent/worktree.mjs';
 
-const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@ada.invalid'];
+const ID = ['-c', 'core.hooksPath=/dev/null', '-c', 'user.name=Ada', '-c', 'user.email=noreply@example.invalid'];
 // Its own git environment: no author or committer value of the process reaches a commit of this file.
 const STRAY = ['GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL'];
 const clean = extra => { const e = { ...process.env, ...extra }; if (!extra) for (const k of STRAY) delete e[k]; return e; };
 const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, env: { ...clean(), ...o?.env }, encoding: 'utf8' });
 
-// A remote with main; a branch of/T-1 that holds one commit and a merge of main, pushed (the branch GitHub cannot rebase).
+// A remote with main; a branch of/b-cd4a8a25abc2 that holds one commit and a merge of main, pushed (the branch GitHub cannot rebase).
 function rig({ conflictOnMain = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'of-own-'));
   const git = (cwd, ...a) => execFileSync('git', [...ID, ...a], { cwd, env: clean(), encoding: 'utf8' }).trim();
@@ -22,12 +22,12 @@ function rig({ conflictOnMain = false } = {}) {
   writeFileSync(join(work, 'a.txt'), 'base\n'); git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'base'); git(work, 'push', '-q', 'origin', 'HEAD:main');
   git(root, 'clone', '-q', remote, other);
   writeFileSync(join(other, 'b.txt'), 'main\n'); git(other, 'add', '.'); git(other, 'commit', '-q', '-m', 'main one'); git(other, 'push', '-q', 'origin', 'HEAD:main');
-  git(work, 'checkout', '-q', '-b', 'of/T-1');
+  git(work, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   writeFileSync(join(work, 'a.txt'), 'base\nticket\n'); git(work, 'commit', '-q', '-am', 'ticket work one');
   writeFileSync(join(work, 'c.txt'), 'two\n'); git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'ticket work two');
   git(work, 'fetch', '-q', 'origin');
   git(work, 'merge', '-q', '--no-edit', 'origin/main');
-  git(work, 'push', '-q', 'origin', 'of/T-1');
+  git(work, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const moveMain = (file = 'd.txt', text = 'later\n') => { writeFileSync(join(other, file), text); git(other, 'add', '.'); git(other, 'commit', '-q', '-m', 'main later'); git(other, 'push', '-q', 'origin', 'HEAD:main'); };
   return { work, git, remote, other, moveMain, head: git(work, 'rev-parse', 'HEAD') };
 }
@@ -36,21 +36,21 @@ const merges = (git, work) => git(work, 'rev-list', '--merges', 'origin/main..HE
 test('a branch with a merge commit becomes one commit on the newest main with the same tree, pushed with a lease', async () => {
   const { work, git, head } = rig();
   assert.ok(merges(git, work));
-  const r = await commitOnMain({ cwd: work, branch: 'of/T-1', head, title: 'Add the thing', run });
+  const r = await commitOnMain({ cwd: work, branch: 'of/b-cd4a8a25abc2', head, title: 'Add the thing', run });
   assert.deepEqual(r, { same: true });
   assert.equal(merges(git, work), '');
   assert.equal(git(work, 'rev-list', '--count', 'origin/main..HEAD'), '1');
   assert.equal(git(work, 'rev-parse', 'HEAD~1'), git(work, 'rev-parse', 'origin/main'));
   assert.equal(git(work, 'rev-parse', 'HEAD^{tree}'), git(work, 'rev-parse', `${head}^{tree}`));
-  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|noreply@ada.invalid');
+  assert.equal(git(work, 'log', '-1', '--format=%s|%an|%ae'), 'Add the thing|Ada|noreply@example.invalid');
   git(work, 'fetch', '-q', 'origin');
-  assert.equal(git(work, 'rev-parse', 'origin/of/T-1'), git(work, 'rev-parse', 'HEAD'));
+  assert.equal(git(work, 'rev-parse', 'origin/of/b-cd4a8a25abc2'), git(work, 'rev-parse', 'HEAD'));
 });
 
 test('main moved again without a conflict: it is merged in first, so the new commit is on the newest main', async () => {
   const r0 = rig();
   r0.moveMain();
-  const r = await commitOnMain({ cwd: r0.work, branch: 'of/T-1', head: r0.head, run });
+  const r = await commitOnMain({ cwd: r0.work, branch: 'of/b-cd4a8a25abc2', head: r0.head, run });
   assert.deepEqual(r, { same: false });
   assert.equal(r0.git(r0.work, 'rev-list', '--count', 'origin/main..HEAD'), '1');
   assert.equal(r0.git(r0.work, 'rev-parse', 'HEAD~1'), r0.git(r0.work, 'rev-parse', 'origin/main'));
@@ -60,18 +60,18 @@ test('main moved again without a conflict: it is merged in first, so the new com
 test('a branch that moved since the check is not overwritten: before the push, and during it', async () => {
   const a = rig();
   a.git(a.work, 'commit', '-q', '--allow-empty', '-m', 'someone else');
-  a.git(a.work, 'push', '-q', 'origin', 'of/T-1');
-  const there = a.git(a.work, 'rev-parse', 'origin/of/T-1');
-  assert.equal(await commitOnMain({ cwd: a.work, branch: 'of/T-1', head: a.head, run }), false);
-  assert.equal(a.git(a.work, 'ls-remote', 'origin', 'refs/heads/of/T-1').split(/\s+/)[0], there);
+  a.git(a.work, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  const there = a.git(a.work, 'rev-parse', 'origin/of/b-cd4a8a25abc2');
+  assert.equal(await commitOnMain({ cwd: a.work, branch: 'of/b-cd4a8a25abc2', head: a.head, run }), false);
+  assert.equal(a.git(a.work, 'ls-remote', 'origin', 'refs/heads/of/b-cd4a8a25abc2').split(/\s+/)[0], there);
 
   const b = rig();
   // Another machine pushes after the check, just before the engine's push: the lease refuses it.
-  const racing = async (cmd, args, o) => { if (args[0] === 'push') { b.git(b.other, 'fetch', '-q', 'origin', 'of/T-1'); b.git(b.other, 'checkout', '-q', '-B', 'x', 'FETCH_HEAD'); b.git(b.other, 'commit', '-q', '--allow-empty', '-m', 'raced'); b.git(b.other, 'push', '-q', 'origin', 'HEAD:of/T-1'); } return run(cmd, args, o); };
+  const racing = async (cmd, args, o) => { if (args[0] === 'push') { b.git(b.other, 'fetch', '-q', 'origin', 'of/b-cd4a8a25abc2'); b.git(b.other, 'checkout', '-q', '-B', 'x', 'FETCH_HEAD'); b.git(b.other, 'commit', '-q', '--allow-empty', '-m', 'raced'); b.git(b.other, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2'); } return run(cmd, args, o); };
   const raced = b.git(b.work, 'rev-parse', 'HEAD');
-  await assert.rejects(commitOnMain({ cwd: b.work, branch: 'of/T-1', head: b.head, run: racing }), /stale info|rejected/);
+  await assert.rejects(commitOnMain({ cwd: b.work, branch: 'of/b-cd4a8a25abc2', head: b.head, run: racing }), /stale info|rejected/);
   assert.equal(b.git(b.work, 'rev-parse', 'HEAD'), raced, 'the local branch is as it was checked');
-  assert.notEqual(b.git(b.work, 'ls-remote', 'origin', 'refs/heads/of/T-1').split(/\s+/)[0], raced);
+  assert.notEqual(b.git(b.work, 'ls-remote', 'origin', 'refs/heads/of/b-cd4a8a25abc2').split(/\s+/)[0], raced);
   assert.equal(b.git(b.other, 'log', '-1', '--format=%s'), 'raced');
 });
 
@@ -79,7 +79,7 @@ test('a real conflict with a newer main is left to the build: nothing changes', 
   const r = rig();
   r.git(r.other, 'pull', '-q', 'origin', 'main');
   writeFileSync(join(r.other, 'c.txt'), 'other\n'); r.git(r.other, 'add', '.'); r.git(r.other, 'commit', '-q', '-m', 'clash'); r.git(r.other, 'push', '-q', 'origin', 'HEAD:main');
-  assert.equal(await commitOnMain({ cwd: r.work, branch: 'of/T-1', head: r.head, run }), false);
+  assert.equal(await commitOnMain({ cwd: r.work, branch: 'of/b-cd4a8a25abc2', head: r.head, run }), false);
   assert.equal(r.git(r.work, 'rev-parse', 'HEAD'), r.head);
   assert.equal(r.git(r.work, 'status', '--porcelain'), '');
 });

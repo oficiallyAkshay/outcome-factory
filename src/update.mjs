@@ -8,6 +8,7 @@ import { tmpdir, homedir } from 'node:os';
 import { join, dirname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validate } from './schema.mjs';
+import { checkDamage } from './db.mjs';
 
 const NPM_TIMEOUT = 5 * 60_000; // the one runner below is async: the API and the tick keep running while npm, tar or init works
 import { http, run as outboundRun } from '../adapters/outbound.mjs';
@@ -39,6 +40,19 @@ export function compare(a, b) {
 // An answer that carries a rate or write limit sign (x-ratelimit-remaining 0, retry-after) is no refusal.
 const limitSign = res => res.headers?.get?.('x-ratelimit-remaining') === '0' || !!res.headers?.get?.('retry-after');
 
+// A release whose note has the line "Urgent: yes" repairs a fault that holds merges or starts: it is never held back (see `pace`).
+export const urgentNote = body => /^\s*urgent:\s*yes\b/im.test(String(body ?? ''));
+
+// How often an engine updates (OSS-4916). Releases come in bursts (every merge is released), and each update restarts the engine.
+// A release that comes within MIN_GAP of the last update waits for it: the check that follows takes the newest release once, so the wait
+// is at most MIN_GAP, and updates are at least MIN_GAP apart (five releases in ten minutes give two updates at most). An urgent release
+// (its note says so, or a fault that holds merges or starts is open) goes at once. Returns the ms to wait, or 0 to update now.
+export const MIN_GAP_MS = 10 * 60_000;
+export function pace({ now = Date.now(), lastAt = null, urgent = false, minGapMs = MIN_GAP_MS } = {}) {
+  if (urgent || lastAt == null || !(minGapMs > 0)) return 0;
+  return Math.max(0, lastAt + minGapMs - now);
+}
+
 export async function latest({ repo = REPO, fetchImpl = outFetch } = {}) {
   if (!repo) return null;
   const res = await fetchImpl(`https://api.github.com/repos/${repo}/releases/latest`, { headers: { accept: 'application/vnd.github+json', 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(30_000) });
@@ -46,7 +60,7 @@ export async function latest({ repo = REPO, fetchImpl = outFetch } = {}) {
   if (!res.ok) throw Object.assign(new Error(`the release answer was ${res.status}`), { status: res.status, ...(limitSign(res) && { limited: true }) });
   const rel = await res.json();
   const asset = (rel.assets ?? []).find(a => /^outcome-factory-.*\.tgz$/.test(a.name));
-  return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }) } : null;
+  return asset ? { version: String(rel.tag_name).replace(/^v/, ''), tarball: asset.browser_download_url, ...(/^sha256:[0-9a-f]{64}$/.test(asset.digest) && { digest: asset.digest.slice(7) }), ...(urgentNote(rel.body) && { urgent: true }) } : null;
 }
 
 // The notes feed (schemas/notes.json) of the newest release: app and engine notes, newest first, which the release
@@ -94,7 +108,11 @@ async function globalInstall({ root = ROOT, exec = run } = {}) {
 // Resolves to null when healthy, else the reason.
 const COPY_DB = `const { DatabaseSync } = require('node:sqlite'); const [db, copy] = process.argv.slice(1);
 const live = new DatabaseSync(db, { readOnly: true });
-try { live.exec('PRAGMA busy_timeout=5000'); live.exec("VACUUM INTO '" + copy.replaceAll("'", "''") + "'"); } finally { live.close(); }`;
+try { live.exec('PRAGMA busy_timeout=5000'); live.exec("VACUUM INTO '" + copy.replaceAll("'", "''") + "'"); } finally { live.close(); }
+// The copy's emptied rows point to stored files, which stay where they are: the copy is told where (src/blobs.mjs).
+const made = new DatabaseSync(copy);
+try { made.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('files_from',?)").run(require('node:path').resolve(db) + '.files'); }
+catch (e) { if (!/no such table/.test(e.message)) throw e; } finally { made.close(); }`;
 async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 5 * 60_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
   // A crash's last line is node's version, so the reason is the first line that names an error.
@@ -134,6 +152,12 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
     const copy = join(tmp, 'work.db');
     const made = await runKid(process.execPath, ['--no-warnings', '-e', COPY_DB, db, copy], { encoding: 'utf8', timeout: copyTimeout });
     if (made.status !== 0) return `the work database could not be copied: ${made.error?.killed ? `no copy after ${copyTimeout / 1000} s` : why(made.stderr) || made.error?.message}`;
+    // The live file's damage check, before the switch: the new engine refuses to start on a damaged file. The copy cannot show all
+    // damage, as VACUUM INTO writes a new file.
+    try {
+      const damaged = await checkDamage(db, { timeout: copyTimeout, onChild: c => { kids.add(c); c.once('close', () => kids.delete(c)); } });
+      if (damaged) return `the work database ${damaged}`;
+    } catch (e) { return `the work database could not be checked: ${e.message}`; }
     const read = await runKid(process.execPath, [bin, 'probe-db', copy], { env, encoding: 'utf8', timeout });
     return read.status === 0 ? null : `the work database: ${why(read.stderr || read.stdout)}`;
   } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }
@@ -181,10 +205,12 @@ export function linkCommand(home, dir = commandDir()) {
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
 // `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null } = {}) {
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, hold = null } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
+  const wait = install && hold ? hold(rel) : 0; // hold: the ms this release waits (see pace); the next check takes the newest one
+  if (wait > 0) return { state: 'held', version: rel.version, waitMs: wait };
   if (install && managed) {
     try {
       await installManaged(managed, { ...rel, fetchImpl, exec, check, db });

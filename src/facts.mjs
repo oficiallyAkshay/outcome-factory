@@ -8,7 +8,7 @@
 //   settings:<a>,<b>   the named settings only, each a path under a listed root (SETTINGS below)
 // Never read: a token, a secret, a key, a password, or the whole settings file. A name that asks for one is refused with its
 // reason, and nothing of it is read. Every text is masked like each other text that leaves (src/secrets.mjs).
-import { mask } from './secrets.mjs';
+import { mask, readCounts } from './secrets.mjs';
 import { cells } from './place.mjs';
 import { CELL, LIMIT } from './burst.mjs';
 
@@ -45,7 +45,7 @@ export function readFacts(names, { db, settings = {} } = {}) {
     const name = String(raw ?? '').trim();
     const [kind, ...rest] = name.split(':'), arg = rest.join(':').trim();
     if (kind === 'status' && !arg) {
-      out.push(`status: ${JSON.stringify({ stages: db.stageCounts(), guard: db.guardReason() ?? null, stopped: db.stoppedIds(), engineAlarms: db.alarms().filter(a => a.key.startsWith('engine:')).length })}`);
+      out.push(`status: ${JSON.stringify({ stages: db.stageCounts(), guard: db.guardReason() ?? null, stopped: db.stoppedIds(), engineAlarms: db.alarms().filter(a => a.key.startsWith('engine:')).length, opReads24h: readCounts() })}`);
     } else if (kind === 'alarms' && !arg) {
       out.push(`alarms: ${JSON.stringify(db.alarms().map(a => ({ key: a.key, ticket: a.ticket ?? null, text: String(a.text).slice(0, 500) })))}`);
     } else if (kind === 'cells' && !arg) {
@@ -67,8 +67,11 @@ export function readFacts(names, { db, settings = {} } = {}) {
 }
 
 // The part of the prompt a remote step gets for its `facts` list, or '' for none.
+// A step with no `facts` key at all, run for a ticket, gets the common three (status, alarms, its own ticket with its runs): no
+// runbook names facts today, so without this no review or check on a Railway cell was ever given any. `facts: []` asks for none.
 export function factsText(names, ctx) {
-  if (![names ?? []].flat().length) return '';
-  const { text } = readFacts(names, ctx);
+  const list = names === undefined && ctx?.ticket && NAME.test(ctx.ticket) ? ['status', 'alarms', `ticket:${ctx.ticket}`] : [names ?? []].flat();
+  if (!list.length) return '';
+  const { text } = readFacts(list, ctx);
   return `\nBoard facts the engine read for this step (read only, as of now; this machine cannot reach the engine, so ask for no other):\n${text}\n`;
 }

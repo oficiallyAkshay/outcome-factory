@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SCHEMAS } from '../src/schema.mjs';
+import { open } from '../src/db.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bin = join(root, 'bin/of.mjs');
@@ -116,12 +117,12 @@ function edits(work) {
     strays: () => ({ everyHours: 400 }),
     updaters: () => [{ tool: 'tp', machine: 'dev Mac', version: 'tp --version' }],
     githubPollSeconds: () => 0,
-    proofCanary: () => ({ repo: 'o/throwaway' }),
     pullEverySeconds: () => 120,
     pullBackoffSeconds: () => 60,
     pullBackoffMaxMinutes: () => 20,
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
+    spillproof: () => ({ enabled: false }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
     proxy: () => ({ logins: ['person@corp'] }),
@@ -161,16 +162,21 @@ test('every top-level config section edited on a running engine is applied live 
   } finally { await stop(p, x.home, x.work); }
 });
 
-test('a repository marked canary in adapters.repos schedules the canary with no proofCanary key, and an engine with none says it is off', async () => {
-  const off = install(), on = install();
-  on.cfg.adapters.repos.alpha.canary = true;
-  writeFileSync(on.file, JSON.stringify(on.cfg, null, 2));
-  const a = serve(off), b = serve(on);
+test('a config that still holds the retired proof canary keys starts with no error and no alarm, and an old alarm of its key is cleared', async () => {
+  const x = install();
+  x.cfg.proofCanary = { repo: 'o/throwaway', stream: 'OF-System' };
+  x.cfg.adapters.repos.alpha.canary = true;
+  writeFileSync(x.file, JSON.stringify(x.cfg, null, 2));
+  mkdirSync(join(x.work, 'state'), { recursive: true });
+  const db = open(join(x.work, 'state/work.db'));
+  db.alarm({ key: 'proof-canary', text: 'The proof canary failed after the update to 0.1.0' });
+  db.close();
+  const p = serve(x);
   try {
-    await started(off.home, a); await started(on.home, b);
-    await until(() => /proof canary: off \(/.test(a.out));
-    await until(() => /proof canary: scheduled for o\/alpha/.test(b.out));
-    assert.doesNotMatch(a.out, /scheduled for/);
-    assert.doesNotMatch(b.out, /proof canary: off/);
-  } finally { await stop(a, off.home, off.work); await stop(b, on.home, on.work); }
+    const call = await started(x.home, p);
+    await until(async () => !(await call('GET', '/api/stats')).body.alarms.some(a => a.key === 'proof-canary'));
+    assert.deepEqual((await call('GET', '/api/stats')).body.alarms.filter(a => /canary/i.test(a.key + a.text)), []);
+    assert.doesNotMatch(p.out, /canary|invalid config|not valid/i);
+    assert.equal((await call('GET', '/api/stats')).body.proof_canary, undefined);
+  } finally { await stop(p, x.home, x.work); }
 });

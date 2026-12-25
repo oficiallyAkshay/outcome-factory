@@ -23,6 +23,10 @@ export const SERVICES = {
     // A job that has taken `after` turns in the hour goes behind the others: each turn past that waits `step` ms more, up to `max`.
     // It is only later, never stopped, and a job's key is `job:<run>:<id>` (adapters/agent/gh-shim.mjs): the run is its crowd.
     crowd: { after: 20, step: 2_000, max: 60_000 },
+    // When the hour is nearly used, the turns still ahead of the kinds with no pace of their own are given out by kind: a merge asks as
+    // if it asked `late` ms earlier than a push, a push than a new pull request, and those than the rest. The rest is only ever
+    // `rest` later than the first, so it waits at most about an hour more than its own ask (a kind's late is never over an hour).
+    priority: { late: { 'pr.merge': 0, 'git.push': 15 * 60_000, 'pr.new': 30 * 60_000 }, rest: 45 * 60_000 },
   },
 };
 
@@ -76,6 +80,18 @@ function mend(r, s, now) {
   if (s.trial && s.trial.at > now) s.trial = { ...s.trial, at: now };
 }
 
+// The turns still ahead of the kinds with no pace of their own are given out again over the same times, by kind first (a merge, a push,
+// a new pull request, the rest), then by when they asked. A kind with a pace of its own keeps its times. Returns this run's time.
+function byKind(r, s, run, at, now) {
+  const late = t => r.priority.late[t.kind] ?? r.priority.rest;
+  const ahead = Object.entries(s.turns).filter(([, t]) => t.at > now && !r.slow?.[t.kind]);
+  if (ahead.length < 2) return at;
+  const times = ahead.map(([, t]) => t.at).sort((a, b) => a - b);
+  ahead.sort((a, b) => (a[1].asked ?? a[1].at) + late(a[1]) - ((b[1].asked ?? b[1].at) + late(b[1])) || a[1].at - b[1].at)
+    .forEach(([id, t], i) => { s.turns[id] = { ...t, at: times[i] }; });
+  return s.turns[run]?.at ?? at;
+}
+
 const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
   const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
   mend(r, s, now);
@@ -107,6 +123,7 @@ const turn = (db, service, r, kind, run, rank = 'normal') => db.tx(() => {
       at = s.turns[run].at;
     }
   }
+  if (at > now && r.priority) at = byKind(r, s, run, at, now);
   const go = at <= now;
   if (go) delete s.turns[run];
   write(db, service, s);
@@ -126,10 +143,10 @@ export function hold(db, service, kind, run, { paced = true, rows = SERVICES, ra
   return null;
 }
 
-// After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault).
+// After the write, with its result: 'pass', 'refused' (the service's limit) or 'other' (any other fault: recorded with its kind and `cause`).
 // A refusal returns { kind: 'wait', at } to hold the step; the rest return null.
 // after: the wait in ms the service itself named (Retry-After); the wait is never shorter than that, and never longer than the row's longest.
-export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0 } = {}) {
+export function settle(db, service, kind, run, result, { rows = SERVICES, after = 0, cause = '' } = {}) {
   const r = row(rows, service);
   return db.tx(() => {
     const s = read(db, service), now = db.now(), slow = r.slow?.[kind];
@@ -148,6 +165,7 @@ export function settle(db, service, kind, run, result, { rows = SERVICES, after 
       write(db, service, s);
       return null;
     }
+    if (result === 'other') db.limitFault(service, kind, run, cause || 'unknown');
     if (result !== 'refused') { if (s.trial?.run === run) write(db, service, { ...s, trial: null }); return null; }
     record(db, service, kind, 'refusal');
     // The wait doubles only on the refusal of the run that tried after it ended; a late refusal of a run that asked before the first one came back changes nothing.
