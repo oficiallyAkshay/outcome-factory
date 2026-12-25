@@ -1565,6 +1565,60 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       try { const p = await prView(number, 'state,autoMergeRequest', { fresh: true }); if (p?.state && (p.state !== 'OPEN' || p.autoMergeRequest === null)) return; } catch (e) { if (gone(e)) return; /* read failed: try the disarm itself */ }
       try { await put('pr.merge', `disarm:${number}`, () => ghMerge(['pr', 'merge', String(number), '--disable-auto'])); } catch (e) { if (!gone(e)) throw e; }
     },
+    // The group check of src/merge-group.mjs. groupOpen makes one branch with the base and each pull request as its own squash commit
+    // (its title and number, its head commit's author), in the order given, and opens a draft pull request on it for the checks. A
+    // pull request that is not the engine's own head, comes from a fork, changes no file or conflicts is left out (`left`).
+    async groupOpen(list) {
+      const git = (a, o) => run('git', a, { ...(cwd ? { cwd } : {}), ...o });
+      const views = [];
+      for (const n of list) views.push({ n, ...(await json('pr', 'view', String(n), '--json', 'title,headRefName,headRefOid,baseRefName,isCrossRepository,changedFiles,files')) });
+      const ref = views[0].baseRefName;
+      await git(['fetch', '--quiet', cfgRemote, `+refs/heads/${ref}:refs/remotes/${cfgRemote}/${ref}`]);
+      const base = String(await git(['rev-parse', `refs/remotes/${cfgRemote}/${ref}`])).trim();
+      const left = [], included = [];
+      let tip = base, workflows = false;
+      for (const v of views) {
+        const ours = String(await git(['rev-parse', '--verify', `refs/heads/${v.headRefName}`]).catch(() => '')).trim();
+        const mine = ours && (ours === v.headRefOid || await updatedFrom(ours, v.headRefOid, ref) || await rebasedFrom(ours, v.headRefOid, ref));
+        if (!mine || v.isCrossRepository || !v.changedFiles || v.baseRefName !== ref) { left.push(v.n); continue; }
+        try {
+          await git(['fetch', '--quiet', cfgRemote, v.headRefOid]);
+          const from = String(await git(['merge-base', base, v.headRefOid])).trim();
+          const tree = String(await git(['merge-tree', '--write-tree', `--merge-base=${from}`, tip, v.headRefOid])).trim().split('\n')[0];
+          if (!tree || tree === String(await git(['rev-parse', `${tip}^{tree}`])).trim()) throw new Error('no change');
+          const [name, email, date] = String(await git(['log', '-1', '--format=%an%n%ae%n%aI', v.headRefOid])).trim().split('\n');
+          tip = String(await git(['commit-tree', tree, '-p', tip, '-m', v.title ? `${v.title} (#${v.n})` : `Pull request #${v.n}`], { env: { GIT_AUTHOR_NAME: name, GIT_AUTHOR_EMAIL: email, GIT_AUTHOR_DATE: date } })).trim();
+          included.push(v.n);
+          workflows ||= touchesWorkflows(v.files);
+        } catch { left.push(v.n); } // a conflict with the group, or nothing left to change
+      }
+      if (!included.length) return { pr: null, included, left };
+      const branch = `of-group/${tip.slice(0, 12)}`;
+      await put('git.push', `group:${branch}`, () => git(['push', '--quiet', cfgRemote, `${tip}:refs/heads/${branch}`]));
+      const url = String(await put('pr.new', `group:${branch}`, () => gh('pr', 'create', '--draft', '--head', branch, '--base', ref, '--title', `Group check of ${included.map(n => `#${n}`).join(' ')}`, '--body', 'One check of the base branch with these pull requests together. It closes when the group lands or splits.'))).trim();
+      return { pr: Number(/(\d+)\s*$/.exec(url)?.[1]), head: tip, base, ref, branch, included, left, workflows };
+    },
+    // The group's check: state 'pass', 'fail', 'pending' or 'none' (nothing reported yet); a cancelled check is listed apart from the failing ones.
+    async groupState(number) {
+      const p = await json('pr', 'view', String(number), '--json', 'statusCheckRollup,baseRefName');
+      const rollup = await gated(p?.statusCheckRollup, p?.baseRefName);
+      const cancel = c => c.conclusion === 'CANCELLED';
+      const { state, failing, pending } = summarizeChecks(rollup);
+      const cancelled = (rollup ?? []).filter(c => cancel(c) && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
+      const failed = failing.filter(name => !(rollup ?? []).some(c => (c.name ?? c.context) === name && cancel(c)));
+      return { state: pending.length ? 'pending' : failed.length ? 'fail' : cancelled.length ? 'cancelled' : state, failing: failed, pending, cancelled: [...new Set(cancelled)] };
+    },
+    // Moves the base to the checked head (a move forward only, so main holds exactly the files the group check read) and closes each
+    // pull request of the group with the commit that holds it. Returns that commit.
+    async groupLand(g) {
+      await put('api.patch', `group-land:${g.head}`, () => ghMerge(['api', '-X', 'PATCH', `${api}/git/refs/heads/${g.ref}`, '-f', `sha=${g.head}`, '-F', 'force=false'], { workflows: g.workflows }));
+      for (const n of g.included) await put('pr.close', `group-close:${n}:${g.head}`, () => gh('pr', 'close', String(n), '--comment', `Merged into ${g.ref} as its own commit in the group checked in pull request ${g.pr} (${g.head}).`)).catch(() => {});
+      await this.groupClose(g);
+      return g.head;
+    },
+    async groupClose(g) {
+      if (g?.pr) await put('pr.close', `group-end:${g.pr}`, () => gh('pr', 'close', String(g.pr), '--delete-branch')).catch(() => {});
+    },
     // Where only rebase merges are allowed, a merge commit would make the branch one GitHub cannot merge: the update rebases.
     // Over REST: `gh pr update-branch` is a GraphQL write, and fails when only that budget is spent. The merge token goes first.
     async updateBranch(number) {
