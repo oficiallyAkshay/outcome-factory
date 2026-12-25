@@ -61,11 +61,13 @@ exec "$real" "$@"
 // installed from its package holds no .git, so the first of these that is a repository answers: its own folder, then the managed checkout.
 const ENGINE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const engineCheckouts = (home = homedir()) => [ENGINE_ROOT, join(home, '.outcome-factory', 'repos', 'outcome-factory')];
-export const GIT_SHIM = roots => `#!/bin/sh
+export const managedRepos = (home = homedir()) => join(home, '.outcome-factory', 'repos');
+// After the named folders, any other managed checkout answers: a repository that is not the engine's still beats "not a git repository".
+export const GIT_SHIM = (roots, managed = managedRepos()) => `#!/bin/sh
 me=$(dirname "$0")
 real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v git)
 if "$real" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" "$@"; fi
-for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
+for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')} '${managed.replace(/'/g, `'\\''`)}'/*; do
   if "$real" -C "$d" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" -C "$d" "$@"; fi
 done
 exec "$real" "$@"
