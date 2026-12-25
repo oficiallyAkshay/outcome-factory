@@ -70,6 +70,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     info.brought?.length ? `main brought in ${info.brought.length} commit${info.brought.length > 1 ? 's' : ''}: ${list(info.brought, 8)}` : null,
     info.conflicts?.length ? `taking in main conflicted and was undone, so the branch stays at the saved work; the conflicting files are ${list(info.conflicts)}. Settle them first` : null,
     info.reachedMain ? 'the work of the branch already reached main, so this run starts from main' : null,
+    info.dropped?.length ? `${info.dropped.length} commit${info.dropped.length > 1 ? 's' : ''} of an earlier save were dropped from the branch: ${info.dropped.map(d => d.why).join('; ')}` : null,
     info.parted?.length ? `a second copy of the branch was kept under ${list(info.parted)}` : null,
   ].filter(Boolean);
   const files = (saved.files ?? []).map(f => `${f.path} (${f.where})`);

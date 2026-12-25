@@ -187,3 +187,22 @@ test('a save after a run deleted a few files on purpose still commits those dele
   const head = g(path, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
   assert.ok(!head.includes('f0.txt') && !head.includes('f1.txt') && head.includes('f2.txt'));
 });
+
+test('a next run that finds a commit on its branch that only deletes most of the files drops it and says so', async () => {
+  const { repo, wt } = repoWith();
+  for (let i = 0; i < 12; i++) writeFileSync(join(repo, `f${i}.txt`), `${i}\n`);
+  g(repo, 'add', '.'); g(repo, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'more');
+  const path = await wt.open('R-7', 'T-7');
+  writeFileSync(join(path, 'work.txt'), 'edit\n');
+  g(path, 'add', 'work.txt'); g(path, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'real work');
+  for (let i = 0; i < 12; i++) rmSync(join(path, `f${i}.txt`));
+  g(path, 'add', '-A'); g(path, '-c', 'user.name=t', '-c', 'user.email=none', 'commit', '-q', '-m', 'bad save');
+  const branch = wt.branch('R-7', 'T-7');
+  await wt.close('R-7', { ticket: 'T-7' });
+  const again = await wt.open('R-7b', 'T-7');
+  const head = g(again, 'ls-tree', '-r', '--name-only', 'HEAD').trim().split('\n');
+  assert.ok(head.includes('f0.txt') && head.includes('work.txt'));
+  assert.match(g(again, 'log', '-1', '--format=%s'), /real work/);
+  assert.match(wt.resumed('R-7b').dropped[0].why, /only deleted 12 of 15 files/);
+  assert.equal(g(repo, 'rev-parse', branch).trim(), g(again, 'rev-parse', 'HEAD').trim());
+});
