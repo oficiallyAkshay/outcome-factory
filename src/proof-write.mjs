@@ -2,6 +2,7 @@
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';
+import { alwaysTrue } from './proof-standard.mjs';
 import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
@@ -18,7 +19,7 @@ export function titleOnlyQuestion(question, title) {
   return ` ${q.join(' ')} `.includes(` ${t} `) && rest.length === 0;
 }
 
-export function proofsFaults(proofs, lines, { machines, repos, repoInfo } = {}) {
+export function proofsFaults(proofs, lines, { machines, repos, repoInfo, standard } = {}) {
   if (repoInfo && Array.isArray(proofs)) { const r = resolveProofRepos(proofs, repoInfo); if (r.faults.length) return r.faults.map(f => `proofs: ${f}`); proofs = r.proofs; }
   const have = typeof lines === 'number' ? Array.from({ length: lines }, (_, i) => ({ line: i + 1 })) : lines ?? [];
   if (proofs === undefined) return [];
@@ -33,6 +34,8 @@ export function proofsFaults(proofs, lines, { machines, repos, repoInfo } = {}) 
     const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos, select: true }).filter(x => !(same && x.field.startsWith('source.evidence'))); // no list set: any named machine
     const target = judgedTargetFault(p.proof);
     if (f.length || (target && !same)) out.push(`${at}: line ${l.line} proof is refused: ${[f.length ? faultText(f) : '', same ? '' : target ?? ''].filter(Boolean).join('; ')}`);
+    else if (standard && !same && (typeof p.proof?.measure !== 'string' || !p.proof.measure.trim())) out.push(`${at}: line ${l.line} proof is refused: give "measure", plain words for what the target counts or what is true`);
+    else if (standard && !same && alwaysTrue(p.proof?.target)) out.push(`${at}: line ${l.line} proof is refused: the target is true for every value, give one a value can miss`);
     else if (p.proof?.source?.type === 'judged-text' && titleOnlyQuestion(p.proof.source.question, l.text)) out.push(`${at}: line ${l.line} proof is refused: the question only repeats the line title; ask for what the line's detail names, with a source that reaches it`);
   });
   return out;
@@ -81,7 +84,7 @@ export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.
 export function coverFaults(proofs, reasons, lines, opts = {}) {
-  return [...proofsFaults(proofs, lines, opts), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+  return [...proofsFaults(proofs, lines, { ...opts, standard: true }), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
 }
 
 // A short repository name in a proof's source (or its evidence) becomes the full owner/name of the one repository of `info`
@@ -111,14 +114,14 @@ export function resolveProofRepos(proofs, info) {
 // Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing. by: who writes
 // ('owner', or an agent's name). An edit that loosens a line's proof (src/proof-typed.mjs loosenings) is the owner's only: from anyone
 // else it throws with code 'owner_only'. Each edit of a proof is recorded on its line (src/db.mjs setTypedProof).
-export function writeProofs(db, outcome, proofs, { machines, repos, repoInfo, by = 'agent' } = {}) {
+export function writeProofs(db, outcome, proofs, { machines, repos, repoInfo, by = 'agent', standard } = {}) {
   if (!proofs?.length) return 0;
   if (repoInfo) {
     const r = resolveProofRepos(proofs, repoInfo);
     if (r.faults.length) throw Object.assign(new Error(`${outcome}: ${r.faults.join('; ')}`), { faults: r.faults });
     proofs = r.proofs;
   }
-  const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines, repos });
+  const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines, repos, standard });
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
   const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));
   if (by !== 'owner') {

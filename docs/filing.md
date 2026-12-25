@@ -71,6 +71,7 @@ for each part ([file](reference/file.md)).
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:

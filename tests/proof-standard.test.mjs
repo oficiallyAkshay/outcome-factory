@@ -63,3 +63,16 @@ test('it reads the live store and changes nothing', () => {
   standardRows(db);
   assert.equal(snap(), before);
 });
+
+// The filing door (src/proof-write.mjs coverFaults, proofsFaults with standard): a new proof with no measure or an always-true
+// target is refused, and a proof that keeps both is taken. A stored proof is never refused for it on an unchanged save.
+import { proofsFaults as doorFaults } from '../src/proof-write.mjs';
+const DOOR = { measure: 'readers of the page each day', target: { comparison: '>=', number: 10, unit: 'count' }, window: null, trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'echo 12', read: 'readers', select: 'number' }, readOn: 'engine Mac' };
+test('the filing door refuses a proof with no measure and one whose target is always true, and keeps a proof that has both', () => {
+  const { measure: _m, ...bare } = DOOR;
+  assert.match(doorFaults([{ line: 1, proof: bare }], 1, { standard: true, machines: ['engine Mac'] })[0], /give "measure"/);
+  const always = { ...DOOR, target: { comparison: '>=', number: 0, unit: 'count' } };
+  assert.match(doorFaults([{ line: 1, proof: always }], 1, { standard: true, machines: ['engine Mac'] })[0], /true for every value/);
+  assert.deepEqual(doorFaults([{ line: 1, proof: DOOR }], 1, { standard: true, machines: ['engine Mac'] }), []);
+  assert.deepEqual(doorFaults([{ line: 1, proof: bare }], 1), []);
+});
