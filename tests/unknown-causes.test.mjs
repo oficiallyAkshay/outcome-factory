@@ -74,7 +74,7 @@ test('a pull request that keeps falling behind its base leaves a behind-base rec
   let t = 1000;
   const db = open(':memory:', { now: () => (t += 10) });
   const pr = { state: 'open', conflicting: false, behind: true, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h' };
-  const updated = [], github = { pr: async () => pr, checks: async () => ({}), updateBranch: async n => { updated.push(n); } };
+  const updated = [], github = { pr: async () => pr, checks: async () => ({}), updateBranch: async n => { updated.push(n); pr.head = `h${updated.length}`; } };
   const { waits } = builtins({ github });
   const code = { opened: ({ db, run }) => { db.setPr(run, 100); return true; } };
   const runbooks = { ship: { id: 'ship', steps: [{ id: 'open', kind: 'code', run: 'opened' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] } };
