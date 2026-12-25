@@ -540,8 +540,8 @@ export function createController(db0, cfg) {
     step(there, far ? farVerdict(farMeter, db.now()) : null, machineSlots().remote);
     const m = machineSlots(), total = layoutOf(lanes, slots, pools).total;
     const machines = [...(here.hot ? [THIS_MACHINE] : []), ...(there.hot ? [farMeter?.name ?? OTHER_MACHINE] : [])];
-    db.setHeat(machines.length ? { total: Math.max(0, total - (m.local - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
-      slots: { local: { settings: m.local, total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
+    db.setHeat(machines.length ? { total: Math.max(0, total - (m["local"] - m.localCap) - (m.remote - m.remoteCap)), reason: 'hot', machines,
+      slots: { local: { settings: m["local"], total: m.localCap }, ...(far && { remote: { settings: m.remote, total: m.remoteCap } }) } } : null);
   }
   // The total the plans fill: the Settings total less what heat cut from each machine. A run on a burst cell is on Railway: it counts
   // against no total, capped or not, so every plan gets those tickets as `off` (src/router.mjs planState). The start plan and the
@@ -550,9 +550,9 @@ export function createController(db0, cfg) {
   // Each machine is counted against its own cap: a run over the cap of its machine (heat cut the slots under it) is `spare` and uses no
 // slot of the other machine's share of the total, so one hot machine never stops the other (live, 2026-12-23).
   const heated = L => {
-    const m = machineSlots(), cut = m.local - m.localCap + m.remote - m.remoteCap;
+    const m = machineSlots(), cut = m["local"] - m.localCap + m.remote - m.remoteCap;
     if (!(cut > 0)) return cooled(L);
-    const c = cells(db), spare = Math.max(0, c.local.length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
+    const c = cells(db), spare = Math.max(0, c["local"].length - m.localCap) + Math.max(0, c.remote.length - m.remoteCap);
     return { ...cooled(L), total: Math.max(0, L.total - cut), spare };
   };
   const caps = () => { const m = machineSlots(); return { local: m.localCap, remote: m.remoteCap }; };
@@ -656,7 +656,7 @@ export function createController(db0, cfg) {
     const at = cellsOf();
     if (!at.remote) return;
     const c = cells(db);
-    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c.local.length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
+    log(`${r.id} resumes from ${from} ${c.remote.some(x => x.id === r.id) ? 'remote' : c.burst.some(x => x.id === r.id) ? 'burst' : 'local'}: ${c["local"].length} of ${Math.max(0, at.total - at.remote.slots)} local cells, ${c.remote.length} of ${at.remote.slots} remote`);
   }
 
   // May this ticket's work move now (router.mayMove)? One question for the resume of a waiting run and the stop of a running one.
@@ -1472,6 +1472,7 @@ export function createController(db0, cfg) {
   //   merge    | as checks
   //   turn     | the look handed it the turn (handTurn); its pull request closed, conflicts, fails or now clashes with main; a named
   //            | deadline; its own pr.merged event
+  //   group    | the group's check moved on (the group code marks each run of the group); its pull request changed; its own events
   //   main     | the red main ended; its pull request changed; its own events
   //   files    | its pull request changed; its own events; deadlines: a growing wait, held alarm 60 min
   //   budget   | its own rule (src/actions-budget.mjs): no part of this look
@@ -1479,7 +1480,7 @@ export function createController(db0, cfg) {
   //            | safety look after 60 min
   // A step's error leaves no said: a transient fault waits for its time (notGreen and mainRed become checks and main: src/runner.mjs
   // holdMerge); any other fault goes back to its build or is held on its question or time (src/runner.mjs waitStep).
-  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files'];
+  const MERGE_ON = ['checks', 'merge', 'turn', 'main', 'files', 'group'];
   const mergeHold = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged') && !held.output.kind
     && MERGE_ON.includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr);
   const mergeLooked = held => mergeHold(held) && !!(adapters.githubFor || adapters.github?.prStates);
