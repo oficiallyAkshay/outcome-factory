@@ -1,0 +1,1 @@
+New pull requests go out one a minute, not one every 96 seconds. The slower pace was set after GitHub refused 44 in an hour; it has since taken 82 in an hour with no refusal, while finished work waited almost an hour for its turn. A refusal still slows the pace by itself.
