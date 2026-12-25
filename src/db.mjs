@@ -806,10 +806,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       for (const k of ['', r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
     }
   };
-  const fresh = () => {
-    const t = wrote ? ownWrites.get()[0] : view.t, d = otherWrites.get()[0];
-    wrote = false;
-    if (t === view.t && d === view.d) return;
+  const moved = (t, d) => {
     view.t = t; view.d = d; view.at = `${t}:${d}`;
     const was = view.tabs;
     view.tabs = new Map(stampRows.all().map(r => [r.tbl, r.n]));
@@ -817,6 +814,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.size = 0; }
     for (const [k, e] of view.rows) if (sigOf(e.deps) !== e.sig) { view.n -= e.rows.size; view.rows.delete(k); }
     for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
+  };
+  const fresh = () => {
+    const t = wrote ? ownWrites.get()[0] : view.t, d = otherWrites.get()[0];
+    wrote = false;
+    if (t === view.t && d === view.d) return;
+    try { moved(t, d); } catch (e) { dropView(); throw e; } // a read of what changed failed: the write is not counted as seen, so nothing kept before it is safe
   };
   const stampOf = t => { fresh(); return view.tabs.get(t); };
   // A value built from reads of the named tables, kept as long as their rows are.

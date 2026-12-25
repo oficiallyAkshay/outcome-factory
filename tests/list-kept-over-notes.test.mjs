@@ -84,6 +84,18 @@ test('every read of the entries equals a read from scratch after each write, als
   for (const [what, write] of Object.entries(writes)) { write(); same(what); }
 }));
 
+// The view must not count a write as seen when the read of what it changed failed.
+test('a read that fails leaves nothing kept from before it', board(({ db, job, make }) => {
+  reads(db); reads(db.shared);
+  note(job, 'B', 'before the fault');
+  job.raw.exec('ALTER TABLE entries RENAME TO entries_gone');
+  assert.throws(() => db.entries('B'), /entries/);
+  job.raw.exec('ALTER TABLE entries_gone RENAME TO entries');
+  const scratch = make();
+  assert.equal(reads(db), reads(scratch));
+  assert.equal(reads(db.shared), reads(scratch));
+}));
+
 const serve = async db => { const srv = createApi(db, { lanes: LANES, slots: 2 }).listen(0, '127.0.0.1'); await new Promise(r => srv.once('listening', r)); return srv; };
 const page = async (srv, q = '') => (await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets?limit=500${q}`)).text();
 const stop = srv => { srv.closeAllConnections(); srv.close(); };
