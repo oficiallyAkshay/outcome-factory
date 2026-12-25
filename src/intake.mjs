@@ -172,7 +172,7 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
   tickProgress(db);
   try {
     const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
-    tellStuckProofs(db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
+    tellStuckProofs(db.shared ?? db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
   } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
   try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
   // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
