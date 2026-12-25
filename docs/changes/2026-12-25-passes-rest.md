@@ -1,0 +1,1 @@
+On a large board the engine no longer plans without a pause. After a planning pass that took long, it rests for as long as the pass took, at most 2 seconds, so the window and other callers get their answers sooner. A small board, an answer you give and a free slot still start a pass at once.
