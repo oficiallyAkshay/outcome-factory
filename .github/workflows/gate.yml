@@ -94,7 +94,7 @@ jobs:
       - run: npm pack --dry-run
       # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
       # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
-      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
+      - uses: oficiallyAkshay/spillproof@45c1587657a5159385b83ae00f3cd6a7935d15f9 # v0.3.0
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:
