@@ -60,6 +60,15 @@ test('a remote main that cannot be read stops the push', async () => {
   await assert.rejects(checkRoots(gitIn(w.clone), { branch: 'of/OSS-3', commit: 'HEAD', main: 'refs/remotes/origin/nothing' }), e => e.kind === 'refused' && e.faultCause === 'remote-main-unread' && /cannot be read/.test(e.message));
 });
 
+test('a network fault while the roots are read makes the push wait, with no fault', async () => {
+  const sha = 'a'.repeat(40);
+  const run = async (cmd, args) => {
+    if (args[0] === 'rev-list') throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid");
+    return args[0] === 'rev-parse' ? sha : '';
+  };
+  await assert.rejects(github({ repo: 'o/r', base: 'main', run }).push({ branch: 'of/OSS-5' }), e => e.kind === 'transient' && e.faultCause === undefined && /cannot be read/.test(e.message));
+});
+
 test('the clone moves its old branches out of refs/heads and refs/remotes, and keeps the new ones', async () => {
   const w = world();
   git(w.clone, 'checkout', '-q', '--detach');

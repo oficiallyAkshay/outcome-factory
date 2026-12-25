@@ -596,14 +596,28 @@ test('a "repaired" answer is written as a repaired failure, never as a culprit',
   assert.equal(withLead('Broken by: commit x.\n\nrest', t.text), `${t.text}\n\nrest`);
 });
 
-test('a red main is looked at again after 10 minutes though its tip stays, a green one after an hour', async () => {
-  let t = 1_000_000, reads = 0;
+test('a red main or an unfinished tip is looked at again after 10 minutes though the tip stays, a finished green one after an hour', async () => {
+  let t = 1_000_000, reads = 0, result = { sha: 'c1', tip: 'c1', conclusion: 'success' };
   const db = open(':memory:');
-  const hub = { slug: 'o/same-tip', requiredCheck: 'gate', mainRun: async () => { reads++; return null; } };
+  const hub = { slug: 'o/same-tip', requiredCheck: 'gate', mainRun: async () => { reads++; return result; }, runFailures: async () => ({ tests: [], log: '' }) };
   const ctx = { db, hub, now: () => t };
   db.kv('mainred:tip:o/same-tip', 'c1');
   const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 11 * 60_000; await lookMain(ctx); return reads; };
   assert.equal(await looks(), 1);
-  db.kv('mainred:o/same-tip', JSON.stringify({ red: true, since: 1 }));
+  // An older commit's result is not the tip's own, and neither is no result.
+  for (result of [{ sha: 'c0', tip: 'c1', conclusion: 'success' }, { sha: 'c2', tip: 'c2', conclusion: 'success' }, null]) assert.equal(await looks(), 2, JSON.stringify(result));
+  result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
   assert.equal(await looks(), 2);
+});
+
+test('a green main that turns red on the same tip after a look is seen by the next one', async () => {
+  let t = 1_000_000, result = { sha: 'c0', tip: 'c1', conclusion: 'success' };
+  const db = open(':memory:'), off = [];
+  const hub = { slug: 'o/late', requiredCheck: 'gate', mainRun: async () => result, runFailures: async () => ({ tests: [], log: '' }) };
+  const ctx = { db, hub, now: () => t, disarm: async slug => off.push(slug) };
+  db.kv('mainred:tip:o/late', 'c1');
+  await lookMain(ctx);
+  result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
+  t += 10 * 60_000; await lookMain(ctx);
+  assert.deepEqual(off, ['o/late']);
 });

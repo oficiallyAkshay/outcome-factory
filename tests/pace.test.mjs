@@ -65,6 +65,15 @@ test('a quiet engine starts at once, and joined wakes start a pass at most once 
   assert.deepEqual(small.starts, [0, 15]);
 });
 
+test('a joined wake waits no longer than the gap when the clock steps back', () => {
+  let t = 1_000_000_000, waits = [];
+  const p = pace(() => {}, { now: () => t, later: (fn, ms) => (waits.push(ms), {}), stop: () => {} });
+  p.began(); t += 200; p.ended();
+  t -= 3_600_000;
+  p.soon();
+  assert.deepEqual(waits, [GAP_MS]);
+});
+
 test('a write of another process wakes as joined, a wake of this process does not', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-pace-'));
   const engineDb = open(join(dir, 'w.db')), other = open(join(dir, 'w.db'));
