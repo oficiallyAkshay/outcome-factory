@@ -248,7 +248,7 @@ test('45 waiting pull requests, one merge a minute: the next one starts within a
   assert.ok(starts <= 200, `${starts} wake-ups for 30 merges`);
 });
 
-test('a main that turns red on a tip already looked at takes the armed merges off within 10 minutes, and nothing polls it when no merge waits', async () => {
+test('a main that turns red on a tip already looked at takes the armed merges off within 2 minutes, and nothing polls it when no merge waits', async () => {
   let main = { sha: 'm0', tip: 'm0', conclusion: 'success' }, reads = 0;
   const off = [];
   const w = world({ count: 2, more: { requiredChecks: async () => ['gate'], mainRun: async () => { reads++; return main; }, runFailures: async () => ({ tests: [], log: '' }), disarmMerge: async n => { off.push(n); } } });
@@ -259,7 +259,7 @@ test('a main that turns red on a tip already looked at takes the armed merges of
   await go(11);
   assert.deepEqual(off, []);
   main = { sha: 'm1', tip: 'm1', conclusion: 'failure' };
-  await go(10.5);
+  await go(2);
   assert.deepEqual(off.sort(), [101, 102]);
   for (const p of w.prs.values()) p.state = 'merged';
   await go(1); await w.settle();
