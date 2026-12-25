@@ -13,9 +13,15 @@ import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from './fixtures/router-view.mjs';
 import { worktrees, branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
 const tmp = p => mkdtempSync(join(tmpdir(), p));
@@ -163,7 +169,7 @@ test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate l
   assert.equal(errorKind({ checksFailed: true }), 'checks-failed');
   // The adapter puts the kind on the error it throws.
   const run = async (c, a) => { if (a.includes('rate_limit')) return '{}'; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query'); };
-  const e = await github({ repo: 'o/r', run, guard: rateGuard(), sleep: async () => {} }).pr(9).catch(x => x);
+  const e = await github({ repo: 'o/r', run }).pr(9).catch(x => x);
   assert.equal(e.kind, 'transient');
 });
 
@@ -498,4 +504,24 @@ test('a build worktree commits as the board, never as the identity of the machin
   await wt.close('T-9#1-1', { done: false, ticket: 'T-9' });
   const again = await wt.open('T-9#2-1', 'T-9');
   assert.equal(execFileSync('git', ['-C', again, 'config', 'user.name']).toString().trim(), 'Outcome Factory');
+});
+
+test('a pull request closed without merging sends the run back to its build once, with no fault and no question to the owner', async () => {
+  const db = open(':memory:');
+  let rounds = 0;
+  const adapters = { agent: { run: async () => { rounds++; return 'built'; } } };
+  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 1 }] };
+  const waits = { c: () => { throw Object.assign(new Error('pull request 9 closed without merging'), { kind: 'fatal', faultCause: 'pr-closed', closed: true }); } };
+  db.upsertTicket({ id: 'T-1', title: 'T-1', source: 'local', job: 'build', intent: 'open', repo: 'app' });
+  db.setStep('r1', 'b/build', 'done', 'built');
+  const res = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
+  assert.notEqual(res.state, 'failed', 'the first close is no fault');
+  assert.equal(db.openQuestion('T-1'), null, 'nothing is asked of the owner');
+  const sent = db.entries('T-1', 'instruction');
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /closed without merging/);
+  // The redo rounds spent: pr-closed stops the run with its own cause.
+  db.setStep('r1', 'b/build', 'done', 'built');
+  const again = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
+  assert.equal(again.state, 'failed');
 });

@@ -449,7 +449,7 @@ function overAsk(db, t, q) {
 }
 // The tickets with a run that ended, kept in the read view until a run changes.
 const endedRunTickets = db => {
-  const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
+  const read = () => new Set(db.runTickets({ ended: true }));
   return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
 };
 // ---- A question lives only while its answer matters (OSS-4698) ---------------------------------------------------------
@@ -565,7 +565,7 @@ function scope(db, now) {
   lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
   if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
   if (before.steps === steps) return [];
-  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runTickets()));
   return db.openQuestionIds().filter(t => run.has(t));
 }
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every

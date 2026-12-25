@@ -1,16 +1,9 @@
-// The last answer of a REST read that seldom changes, kept in a file with its ETag, so the next read can ask "changed since?". GitHub's
-// "not modified" (304) costs no call of the hourly budget. A file and not memory: each look of a waiting step runs in a process of its own.
-// GitHub still says each time whether the answer changed, so a kept answer is never older than the read. Only paths with a fixed name per
-// repository are kept (KEPT), so the folder does not grow with commits or pull requests. The files are for this user only.
+// What a REST read needs to be asked again cheaply. GitHub's "not modified" (304) answer to a request with the ETag of the last answer
+// costs no call of the hourly budget, and GitHub still says each time whether the answer changed, so a kept answer is never older than
+// the read. A file and not memory, where the process has a folder for them. The files are for this user only.
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-
-const KEPT = [/^repos\/[^/]+\/[^/]+$/, /\/rules\/branches\/[^/]+$/, /\/branches\/[^/]+\/protection\/required_status_checks$/,
-  /\/actions\/workflows\/[^/]+\/runs\?/, /\/tags\?per_page=\d+$/, /\/contents\/\.github\/workflows(\?|$)/];
-const BRANCH_RUNS = /\/commits\/([^/]+)\/check-runs\?per_page=\d+$/;
-// A placeholder path ({owner}/{repo}) names no repository, and a commit's own checks are read a few times only.
-export const isKept = path => !path.includes('{') && (KEPT.some(r => r.test(path)) || (BRANCH_RUNS.test(path) && !/^[0-9a-f]{40}$/.test(BRANCH_RUNS.exec(path)[1])));
 
 // The answer of `gh api -i`: { status, etag, body }.
 export function readAnswer(text) {
@@ -25,29 +18,48 @@ export function plainFault(e) {
   const { status, body } = readAnswer(e.out);
   return Object.assign(e, { status, out: body, message: `gh exited 1: ${String(e.err ?? '').trim() || `HTTP ${status}`}\n${body.trim().slice(0, 2000)}`.trim() });
 }
-export const notModified = e => e?.status === 304;
+// The store (src/github-kernel.mjs): for each read, the last answer of each sign-in with its ETag, because GitHub takes an
+// ETag only from the sign-in that got it. A fact named by full commit ids never changes: it is kept once and not asked again.
+export const isFixed = path => /^repos\/[^/{}]+\/[^/{}]+\/(commits\/[0-9a-f]{40}|compare\/[0-9a-f]{40}\.\.\.[0-9a-f]{40})(\?[^#]*)?$/.test(path);
+const SIGNS = 4; // the newest sign-ins kept for one read: a lent token changes every hour or so
 
-export function keptReads(dir) {
-  const fileOf = path => join(dir, `${createHash('sha256').update(path).digest('hex').slice(0, 32)}.json`);
+// dir: none keeps the answers in memory only. The folder holds at most `count` answers, none unused for longer than `age` ms.
+export function answerStore(dir, { age = 7 * 86_400_000, count = 2000, now = Date.now } = {}) {
+  const memory = new Map();
+  let writes = 0;
+  const fileOf = key => join(dir, `${createHash('sha256').update(key).digest('hex').slice(0, 32)}.json`);
+  const prune = () => {
+    try {
+      const all = [];
+      for (const n of readdirSync(dir)) {
+        if (!n.includes('.json')) continue;
+        try { all.push({ file: join(dir, n), at: statSync(join(dir, n)).mtimeMs }); } catch { /* gone */ }
+      }
+      all.sort((a, b) => b.at - a.at);
+      for (const [i, f] of all.entries()) if (i >= count || now() - f.at > age) rmSync(f.file, { force: true });
+    } catch { /* no folder yet */ }
+  };
+  if (dir) prune();
+  const get = key => {
+    if (!dir) return memory.get(key) ?? null;
+    try { const k = JSON.parse(readFileSync(fileOf(key), 'utf8')); return k.key === key && k.by ? k : null; } catch { return null; }
+  };
   return {
-    // `call(args)` runs gh with the arguments and gives its text. A fault of the call is the caller's; a fault of the file is no fault.
-    async read(path, call) {
-      const file = fileOf(path);
-      let was = null;
-      try { const k = JSON.parse(readFileSync(file, 'utf8')); if (k.path === path && k.etag && typeof k.body === 'string') was = k; } catch { /* nothing kept */ }
-      let got;
-      try { got = readAnswer(await call(['api', '-i', path, ...(was ? ['-H', `If-None-Match: ${was.etag}`] : [])])); }
-      catch (e) {
-        if (was && notModified(e)) return was.body;
-        throw e;
+    get,
+    // A read that was answered "not changed" counts as used.
+    used(key) { if (dir) try { const t = new Date(now()); utimesSync(fileOf(key), t, t); } catch { /* not there */ } },
+    put(key, sign, etag, body) {
+      const by = { ...get(key)?.by, [sign]: { etag, body, at: now() } };
+      const entry = { key, by: Object.fromEntries(Object.entries(by).sort((a, b) => b[1].at - a[1].at).slice(0, SIGNS)) };
+      if (!dir) {
+        memory.delete(key); memory.set(key, entry);
+        if (memory.size > count) memory.delete(memory.keys().next().value);
+        return;
       }
-      if (got.status === 304 && was) return was.body;
-      if (got.etag) {
-        const next = `${file}.${randomUUID()}`;
-        try { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(next, JSON.stringify({ path, etag: got.etag, body: got.body }), { mode: 0o600 }); renameSync(next, file); }
-        catch { try { rmSync(next, { force: true }); } catch { /* not written */ } }
-      }
-      return got.body;
+      const file = fileOf(key), next = `${file}.${randomUUID()}`;
+      try { mkdirSync(dir, { recursive: true, mode: 0o700 }); writeFileSync(next, JSON.stringify(entry), { mode: 0o600 }); renameSync(next, file); }
+      catch { try { rmSync(next, { force: true }); } catch { /* not written */ } }
+      if (++writes % 100 === 0) prune();
     },
   };
 }

@@ -22,6 +22,32 @@ export async function plantedRefusal(db, { log = m => console.log(`${new Date().
   return stopped;
 }
 
+// Settles each call whose last log row is a refusal with no standing alarm naming the call and the answer (run with the planted check):
+//  - the call is still held refused (the guard skips it): the alarm was lost, so it is raised again, naming the call and the answer;
+//  - the call is no longer made (its hold is gone: the target left the settings): a closing row is written, a 'good' row that says why.
+// Returns the number settled.
+export function settleRefused(db) {
+  const last = new Map();
+  for (const r of db.outboundLogs({ since: 0 })) {
+    if (r.call === 'planted-refusal') continue;
+    const k = `${r.call}\u0000${r.target}`;
+    if (r.event === 'refused' && r.answer !== '401') last.set(k, r); else if (r.event === 'good') last.delete(k);
+  }
+  let n = 0;
+  for (const r of last.values()) {
+    if (standing(db.alarms?.() ?? [], r)) continue;
+    if (db.kv(`refusal:${r.call}:${r.target}`) != null) db.alarm({ key: refusedKey(r.call, r.target), text: `${r.call} of ${r.target} was refused: answered ${r.answer}. Give the permission or fix the setting. The engine asks again after a settings change, its next start or Try again.` });
+    else closeRefused(db, r.call, r.target, 'call stopped');
+    n++;
+  }
+  return n;
+}
+// The closing row of a refused call: its alarm recovered, or the call is no longer made. The retries check counts nothing past it.
+export function closeRefused(db, call, target, why) {
+  try { db.outboundLog({ call, target, event: 'good', why }); } catch { /* the log is a courtesy */ }
+}
+const standing = (alarms, last) => alarms.some(a => (a.key === refusedKey(last.call, last.target) || String(a.text).includes(last.call)) && String(a.text).includes(String(last.answer)));
+
 // One number, read from the log; it changes nothing.
 //  - the refused answers past the first for each call, target and sign-in since the call's last allowed retry or good answer (a 401 is never counted);
 //  - 1 for each call still refused (no good answer since) with no standing alarm that names the call and the answer;
@@ -50,8 +76,7 @@ export function retriesCount(db, { paused = false } = {}) {
     }
     past += window;
     if (last) {
-      const standing = alarms.some(a => (a.key === refusedKey(last.call, last.target) || String(a.text).includes(last.call)) && String(a.text).includes(String(last.answer)));
-      if (!standing) bare++;
+      if (!standing(alarms, last)) bare++;
     }
   }
   const hour = rows.some(r => r.event === 'planted' && r.answer === 'stopped' && r.at >= now - 3600_000);

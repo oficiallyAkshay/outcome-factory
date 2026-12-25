@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github } from '../adapters/github.mjs';
 import { judge, watchClonometer, alarmKey, CLONOMETER_ACTION, BADGE_FILE } from '../src/clonometer-check.mjs';
 
 const pub = over => ({ visibility: 'public', fork: false, archived: false, workflows: [{ path: '.github/workflows/c.yml', conclusion: 'success' }], readme: `![n](x/${BADGE_FILE})`, ...over });
@@ -18,6 +18,9 @@ test('private, fork and archived repositories are not asked', () => {
   for (const o of [{ visibility: 'private' }, { fork: true }, { archived: true }]) assert.equal(judge(pub({ ...o, workflows: [], readme: '' })), null);
 });
 
+// The kernel's two calls, from a fake of the gh commands: get('user') is `api user`.
+const kernelOf = run => ({ get: async path => ({ body: { login: String(await run('gh', ['api', path])).trim() } }), gh: (args, o) => run('gh', args, o) });
+
 test('the repositories come from the GitHub list: an unconfigured one is read, a failed list leaves the alarms, a left one is cleared', async () => {
   const db = open(':memory:');
   let listed = ['o/Conf', 'o/Extra'], listFails = false;
@@ -27,22 +30,22 @@ test('the repositories come from the GitHub list: an unconfigured one is read, a
   const hubs = [{ slug: 'o/Conf', counterFacts: async () => facts['o/Conf'] }];
   const made = [];
   const make = slug => { made.push(slug); return { slug, counterFacts: async () => facts[slug] }; };
-  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), ['o/Extra']);
+  assert.deepEqual(await watchClonometer(db, hubs, { kernel: kernelOf(run), make }), ['o/Extra']);
   assert.deepEqual(made, ['o/Extra']);
   assert.deepEqual(calls[1].slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
   assert.equal(db.alarmed(alarmKey('o/Extra')).count, 1);
-  await watchClonometer(db, hubs, { run, make });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run), make });
   assert.equal(db.alarms().length, 1, 'still one line');
   listFails = true;
-  await watchClonometer(db, hubs, { run, make });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run), make });
   assert.equal(db.alarms().length, 1, 'a failed list keeps the line');
   listFails = false; facts['o/Extra'] = pub();
-  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), []);
+  assert.deepEqual(await watchClonometer(db, hubs, { kernel: kernelOf(run), make }), []);
   assert.equal(db.alarms().length, 0);
   facts['o/Extra'] = pub({ workflows: [] });
-  await watchClonometer(db, hubs, { run, make });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run), make });
   listed = ['o/Conf'];
-  await watchClonometer(db, hubs, { run, make });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run), make });
   assert.equal(db.alarms().length, 0, 'a repository no longer public is cleared');
 });
 
@@ -51,9 +54,9 @@ test('a failed facts read leaves that repository alarm as it was', async () => {
   let fail = false;
   const run = async (cmd, args) => args[0] === 'api' ? 'o' : JSON.stringify([{ nameWithOwner: 'o/R' }]);
   const hubs = [{ slug: 'o/R', counterFacts: async () => { if (fail) throw new Error('boom'); return pub({ workflows: [] }); } }];
-  await watchClonometer(db, hubs, { run });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run) });
   fail = true;
-  await watchClonometer(db, hubs, { run });
+  await watchClonometer(db, hubs, { kernel: kernelOf(run) });
   assert.equal(db.alarmed(alarmKey('o/R')).count > 0, true);
 });
 
@@ -64,7 +67,7 @@ test('only the signed-in user is listed: a hub of another account is not, and it
   const run = async (cmd, args) => { calls.push(args); return args[0] === 'api' ? 'o\n' : JSON.stringify([{ nameWithOwner: 'o/Mine' }]); };
   const hubs = [{ slug: 'x/Foreign', counterFacts: async () => pub({ workflows: [] }) }];
   const make = slug => ({ slug, counterFacts: async () => pub() });
-  assert.deepEqual(await watchClonometer(db, hubs, { run, make }), []);
+  assert.deepEqual(await watchClonometer(db, hubs, { kernel: kernelOf(run), make }), []);
   assert.deepEqual(calls.filter(a => a[0] === 'repo').map(a => a[2]), ['o']);
   assert.equal(db.alarms().length, 0);
 });
@@ -72,7 +75,7 @@ test('only the signed-in user is listed: a hub of another account is not, and it
 test('no signed-in user leaves the alarms as they were', async () => {
   const db = open(':memory:');
   db.alarm({ key: alarmKey('o/R'), text: 'o/R: old' });
-  assert.deepEqual(await watchClonometer(db, [], { run: async () => { throw new Error('no'); } }), []);
+  assert.deepEqual(await watchClonometer(db, [], { kernel: kernelOf(async () => { throw new Error('no'); }) }), []);
   assert.equal(db.alarms().length, 1);
 });
 
@@ -88,7 +91,7 @@ test('counterFacts reads the workflows that run the counter, their last run and 
     'repos/o/r/readme?ref=main': { content: b64(`see ${BADGE_FILE}`) },
   };
   const run = async (cmd, args) => { const k = args[1]; if (!(k in answers)) { const e = new Error('HTTP 404: Not Found'); throw e; } return JSON.stringify(answers[k]); };
-  const g = github({ repo: 'o/r', run, guard: rateGuard() });
+  const g = github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } });
   const f = await g.counterFacts();
   assert.deepEqual(f.workflows, [{ path: '.github/workflows/c.yml', conclusion: 'failure' }]);
   assert.match(f.readme, /badges\/clones\.json/);

@@ -621,11 +621,16 @@ const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return 
 // The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
-export const slotOrder = db => (a, b) =>
-  (db.ticket(b.ticket)?.priority === 1) - (db.ticket(a.ticket)?.priority === 1)
-  || cellGone(db, a.id) - cellGone(db, b.id)
-  || agentDone(db, b) - agentDone(db, a)
-  || waitedSince(db, a) - waitedSince(db, b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+// Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays
+// read at first ask only, because cellGone writes the step of a lost cell (adapters/agent/cells.mjs backgroundLost).
+export const slotOrder = db => {
+  const once = read => { const seen = new Map(); return r => { let v = seen.get(r.id); if (v === undefined) seen.set(r.id, v = read(r)); return v; }; };
+  const urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));
+  return (a, b) => urgent(b) - urgent(a)
+    || gone(a) - gone(b)
+    || built(b) - built(a)
+    || since(a) - since(b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+};
 
 // "2nd of 3 runs that wait for this machine, 12 min", for a run that found no free slot; '' for one that has not.
 function slotPlace(db, r) {

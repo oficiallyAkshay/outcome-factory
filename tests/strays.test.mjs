@@ -55,3 +55,10 @@ test('the live-run test of a stray sweep reads OPEN_RUN, so a new open state kee
     assert.deepEqual(g.closed, [], `a run in ${state} keeps its pull request`);
   }
 });
+
+test('a pull request on an old branch named by its ticket id reaches that ticket and raises no alarm', async () => {
+  const db = board(), g = hub([{ number: 9, head: 'of/T-2' }]);
+  await settleStrays(db, [g]);
+  assert.equal(db.alarms?.().some(a => /pull-unmatched/.test(a.key)) ?? false, false);
+  assert.match(db.entries('T-2', 'finding').at(-1).body.error, /closed pull request 9/);
+});
