@@ -8,6 +8,7 @@ import { OPTION_REFUSED } from './option-refused.mjs';
 import { writeFix } from './fixes.mjs';
 import { recheckOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { sourceText } from './proof-typed.mjs';
 
 const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
@@ -16,6 +17,10 @@ export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checko
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
 export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : faultOf(c.reason ?? c.unread));
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
+
+// The check-ins of the proof the line has now. A read of a source the proof no longer has says nothing about the new one, so an
+// edited proof starts on its own clock and with no unread run. A check-in with no source on it is kept.
+export const ownReads = (l, ins) => { const now = l.proof?.source ? sourceText(l.proof) : null; return now ? ins.filter(c => !c.source || c.source === now) : ins; };
 
 // The newest run of unread check-ins that share one cause: { cause, n, last } (last: when the newest was read), or null.
 export function unreadRun(ins) {
@@ -62,9 +67,11 @@ const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split
 // After the second unread read of one cause: one open fix ticket for the cause and the machine, filed under the outcome. Returns its id
 // or null (the run is shorter, or the line is not under an open check).
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
-  const u = unreadRun(db.checkIns(outcome, l.line));
+  const ins = ownReads(l, db.checkIns(outcome, l.line)), u = unreadRun(ins);
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
-  const last = readOf(db.checkIns(outcome, l.line)).at(-1), machineCause = MACHINE_CODES.has(u.cause);
+  // A source that is still being measured is a wait: the read backs off and files no ticket.
+  if (u.cause === 'source-pending') return null;
+  const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;
   const board = u.cause === BOARD_CAUSE, covers = board ? [{ outcome, line: l.line, text: String(l.text ?? '').split('\n')[0].slice(0, 120) }] : [];

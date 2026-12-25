@@ -1,0 +1,140 @@
+// The front process: it owns the port. It serves the page files, the reads and the stream, and passes saves, and every read that
+// must stay with the engine, on over a local socket (the `reader` change of the trial guard, src/trial.mjs).
+//
+// Its answering thread only sends bytes that are ready. A helper thread (src/front-helper.mjs) with its own read-only connection works
+// out the next answers after a change and hands them over whole. A read of a list never waits for that work: it gets the last ready
+// answer with its true change number (x-change), and the first read of a list, which has none yet, is passed on to the engine. A read
+// of one thing (a ticket, a run, a question) is never kept: it goes to the engine and so to the database, which already holds every
+// save. A save's answer carries its change number, and the helper is woken as that answer passes through.
+//
+// The checks stay as strict as the engine's. The front refuses at once a request to /api/ with no token (a request with a token it
+// cannot judge, such as a job's own, goes on to the engine, which judges it again) and a write from a page of another origin than the
+// one it names. A request through a proxy, or for another Host, is passed on and the engine refuses or admits it as it does today.
+import { createServer, request } from 'node:http';
+import { Worker } from 'node:worker_threads';
+import { timingSafeEqual } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { readFile, realpath, stat } from 'node:fs/promises';
+import { join, extname, relative, isAbsolute, sep } from 'node:path';
+
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
+const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
+// The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
+const KEPT = /^\/api\/(tickets|questions|runs)$/;
+// Open routes: no token needed (the engine decides the rest).
+const OPEN = /^\/api\/(version|blobs\/[^/]+|notes\/pictures\/[^/]+\/[^/]+)$/;
+const HOP = new Set(['connection', 'keep-alive', 'transfer-encoding', 'upgrade', 'proxy-connection', 'te', 'trailer']);
+const MAX_KEPT = 40, KEEP_UNUSED_MS = 10 * 60_000;
+
+const clean = h => Object.fromEntries(Object.entries(h).filter(([k]) => !HOP.has(k) && k !== 'content-length'));
+const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.length === y.length && timingSafeEqual(x, y); };
+
+export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, log = console.error } = {}) {
+  const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
+  let helper = null, saved = 0, root = null;
+  const startHelper = () => {
+    if (!db) return;
+    helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs } });
+    helper.on('message', m => { if (m.type === 'ready') { const k = kept.get(m.key); if (k) kept.set(m.key, { ...k, status: m.status, headers: clean(m.headers), body: m.body, change: m.change }); } });
+    helper.on('error', e => { log(`front helper: ${e.message}`); helper = null; });
+    helper.on('exit', () => { helper = null; });
+  };
+
+  const refuse = (res, status, message) => {
+    const body = Buffer.from(JSON.stringify({ error: message }));
+    res.writeHead(status, { 'content-type': 'application/json', 'content-length': body.length });
+    res.end(body);
+  };
+
+  // Pass the request on to the engine, headers and body as they came, the answer back as it comes (a stream too).
+  const pass = (req, res, { onAnswer } = {}) => {
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+    const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
+      const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
+      res.writeHead(answer.statusCode, out);
+      onAnswer?.(answer);
+      answer.pipe(res);
+      answer.on('error', () => res.destroy());
+    });
+    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); else res.destroy(); });
+    res.on('close', () => up.destroy());
+    req.pipe(up);
+  };
+
+  const remember = (req, res, key, path) => {
+    // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
+    const up = request({ socketPath: socket, path: req.url, method: 'GET', headers }, answer => {
+      const parts = [];
+      answer.on('data', c => parts.push(c));
+      answer.on('end', () => {
+        const body = Buffer.concat(parts), out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
+        res.writeHead(answer.statusCode, out); res.end(body);
+        if (answer.statusCode === 200) {
+          if (kept.size >= MAX_KEPT) kept.delete([...kept].sort((a, b) => a[1].used - b[1].used)[0][0]);
+          kept.set(key, { path, status: 200, headers: clean(out), body, change: Number(answer.headers['x-change']) || 0, used: Date.now() });
+          helper?.postMessage({ type: 'want', key, path });
+        }
+      });
+    });
+    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); });
+    up.end();
+  };
+
+  const file = async (req, res, p) => {
+    if (!web) return refuse(res, 404, 'no web');
+    if (p === '/' || !root) root = await realpath(web);
+    const inside = f => { const rel = relative(root, f); return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); };
+    let f;
+    try { f = await realpath(join(root, p === '/' ? 'index.html' : p)); } catch { return refuse(res, 404, 'no such file'); }
+    if (!inside(f)) return refuse(res, 403, 'path outside the web folder');
+    if (!(await stat(f)).isFile()) return refuse(res, 404, 'no such file');
+    let data = await readFile(f);
+    if (token && f === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
+    res.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
+    res.end(data);
+  };
+
+  const server = createServer((req, res) => {
+    try {
+      const url = new URL(req.url, 'http://x'), p = url.pathname, host = req.headers.host ?? '';
+      const proxied = Object.keys(req.headers).some(k => PROXY_HEADER.test(k)) || !LOOPBACK_HOST.test(host);
+      if (!p.startsWith('/api/') && !p.startsWith('/hooks/')) {
+        // A page file is the front's own, for a request from this machine; a request through a proxy or for another Host (a page's own
+        // origin included) goes to the engine, which serves it as it does today.
+        if (!proxied && req.method === 'GET') return void file(req, res, p).catch(e => { log('front file', e); if (!res.headersSent) refuse(res, 500, 'internal error'); });
+        return pass(req, res);
+      }
+      if (p.startsWith('/api/') && req.method !== 'OPTIONS') {
+        const sent = String(req.headers.authorization ?? (p === '/api/stream' && url.searchParams.has('token') ? `Bearer ${url.searchParams.get('token')}` : ''));
+        // No token at all is refused here. A token the front cannot judge (a job's own) goes on, and the engine judges it.
+        if (token && !sent && !(req.method === 'GET' && OPEN.test(p))) return refuse(res, 401, 'token missing or wrong');
+        const owner = !!token && same(sent, `Bearer ${token}`);
+        if (req.method === 'GET' && owner && !proxied && KEPT.test(p)) {
+          const key = req.url, k = kept.get(key);
+          if (k) { // ready: send the bytes now, however busy the engine is
+            k.used = Date.now();
+            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front' });
+            return void res.end(k.body);
+          }
+          return remember(req, res, key, req.url);
+        }
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
+          return pass(req, res, { onAnswer: a => { const c = Number(a.headers['x-change']); if (c > saved) saved = c; helper?.postMessage({ type: 'wake' }); } });
+        }
+      }
+      pass(req, res);
+    } catch (e) { log('front', e); if (!res.headersSent) refuse(res, 500, 'internal error'); }
+  });
+  server.on('clientError', (_e, socket) => { if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n'); else socket.destroy(); });
+  const sweep = setInterval(() => { const t = Date.now(); for (const [k, v] of kept) if (t - v.used > KEEP_UNUSED_MS) { kept.delete(k); helper?.postMessage({ type: 'drop', key: k }); } }, 60_000);
+  sweep.unref();
+  server.start = () => startHelper();
+  server.savedChange = () => saved;
+  server.keptCount = () => kept.size;
+  const close = server.close.bind(server);
+  server.close = cb => { clearInterval(sweep); helper?.postMessage({ type: 'stop' }); return close(cb); };
+  return server;
+}

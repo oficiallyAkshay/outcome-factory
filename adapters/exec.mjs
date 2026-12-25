@@ -57,11 +57,15 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
       if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
       if (whole && cut) return settle(reject, Object.assign(new Error(`${cmd} printed more than ${KEEP} characters`), { code, out, err }));
-      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && /spillproof pre-push: refused:/.test(err) ? { faultCause: 'push-screen-refused' } : {}));
+      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && code === 128 && /unknown revision or path not in the working tree/.test(err) ? { faultCause: 'unknown-revision' } : {}, cmd === 'git' && /spillproof pre-push: refused:/.test(err) ? { faultCause: 'push-screen-refused', sendBack: screenBack(err) } : {}));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');
   });
 }
+
+// A push the screen refused goes back to the agent once with the screen's own lines: it takes the finding out and commits again. The
+// screen reads every commit of the branch, so the text must be gone from the branch's history too (one commit of the same tree).
+const screenBack = err => `The push screen refused the branch: it found text the owner marked private. ${String(err).split('\n').filter(l => /^spillproof pre-push: (refused|the file)/.test(l)).join(' ')} Find the text with git log -p against the base, write it another way in the files, and make the branch one commit of the same tree so no earlier commit holds it. Commit it; the engine pushes again.`;
 
 export const exec = (cmd, args, opts) => runTree(cmd, args, { explain: digest, ...opts });

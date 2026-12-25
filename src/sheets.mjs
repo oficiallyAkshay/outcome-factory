@@ -28,12 +28,13 @@ export function repoNamesOf(repos = {}) {
 const keyOfName = (name, far, names) => (far.repos ?? []).find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
 
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
-export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
+export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
 
 // The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin; a cell never holds `none`.
 function shape(sheet, machine, far) {
   const repos = sheet.repos.filter(r => r !== 'none');
   if (machine === OTHER) {
+    for (const k of far.railwayOnly ?? []) if (repos.includes(k)) repos.splice(repos.indexOf(k), 1);
     if (far.home) repos.push('none');
     return { ...sheet, repos, minutes: sheet.minutes === null || sheet.minutes > far.timeoutMin ? far.timeoutMin : sheet.minutes };
   }
@@ -89,6 +90,13 @@ export function repoKeysAlarm(db, far, repoKeys) {
   return bad;
 }
 
+// A repos name of a sent sheet that maps to no key of remoteSlots.repos is left out of the stored sheet: one alarm names it.
+function namesAlarm(db, machine, body, ctx) {
+  const key = `sheet-names:${machine}`, lost = (Array.isArray(body.repos) ? body.repos : []).filter(n => n !== 'none' && !keyOfName(n, ctx.far, ctx.repoNames));
+  if (!lost.length) { db.clearAlarm?.(key); return; }
+  if (!db.alarmed(key).count) db.alarm({ key, text: `the sheet of ${machine} names ${lost.length === 1 ? 'a repository' : 'repositories'} that remoteSlots.repos does not map to a key: ${lost.join(', ')}. ${lost.length === 1 ? 'It is' : 'They are'} left out of the sheet.` });
+}
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
 async function one(db, machine, host, ctx, ask, build = null) {
@@ -99,17 +107,21 @@ async function one(db, machine, host, ctx, ask, build = null) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
-  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); }
+  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); namesAlarm(db, machine, body, ctx); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }
 
 // One ask of every machine: the engine's own sheet, the other Mac and each Railway cell that is up. Each ask has its own 30 second limit.
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
+// A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
+// and the next ask always starts.
+const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
-  put(db, ENGINE, engineSheet(ctx), true);
+  putEngine(db, ctx);
   if (!ctx.far) return;
-  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url);
-  await Promise.allSettled([one(db, OTHER, undefined, ctx, ask), ...cells.map(c => one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'))]);
+  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
 }
 
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway

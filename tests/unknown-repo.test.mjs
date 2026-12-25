@@ -70,3 +70,29 @@ test('a repo label the ticket schema cannot hold is refused, so the ticket still
   }
   assert.equal(parts(['repo:web']).repo, 'web');
 });
+
+test('a stored event whose repo the schema cannot hold still upserts, with the reason as a finding', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], slots: 2, runbooks: {} });
+  db.addEvent({ key: 'e1', source: 'linear', type: 'ticket.upsert', ticket: 'T-9', payload: { id: 'T-9', source: 'linear', title: 'x', repo: 'acme/web', job: 'build' } });
+  await c.tick(); await c.settle();
+  assert.ok(db.ticket('T-9'), 'the ticket is stored');
+  assert.equal(db.ticket('T-9').repo ?? null, null);
+  assert.equal(db.alarms().filter(a => a.key.startsWith('event:')).length, 0);
+});
+
+test('a label that is the GitHub name of a known repository reads as that repository with its job, on every read', () => {
+  const read = labels => ticketParts({ title: 'Fix it', body: 'x', labels, kids: 0, parent: null, state: {}, rules: { ...rules, isGate: () => false }, map: { stageOf: () => 'ready', intentOf: () => 'open', unmapped: () => false }, repos: KEYS, repoInfo: INFO, parentJob: 'review' });
+  for (let i = 0; i < 2; i++) for (const name of ['outcome-factory', 'acme/outcome-factory']) {
+    const r = read([`repo:${name}`]);
+    assert.equal(r.repo, 'outcome-factory-engine', name);
+    assert.equal(r.job, 'build', name);
+    assert.equal(r.tail.refused, undefined, name);
+  }
+  // No known repository matches (or two do): the ticket stays held with its reason.
+  assert.equal(read(['repo:acme/ghost']).job, null);
+  assert.match(read(['repo:acme/ghost']).tail.refused, /no repository name/);
+  assert.equal(read(['repo:ghost']).job, null);
+  assert.equal(read(['repo:acme/web']).job, null);
+});

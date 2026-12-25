@@ -54,7 +54,7 @@ test('a file keeps its free answer when the sign-in changes; a list is asked in 
   }
 });
 
-test('a repository the pool sign-in may not read is remembered over a restart, for its hour', async () => {
+test('a repository the pool sign-in may not read is remembered over a restart, not tried again on a timer', async () => {
   const db = open(':memory:'), sent = [];
   let t = 1_000_000_000;
   const run = async (_cmd, _args, opts) => { const who = opts.env.GH_TOKEN ?? 'login'; sent.push(who); if (who !== 'login') throw Object.assign(new Error('gh exited 1: gh: Resource not accessible by integration (HTTP 403)'), { status: 403 }); return 'HTTP/2.0 200 X\n\n{}'; };
@@ -65,7 +65,7 @@ test('a repository the pool sign-in may not read is remembered over a restart, f
   assert.deepEqual(sent, ['t', 'login', 'login']);
   t += HOUR + 1;
   const c = start(); await c.get(path); c.close();
-  assert.deepEqual(sent.slice(3), ['t', 'login'], 'after the hour the pool is tried again');
+  assert.deepEqual(sent.slice(3), ['login'], 'a refused sign-in is not tried again on a timer');
 });
 
 test('a passed check of an older commit is kept over a restart; the newest commit, a failed check and the reads of a merge are not', async () => {
