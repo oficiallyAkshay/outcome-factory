@@ -4,22 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { twin, over } from './fixtures/pass-twin.mjs';
+import { seedTest, EVERY, TIMEOUT } from './fixtures/pass-twin-seed.mjs';
 
-const CHANGES = Number(process.env.OF_TWIN_CHANGES ?? 120);
-const SEEDS = process.env.OF_TWIN_SEED ? [Number(process.env.OF_TWIN_SEED)] : [1, 2, 3];
-const TIMEOUT = 120_000 + CHANGES * 1000;
-const say = d => d && `seed ${d.seed}, change ${d.change} (${d.name}): ${d.what}\n  left:  ${d.left}\n  right: ${d.right}`;
-
-const EVERY = { wrap: db => over(db, () => ({})), cfg: { gates: false } };
-
-for (const seed of SEEDS) test(`parts that run on a change store the same as parts that always run, seed ${seed}`, { timeout: TIMEOUT }, async () => {
-  const { diff, counts } = await twin({ seed, changes: CHANGES, left: EVERY });
-  assert.equal(diff, null, say(diff));
-  console.log(`twin seed ${seed}: ${CHANGES} changes, ${counts.starts} runs started by the engine, ${counts.resumes} runs taken or resumed, ${counts.questions} questions`);
-  // A board on which nothing starts or asks would prove little.
-  assert.ok(counts.starts >= CHANGES / 10, `only ${counts.starts} runs were started`);
-  assert.ok(counts.questions >= CHANGES / 20, `only ${counts.questions} questions were asked`);
-});
+seedTest(Number(process.env.OF_TWIN_SEED ?? 1)); // seeds 2 and 3: pass-twin-2.test.mjs and pass-twin-3.test.mjs
 
 // A fault planted in the right side's engine must show. Each is made fresh, as it keeps state.
 const FAULTS = {
