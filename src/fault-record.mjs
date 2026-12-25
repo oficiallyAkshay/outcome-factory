@@ -111,7 +111,13 @@ export function recordFault(db, spec) {
     const thrown = !!spec.from?.thrown || (spec.from === undefined && e instanceof Error && typeof e.stack === 'string' && !e.notThrown);
     const place = spec.place ?? (row.place === 'code' && thrown ? codePlace(e.stack, { skip: SKIP }) : {});
     const noPlace = place.file ? null : spec.from?.noPlace ?? (row.place === 'none' ? 'verdict' : thrown ? 'no-frame' : 'not-thrown');
-    const tried = run && sid ? db.failCount?.(run, sid) ?? 0 : 0;
+    let tried = run && sid ? db.failCount?.(run, sid) ?? 0 : 0;
+    // A step that fails from waiting adds no failure event, so its count stays put: a later failure must not meet the key of an earlier
+    // one (the write ignores a taken key, and the first cause would stand for every later fault of the step).
+    // The same failure written twice still adds none: only a record of another cause or error moves the key on.
+    const words = String(spec.error ?? e?.message ?? e ?? '').slice(0, TEXT);
+    const taken = n => db.keyed?.(`fault:${run}:${sid}:${n}`).find(x => x.key === `fault:${run}:${sid}:${n}`);
+    if (!spec.key && run && sid) for (let was = taken(tried); was && (was.body?.code !== spec.code || was.body?.error !== words); was = taken(++tried));
     const key = spec.key ?? `fault:${run}:${sid}:${tried}`;
     const body = {
       code: spec.code, ...(spec.suffix ? { suffix: spec.suffix } : {}), engine: row.engine, source: spec.source ?? 'failed',
