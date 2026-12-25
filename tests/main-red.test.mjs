@@ -190,9 +190,11 @@ test('a repository with a rule on GitHub and no setting gets the hold and the re
   const f = noSetting([ruleOf('gate'), ['commits?sha=main', [{ sha: 'tip' }]], runOf(2, 'failure', 'gate'), head, ...tail]);
   assert.deepEqual(await f.g.requiredChecks(), ['gate']);
   assert.equal((await f.g.mainRun()).conclusion, 'failure', 'the repair reads main');
+  const rules = () => f.calls.filter(c => c.includes('rules/branches/main')).length;
+  assert.equal(rules(), 1, 'the answer is kept for a day');
   assert.equal(await f.g.armMerge(3), MERGE_LATER, 'the hold: a merge waits while main is red');
   assert.equal(await f.g.armMerge(3, undefined, { repair: true }), 'armed', 'the repair passes');
-  assert.equal(f.calls.filter(c => c.includes('rules/branches/main')).length, 1, 'the answer is kept for a day');
+  assert.equal(rules(), 3, 'each merge reads the rules itself, never the kept ones');
   const t = rig(); // the controller side: a hub with no setting still feeds readMain
   t.h.requiredCheck = undefined; t.h.requiredChecks = async () => ['gate'];
   t.h.main = result('c1', 'failure');
