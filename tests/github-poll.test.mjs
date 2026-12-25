@@ -352,20 +352,30 @@ test('a request that never answers ends at its time limit and the next pass runs
   w.db.close();
 });
 
-test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+test('a sign-in held by its allowance is a wait, not silence: no alarm is raised', async () => {
   const w = waiting('o/a', 'release-published');
   await w.pass();
   let t = Date.now();
   const g = byToken({ login: 100 });
   const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', now: () => t });
-  await p.pass(); // answered: the login has 100 left and holds its own reads
+  await p.pass(); // the login has 100 left: its reads are held until the reset
   t += 6 * MIN;
   await p.pass();
+  assert.ok(!w.db.alarms().find(a => a.key === 'ghpoll:silent'), 'no alarm while the allowance holds the poll');
+  w.db.close();
+});
+
+test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const g = byToken({}), p = githubPoll(w.db, { fetch: async () => { throw new Error('socket closed'); }, token: async () => 'login', now: () => t });
+  await assert.rejects(p.pass(), /socket closed/);
+  t += 6 * MIN;
+  await assert.rejects(p.pass(), /socket closed/);
   const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
   assert.ok(alarm, 'an alarm is raised');
-  assert.match(alarm.text, /no answer for \d+ minutes: the login sign-in held by its allowance; it starts again/);
-  await p.pass();
-  assert.equal(g.used.length, 2, 'the poll read again after the restart');
+  assert.match(alarm.text, /no answer for \d+ minutes: the last failure was: .*socket closed.*; it starts again/);
   w.db.close();
 });
 

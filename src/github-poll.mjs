@@ -173,10 +173,11 @@ export function githubPoll(db, { repos = () => ({}), prefix, fetch = globalThis.
   const SILENT = 'ghpoll:silent';
   function silence() {
     if (!lists().length) { answered = now(); return; } // nothing to read is no silence
+    // A sign-in held by its allowance waits for a known time (and engine:github-limit says so): that is no silence.
+    if ([...marks.values()].some(m => m.until > now())) { answered = now(); if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; }
     const quiet = now() - answered;
     if (quiet < silentMs) { if (db.alarmed(SILENT).count) db.clearAlarm(SILENT); return; }
-    const held = [...marks].filter(([, m]) => m.until > now()).map(([k]) => (k === 'login' ? 'the login sign-in' : 'a lent sign-in'));
-    const cause = held.length ? `${held.join(' and ')} held by its allowance` : lastCause ? `the last failure was: ${lastCause}` : 'no list was read (nothing waits, or a request never answered)';
+    const cause = lastCause ? `the last failure was: ${lastCause}` : 'no list was read (nothing waits, or a request never answered)';
     db.alarm({ key: SILENT, text: `the GitHub poll got no answer for ${Math.round(quiet / 60_000)} minutes: ${cause}; it starts again`, cause: 'github-poll-silent' });
     marks.clear(); auth = null; answered = now();
   }
