@@ -590,3 +590,10 @@ test('base-guard: a head that is the engine\'s push plus a pictures commit that 
   assert.equal(tip('refs/heads/of/b-432758897f4b'), pushed);
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
+
+test('a pull request that changes no files is refused with its own cause code, never unknown', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-empty-pr-'));
+  const { g } = adapter(engine, line => (line.includes('title,state')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, changedFiles: 0, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(1328, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'pr-empty' && /pull request 1328 not merged: it changes no files/.test(e.message));
+});
