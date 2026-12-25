@@ -13,11 +13,12 @@ import { local } from '../adapters/tracker/local.mjs';
 import { mendNote } from '../scripts/plain-note.mjs';
 import { noteOf, noteGap, kindFault } from '../scripts/pr-kind.mjs';
 
-const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+const base = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+const checked = { id: 'build', steps: base.steps.map(x => (x.id === 'pr' ? { ...x, with: { checkSteps: true } } : x)) };
 const NOTE = 'Search the loads list by city name. The list shows each match at once.';
 const feature = { status: 'done', result: 'Built.', prKind: 'feature', title: 'Search the loads list', note: NOTE, picture: '.github/notes/search.svg', steps: [{ target: '.oc-search', text: 'Type a city.' }] };
 
-function board(answer = () => feature) {
+function board(answer = () => feature, build = base) {
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-mend-'));
   db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search the loads list.', job: 'build', intent: 'open', repo: 'app' });
@@ -84,4 +85,32 @@ test('a title of 7 words and a sentence of 28 words are cut after the send-backs
   assert.equal(noteOf(opened[0].body).title, 'Search the loads list by city');
   assert.equal(db.openQuestion('ABC-1'), null);
   assert.deepEqual(db.keyed(`unknown:${run}:`), []);
+});
+
+// OSS-5588: a walkthrough with a step on no control and a step that asks with no until failed the gate after two fix rounds.
+const proof = { ...feature, title: 'See a proof\'s next check', note: 'A proof card now shows how often the proof runs.', steps: [
+  { target: '.oc-card', text: 'Open a proof card from the board.' },
+  { target: '.lc-pf', text: 'Read how often the proof is checked.' }] };
+
+test('a walkthrough on no control, after both send-backs, opens the pull request with the steps that pass, and no fault or question', async () => {
+  const { db, run, given, opened, go } = board(() => proof, checked);
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(given.length, 3);
+  assert.match(given[1].join('\n'), /asks the user to do something but has no until/);
+  assert.equal(opened.length, 1);
+  const body = opened[0].body, steps = JSON.parse(noteOf(body).steps);
+  assert.deepEqual(steps, [{ target: '.oc-card', text: 'Open a proof card from the board.', until: 'click' }]);
+  assert.equal(noteGap(body), null);
+  assert.equal(db.openQuestion('ABC-1'), null);
+});
+
+test('a walkthrough with no step left becomes a pull request with no note', async () => {
+  const { db, run, opened, go } = board(() => ({ ...proof, steps: [{ target: '.lc-pf', text: 'Read the card.' }] }), checked);
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(noteOf(opened[0].body).none?.startsWith('its walkthrough'), true);
+  assert.equal(noteGap(opened[0].body), null);
 });
