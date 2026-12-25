@@ -1,7 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { markHere } from './here.mjs';
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -18,10 +18,12 @@ export function leaveFar(db, runId) {
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
 // that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
 // machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
-export function stayHere(db, runId) {
+// why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
+export function stayHere(db, runId, why = null) {
   if (!isAway(db, runId)) return false;
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
+  if (why) db.kv(`${STAYWHY}${runId}`, String(why).slice(0, 500));
   return true;
 }
 
@@ -31,7 +33,7 @@ export function stayHere(db, runId) {
 // waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
 // null: the run held no place away, so it is local as it is and the step goes on.
 export function stayLocal(db, runId, why) {
-  if (!stayHere(db, runId)) return null;
+  if (!stayHere(db, runId, why)) return null;
   return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
 }
 
@@ -58,6 +60,27 @@ export function dropWrongStays(db) {
     for (const r of db.runsOf(a.ticket)) if (db.kv(`${PLACE}${r.id}`) === STAYS) { db.kvDelete(`${PLACE}${r.id}`); n++; }
   }
   db.kv(WRONG_STAYS, String(db.now()));
+  return n;
+}
+
+// Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
+// machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
+// stop, a limit) has its own note or mark and stays.
+const LEFTOVER_STAYS = 'fixed:leftover-stays';
+const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes, over the/;
+// rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
+export function dropLeftoverStays(db, rewriteDue) {
+  if (db.kv(LEFTOVER_STAYS) !== null) return 0;
+  let n = 0;
+  for (const key of db.kvKeys(PLACE)) {
+    if (db.kv(key) !== STAYS) continue;
+    const run = key.slice(PLACE.length), ticket = db.run(run)?.ticket;
+    if (!ticket || db.kv(`${HERE}${ticket}`) !== null || rewriteDue(db, ticket)) continue;
+    const notes = db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`stays-here:${run}:`));
+    if (!notes.length || !notes.every(e => LEFTOVER.test(String(e.body?.text ?? '')))) continue;
+    db.kvDelete(key); n++;
+  }
+  db.kv(LEFTOVER_STAYS, String(db.now()));
   return n;
 }
 
