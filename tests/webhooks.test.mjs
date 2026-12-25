@@ -20,7 +20,7 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
     return new Response(JSON.stringify({ data }), { status: 200 });
   };
   const calls = [], sent = [];
-  const made = await register(cfg, { tracker: linear({ apiKey: 'k', team: 'ENG', fetchImpl }), run: async (cmd, args, o) => { calls.push([cmd, ...args]); sent.push(JSON.parse(o.input)); return '{}'; } });
+  const made = await register(cfg, { tracker: linear({ apiKey: 'k', team: 'ENG', fetchImpl }), kernel: { gh: async (args, o) => { calls.push(args); sent.push(JSON.parse(o.input)); return '{}'; } } });
   assert.deepEqual(made, ['linear', 'acme/app']);
   const s = secrets(cfg);
   assert.match(s.linear, /^[0-9a-f]{64}$/);
@@ -28,12 +28,12 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
   assert.equal(statSync(join(cfg.db, '..', 'webhooks.json')).mode & 0o777, 0o600);
   const input = gql.find(b => /webhookCreate/.test(b.query)).variables.input;
   assert.deepEqual(input, { url: 'https://engine.example.test/hooks/linear', secret: s.linear, teamId: 'team-1', resourceTypes: ['Issue'] });
-  assert.deepEqual(calls, [['gh', 'api', 'repos/acme/app/hooks', '--method', 'POST', '--input', '-']]);
+  assert.deepEqual(calls, [['api', 'repos/acme/app/hooks', '--method', 'POST', '--input', '-']]);
   assert.deepEqual(sent, [{ name: 'web', config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['pull_request', 'workflow_run', 'release'] }]);
 });
 
 test('webhooks register needs webhooks.publicUrl', async () => {
-  await assert.rejects(register(cfgIn({ webhooks: {} }), { run: async () => '' }), /webhooks\.publicUrl/);
+  await assert.rejects(register(cfgIn({ webhooks: {} }), { kernel: {} }), /webhooks\.publicUrl/);
 });
 
 test('with webhooks registered, the tracker pull is a slow fallback', async () => {

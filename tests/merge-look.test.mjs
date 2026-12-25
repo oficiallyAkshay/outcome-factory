@@ -22,8 +22,10 @@ const setup = async () => {
   const c = createController(db, { lanes, slots: 1, runbooks, code, waits, adapters: { github: hub } });
   for (let i = 1; i <= COUNT; i++) { db.upsertTicket({ id: `A-${i}`, source: 'test', job: 'ship', outcome: 'A-1', intent: 'open', repo: 'rr' }); sigs.set(100 + i, 'same'); }
   for (let i = 0; i < COUNT + 2; i++) await turn(c);
-  t += 60_000; await turn(c); // the first look keeps each pull request's answer
-  return { db, c, sigs, pr, reads, looks, later: ms => { t += ms; } };
+  // Each run reads once after its first answer (its own read may be older), then nothing more.
+  for (let i = 0; i < 3; i++) { t += 60_000; await turn(c); }
+  // The look reads beside the tick: the run it marks starts at the next one.
+  return { db, c, sigs, pr, reads, looks, later: ms => { t += ms; }, look: async () => { await turn(c); await turn(c); } };
 };
 
 test('20 runs that wait for a merge start no process while nothing changed, even when another pull request merges', async () => {
@@ -35,7 +37,7 @@ test('20 runs that wait for a merge start no process while nothing changed, even
   s.later(11 * 60_000); // past the recheck
   s.db.upsertTicket({ id: 'B-500', source: 'test', job: 'ship', intent: 'open', repo: 'rr' });
   s.db.addEvent({ key: 'm1', source: 'github', type: 'pr.merged', ticket: 'B-500', payload: { number: 999 } });
-  await turn(s.c); await turn(s.c);
+  await s.look(); await s.look();
   assert.deepEqual(s.reads.filter(n => n <= 120), [], 'no wait step ran: no job process started');
   assert.equal(stages(), before);
   assert.equal(s.db.runsIn('waiting').length, COUNT + 1);
@@ -46,7 +48,7 @@ test('a change of one pull request starts that run only, in one look for the rep
   s.reads.length = 0; s.looks.length = 0;
   s.later(60_000);
   s.sigs.set(107, 'merged');
-  await turn(s.c);
+  await s.look();
   assert.equal(s.looks.length, 1, 'one call for the whole repository');
   assert.deepEqual([...new Set(s.reads)], [107]);
 });
@@ -57,7 +59,7 @@ test('a conflict, a finished check and a merge each start their own run', async 
     s.reads.length = 0;
     s.later(60_000);
     s.sigs.set(103, change);
-    await turn(s.c);
+    await s.look();
     assert.deepEqual([...new Set(s.reads)], [103], change);
   }
 });
