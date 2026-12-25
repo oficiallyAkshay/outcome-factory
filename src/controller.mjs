@@ -87,8 +87,8 @@ export const HEAT_RISE_MS = 30_000;
 // Heat stops a running build only when the machine was hot without a break for this long (owner, 2026-12-23): live, one urgent build
 // was stopped 5 times in 12 minutes by hot spells of 2, 11 and 20 seconds. A hot verdict still holds back new starts at once.
 export const HEAT_STOP_MS = 120_000;
-// A ticket that heat stopped in the last 30 minutes is stopped again only after the others; 3 heat stops in an hour raise one alarm.
-const HEAT_RECENT_MS = 30 * 60_000, HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
+// The ticket with the fewest heat stops in the last hour is stopped first, so stops spread; 3 heat stops in an hour raise one alarm.
+const HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // The names a heat reason gives each machine: the other machine's meter may give the name the owner calls it.
 // A ticket whose runs were withdrawn this many times (a pause excepted: it stops every ticket) raises one alarm: a loop of stops and
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
@@ -748,13 +748,14 @@ export function createController(db0, cfg) {
     // never stopped for heat here, nor one here for heat there, nor one on a Railway cell.
     const at = cells(db), m = machineSlots(), now = db.now();
     const heatStops = id => db.entries(id, 'stopped').filter(e => e.body.reason === 'heat');
-    const lastIn = (id, ms) => heatStops(id).some(e => e.at >= now - ms);
+    const stopsIn = (id, ms) => heatStops(id).filter(e => e.at >= now - ms).length;
+    for (const a of db.alarms()) if (a.key.startsWith('heat:') && a.ticket && stopsIn(a.ticket, HEAT_ALARM_MS) < HEAT_ALARM_STOPS) db.clearAlarm(a.key); // the stops aged out: the alarm recovers, and a new burst raises it again
     const priorityOf = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
     const sustained = h => h.since != null && h.last - h.since >= heatStopMs;
     for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
       let over = runs.length - cap;
       if (h.cap == null || over <= 0 || !sustained(h)) continue;
-      const first = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: lastIn(r.ticket, HEAT_RECENT_MS), p: priorityOf(r) }))
+      const first = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: stopsIn(r.ticket, HEAT_ALARM_MS), p: priorityOf(r) }))
         .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
       for (const { r } of first) {
         if (over <= 0 || !sustained(h)) break;
