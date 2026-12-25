@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { sleep, HOUR, DAY, MINUTE } from '../src/time.mjs';
 
-const root = new URL('..', import.meta.url).pathname;
+const root = fileURLToPath(new URL('..', import.meta.url));
 const files = dir => readdirSync(join(root, dir)).flatMap(n => {
   const p = join(dir, n);
   return statSync(join(root, p)).isDirectory() ? files(p) : /\.mjs$/.test(n) ? [p] : [];
