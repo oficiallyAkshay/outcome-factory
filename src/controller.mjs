@@ -138,6 +138,7 @@ export function createController(db0, cfg) {
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
   const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
+  const hashes = new WeakMap(); // a runbook -> the hash of its bundle and the runbooks under it (hashOf)
   let listFaulted = false; // the log says once that the repository list cannot be read
   const listFault = t => { if (!listFaulted) { listFaulted = true; log(`${t}: tickets kept here for an unknown repository stay`); } };
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
@@ -1130,7 +1131,7 @@ export function createController(db0, cfg) {
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
-      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = createHash('sha256').update(JSON.stringify(runbookOf(job))).digest('hex'); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
       noteClears(db, [...SIDE_JOBS]);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
@@ -1498,6 +1499,16 @@ export function createController(db0, cfg) {
   }
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
+  // The hash of what runbookOf gives, made once for the same runbook objects: a reload gives new ones (configure).
+  function hashOf(job) {
+    const rb = runbookOf(job), top = runbooks?.[job], parts = Object.values(rb?.children ?? {});
+    let had = top && hashes.get(top);
+    if (!had || had.parts.length !== parts.length || had.parts.some((p, i) => p !== parts[i])) {
+      had = { parts, hash: createHash('sha256').update(JSON.stringify(rb)).digest('hex') };
+      if (top) hashes.set(top, had);
+    }
+    return had.hash;
+  }
   // The longest agent step of a run that goes on: the runbook it started with (src/place.mjs longestAgentMs).
   function longestOf(r) { let rb; try { rb = db.runbookOf(r.id) ?? runbookOf(r.job); } catch {} return longestAgentMs(rb, adapters.agent?.limitMs); }
 
