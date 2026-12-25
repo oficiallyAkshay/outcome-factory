@@ -45,7 +45,7 @@ import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
 import { holdArchived, stillArchived, archivedUntil } from './archived-wait.mjs';
 import { dropForeignPr } from './pr-home.mjs';
-import { walkEndChecks, mergeTargets, branchMoved, noteProof } from './end-checks.mjs';
+import { walkEndChecks, mergeTargets, branchMoved, noteProof, redosOf } from './end-checks.mjs';
 import { parkHere } from './status-write.mjs';
 import { heldAt } from './spread.mjs';
 
@@ -307,7 +307,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     const refuse = (key, text, extra = {}) => db.addEntry({ ticket: ticket.id, kind: 'instruction', key, body: { text, ...sessionOf(db, ticket.id, run, step.id), ...extra } });
     // Each redo of this run (a conflict or failed checks sends the build again) opens its once-only send-backs of the answer's shape again
     // (as src/end-checks.mjs undoneBack does): a send-back used up by an earlier round never stops the redo's own fault. Redos are bounded.
-    const redoTag = () => { const n = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`redo:${run}:`)).length; return n ? `:redo${n}` : ''; };
+    const redoTag = () => { const n = redosOf(db, ticket.id, run); return n ? `:redo${n}` : ''; };
     // Why the step starts (src/db.mjs START_WHY): from what it was left in, then a send-back or a retry. Only a start anew counts toward a loop.
     let why = { running: 'restart', interrupted: 'resume', waiting: 'answer', redo: 'redo', failed: 'retry' }[prior?.state] ?? 'first';
     for (;;) {
