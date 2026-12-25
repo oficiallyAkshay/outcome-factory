@@ -15,7 +15,8 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { mergeTurn, releaseTurn, turnHolder, laterAt } from './merge-turn.mjs';
+import { mergeTurn, releaseTurn, turnHolder, laterAt, repairTurn, dropRepair } from './merge-turn.mjs';
+import { groupTurn, GROUP_HOLD_MS, GROUP_LOOK_MS } from './merge-group.mjs';
 import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
 import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -244,6 +245,13 @@ export function builtins(adapters, rules = {}) {
           : fixed.split('\n').filter(l => !/^\s*(Title|Note|Picture|Steps):/.test(l)).join('\n').replace(/\n*$/, '\nNo note: its walkthrough named no control of the app.\n');
       }
       if (fixed !== pr.body && !noteGap(fixed, { checkSteps })) { pr.body = fixed; gap = null; }
+      // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
+      // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
+      if (spent && gap && fixed === pr.body) {
+        const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
+        const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
+        if (!noteGap(none, { checkSteps })) { pr.body = none; gap = null; }
+      }
       if (gap) throw Object.assign(new Error(gap), { faultCause: 'note-refused', sendBack: `The pull request was not opened or updated: the gate check would refuse its release note. ${gap} Give a note that passes in your result, with the same "prKind", "title", "note", "picture" and "steps" fields, and end again.` });
       // GitHub's limit on new pull requests holds this step alone, on one shared wait with one try at a time (src/pr-limit.mjs).
       // New ones also go out at a steady pace; a run whose pull request is open only updates it, so it takes no turn.
@@ -344,6 +352,9 @@ export function builtins(adapters, rules = {}) {
       const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed, unknown } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
+      // Green pull requests of the repository merge as a group after one check of all of them together (src/merge-group.mjs).
+      const group = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length ? await groupTurn(db, hub(ticket), run, ticket, { behind }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
+      if (group?.bad) throw Object.assign(new Error(`checks failed on pull request ${n} in the group check on pull request ${group.bad.check}: ${group.bad.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests: [], failedLog: group.bad.log });
       // The named deadlines of a merge wait. No timer repeats: each is set once for a head, and one that passed is not set again
       // (the engine wakes the run for every other change: src/controller.mjs mergeLookTick).
       const dueAt = what => db.alarmed(`held:${what}`).until;
@@ -354,11 +365,13 @@ export function builtins(adapters, rules = {}) {
       const past = (what, minutes) => { const had = db.alarmed(`held:${what}`).count; return db.now() >= deadline(what, minutes) && !!had; };
       const hourAlarm = why => { if (past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) raiseMergeStuck(db, ticket.id, 'held', `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`); };
       const soonest = ats => { const at = Math.min(...ats.filter(t => t > db.now())); return Number.isFinite(at) ? at - db.now() : undefined; };
-      if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length)) releaseTurn(db, run, ticket);
+      if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length) || group?.landed) releaseTurn(db, run, ticket);
       // A held alarm describes a wait with nothing to fix. A closed, conflicting or failing pull request goes back to its build instead, so the alarm is out of date.
       if (state !== 'merged' && (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length))) clearHeldAlarm(db, ticket);
-      if (state === 'merged') {
+      if (state === 'merged' || group?.landed) {
         clearMergeStuck(db, ticket.id);
+        // The trial of group merging compares with this: the time of a single merge, from the first wait for its turn.
+        if (!group?.landed && db.meta(`armed:${run}`)) db.kv(`trial:single:${run}:${n}`, JSON.stringify({ ticket: ticket.id, trial: 'single', size: 1, ms: db.now() - Number(db.meta(`armed:${run}`)) }));
         // The pull request link on the tracker ticket, so the owner still sees it there (one comment for each pull request).
         if (tracked(ticket, adapters.tracker?.name)) try { await adapters.tracker.comment?.(ticket.id, `Pull request merged: https://github.com/${hub(ticket, run).slug}/pull/${n}`, `merged:${run}:${n}`); } catch { /* the link is a courtesy: the merge stands */ }
         // The merge as an event on the ticket: it wakes the merge waits of the other tickets of its repository (src/controller.mjs).
@@ -368,7 +381,22 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
-      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      if (state === 'closed') {
+        // Someone closed the pull request with no merge (the engine's own stray closer, or a person). Its branch still holds the work, so it
+        // is opened again once per run and pull request, and the wait goes on. A host that cannot, or a second close, is an engine fault with its own code.
+        const key = `reopen-closed:${run}:${n}`;
+        if (typeof hub(ticket, run).reopenPr === 'function' && db.kv(key) === null) {
+          db.kv(key, '1');
+          try { await hub(ticket, run).reopenPr(n); ctx.said.on = 'checks'; return false; } catch { /* the fault below says it */ }
+        }
+        throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closed: true });
+      }
+      // In conflict again after a round that settled it: it waits for one of the few places (src/merge-turn.mjs repairTurn).
+      if (!conflicting) dropRepair(db, run);
+      else if (!repairTurn(db, run, ticket)) {
+        ctx.said = { pr: n, on: 'repair', why: `main conflicts with pull request ${n} again: it is repaired when fewer others of its repository are` };
+        return false;
+      }
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
@@ -474,6 +502,8 @@ export function builtins(adapters, rules = {}) {
         ctx.soon = soonest(ats);
         return false;
       }
+      if (group?.hold) { ctx.soon = GROUP_HOLD_MS; return false; }
+      if (group?.on) { ctx.said = { pr: n, on: 'group', check: group.check, size: group.size }; ctx.soon = GROUP_LOOK_MS; return false; }
       // A repository that wants branches up to date never merges one that is behind main: bring it up to date, every time.
       // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm

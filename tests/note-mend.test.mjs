@@ -128,3 +128,32 @@ test('a walkthrough with no until and a control the app lacks is mended on a run
   assert.equal(noteGap(opened[0].body, { checkSteps: true }), null, 'the gate passes the body');
   assert.equal(db.openQuestion('ABC-1'), null);
 });
+
+// OSS-5953 stopped on one sentence in the passive voice that no cut can mend.
+test('a one-sentence passive note after both send-backs opens the pull request with no note, with no fault and no question', async () => {
+  const { db, run, opened, go } = board(() => ({ ...feature, note: 'The old list can be cleared from its menu.' }));
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(opened.length, 1);
+  assert.equal(noteGap(opened[0].body), null, 'the gate check passes the body');
+  assert.equal(noteOf(opened[0].body).note, null);
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question to the owner');
+  assert.deepEqual(db.keyed(`unknown:${run}:`), []);
+});
+
+// The run record of OSS-5588 (pull request 14), its note word for word: the gate refused the walkthrough after two fix rounds.
+test('the recorded note of OSS-5588 opens its pull request with the one step that passes, with no fault and no question', async () => {
+  const recorded = { ...feature, title: 'See a proof\'s next check',
+    note: 'A proof card now shows how often the proof runs, when it runs next, how much is left and which tickets it waits for.',
+    steps: [{ target: '.oc-card', text: 'Open a proof card from the board.' },
+      { target: '.lc-pf', text: 'Read how often the proof is checked, when the next check happens, how much is left and which tickets it waits for.' }] };
+  const { db, run, opened, go } = board(() => recorded, checked);
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(opened.length, 1);
+  assert.deepEqual(JSON.parse(noteOf(opened[0].body).steps), [{ target: '.oc-card', text: 'Open a proof card from the board.', until: 'click' }]);
+  assert.equal(noteGap(opened[0].body), null);
+  assert.equal(db.openQuestion('ABC-1'), null);
+});

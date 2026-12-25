@@ -115,6 +115,23 @@ test('a check the public scan refused sends the build to make one clean commit, 
   assert.equal(b2.db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, undefined);
 });
 
+test('a check that failed on formatter diffs tells the build to run the formatter and commit its output', async () => {
+  const { db, run } = board();
+  const prompts = [];
+  let checked = 0;
+  // Live shape: the ci log of a Rust repository whose `cargo fmt --check` step failed (run OSS-5949#1798199701481-55, paths made up).
+  const fmt = () => Object.assign(red(), { failedLog: '== ci\ncargo fmt --check\nDiff in pkg/rust/src/owners/mod.rs:122:\n-pub fn fold(\n+pub fn fold(asks: &[&Ask], item: &Item) -> Result<Answer, OwnerError> {\n##[error]Process completed with exit code 1.' });
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { if (++checked === 1) throw fmt(); return true; } },
+    adapters: { tracker: local({ db }), agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  await drive(db, run, engine);
+  assert.match(prompts[1], /run the formatter of that language over the whole project \(cargo fmt, gofmt, prettier\)/);
+  assert.match(prompts[1], /Diff in pkg/);
+  const b2 = board(), plain = [];
+  let n = 0;
+  await drive(b2.db, b2.run, { ...engine, waits: { merged: () => { if (++n === 1) throw red(); return true; } }, adapters: { ...engine.adapters, agent: { run: async ({ instructions }) => { plain.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } });
+  assert.doesNotMatch(plain[1], /run the formatter/);
+});
+
 test('after the fix rounds run out, the diagnosis files a fix and the ticket waits on it: no "Try again or drop it" question', async () => {
   const { db, run } = board();
   let rounds = 0;
