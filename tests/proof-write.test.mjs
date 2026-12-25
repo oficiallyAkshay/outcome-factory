@@ -116,6 +116,9 @@ test('the ticket door takes a typed proof on the line', () => {
 });
 
 test('the one prompt text asks for a typed proof, with one check-in by default and no long window in its example', () => {
+  const asks = ['Does it need a proof?', 'What live thing can code count?', 'Only when nothing can be counted'].map(q => PROOF_ASK.indexOf(q));
+  assert.ok(asks[0] > 0 && asks[0] < asks[1] && asks[1] < asks[2], 'need first, then a live count, then a yes or no question');
+  assert.match(PROOF_ASK, /A time window comes last/);
   assert.match(PROOF_ASK, /One check-in meets it by default/);
   assert.match(PROOF_ASK, /the number each check reads is the very thing "measure" names/);
   assert.match(PROOF_ASK, /50 real cases in a row/);
