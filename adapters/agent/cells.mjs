@@ -27,6 +27,16 @@ export function stayHere(db, runId, why = null) {
   return true;
 }
 
+// A step placed on the other machine or a Railway cell finds, before it starts, that it must run here (rule files, saved notes, a
+// branch or an archived repository that cannot go there). It gives up its place, and the error it returns sends the run to wait: the
+// run goes on by the check any run has for a local slot (src/place.mjs roomHere), so it starts here only while one is free, and
+// waits in this machine's line with the reason on its card while none is. The error charges no try and no fault (lacks, retryAt).
+// null: the run held no place away, so it is local as it is and the step goes on.
+export function stayLocal(db, runId, why) {
+  if (!stayHere(db, runId, why)) return null;
+  return Object.assign(new Error(`this step must run on this machine (${String(why).slice(0, 300)}), so it waits for a free local slot`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() });
+}
+
 // Did git refuse the push as a non-fast-forward (a rewritten branch, or one that moved)? Only that refusal counts as a rewrite. A
 // push check (a hook: "prepush: N fault(s)") refuses a branch that did not move either, and that is no rewrite.
 export const nonFastForward = text => /non-fast-forward|fetch first|tip of your current branch is behind/i.test(String(text ?? ''));
@@ -56,8 +66,8 @@ export function dropWrongStays(db) {
 // Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
 // machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
 // stop, a limit) has its own note or mark and stays.
-const LEFTOVER_STAYS = 'fixed:leftover-stays';
-const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes, over the/;
+const LEFTOVER_STAYS = 'fixed:leftover-stays-2';
+const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes( \(\d+ compressed\))?, over the/;
 // rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
 export function dropLeftoverStays(db, rewriteDue) {
   if (db.kv(LEFTOVER_STAYS) !== null) return 0;
