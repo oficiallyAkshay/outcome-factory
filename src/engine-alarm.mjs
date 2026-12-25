@@ -27,6 +27,13 @@ export function faultSoon(db, what, e, now = Date.now()) {
   if (s.n >= FAIL_STREAK && now - s.since >= FAIL_MS) fault(db, what, e);
 }
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
+export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapshot alarm whose second copy failed (src/db.mjs)
+// The hourly copy of the work database (bin/of.mjs). One that cannot be taken or fails its damage check is the alarm engine:snapshot.
+// False for such a one, so it is tried again (periodic's retry). An alarm of the second copy stands: that copy is made after this
+// returns, and it clears its own alarm (src/db.mjs).
+export async function snapshotPass(db) {
+  try { db.pruneRunInputs(); await db.snapshot(); if (!db.alarms?.().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) healed(db, 'snapshot'); return true; } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(db, 'snapshot', e); return false; }
+}
 
 // The repeat rule of the alarm pass: this many raises, or recoveries within this many hours, of one cause file one fix ticket.
 export const RECUR = { count: 3, hours: 24 };

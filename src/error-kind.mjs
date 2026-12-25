@@ -62,7 +62,8 @@ export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 // An agent that worked past its step's time limit (adapters/exec.mjs): the length of that one step, no outage, so it holds that run
 // alone (live, 2026-12-24: one build at its 60 minutes held every start on the board). A git or network command's timeout still holds all.
 const AGENT_TIMEOUT_TEXT = /^(?:\S*\/)?(?:claude|codex) timed out after \d+ ms\b/;
-export const isAgentTimeout = e => AGENT_TIMEOUT_TEXT.test(msg(e));
+// The runner's own limit marks its error (agentTimeout), so the rule reads the mark and no wording can break it; the adapter's words still count.
+export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(msg(e));
 
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
@@ -85,6 +86,8 @@ export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
 // The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
 export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
+// The words of a token pool command that failed (adapters/github.mjs lender).
+export const POOL_FAULT_TEXT = /^the GitHub token pool command /;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
 
 // A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the
@@ -105,6 +108,13 @@ export function isStopFault(e, { named = false } = {}) {
 
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
+
+// The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
+// short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+export function mainUnread(branch, e) {
+  const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
+  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+}
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
 // runner and the GitHub adapter both call this, so a kind added here is read the same way by both.

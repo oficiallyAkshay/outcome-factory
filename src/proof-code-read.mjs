@@ -6,7 +6,8 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
-import { http, run as outboundRun } from '../adapters/outbound.mjs';
+import { http } from '../adapters/outbound.mjs';
+import { processKernel, asksWho } from './github-process.mjs';
 import { OPTION_REFUSED } from './option-refused.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
@@ -57,7 +58,7 @@ export function ownCommandDir() {
 }
 
 export const defaultContext = (extra = {}) => ({
-  gh: path => outboundRun({ call: 'proof-read', target: path, named: true }, 'gh', ['api', path], { timeout: CODE_TIMEOUT }),
+  gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir()}${delimiter}${process.env.PATH ?? ''}` } }),
