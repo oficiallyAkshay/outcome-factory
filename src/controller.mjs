@@ -1042,7 +1042,10 @@ export function createController(db0, cfg) {
     else if (!waits.some(lost) && login) db.clearAlarm(CLAUDE_LOGIN_KEY);
     if (waits.some(broke) && !credit) db.alarm({ key: CLAUDE_CREDIT_KEY, text: CLAUDE_CREDIT_ALARM, cause: 'no-credit' });
     else if (!waits.some(broke) && credit) db.clearAlarm(CLAUDE_CREDIT_KEY);
-    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o)); // a remote job's fault is its ticket's alone
+    // A fault of a GitHub token pool has its own alarm (engine:config:github-pool, src/github-kernel.mjs), which ends when a lent token works:
+    // counted here too, the outage text changed with each count and raised again while nothing recovered.
+    const poolFault = o => /GitHub token pool/.test(String(o?.error ?? ''));
+    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o) && !poolFault(o)); // a remote job's fault is its ticket's alone
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
