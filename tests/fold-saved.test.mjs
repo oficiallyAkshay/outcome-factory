@@ -80,12 +80,10 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
 test('a saved commit the outbound screen stops pushes nothing, and the step runs on this machine', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
-  const cfg = { words: async () => [/bluefalcon/i] };
-  const waits = await go(w, cfg).catch(e => e);
-  assert.equal(waits.movedHere, true, 'the move to this machine waits for a free local cell first');
-  assert.deepEqual(w.here, [], 'nothing ran while it waited');
-  w.db.kvDelete(`cell:moved:T-1#1`); // the controller admits it (src/place.mjs goOn)
-  const out = await go(w, cfg);
+  const words = async () => [/bluefalcon/i];
+  await assert.rejects(go(w, { words }), e => e.lacks === true && /waits for a free local slot/.test(e.message));
+  assert.deepEqual(w.here, [], 'no agent started here before the local slot is asked for');
+  const out = await go(w, { words });
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);

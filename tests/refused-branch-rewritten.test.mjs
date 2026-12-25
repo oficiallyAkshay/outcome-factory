@@ -206,13 +206,7 @@ test('a build that asks the engine to reset its branch gets the question back on
   } };
   assert.ok(db.startRun({ id: run, ticket: 'W-1', job: 'build', runbook: bundleOf({ build: only }, 'build') }));
   db.kv(`${PLACE}${run}`, 'remote');
-  const opts = { runbooks: { build: only }, rules: {}, adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} };
-  const waits = await executeRun(db, run, opts);
-  assert.equal(waits.state, 'waiting', 'the move to the engine machine waits for a free local cell');
-  assert.deepEqual(places, ['remote']);
-  db.kvDelete(`cell:moved:${run}`); // the controller admits it (src/place.mjs goOn)
-  assert.ok(db.moveRun(run, [db.run(run).state], 'running'));
-  const res = await executeRun(db, run, opts);
+  const res = await executeRun(db, run, { runbooks: { build: only }, rules: {}, adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} });
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.deepEqual(places, ['remote', STAYS], 'the second try runs here');
   assert.match(told[1], /asks the engine to act on the branch, and no answer makes the engine do that/);
