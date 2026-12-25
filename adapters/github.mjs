@@ -72,7 +72,7 @@ const PATH_BATCH_BYTES = 60_000;
 // budget is left for the writes and for the people and agents who share the login. `lend` is a command that prints one JSON line
 // { secret, lease, lease_ends_at }; with no app that has room it prints { reset_at } (or retry_at), the time one has. `report`
 // (optional) is a command that takes `<lease> --remaining <n> --reset-at <time>`, so the pool knows the budget and lends the token
-// with the most room. Returns lent(): the token in hand ({ token, run, tell(), low(), spent(), dead() }), or null with lent.until
+// with the most room. Returns lent(): the token in hand ({ token, ends, run, tell(), low(), spent(), dead() }), or null with lent.until
 // set while the pool has none with room. A command that failed throws a transient error that names it. Callers that ask at once
 // share one command. lent.dead(token) drops a token GitHub refused.
 export function lender({ lend, report, run = outRun('lender'), now = Date.now, retryMs = 60_000 } = {}) {
@@ -94,7 +94,7 @@ export function lender({ lend, report, run = outRun('lender'), now = Date.now, r
       return Promise.resolve().then(() => run(report[0], [...report.slice(1), lease, '--remaining', String(Math.max(0, Math.floor(remaining))), '--reset-at', new Date(at).toISOString()], { timeout: 30_000 })).catch(() => {});
     };
     const mine = {
-      token, until: end - 5 * 60_000, tell,
+      token, until: end - 5 * 60_000, ends: end, tell,
       run: (cmd, args, opts) => run(cmd, args, { ...opts, env: { ...opts?.env, GH_TOKEN: token } }),
       // Low: the next call asks the pool again after a short pause (it lends the token with the most room). Spent: the pool is told so.
       low() { if (held === mine) { held = null; lent.until = retryAt = now() + retryMs / 2; } },
@@ -850,7 +850,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         // The newest 100 runs of the repository can have left this head behind: then its own runs are asked (free while unchanged).
         if (!runs.length || [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id)))
           runs = (await get(`${api}/actions/runs?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
-        for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, started: Date.parse(r.run_started_at ?? '') || 0 });
+        for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, attempt: r.run_attempt ?? 1, started: Date.parse(r.run_started_at ?? '') || 0 });
         if (want) {
           const got = await againstMain(want, here);
           k.blind = !got || !!got.blind;
@@ -869,7 +869,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         }
         const all = [...k.runs.values()].sort((a, b) => (a.flow === b.flow ? a.id - b.id : a.flow < b.flow ? -1 : 1));
         const unseen = p.auto_merge && k.blind ? tips.get(p.base?.ref) : null;
-        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
+        return { number, signature: JSON.stringify(['open', head, !!p.auto_merge, all.map(v => [v.flow, v.id, v.status, v.conclusion, v.attempt]), k.conflict, k.others, k.clash, ...(unseen ? [unseen] : [])]), main: at,
           closed: false, conflict: k.conflict, failed: k.otherFailed || deciding(all).some(v => redConclusion(v.conclusion)), clash: k.clash };
       });
     },
@@ -1214,7 +1214,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // The pictures commit of a step on another machine (./agent/remote.mjs) is lifted off the branch when the engine fetches it. One
       // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
       // goes back to the engine's own tip, and the merge waits for the checks of that head.
-      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true });
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true, head: ours });
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
       // Held until every check of the head has reported and passed, and every workflow GitHub started for it has finished. With no
       // branch protection GitHub merges at once on any merge call (gh's --auto included), and right after a push the head has no
@@ -1255,7 +1255,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (state === 'fail' && redNames.length)
         refuse(`the checks of ${ours} are fail`, { kind: 'transient', notGreen: true, failing: redNames, head: ours });
       if (waiting || missing || runRed || unreported || (state === 'none' ? names.length > 0 : state !== 'pass'))
-        refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true });
+        refuse(`the checks of ${ours} ${state === 'none' || missing || unreported ? `have not reported yet${unreported ? ` (required: ${unreportedNames.join(', ')})` : ''}` : waiting ? 'still run' : `are ${runRed && state === 'pass' ? 'failing' : state}`}`, { kind: 'transient', notGreen: true, head: ours });
       // Which sign-in merges (a workflow file goes with the login, and so does a list that cannot be read), read before the base
       // branch so that nothing slow stands between that read and the merge.
       const workflows = !!mergeToken && await filesOf(number, { ...p, state: 'OPEN' }).then(touchesWorkflows, () => true);

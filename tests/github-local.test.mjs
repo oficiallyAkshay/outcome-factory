@@ -22,7 +22,7 @@ function world(t) {
   const git = (...a) => execFileSync('git', a, { cwd: work, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote]);
   execFileSync('git', ['clone', '-q', remote, work], { stdio: 'ignore' });
-  git('config', 'user.email', 't@example.com'); git('config', 'user.name', 't');
+  git('config', 'user.email', 'noreply@example.invalid'); git('config', 'user.name', 't');
   const commit = (files, subject = 'c') => {
     for (const [f, text] of Object.entries(files)) {
       if (text === null) git('rm', '-q', f);
@@ -102,7 +102,7 @@ test('the look at waiting pull requests changes with a run, a head, an arm or a 
   const [first, gone] = await look();
   assert.deepEqual([first.number, gone], [7, { number: 9, signature: 'closed', main: w.git('rev-parse', 'main'), closed: true, conflict: false, failed: false, clash: null }]);
   assert.deepEqual([first.closed, first.conflict, first.failed, first.clash], [false, false, false, null]);
-  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'in_progress', null]], false, ['["screen","success"]'], null]);
+  assert.deepEqual(JSON.parse(first.signature), ['open', head, false, [['.github/workflows/gate.yml', 1, 'in_progress', null, 1]], false, ['["screen","success"]'], null]);
   const tip = w.onMain({ 'b.txt': 'theirs' }, 'Change b (#3)');
   const [moved] = await look();
   assert.deepEqual([moved.signature, moved.main], [first.signature, tip]);
@@ -133,6 +133,9 @@ test('the look notices an older run of a workflow that was started again, and it
   const red = await look();
   assert.notEqual(red.signature, again.signature);
   assert.equal(red.failed, true);
+  // Run again, with the same end between two looks: the attempt tells it.
+  runs = [runs[0], { ...runs[1], run_attempt: 2 }];
+  assert.notEqual((await look()).signature, red.signature);
   // A run started later that passes speaks for the workflow: the older failure is no verdict.
   runs = [run(102, 'completed', 'success', 4), ...runs];
   assert.equal((await look()).failed, false);
@@ -157,6 +160,16 @@ test('with no usable checkout, an armed pull request changes once for each new t
   assert.equal(moved[1], first[1]);
   assert.ok(!asked.slice(before).some(p => /compare|files/.test(p)), asked.slice(before).join('\n'));
   assert.deepEqual(await look(), moved);
+});
+
+test('a merge refused for checks that still run names the head it was refused for, so each head has its own deadlines', async t => {
+  const w = world(t);
+  for (const text of ['one', 'two']) {
+    const head = w.pull(7, { 'b.txt': text });
+    const { g } = hub(w.work, path => (/pulls\/7$/.test(path) ? { ...pr(head), head: { ref: 'of/7', sha: head, repo: { full_name: 'o/r' } }, changed_files: 1 }
+      : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [{ name: 'gate', status: 'in_progress', conclusion: null }] } : /status/.test(path) ? { statuses: [] } : []));
+    await assert.rejects(g.merge(7, { method: 'squash' }), e => e.notGreen && /still run/.test(e.message) && e.head === head);
+  }
 });
 
 test('a merge lists check runs past the first 100, so a red one is never missed', async () => {
