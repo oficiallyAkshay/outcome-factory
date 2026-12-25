@@ -182,7 +182,7 @@ test('the github wait fails on a merge conflict', async () => {
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
   const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'closed' }) }) }).waits['github.pr.merged'];
-  await assert.rejects(w(ctx()), /closed without merging/);
+  await assert.rejects(w(ctx()), e => /closed without merging/.test(e.message) && e.faultCause === 'pr-closed');
   const m = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged' }) }) }).waits['github.pr.merged'];
   assert.equal(await m(ctx()), true);
 });
