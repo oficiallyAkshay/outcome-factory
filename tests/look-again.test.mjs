@@ -11,7 +11,7 @@ import { workingRuns, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
-import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame } from '../src/look-again.mjs';
+import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame, namesOwner, ownerQuestion } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
 import { releaseOldLookHolds } from '../src/step-fails.mjs';
@@ -409,6 +409,46 @@ test('a wait for time whose reason names the owner is sent back once, then opens
   assert.ok(q, 'a question is open');
   assert.match(q.body.text, /owner approval of the 10 remaining pictures/);
   assert.equal(s.held().output.asked, q.round);
+});
+
+// Live, 2026-12-25 (AST-3794): a reason that only cites a past ruling opened "Do you approve", cut before "ruled".
+const RULED = 'OF_BENCHMARK_TOKEN is not set here, so no run can start; looking again in 5 minutes as the owner ruled';
+const ruledWait = () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn: 5, reason: RULED, watches: { type: 'time', at: 1_000_000_000 + 5 * 60_000 } } }); };
+
+test('a timed wait that cites an owner ruling stays a wait: no send-back and no question', async () => {
+  const s = world([ruledWait]), { db } = s;
+  await s.turn();
+  assert.equal(s.starts['W-1'], 1, 'not sent back');
+  assert.ok(!db.openQuestion('W-1'), 'no question');
+  assert.ok(s.held(), 'the wait is kept');
+});
+
+test('a wait for his answer still opens his question', () => {
+  for (const r of ["waits for the owner's yes", 'the owner must approve', 'owner approval of the 10 remaining pictures', 'needs his call', 'waiting for the owner to decide']) assert.ok(namesOwner(r), r);
+});
+
+test('the reasons of the timed waits in the record that name the owner each get the right result', () => {
+  const table = [
+    [RULED, false],
+    ['no token here; looking again as the owner said', false],
+    ["by the owner's ruling of 2026-12-20, look again in 10 minutes", false],
+    ['the owner decided to wait for the release', false],
+    ['I am the owner', false],
+    ['owner approval of the 10 remaining pictures', true],
+    ["waits for the owner's yes", true],
+    ['the owner must approve the pictures', true],
+    ['the owner has to sign in', true],
+  ];
+  for (const [r, want] of table) assert.equal(namesOwner(r), want, r);
+});
+
+test('the question the engine writes never cuts a reason in the middle of a clause', () => {
+  const long = 'the owner must approve the ten pictures of the new board, which are listed in the report and drawn at three sizes for each page of the site';
+  const q = ownerQuestion(long, 'T-1');
+  assert.ok(q.text.length <= 120);
+  assert.ok(q.text === 'Do you approve: the owner must approve the ten pictures of the new board?' || !/^Do you approve/.test(q.text), q.text);
+  assert.match(q.body, /three sizes for each page of the site/);
+  assert.doesNotMatch(ownerQuestion('the owner must decide which path', 'T-1').text, /^Do you approve/);
 });
 
 // Live, 2026-12-24 (OSS-5164): a merged ticket on a line with a proof waited two looks only to read the proof's own number.
