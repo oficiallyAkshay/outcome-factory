@@ -145,9 +145,9 @@ export function onCells(db) {
 export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
   if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
-  const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps.local ?? Infinity) - used.local.length };
+  const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps["local"] ?? Infinity) - used["local"].length };
   const roomIn = kind => free[kind] > 0;
-  const far = (ticket, longestMs = longestOf(ticket)) => open && !railwayOnly(remote, ticket) && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home));
+  const far = (ticket, longestMs = longestOf(ticket)) => open && !railwayOnly(remote, ticket) && farOk(db, ticket, remote, longestMs) && (remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote["home"]));
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
     const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && roomIn('local') && !railwayOnly(remote, ticket) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
@@ -159,14 +159,14 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const hold = (kind, full = false) => (kind === 'local' && full) || (kind === 'remote' && held) || free[kind] <= 0 ? null : (free[kind]--, kind);
   // off(ticket): the ticket may go to the other machine, but that machine takes no new run now: { kind: 'down' | 'load', why, until }, else null.
   const off = (ticket, longestMs = longestOf(ticket)) => {
-    if (open || railwayOnly(remote, ticket) || !farOk(db, ticket, remote, longestMs) || !(remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote.home))) return null;
+    if (open || railwayOnly(remote, ticket) || !farOk(db, ticket, remote, longestMs) || !(remote.repos.includes(ticket?.repo) || (!ticket?.repo && !!remote["home"]))) return null;
     const until = Number(db.kv(DOWN) ?? 0);
     return until > db.now() ? { kind: 'down', why: db.kv(DOWN_WHY) || null, until } : { kind: 'load', why: 'its load is past the guard', until: null };
   };
   // railway(ticket): the ticket may take a Railway cell and none is free.
   const railway = (ticket, longestMs = longestOf(ticket)) => free.burst <= 0 && burstOk(db, ticket, remote, longestMs);
   Object.assign(seat, { off, railway, railwayOnly: ticket => railwayOnly(remote, ticket) });
-  return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free.local, own: used.local.map(x => x.id) });
+  return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free["local"], own: used["local"].map(x => x.id) });
 }
 
 // The place of one run, asked alone: seats() for a single ticket.
@@ -221,7 +221,7 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null, ...(backgroundOn(db, c.id)[0] && { why: `it holds the background work of ${backgroundOn(db, c.id)[0].run} until its look` }) }));
-  return { keptHere: keptHere(db), pinned: pinnedHere(db), local: row(used.local, remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { keptHere: keptHere(db), pinned: pinnedHere(db), local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
     ...(noRoom && { burstNoRoomUntil: noRoom.until, burstNoRoomReason: `every Claude login of the Railway cells is near its limit, so no cell starts and no job goes there until ${noRoom.reset ? 'a login limit resets' : 'the next recheck with one cell'} (${new Date(noRoom.until).toISOString()}): ${noRoom.why}` }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };
