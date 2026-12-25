@@ -39,7 +39,7 @@ The plan is JSON:
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates. A new outcome with
-  no parent goes in the tracker team that holds most of its work stream's outcomes (the first team of the settings when the
+  no parent goes in the tracker team that holds most of its work stream's open outcomes (its closed ones when none is open, the first team of the settings when the
   stream has none yet), and its tickets go with it; `outcome.parent` keeps the parent's team.
 - A plan whose work stream (`outcome.stream`, or the stream of `into`) is off is refused with nothing written; the fault names the live
   work streams. `--allow-off` (or `"allowOff": true` in the plan) files there on purpose.

@@ -49,7 +49,7 @@ for each part ([file](reference/file.md)).
   in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
   live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
 - **Its team.** A new outcome with no parent, and all its tickets, go in the tracker team that holds most of its work
-  stream's outcomes. A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
+  stream's open outcomes (its closed outcomes when none is open). A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
   `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
   go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's
@@ -75,8 +75,8 @@ for each part ([file](reference/file.md)).
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
-  `{ count, unit, reason }`, and a window always gives its reason; `trigger` is an event the engine hears
-  (`{ "type": "event", "event": "pr-merged" }`, preferred) or a clock when nothing announces the change; `source` is a type with
+  `{ count, unit, reason }`, and a window always gives its reason; `trigger` is a clock (every 15 minutes or faster for a source
+  code reads, every hour when it calls GitHub) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
   each of its fields filled (a pull request's `repo` and `number`, a file's `path` and `read`, and so on); `readOn` is
   `"anywhere"`, or a named machine for a file or command source: `"engine Mac"`, the Mac the engine runs on, which is always a
   machine, or one of the engine's settings (`filing.machines`). A proof with a missing
@@ -84,6 +84,20 @@ for each part ([file](reference/file.md)).
   fault names the field. A new or changed `judged-text` source takes the target `"yes"`: a number target is read by code from a typed source
   (a command, a file, a pull request and so on), so every door refuses a judged-text proof with a number target and names those sources. An old
   proof of that shape that is saved again unchanged passes.
+- **A proof a person can read.** The card shows "Goal: <number> <measure>", then one cell for each check with the number it read.
+  - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
+  - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
+  - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
+  - "Never goes wrong" is met by 50 real cases in a row with no fault. Replay recorded cases when live ones are few.
+  - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
+  - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
+  - A line that needs only the owner's pick or yes takes a reason and no proof.
+
+  | Poor | Good |
+  |---|---|
+  | "yes", the tool has its new name everywhere | No files still use the old name |
+  | 0 faults, held for 3 days | 50 pushes in a row leak nothing private |
+  | 0, where the command prints failed parts plus stale machines | 4 machines refuse every planted leak |
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
