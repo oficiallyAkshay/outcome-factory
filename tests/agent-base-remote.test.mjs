@@ -16,11 +16,11 @@ function hub(opts) {
 
 test('agent.base and agent.remote reach the GitHub adapter: the diff, the named check, the push and the pull request use them', async () => {
   const { g, calls } = hub({ base: 'develop', remote: 'upstream' });
-  await g.diff({ branch: 'of/T-1' });
+  await g.diff({ branch: 'of/b-cd4a8a25abc2' });
   await g.named('x');
-  await g.push({ branch: 'of/T-1' });
-  await g.openPr({ branch: 'of/T-1', title: 't', body: 'b' });
-  assert.ok(calls.some(c => c.includes(' log -p ') && c.endsWith('upstream/develop..refs/heads/of/T-1')), calls.join('\n'));
+  await g.push({ branch: 'of/b-cd4a8a25abc2' });
+  await g.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' });
+  assert.ok(calls.some(c => c.includes(' log -p ') && c.endsWith('upstream/develop..refs/heads/of/b-cd4a8a25abc2')), calls.join('\n'));
   assert.ok(calls.some(c => c.startsWith('git grep') && c.endsWith('upstream/develop')));
   assert.ok(calls.some(c => c.startsWith('git ls-remote upstream')));
   assert.ok(calls.some(c => c.includes('pr create') && c.includes('--base develop')));
@@ -44,9 +44,9 @@ test('settling generated conflicts merges the configured base from the configure
   writeFileSync(join(work, 'a.txt'), 'one\n'); git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'one'); git(work, 'push', '-q', 'origin', 'HEAD:master');
   git(work, 'checkout', '-q', '-b', 'develop'); writeFileSync(join(work, 'a.txt'), 'one\ndev\n'); git(work, 'commit', '-q', '-am', 'dev'); git(work, 'push', '-q', 'origin', 'develop');
   git(work, 'remote', 'rename', 'origin', 'upstream');
-  git(work, 'checkout', '-q', '-b', 'of/T-1', 'master');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', base: 'develop', remote: 'upstream', run }), true);
+  git(work, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2', 'master');
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', base: 'develop', remote: 'upstream', run }), true);
   assert.match(git(work, 'show', 'HEAD:a.txt'), /dev/);
   git(work, 'remote', 'set-head', 'upstream', 'master');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/T-1', remote: 'upstream', run }), true);
+  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', remote: 'upstream', run }), true);
 });
