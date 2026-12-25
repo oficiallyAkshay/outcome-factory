@@ -182,7 +182,7 @@ test('the github wait fails on a merge conflict', async () => {
 
 test('the github.pr.merged wait fails when the pull request closes unmerged', async () => {
   const w = builtins({ github: fakeHub({ pr: async () => view({ state: 'closed' }) }) }).waits['github.pr.merged'];
-  await assert.rejects(w(ctx()), /closed without merging/);
+  await assert.rejects(w(ctx()), e => /closed without merging/.test(e.message) && e.faultCause === 'pr-closed' && e.closed === true);
   const m = builtins({ github: fakeHub({ pr: async () => view({ state: 'merged' }) }) }).waits['github.pr.merged'];
   assert.equal(await m(ctx()), true);
 });
@@ -632,6 +632,54 @@ test('the GitHub adapter reads the failed jobs logs of a pull request', async ()
   assert.ok(calls.some(c => c.includes('run view 5 --log-failed')));
   const bad = gh([['pr view', { statusCheckRollup: [red] }], ['run view', new Error('boom')]]);
   assert.deepEqual(await bad.g.failedTests(3), []);
+});
+
+test('the log of a failed job is read once: a rerun, an empty log and a failed read are read again', async () => {
+  let job = 95, log = '';
+  const red = () => ({ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: `https://github.com/o/r/actions/runs/5/job/${job}` });
+  const { g, calls } = gh([['pr view', () => JSON.stringify({ statusCheckRollup: [red()] })], ['run view 5 --log-failed', () => log]]);
+  const reads = () => calls.filter(c => c.includes('--log-failed')).length;
+  assert.deepEqual(await g.failedTests(3), []);
+  log = NODE_LOG;
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 2);
+  assert.match(await g.failedLog(3), /second one/);
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 2);
+  job = 96;
+  assert.equal((await g.failedTests(3)).length, 3);
+  assert.equal(reads(), 3);
+  // Main's check: read once for one failed check, and each time when the caller names none.
+  for (const id of [7, 7, 8, undefined, undefined]) assert.equal((await g.runFailures(5, id)).tests.length, 3);
+  assert.equal(reads(), 7);
+});
+
+test('the store of failed logs shares one read, drops the oldest over its size, and keeps no fault', async () => {
+  const { logStore } = await import('../adapters/github.mjs');
+  const asked = [];
+  const read = logStore(async run => { asked.push(run); if (run === 'bad') throw new Error('gone'); return run === 'big' ? 'x'.repeat(11) : 'x'.repeat(4); }, 10);
+  await Promise.all([read('1', ['a']), read('1', ['a'])]);
+  assert.deepEqual(asked, ['1']);
+  await read('2', ['b']); await read('1', ['a']); await read('3', ['c']);
+  await read('1', ['a']); await read('2', ['b']);
+  assert.deepEqual(asked, ['1', '2', '3', '2']);
+  await read('big', ['d']); await read('big', ['d']);
+  for (let i = 0; i < 2; i++) await assert.rejects(read('bad', ['e']), /gone/);
+  assert.deepEqual(asked.slice(4), ['big', 'big', 'bad', 'bad']);
+});
+
+test('the merged pull requests of the last days are listed once in five minutes, and a failed list is asked again', async () => {
+  let fail = true;
+  const { g, calls } = gh([['pr list --state merged', () => { if (fail) throw new Error('boom'); return JSON.stringify([{ number: 4, title: 'one', files: [{ path: 'src/a.mjs' }] }]); }]]);
+  const now = Date.parse('2026-12-25T08:00:00Z'), lists = () => calls.filter(c => c.includes('pr list --state merged')).length;
+  await assert.rejects(g.recentMerges(['src/a.mjs'], { now }));
+  fail = false;
+  const before = lists();
+  assert.deepEqual(await g.recentMerges(['src/a.mjs'], { now }), [{ number: 4, title: 'one' }]);
+  assert.deepEqual(await g.recentMerges(['src/b.mjs'], { now: now + 299_000 }), []);
+  assert.equal(lists(), before + 1);
+  await g.recentMerges(['src/a.mjs'], { now: now + 300_000 });
+  assert.equal(lists(), before + 2);
 });
 
 test('the checks-failed error carries the failing tests, and a failed log read falls back to none', async () => {
@@ -1181,4 +1229,15 @@ test('startChecks closes and reopens a pull request whose head has no workflow r
   const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
   assert.equal(await some.g.startChecks(3), false);
   assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
+});
+
+// A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
+test('a not-ok test marked TODO is no failing test in a CI log', async () => {
+  const { failedTestsIn } = await import('../adapters/github.mjs');
+  const log = [
+    'not ok 22 - the check has run on every extra case',
+    'not ok 23 - the bar of the pool # TODO the search budget ran out with 24 cases done',
+    'not ok 24 - lower case todo # todo later',
+  ].join('\n');
+  assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
 });

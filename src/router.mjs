@@ -455,7 +455,7 @@ export function ideal(db, L) {
 // plan passes and each one asked for the same reads again.
 export function holdContext(db, all = db.tickets()) {
   const shared = db.viewMemo && db.board && all === db.tickets();
-  return shared ? { ...db.viewMemo('holdContext', [''], () => buildHoldContext(db, all)) } : buildHoldContext(db, all);
+  return shared ? { ...db.viewMemo('holdContext', ['tickets', 'lines', 'runs', ...PLACE_ENTRIES], () => buildHoldContext(db, all)), tracker: db.tracker?.() ?? null } : buildHoldContext(db, all);
 }
 function buildHoldContext(db, all) {
   const view = db.board && all === db.tickets() ? db.board() : null; // the board view of this change, when the list is the board's
@@ -477,7 +477,12 @@ export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-ch
 
 // What a change of the board settles once for every plan built from it: the memos of the plans of one change (a write to a table the plan reads) are kept in one map. planBuilds counts the shared bases built (a test reads it).
 // The tables the shared parts of a plan read: a write to the others (a slot wait mark, a count, an event) leaves them as they were.
-const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', 'entries', 'question_views', 'reports'];
+// Of the entries only these parts are read (src/db.mjs partOf: by kind, or by the start of the key), so a note, a status or a proof on one
+// ticket keeps the plan. A new read of an entry in a hold, a plan or a waiting reason adds its part here
+// (tests/list-kept-over-notes.test.mjs writes every kind of entry and compares with a board read from scratch).
+export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#settled', 'entries:stage', 'entries:stopped', 'entries:instruction', 'entries:watchfix',
+  'entries#n', 'entries#stale', 'entries#look', 'entries#fixof', 'entries#billing', 'entries#norepo', 'entries#unknownrepo'];
+const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
 const planMemos = new WeakMap();
 export const planBuilds = { n: 0 };
@@ -562,6 +567,9 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // The hold of each ticket is read once for the change of the board; a run that goes on is asked as a ready ticket.
   const holds = planMemo(db, timed(db, 'planHolds'), () => new Map(), HOLD_TABLES);
   const holdOf = (t, goes) => { const k = `${goes ? 'r' : 't'}:${t.id}`; if (!holds.has(k)) holds.set(k, holdReason(db, goes ? { ...t, stage: 'ready' } : t, ctx)); return holds.get(k); };
+  // A finished ticket is asked only when it goes on (inc): most of a board is finished, and each waiting run asks for a plan.
+  const live = base.live ??= all.filter(t => !settled(t));
+  const asked = [...inc].some(id => { const t = base.ctx.byId.get(id); return t && settled(t); }) ? all : live;
   const can = t => (inc.has(t.id) ? holdOf(t, true) === null : !settled(t) && !busy.has(t.id) && holdOf(t, false) === null); // a finished ticket is held by its stage: no hold is built for it
   const turn = byTurn(B, inc);
   const rankOf = t => Math.max(rank[B.route(t)], lent.get(t.id) ?? -Infinity);
@@ -575,7 +583,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
   // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
   const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
-  const ready = all.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  const ready = asked.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
@@ -774,6 +782,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
+    if (sp && !sp.far(t) && sp.localSlots <= 0) {
+      const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
+      const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
+      if (off) return `waits: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`}), and this machine has no slot${holds}${noCell(t)}${railOf?.(t) ? '; no Railway cell is free' : ''}${note}`;
+      if (railOf?.(t)) return `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}${note}`;
+    }
     if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = sp.own; return `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`; }
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}${note}`;

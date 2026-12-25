@@ -30,6 +30,8 @@ The plan is JSON:
   and names an open outcome; another open outcome of the work stream that the plan names no fate for is kept, and the receipt
   says so. A ticket that waits on a ticket of another outcome is a fault that names the
   outcome link to use; with the fix outcome (`filing.alarms.under`) at an end, the fault says to put the ticket in the outcome that needs it, and a `blocks` or `waits` fate on that outcome is a fault. A plan that fails writes nothing; the command prints each fault and exits 1.
+- `outcome.sections` is a list of `{ "title", "text" }` (such as `Rulings` and `Looked up`). Each is written whole after the Done when
+  list and before `Other outcomes`; a title of `Done when` or `Other outcomes` is a fault. A field of the plan that the command does not know is a fault that names it, and nothing is filed.
 - Every line of a new outcome gives a typed proof in `outcome.proofs`, or a short reason in `outcome.reasons` (`{ "line": <its number>, "reason": "<one sentence>" }`) why merged code alone shows it. A line with neither is refused, and the fault names the line and both ways to fix it. The receipt lists each line filed with a reason, one `reason` row each. See [filing](../filing.md).
 - A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`, one `{ "line": <its number>, "proof": {...} }`
   each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
@@ -39,7 +41,7 @@ The plan is JSON:
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates. A new outcome with
-  no parent goes in the tracker team that holds most of its work stream's outcomes (the first team of the settings when the
+  no parent goes in the tracker team that holds most of its work stream's open outcomes (its closed ones when none is open, the first team of the settings when the
   stream has none yet), and its tickets go with it; `outcome.parent` keeps the parent's team.
 - A plan whose work stream (`outcome.stream`, or the stream of `into`) is off is refused with nothing written; the fault names the live
   work streams. `--allow-off` (or `"allowOff": true` in the plan) files there on purpose.
