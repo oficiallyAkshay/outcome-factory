@@ -399,6 +399,7 @@ async function filingOwed(c) {
   if (!doneAgent(c) || c.required || c.found?.length || c.out.filingReceipt || c.out.undoneFiled || !owesFiling(nowTicket(c))) return GO;
   const self = nowTicket(c), goal = self.parent ? c.db.ticket(self.parent) : null;
   const lines = goal ? unservedLines(c.db.lines(goal.id), c.db.children(goal.id)) : [];
+  if (goal && !lines.length) return GO; // the goal has no line without a ticket: nothing is owed
   const key = `filing-owed:${c.at}${redoTag(c)}`;
   if (c.db.entries(c.ticket.id, 'instruction').some(x => x.key === key)) {
     const text = `${self.id} ended done with tickets owed and none filed${goal ? `: goal ${goal.id} has ${lines.length ? `line${lines.length > 1 ? 's' : ''} ${lines.join(', ')}` : 'lines'} that no ticket serves` : ''}.`;
