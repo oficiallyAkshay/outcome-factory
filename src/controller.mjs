@@ -29,6 +29,7 @@ import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadli
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
 import { passGate } from './pass-gate.mjs';
+import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, triggerOf, forgetMet } from './proof-schedule.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
@@ -49,7 +50,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -73,6 +74,7 @@ const CLAUDE_CREDIT_ALARM = 'Your Anthropic credit balance is empty. Add credit,
 const CLAUDE_LOGIN_ALARM = 'Claude is not signed in. Open Outcome Factory and press Sign in to Claude, or run: outcome-factory claude login';
 
 const OUTAGE_HOLDS = 12; // faults in a row that a step waits out before the engine says so
+const OUTAGE_WINDOW_MS = 5 * 60_000; // the same fault on two tickets within this long is an outage
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, handRepairs, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
@@ -915,8 +917,9 @@ export function createController(db0, cfg) {
     if (paused) { wasPaused = true; readEvents(pausedReads); await hold(); endCancels(); await sweep(); return 0; }
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
-    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
-    try { await slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
+    // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs). It reads every repository, so the
+    // tick never waits for it: awaited here it held every start and resume for 2 minutes in each hour (live, 2026-12-25).
+    slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })).catch(e => log(`write audit: ${e.message ?? e}`));
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
@@ -957,6 +960,7 @@ export function createController(db0, cfg) {
     // A watcher in a work stream that is off asks nothing: its look falls due when the stream comes back on.
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
     await gap('looks');
+    try { const n = await blockUnbuiltLeftovers(db, adapters); if (n.length) log(`${n.length} left-over tickets now wait for their source: ${n.join(', ')}`); } catch (e) { log(`left-over tickets not linked: ${e.message ?? e}`); }
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     // A look that waits only for a slot is not late: the run found no free slot (its mark), so there is nothing to ask the owner. The
     // question comes only when a slot was free and the look still did not start (live, 2026-12-24).
@@ -1087,6 +1091,7 @@ export function createController(db0, cfg) {
       const list = adapters.agent?.repoList ? await adapters.agent.repoList().catch(e => { listFault('the job service repository list could not be read: ' + (e.message ?? e)); return null; }) : (listFault('the agent has no reader for the job service repository list'), null);
       for (const id of releaseRepoMarks(db, list)) log(`${id} may go to the other machine again: the job service knows its repository now`);
     }
+    const faultRuns = []; // runs waiting out a short fault of their own: only a fault of the whole machine, or one seen on two tickets, holds new starts
     const heldRepos = new Set(); // a run held on a git fault in its own clone holds new starts in that repository only
     const dead = new Map(); // run id -> [ticket, why]: a run to go on that no plan will ever pick
     // A run whose Railway cell is still its own goes on before one placed again, which could take that idle cell (placedAgain).
@@ -1120,7 +1125,7 @@ export function createController(db0, cfg) {
       // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output)) faultRuns.push({ ticket: r.ticket, at: held.at ?? db.now(), output: held.output });
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -1156,6 +1161,10 @@ export function createController(db0, cfg) {
       db.kvDelete(`${MERGE_WAKE}${r.id}`); // the last answer stays: a change made while this run reads is seen by the next look
       launch(r.id, look); started++;
     }
+    // A short fault of one run holds that run only (live, 2026-12-25: a cut answer of GitHub on one merge held every start with 12 slots free).
+    // Every start waits only for an outage: a fault known to hit every run, or the same fault on two tickets in the last five minutes.
+    const outageNow = outageOf(faultRuns, db.now());
+    if (outageNow) outage ||= outageNow;
     const known = new Set(db.alarms().filter(a => a.key.startsWith('stuck:')).map(a => a.key));
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
@@ -1640,6 +1649,18 @@ export function createController(db0, cfg) {
     try { await bound(oldWaitCheck(db, { readers, save, askOwner, live })); } catch (e) { log(`age check failed: ${e.message ?? e}`); }
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
+  // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
+  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const outageOf = (runs, now) => {
+    const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
+    if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+    const recent = runs.filter(f => f.at >= now - OUTAGE_WINDOW_MS);
+    for (const f of recent) {
+      const same = [...new Set(recent.filter(g => faultKey(g.output) === faultKey(f.output)).map(g => g.ticket))];
+      if (same.length >= 2) return `held: an outage, the same fault on ${same.join(', ')} (${String(f.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+    }
+    return null;
+  };
   const onTracker = o => o?.kind === 'transient' && isTrackerLimit({ tracker: o.tracker, message: String(o.error ?? '') });
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
   // time. The board line names the limit and its end (the latest retry time of the steps held on it) and goes with the last of them.

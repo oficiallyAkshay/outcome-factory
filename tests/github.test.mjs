@@ -1231,6 +1231,20 @@ test('startChecks closes and reopens a pull request whose head has no workflow r
   assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
 });
 
+test('a pull request closed unmerged is opened again once; a second close is the fault pr-closed', async () => {
+  const reopened = [];
+  let state = 'closed';
+  const hub = fakeHub({ pr: async () => view({ state }), reopenPr: async n => { reopened.push(n); } });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  assert.equal(await w(c), false);
+  assert.deepEqual(reopened, [9]);
+  await assert.rejects(w(c), e => e.faultCause === 'pr-closed' && /closed without merging/.test(e.message));
+  assert.deepEqual(reopened, [9], 'only once');
+  state = 'merged';
+  assert.equal(await w(c), true);
+});
+
 // A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
 test('a not-ok test marked TODO is no failing test in a CI log', async () => {
   const { failedTestsIn } = await import('../adapters/github.mjs');
