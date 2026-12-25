@@ -257,7 +257,7 @@ test('a feature under an outcome names it on an "Outcome:" line, so the release 
     db.upsertTicket({ id, source: 'local', job: 'build', title: id, ...(parent && { parent }) });
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/14'; } } }, { filing: { alarms: { under: 'OSS-20' } } });
-  const make = { status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps: [{ target: '#x', text: 'Pick it.' }] };
+  const make = { status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps: [{ target: '.oc-card', text: 'See the card.' }] };
   const bodyOf = async id => { db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); await code['github.pr.open']({ db, run: `${id}#1`, ticket: db.ticket(id), step: {}, outputs: { make } }); return body; };
   assert.match(await bodyOf('OSS-12'), /\nOutcome: OSS-10\n\nKind: feature$/);
   assert.equal(noteGap(body), null);

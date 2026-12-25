@@ -46,7 +46,9 @@ function rig() {
   // Let the held first run end, as its killed job would, and wait until the engine has ended it.
   const release = async first => { held.get(first)(); held.clear(); assert.ok(await until(() => db.run(first).state === 'cancelled')); await ctl.settle(); };
   const resumed = async () => { for (let i = 0; i < 10 && !seen.length; i++) { await ctl.tick(); await until(() => seen.length > 0 || !db.runsIn('running').length, 500); } return seen[0]; };
-  return { db, ctl, held, release, resumed, wt };
+  // End of a test: no run is live and no chore (a finish step, a git child) is left, so no pipe outlives the test.
+  const quiet = async () => { for (let i = 0; i < 5; i++) { await ctl.settle(); await until(() => !db.runsIn('running').length, 1000); if (!ctl.live().length) break; } await ctl.settle(); };
+  return { db, ctl, held, release, resumed, quiet, wt };
 }
 
 const startFirst = async ({ db, ctl, held }) => {
@@ -81,7 +83,7 @@ test('a run stopped by a new blocker resumes on its branch with its commit, its 
   assert.equal(db.ticket('W').stage, 'ready');
   const after = await r.resumed();
   assert.equal(db.ticket('B').stage, 'done', 'the blocker ran first');
-  await ctl.settle();
+  await r.quiet(); // the blocker's and the resumed run's finish steps have ended: no pipe is left open
   sameWork(after, first, r.wt);
 });
 
@@ -98,6 +100,6 @@ test('a run stopped by a stop sign resumes on its branch with its commit, its ed
   assert.equal(db.ticket('W').stage, 'ready', 'no status of a held ticket changes');
   db.upsertTicket({ id: 'O', source: 'test', intent: 'open', signed: false });
   const after = await r.resumed();
-  await ctl.settle(); // the resumed run's finish step has ended, so no child process or timer outlives the test
+  await r.quiet(); // the resumed run's finish step has ended, so no child process or timer outlives the test
   sameWork(after, first, r.wt);
 });

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { createController } from '../src/controller.mjs';
+import { createController, LOOKS_AT_ONCE } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 
 const lanes = [{ id: 'main', catchAll: true, slots: 1 }];
@@ -22,8 +22,9 @@ const setup = async () => {
   const c = createController(db, { lanes, slots: 1, runbooks, code, waits, adapters: { github: hub } });
   for (let i = 1; i <= COUNT; i++) { db.upsertTicket({ id: `A-${i}`, source: 'test', job: 'ship', outcome: 'A-1', intent: 'open', repo: 'rr' }); sigs.set(100 + i, 'same'); }
   for (let i = 0; i < COUNT + 2; i++) await turn(c);
-  // Each run reads once after its first answer (its own read may be older), then nothing more.
-  for (let i = 0; i < 3; i++) { t += 60_000; await turn(c); }
+  // Each run reads once after its first answer (its own read may be older), then nothing more. The looks go a few at a time, and the end
+  // of each wakes the engine, which `turn` does not do: so each minute gets the passes that all of them need.
+  for (let i = 0; i < 3; i++) { t += 60_000; for (let k = 0; k < Math.ceil(COUNT / LOOKS_AT_ONCE); k++) await turn(c); }
   // The look reads beside the tick: the run it marks starts at the next one.
   return { db, c, sigs, pr, reads, looks, later: ms => { t += ms; }, look: async () => { await turn(c); await turn(c); } };
 };
