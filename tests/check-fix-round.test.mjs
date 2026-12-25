@@ -544,6 +544,17 @@ test('a pack refusal with a count and no line gets a hint to find the lines', ()
   assert.doesNotMatch(failedLogTail('pack\tRun\tplain failure'), /git diff origin/);
 });
 
+// Replay of a run whose pull request failed `cargo test` on a function that no longer exists: a compile error names no test, so the
+// round is told to merge main and build the tests before it reports done.
+test('a compile error in the failing log gets a hint to merge main and build the tests', () => {
+  const log = ['ci\tTest\t2026-12-25T10:00:00.1Z error[E0425]: cannot find function `run_reported` in this scope', 'ci\tTest\t2026-12-25T10:00:00.2Z error: could not compile `demo` (lib test) due to 1 previous error', 'ci\tTest\t2026-12-25T10:00:00.3Z ##[error]Process completed with exit code 101.'].join('\n');
+  const out = failedLogTail(log);
+  assert.match(out, /cannot find function `run_reported`/);
+  assert.match(out, /Merge origin\/main first/);
+  assert.match(out, /cargo test --no-run/);
+  assert.doesNotMatch(failedLogTail('ci\tTest\t2026-12-25T10:00:00Z not ok 1 - plain'), /does not compile/);
+});
+
 // Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
 // test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
 // failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
