@@ -62,3 +62,10 @@ test('a mark that names an answer the engine decided still files the ticket', as
   assert.equal(filed().length, 1);
   assert.equal(notes(db, 'O-1').length, 0);
 });
+
+test('the report and result schemas accept a skipped line and a skipped mark', async () => {
+  const { validate } = await import('../src/schema.mjs');
+  assert.deepEqual(validate('report', { lines: [{ line: 2, state: 'skipped', evidence: 'x' }] }).filter(e => /state/.test(e)), []);
+  const bad = validate('result', { status: 'done', result: 'r', leftOut: [{ part: PART, state: 'new', repo: 'pkg', skipped: { ticket: 'B-1', round: 1 } }] });
+  assert.deepEqual(bad.filter(e => /skipped/.test(e)), []);
+});
