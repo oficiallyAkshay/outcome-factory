@@ -1,0 +1,96 @@
+// The design method as engine steps, and the gate that keeps a look from the owner until the method ran (owner, 2026-12-25: "the full
+// runbook didnt run at all"). The design runbook has the steps brief, draw, review, seal and ask. The agent steps report their part in
+// a `design` field of the RESULT line; the engine, not the agent, holds the gate in askBlocked (src/runner.mjs):
+//   brief  design.brief { rules, approved, platform } and design.board [{ source, note }] (the reference board)
+//   draw   design.pictures [path], design.direction
+//   review design.pass, design.reviewed [path], design.faults [text]  (a fresh agent that did not draw)
+//   seal   the engine hashes the reviewed pictures when the review passed (a code step, src/steps.mjs design.seal)
+// A question about a look is refused unless the run holds the brief, the board and a seal whose hashes hold every picture of the
+// question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
+import { keep } from './pictures.mjs';
+import { asksOwner } from './roles.mjs';
+
+export const DESIGN = 'design';
+export const isDesign = runbook => runbook?.id === DESIGN;
+// Is the ticket's result a look a person looks at and picks or approves, with or without a pull request? Its text asks the owner
+// (src/roles.mjs asksOwner) and names a thing seen. Pure.
+const SEEN = /\b(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)\b/i;
+export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
+export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
+
+const text = v => typeof v === 'string' && v.trim().length > 0;
+const list = v => (Array.isArray(v) ? v.filter(text) : []);
+const partOf = (outputs, step) => (outputs?.[step]?.design && typeof outputs[step].design === 'object' ? outputs[step].design : {});
+
+// What the brief step must hold, each part named when it is missing.
+export function briefFaults(outputs) {
+  const d = partOf(outputs, 'brief'), b = d.brief && typeof d.brief === 'object' ? d.brief : {};
+  const lack = [!list(b.rules).length && 'the design rules it read', !list(b.approved).length && 'the approved work it studied', !text(b.platform) && 'the platform standard'].filter(Boolean);
+  return lack.length ? [`the brief lacks ${lack.join(', ')}`] : [];
+}
+
+// The reference board: real references, each a web address or a file the run kept, with a note on what it teaches.
+export function boardFaults(outputs) {
+  const board = Array.isArray(partOf(outputs, 'brief').board) ? partOf(outputs, 'brief').board : [];
+  const real = board.filter(r => text(r?.source) && text(r?.note) && /^(?:https?:\/\/|[\w./-]+\.\w+$)/.test(r.source.trim()));
+  return real.length ? [] : ['the reference board has no real reference (each is a web address or a file, with a note on what it teaches)'];
+}
+
+// The picture hashes a question names, from its choices (a choice may carry several screens).
+export const hashesOf = (choices = []) => (choices ?? []).flatMap(c => [c?.image, ...(c?.images ?? []).map(x => x?.image)]).filter(Boolean);
+
+// The faults that keep a look question from the owner: [] when the run holds the brief, the board and a passed review of exactly
+// these pictures. `names`: picture hash -> file name, for the message.
+export function designFaults(outputs, hashes, names = new Map()) {
+  const out = [...briefFaults(outputs), ...boardFaults(outputs)];
+  const seal = outputs?.seal;
+  if (!seal?.pass || !Array.isArray(seal.sealed)) out.push('no passed review by a fresh agent that did not draw the pictures');
+  else {
+    const sealed = new Set(seal.sealed);
+    const loose = [...new Set(hashes)].filter(h => !sealed.has(h));
+    if (!hashes.length) out.push('the question shows none of the reviewed pictures');
+    if (loose.length) out.push(`a picture was changed or added after the review and needs a new review: ${loose.map(h => names.get(h) ?? String(h).slice(0, 12)).join(', ')}`);
+  }
+  return out;
+}
+
+export const ASK_DESIGN = (faults, q = '') => `The engine did not show the owner your look question${q ? ` (${String(q).slice(0, 300)})` : ''}: ${faults.join('; ')}. `
+  + 'A look reaches the owner only after the whole design method ran as its steps. Do the missing part, then ask again.';
+
+// The one line the owner reads under a look question: which steps ran and which did not, with the reason.
+export function stepsLine(outputs = {}, runbook = null) {
+  const ids = (runbook?.steps ?? []).map(s => s.id).filter(id => id !== 'ask' && id !== 'report');
+  const ran = ids.filter(id => outputs[id] && !outputs[id].skipped);
+  const miss = ids.filter(id => !ran.includes(id));
+  const reviews = outputs.seal?.rounds ?? 1;
+  const ranTxt = ran.map(id => (id === 'review' && reviews > 1 ? `review (passed after ${reviews})` : id === 'seal' ? 'review sealed' : id)).join(', ');
+  return `Steps that ran: ${ranTxt || 'none'}. Not run: ${miss.length ? miss.map(id => `${id} (not reached)`).join(', ') : 'none'}.`;
+}
+
+// The seal: after a review, the engine hashes the pictures the review covers. A review that did not pass, or that did not cover each
+// picture the draw step made, goes back to the draw step; after DROP_AFTER failed reviews of one direction the send-back says to drop it.
+export function sealReview(db, { dir, outputs, ticket, run }) {
+  const draw = partOf(outputs, 'draw'), rev = partOf(outputs, 'review');
+  const direction = String(draw.direction ?? rev.direction ?? 'direction').slice(0, 60);
+  const back = why => {
+    const key = `design-fail:${run}:${direction}`;
+    const n = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`${key}:`)).length + 1;
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `${key}:${n}`, body: { text: `Design review ${n} of direction "${direction}" failed: ${why}` } });
+    const drop = n >= DROP_AFTER;
+    const msg = drop
+      ? `The review failed ${n} times for the direction "${direction}": ${why}. Drop this direction. Draw a new idea under a new direction name, then the review runs again on a fresh agent.`
+      : `The review failed (${why}). Fix every fault it names, draw again, and the review runs again on a fresh agent.`;
+    throw Object.assign(new Error(msg), { reask: msg });
+  };
+  if (rev.pass !== true) return back(list(rev.faults).join('; ') || 'it did not pass');
+  const drawn = list(draw.pictures), reviewed = list(rev.reviewed);
+  if (!reviewed.length) return back('it names no picture it reviewed');
+  const hash = p => keep(db, dir, p)?.hash ?? null;
+  const reviewedHash = reviewed.map(hash), drawnHash = drawn.map(hash);
+  const gone = reviewed.filter((_, i) => !reviewedHash[i]);
+  if (gone.length) return back(`these reviewed pictures are not kept files: ${gone.join(', ')}`);
+  const uncovered = drawn.filter((_, i) => !drawnHash[i] || !reviewedHash.includes(drawnHash[i]));
+  if (uncovered.length) return back(`the review did not cover: ${uncovered.join(', ')}`);
+  const rounds = db.entries(ticket.id, 'note').filter(e => String(e.key).startsWith(`design-fail:${run}:`)).length + 1;
+  return { pass: true, sealed: [...new Set(reviewedHash)], direction, rounds };
+}

@@ -29,12 +29,12 @@ const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done'
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
   fetchImpl = fetch, readyLabel = READY_LABEL, tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
-  jobLabels = {}, defaultJob = 'build', parentJob = 'review',
+  jobLabels = {}, defaultJob = 'build', designJob = null, parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(), limiter = null, // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter)
 } = {}) {
   const [owner, name] = String(repo ?? '').split('/');
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
   // With one repository configured, a ticket with no repo: label is built in it.
   const fallbackRepo = teamRepos[team] ?? (repos?.length === 1 ? repos[0] : undefined);

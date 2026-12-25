@@ -9,6 +9,8 @@ import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 
+import { asksLook } from '../../src/design-gate.mjs';
+
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
 
@@ -66,17 +68,19 @@ export function statusView(map, all, alike) {
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
-export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
+export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = null, skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
   const skips = skipTitles.map(x => new RegExp(x)), gates = gateTitles.map(x => new RegExp(x));
   return {
     gated: gates.length > 0 || gateLabels.length > 0,
     isGate: (title, labels) => gates.some(r => r.test(title ?? '')) || labels.some(l => gateLabels.includes(l)),
     skipped: title => skips.some(r => r.test(title ?? '')),
     // A label picks the job: one named in jobLabels, then a `job:` label, then the default.
-    jobOf(labels) {
+    // With no label: a ticket whose result is a look the owner picks or approves takes the design job, when the config names one
+    // (`designJob`, src/design-gate.mjs); it needs no pull request.
+    jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) ? designJob : defaultJob;
     },
   };
 }
@@ -95,7 +99,7 @@ export function ticketParts({ title, body, labels, kids, parent, teamRepo, state
   const badRepo = repoLabels.find(r => !REPO_NAME.test(r));
   const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : badRepo !== undefined ? `repo label ${JSON.stringify(badRepo.slice(0, 60))} is no repository name` : null;
   const repo = repoLabels.length > 1 || badRepo !== undefined ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
-  const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels);
+  const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels, { title, body });
   const stage = gone ? 'stopped' : map.stageOf(state), unmapped = !gone && map.unmapped(state);
   // Canceled and Duplicate: closed for good, whatever the config maps them to.
   const tail = { ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: state?.type === 'canceled' ? 'cancelled' : map.intentOf(stage),

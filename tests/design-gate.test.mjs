@@ -1,0 +1,101 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { open } from '../src/db.mjs';
+import { runJob } from '../src/runner.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { designFaults, stepsLine } from '../src/design-gate.mjs';
+
+const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
+const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
+const DRAW = { design: { direction: 'quiet', pictures: ['a.png', 'b.png'] } };
+const PASS = { design: { pass: true, reviewed: ['a.png', 'b.png'] } };
+const FAIL = { design: { pass: false, reviewed: ['a.png', 'b.png'], faults: ['the header is cut'] } };
+const ASK = Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Which look do you pick?', suggestion: 'Quiet', evidence: ['review passed'], choices: [
+  { label: 'Quiet', description: 'A calm board with few lines.', image: 'a.png' }, { label: 'Loud', description: 'A dense board with bold bands.', image: 'b.png' }] } });
+const ok = x => ({ status: 'done', result: 'ok', ...x });
+
+// turns: step id -> the answers of its agent, one for each run of the step (the last repeats). A function runs first and then answers.
+function setup(turns) {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'D', source: 's', title: 'Pick a look for the board', job: 'design', intent: 'open' });
+  db.startRun({ id: 'D#1', ticket: 'D', job: 'design' });
+  const dir = mkdtempSync(join(tmpdir(), 'design-'));
+  writeFileSync(join(dir, 'a.png'), 'first picture');
+  writeFileSync(join(dir, 'b.png'), 'second picture');
+  const heard = [], used = {};
+  const agent = { dir: async () => dir, run: async ({ step, instructions }) => {
+    heard.push(instructions.join('\n'));
+    const list = turns[step.id] ?? [], n = used[step.id] = (used[step.id] ?? 0) + 1;
+    let t = list[Math.min(n, list.length) - 1];
+    if (typeof t === 'function') t = t(dir);
+    if (t instanceof Error) throw t;
+    return t;
+  } };
+  const adapters = { agent, tracker: local({ db }) };
+  const once = () => runJob(db, { run: 'D#1', runbook: RUNBOOK, ticket: db.ticket('D'), adapters, code: builtins(adapters).code });
+  // A redo ends a pass as waiting; the engine runs the job again at once, as here, until it waits on the owner or ends.
+  const go = async () => { let r; for (let i = 0; i < 12; i++) { r = await once(); if (db.openQuestion('D') || r.state !== 'waiting') break; } return r; };
+  return { db, go, heard, dir };
+}
+const full = (more = {}) => ({ brief: [ok(BRIEF)], draw: [ok(DRAW)], review: [ok(PASS)], ask: [ASK], ...more });
+
+test('a look question with the brief, the board and a passed review is asked, with the line of steps that ran', async () => {
+  const { db, go } = setup(full());
+  assert.equal((await go()).state, 'waiting');
+  const q = db.openQuestion('D').body;
+  assert.match(q.body, /Steps that ran: brief, draw, review, review sealed\. Not run: none\./);
+  assert.equal(q.choices.length, 2);
+});
+
+test('a look question with no brief is refused, and the refusal names the missing part', async () => {
+  const none = { design: { board: BRIEF.design.board } };
+  const { db, go, heard } = setup(full({ brief: [ok(none)] }));
+  await go();
+  assert.equal(db.openQuestion('D'), null);
+  assert.ok(heard.some(h => /did not show the owner your look question.*the brief lacks the design rules it read, the approved work it studied, the platform standard/.test(h)));
+});
+
+test('a look question with no reference board is refused, and the refusal names it', async () => {
+  const none = { design: { brief: BRIEF.design.brief, board: [{ source: 'a hunch', note: 'x' }] } };
+  const { db, go, heard } = setup(full({ brief: [ok(none)] }));
+  await go();
+  assert.equal(db.openQuestion('D'), null);
+  assert.ok(heard.some(h => /the reference board has no real reference/.test(h)));
+});
+
+test('a look question with no passed review is refused: the review goes back to the drawing, never to the owner', async () => {
+  const { db, go, heard } = setup(full({ review: [ok(FAIL), ok(FAIL), ok(FAIL), ok(PASS)] }));
+  assert.equal((await go()).state, 'waiting');
+  assert.ok(heard.some(h => /The review failed \(the header is cut\)/.test(h)), 'a failed review is sent back to the drawing');
+  assert.ok(heard.some(h => /failed 3 times for the direction "quiet".*Drop this direction.*new idea/.test(h)), 'the third failed review drops the direction');
+  assert.match(db.openQuestion('D').body.body, /review \(passed after 4\)/);
+});
+
+test('a question without any sealed review is refused with that part named', () => {
+  assert.deepEqual(designFaults({ brief: ok(BRIEF), seal: undefined }, ['h1']), ['no passed review by a fresh agent that did not draw the pictures']);
+  const names = new Map([['h2', 'b.png']]);
+  assert.match(designFaults({ brief: ok(BRIEF), seal: { pass: true, sealed: ['h1'] } }, ['h1', 'h2'], names)[0], /changed or added after the review.*b\.png/);
+  assert.match(stepsLine({ brief: {} }, RUNBOOK), /Steps that ran: brief\. Not run: draw \(not reached\), review \(not reached\), seal \(not reached\)\./);
+});
+
+test('a picture changed after the review is refused until it is reviewed again', async () => {
+  const change = dir => { writeFileSync(join(dir, 'b.png'), 'second picture, redrawn after the review'); return ASK; };
+  const { db, go, heard } = setup(full({ ask: [change] }));
+  await go();
+  assert.equal(db.openQuestion('D'), null, 'the owner is not asked');
+  assert.ok(heard.some(h => /a picture was changed or added after the review and needs a new review: b\.png/.test(h)));
+});
+
+test('a ticket whose result is a look the owner picks takes the design job when the config names one', async () => {
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const rules = ticketRules({ designJob: 'design' });
+  assert.equal(rules.jobOf([], { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' }), 'design');
+  assert.equal(rules.jobOf([], { title: 'Fix the retry', body: 'The retry loops.' }), 'build');
+  assert.equal(rules.jobOf(['job:build'], { title: 'Mock up the board look', body: 'Owner review: yes' }), 'build', 'a job label wins');
+  assert.equal(ticketRules().jobOf([], { title: 'Mock up the board look', body: 'Owner review: yes' }), 'build', 'no design job, no change');
+});
