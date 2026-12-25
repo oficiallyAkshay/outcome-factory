@@ -179,11 +179,14 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
   tickProgress(db);
   const started = await ctl.tick();
   tickProgress(db);
-  try {
-    const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
-    tellStuckProofs(db.shared ?? db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
-  } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
-  try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
+  // Both tell of what has stood for days, so they run on the controller's full check only (src/pass-gate.mjs).
+  if (ctl.wasFull?.() ?? true) {
+    try {
+      const L = layoutOf(cfg.lanes ?? []), B = board(db, L), off = new Set(L.lanes.filter(l => modeOf(l) === 'off').map(l => l.id));
+      tellStuckProofs(db.shared ?? db, db.now(), { paused: t => off.has(B.route(t) ?? t.lane) });
+    } catch (e) { warn(`stuck proofs not checked: ${e.message}`); }
+    try { tellHomeless(db, cfg.lanes); } catch (e) { warn(`tickets with no home not checked: ${e.message}`); }
+  }
   // A recurring alarm files its fix ticket through the fix index; paused, the engine files nothing (the counts are kept).
   try { await actOnAlarms(db, adapters, { into: cfg.filing?.alarms, paused: !!cfg.paused }); } catch (e) { warn(`alarm pass failed: ${e.message}`); }
   tickProgress(db);
