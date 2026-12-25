@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 // A burst (adapters.agent.burst): Railway cells beside the other machine, whenever a ticket waits for a slot. With a burst block
 // the burst is open from the engine's first tick until `endsAt`: a burst row and the kept event `burst-opened`. No run count opens
 // it, and a time with no cell does not close it: the cell provider starts a cell when a ticket waits and stops it when it is idle
@@ -55,7 +56,17 @@ function railwayOf(r, at) {
   if (!t || typeof t !== 'object' || !['vault', 'item', 'field'].every(k => typeof t[k] === 'string' && t[k].trim())) throw new Error(`${at}.token must name { vault, item, field } in the vault`);
   const u = r.upload;
   if (u != null && (typeof u !== 'object' || typeof u.repo !== 'string' || !u.repo.trim() || !Array.isArray(u.paths) || !u.paths.length || !u.paths.every(p => typeof p === 'string' && p.trim()))) throw new Error(`${at}.upload must name { repo, paths } of the cell's code`);
-  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
+  // image: { name, version? }: cells start from one published image (cell/ in this repository) instead of an upload. The version is
+  // the cell version the engine needs: given, else cell/VERSION of this engine. Only a change in cell/ moves it.
+  const im = r.image;
+  if (im != null) {
+    if (u != null) throw new Error(`${at} takes upload or image, not both`);
+    if (typeof im !== 'object' || typeof im.name !== 'string' || !im.name.trim()) throw new Error(`${at}.image must name { name } of the published image`);
+    if (im.version !== undefined && !(Number.isInteger(im.version) && im.version >= 1)) throw new Error(`${at}.image.version must be a whole number from 1`);
+  }
+  const imageVersion = im ? (im.version ?? Number(readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim())) : null;
+  return { project: r.project, environment: r.environment, service: r.service,
+    ...(im && { image: { name: im.name.trim(), version: imageVersion } }), token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
 }
 
 // The open burst ({ id, openedAt, cells, running, state }), or null.

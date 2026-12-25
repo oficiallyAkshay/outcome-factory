@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
-import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
+import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD, SLOT } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 
@@ -56,6 +56,8 @@ const Q = {
   buildLog: 'query cellBuildLog($id: String!) { buildLogs(deploymentId: $id, limit: 100) { message severity } }',
   domain: 'mutation cellDomain($environment: String!, $id: String!) { serviceDomainCreate(input: { environmentId: $environment, serviceId: $id }) { domain } }',
   stop: 'mutation cellStop($environment: String!, $id: String!) { serviceDelete(id: $id, environmentId: $environment) }',
+  image: 'mutation cellImage($environment: String!, $id: String!, $image: String!) { serviceInstanceUpdate(environmentId: $environment, serviceId: $id, input: { source: { image: $image } }) }',
+  deploy: 'mutation cellDeploy($environment: String!, $id: String!) { serviceInstanceDeploy(environmentId: $environment, serviceId: $id, latestCommit: false) }',
   list: 'query cellList($project: String!) { project(id: $project) { services { edges { node { id } } } } }',
 };
 
@@ -96,7 +98,7 @@ function waitOf(h) {
 
 // A 429 also holds the calls of this one client until that wait (else a minute): a call in that time throws `held` at once and
 // reaches no network, as Railway's API page asks. now: its clock (the engine's database clock in tests).
-export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, run = runTree, wait = 2000, tries = 30, now = Date.now, log = () => {} }) {
+export function railwayApi({ api = API, project, environment, service, token, fetch = globalThis.fetch, upload, image, run = runTree, wait = 2000, tries = 30, now = Date.now, log = () => {} }) {
   let heldUntil = 0, fetchedAt = -Infinity;
   const ask = async (query, variables) => {
     if (now() < heldUntil) throw Object.assign(new Error(`Railway asked to wait until ${new Date(heldUntil).toISOString()} (too many calls): no call made`), { held: true });
@@ -149,7 +151,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
       await run(upload.cli ?? 'railway', ['up', '--detach', '--project', project, '--environment', environment, '--service', id], { cwd: dir, env: { RAILWAY_API_TOKEN: t }, timeout: 300_000 });
     } catch (e) { throw new Error(mask(`the code did not reach the cell: ${e.message ?? e}`).replaceAll(t, '[secret]')); }
   };
-  return {
+  const built = {
     template: service,
     heldUntil: () => heldUntil,
     // The commit the upload's ref names now, or null.
@@ -195,6 +197,34 @@ export function railwayApi({ api = API, project, environment, service, token, fe
     },
     stop: id => ask(Q.stop, { environment, id }),
     list: ids,
+  };
+  if (!image) return built;
+  // Image mode (burst.railway.image = { name, version }): every cell starts from ONE published image, built once, and no code is
+  // uploaded. The "ref" of a cell is the cell version it runs (cell/VERSION in this repository), which the engine's settings name.
+  // A change outside cell/ never changes it, so a release of the engine alone makes no cell outdated. A cell takes runs while its
+  // version is the wanted one or the one before it (the receiver takes both); an older one takes none and is replaced once idle.
+  return {
+    ...built,
+    head: async () => String(image.version),
+    changed: async (from, to) => !!from && !!to && from !== to,
+    takes: (cell, wanted) => !wanted || (!!cell && (Number(cell) === Number(wanted) || Number(cell) === Number(wanted) - 1)),
+    start: async (noted = () => {}, ref = String(image.version)) => {
+      const before = await ids();
+      noted([...before]);
+      await ask(Q.start, { environment, service });
+      let id = null;
+      for (let i = 0; i < tries && !id; i++) {
+        id = [...await ids()].find(x => x && x !== service && !before.has(x)) ?? null;
+        if (!id) await new Promise(r => setTimeout(r, wait));
+      }
+      if (!id) throw new Error(`Railway made no copy of the service in ${Math.round(tries * wait / 1000)} seconds`);
+      try {
+        await ask(Q.domain, { environment, id });
+        await ask(Q.image, { environment, id, image: `${image.name}:${ref}` });
+        await ask(Q.deploy, { environment, id });
+      } catch (e) { throw Object.assign(e, { cell: id }); }
+      return id;
+    },
   };
 }
 
@@ -252,7 +282,7 @@ function gated(db, api, say) {
       throw Object.assign(e, { held: true });
     }
   };
-  return { template: api.template, head: api.head, changed: api.changed, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list) };
+  return { template: api.template, head: api.head, changed: api.changed, takes: api.takes, start: g(api.start), health: g(api.health), stop: g(api.stop), list: g(api.list) };
 }
 
 // The cell is told to stop: the next sweep asks Railway to remove it. A cell already told keeps its wait.
@@ -334,7 +364,7 @@ export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_
 // board with the reason (the hold, the last start's fault, or the cells not confirmed gone). It clears when a cell serves the wait.
 function starved(db, burst) {
   const cells = burstCells(db), runOn = runsOn(db), now = db.now();
-  const ready = cells.filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id)).length;
+  const ready = cells.filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !c.older).length; // an outdated cell serves no wait
   const busy = cells.filter(c => c.state === 'up' && runOn.has(c.id)).length;
   const short = openBurst(db) && Number(db.kv(WANT) ?? 0) > ready && busy < Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells));
   if (!short) {
@@ -417,13 +447,23 @@ async function cellPass(db, burst, { api, say, upMs }) {
   };
   const img = json(db, IMAGE, {}), latest = await api.head(false).catch(() => null), target = latest && latest === img.bad ? img.good : latest;
   for (const c of all().filter(c => c.state === 'up' || c.state === 'starting')) {
-    const older = await differs(c.ref, img.good), behind = await differs(c.ref, target);
+    const older = api.takes ? !api.takes(c.ref, img.good) : await differs(c.ref, img.good), behind = await differs(c.ref, target);
     if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
   }
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
   const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
+  // An older cell takes no new run, so a place a paused run keeps there keeps nothing: the place is released, unless that run has
+  // background work on this cell (then it is in use until the run's look). The run is placed again by the controller; its work is on its branch.
+  for (const c of all().filter(c => c.state === 'up' && c.older && !runOn.has(c.id))) {
+    const hasBackground = new Set(backgroundOn(db, c.id).map(b => b.run));
+    for (const k of db.kvKeys(PLACE)) {
+      const id = k.slice(PLACE.length);
+      if (db.kv(k) !== `burst:${c.id}` || hasBackground.has(id) || db.kv(`left:${id}`) !== null || !['waiting', 'interrupted'].includes(db.run(id)?.state)) continue;
+      db.kvDelete(k); db.kvDelete(`${SLOT}${id}`);
+    }
+  }
   // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
   // the limit, and it counts against the limit on cells.
   const held = id => backgroundOn(db, id).length > 0;

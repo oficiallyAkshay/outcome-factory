@@ -38,6 +38,8 @@ export async function standIn() {
         const x = s.services.get(v.id);
         return send({ data: { deployments: { edges: x?.url ? [{ node: { id: `dep-${v.id}`, status: x.status, staticUrl: x.url } }] : [] } } });
       }
+      if (op === 'cellImage') { const x = s.services.get(v.id); if (x) x.image = v.image; return send({ data: { serviceInstanceUpdate: true } }); }
+      if (op === 'cellDeploy') return send({ data: { serviceInstanceDeploy: true } });
       if (op === 'cellBuildLog') return send({ data: { buildLogs: s.logs ?? [] } });
       if (op === 'cellStop') { s.onStop?.(v.id); if (v.id === 'svc-template') s.templateGone = true; if (!s.keep && !s.stuck.has(v.id)) s.services.delete(v.id); return send({ data: { serviceDelete: true } }); }
       if (op === 'cellList') {
