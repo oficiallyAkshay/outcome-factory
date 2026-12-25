@@ -12,7 +12,7 @@
 //   - a cell not up within upMinutes (default 10) of its start is dropped, and the burst goes on with the rest;
 //   - a cell that goes down while it holds a run is not used again: the run goes back to the queue (src/place.mjs farLost).
 // A stop asks Railway to remove the instance, then reads the project to confirm it is gone: one read for all the cells stopped in
-// that pass. One that is not gone raises one alarm and is asked again after 1, 2, 4 ... minutes, at most one hour. The owner's off switch (`outcome-factory burst stop`, POST /api/burst/stop) is stopNow: it closes
+// that pass. One that is still listed is asked again after 1, 2, 4 ... minutes, at most one hour, and raises one alarm at its third read (the owner's stop too: one read that still shows it is lag). The owner's off switch (`outcome-factory burst stop`, POST /api/burst/stop) is stopNow: it closes
 // the burst and stops every cell at once, a busy one too, and no burst opens until the owner starts it again. The token is read from the vault (src/secrets.mjs) and masked in every
 // text that leaves.
 // Railway's live answers (read 2026-12-22): serviceDuplicate answers with the template's own id, and the copy shows in the project
@@ -287,7 +287,7 @@ async function sweep(db, api, say, all = false) {
     }
     const tries = (c.tries ?? 0) + 1;
     save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
-    if (ids && (all || tries >= 3) && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
+    if (ids && tries >= 3 &&!db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
   if (look && ids) {
