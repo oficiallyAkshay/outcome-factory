@@ -38,7 +38,7 @@ import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
 import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
-import { plantedRefusal, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
+import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickAge, watchTick } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
@@ -539,7 +539,7 @@ const commands = {
       clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
-      planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(() => plantedRefusal(b.db))) },
+      planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
     }, { paused: () => b.cfg.paused, db: b.db });
     sched.interval(serial(e => console.error(e.message))(due), 30_000).unref();
     // The hourly copy runs paused too, and counts from the last copy kept in the database: a start more than an hour after it takes one now.
