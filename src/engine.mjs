@@ -238,10 +238,27 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         try { diff = await g.diffChunks(a); }
         catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
+      const held = async list => {
+        // A protected line the base already holds (a '+' line it has, a '-' line it lacks) is the base's own text, replayed under another
+        // commit id: it is no stop of this branch. Only the protected rule is lightened; every other rule still reads every line.
+        const paths = [...new Set(list.flatMap(s => s.rule === 'protected' ? s.lines.filter(l => l.sign === '+' || l.sign === '-').map(l => l.path) : []))];
+        if (!paths.length || !g.baseLines) return list;
+        let base;
+        try { base = await g.baseLines({ ...a, paths }); } catch { return list; }
+        return list.map(s => {
+          if (s.rule !== 'protected') return s;
+          const lines = s.lines.filter(l => { const f = base[l.path]; return !(f && (l.sign === '+' ? f.has(l.text) : l.sign === '-' && !f.has(l.text))) && !(l.sign === '-' && f === null); });
+          if (lines.length === s.lines.length) return s;
+          const { whole, ...rest } = s;
+          return { ...rest, lines };
+        }).filter(s => s.lines.length);
+      };
+      const more = [];
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
-        for (const piece of diff) stops.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
-      } else stops.push(...await screenDiff(diff, opts));
+        for (const piece of diff) more.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
+      } else more.push(...await screenDiff(diff, opts));
+      stops.push(...await held(more));
     }
     return { a, stops };
   };
