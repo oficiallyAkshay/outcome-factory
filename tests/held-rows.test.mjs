@@ -119,6 +119,45 @@ test('held-rows: a reconnect that missed a change, or one from before a restart,
   } finally { first.close(); await new Promise(r => s.srv.close(r)); }
 });
 
+// Does a client that comes back with this change number get a `reset`?
+async function resetAt(base, since) {
+  const ac = new AbortController(), r = await fetch(`${base}/api/stream?since=${since}`, { signal: ac.signal }), reader = r.body.getReader();
+  let text = '';
+  for (const until = Date.now() + 500; Date.now() < until && !text.includes('event: reset');) {
+    const { value } = await Promise.race([reader.read(), new Promise(ok => setTimeout(() => ok({ value: new Uint8Array() }), 100))]);
+    text += new TextDecoder().decode(value);
+  }
+  ac.abort();
+  return text.includes('event: reset');
+}
+
+test('held-rows: after a restart, each client that comes back with the newest number gets a reset', async () => {
+  const s = await serve();
+  try {
+    const latest = Number(s.db.meta('change')); // no change since: only the settings, which carry no number, may be new
+    assert.equal(await resetAt(s.base, latest), true, 'the first one');
+    const other = await window(s.base, s.full);
+    assert.equal(await resetAt(s.base, latest), true, 'one that comes back after another client');
+    other.close();
+  } finally { await new Promise(r => s.srv.close(r)); }
+});
+
+test('held-rows: a client that was away while a clock time moved rows gets a reset, though no number is new', async () => {
+  const s = await serve(), w = await window(s.base, s.full);
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    s.db.setCapacityUntil(s.clock.get() + 60_000);
+    s.db.upsertTicket(T('A-5', { parent: 'G-1', outcome: 'G-1', line: 1 }));
+    await same(w, s.full, 'a capacity wait');
+    const latest = Number(s.db.meta('change'));
+    assert.equal(await resetAt(s.base, latest), false, 'nothing moved since');
+    s.clock.set(s.clock.get() + 61_000);
+    await same(w, s.full, 'the wait ended');
+    assert.equal(Number(s.db.meta('change')), latest);
+    assert.equal(await resetAt(s.base, latest), true);
+  } finally { w.close(); await new Promise(r => s.srv.close(r)); }
+});
+
 test('held-rows: off, a change still sends a board signal and no moved row of another ticket', async () => {
   const s = await serve({ on: false });
   const w = await window(s.base, s.full);
