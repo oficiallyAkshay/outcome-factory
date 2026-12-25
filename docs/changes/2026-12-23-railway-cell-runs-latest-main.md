@@ -1,0 +1,1 @@
+A Railway cell now runs the job runner of the latest main: each start fetches the upload repository first, an idle cell on an older commit is stopped and replaced when a ticket asks for one, a busy cell is left until its job ends, and `GET /api/cells` gives each cell's `commit` and whether it is the `latest`.

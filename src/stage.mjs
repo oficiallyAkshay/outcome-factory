@@ -7,6 +7,17 @@
 // A cancelling run still works until its job stops.
 // One fault, whatever ticket, run or count it names: the text with its numbers and ids taken out.
 export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-z][a-z0-9]*-\d+\b/g, '<id>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 300);
+// Every cause a cancelled run may store in runs.withdrawn_by (db.moveRun's `by`). There is no `other`: a cancel with no cause
+// stores none, and the stops count reads it (docs/reference/stops.md). The last row is the hold codes holdReason (src/router.mjs) returns.
+export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', 'renumbered', 'sign', 'blocker', 'outcome', 'waits', 'moved', 'fix', 'parked', 'settled',
+  'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age'];
+// A withdrawn run that is a deliberate hand-off, not the engine stopping and starting work again: the agent ended behind blockers or in
+// another repository, a fix ticket took over, a person or a pause stopped it, or the run was renumbered or settled. The withdrawn alarm
+// counts the other withdrawals only (heat, order, sign, holds).
+export const HAND_OFFS = ['pause', 'waits', 'moved', 'fix', 'person', 'renumbered', 'settled', 'ended', 'parked', 'restart'];
+export const churned = runs => runs.filter(r => r.end_reason === 'withdrawn' && !HAND_OFFS.includes(r.withdrawn_by));
+// The causes a caller of POST /api/runs/:id/cancel may name.
+export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
@@ -38,8 +49,9 @@ export function stageOf(ticket, { open = null, last = null, asked = false } = {}
   const intent = ticket.intent ?? 'open';
   if (intent === 'closed') return 'done';
   if (intent === 'cancelled') return 'stopped';
-  // A run that waits with no question and no step to wait on (a redo: its agent step starts again on its own) waits for no one; it must not read as waiting for the owner.
-  if (open) return open.state === 'waiting' && (asked || !open.redo) ? 'waiting' : 'running';
+  // A run that waits holds no slot, so its ticket waits, a run sent back to an earlier step (a redo) included: it goes on when a slot is
+  // free (src/router.mjs explainer says what for), and its stage is running again from that move (src/controller.mjs).
+  if (open) return open.state === 'waiting' ? 'waiting' : 'running';
   if (asked) return 'waiting';
   // A reopen (the tracker, or a restart) comes after the end it lifts, even within the same millisecond.
   const reopened = ticket.opened != null && ticket.opened >= (last?.ended ?? 0);

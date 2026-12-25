@@ -52,12 +52,12 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     p.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) { out = out.slice(-KEEP); cut = true; } heard(); onStdout?.(d); });
     p.stderr.on('data', d => { err += d; if (err.length > 2 * KEEP) err = err.slice(-KEEP); heard(); });
     p.on('error', e => settle(reject, e));
-    p.on('close', code => {
+    p.on('close', (code, sig) => {
       if (fault) { group('SIGKILL'); return fail(fault); }
       if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
       if (whole && cut) return settle(reject, Object.assign(new Error(`${cmd} printed more than ${KEEP} characters`), { code, out, err }));
-      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }));
+      code === 0 ? settle(resolve, out) : settle(reject, Object.assign(new Error(explain(cmd, code, out, err)), { code, out, err }, code === null && sig ? { signal: sig, faultCause: 'agent-killed' } : {}, cmd === 'git' && code === 128 && /this operation must be run in a work tree/.test(err) ? { faultCause: 'not-a-work-tree' } : {}, cmd === 'git' && code === 128 && /unknown revision or path not in the working tree/.test(err) ? { faultCause: 'unknown-revision' } : {}, cmd === 'git' && /spillproof pre-push: refused:/.test(err) ? { faultCause: 'push-screen-refused' } : {}));
     });
     p.stdin.on('error', () => {}); // a command may exit before it reads its input (EPIPE); its exit code decides
     p.stdin.end(input ?? '');

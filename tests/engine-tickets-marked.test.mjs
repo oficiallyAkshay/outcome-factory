@@ -10,7 +10,8 @@ import { checkFiling, unservedLines, ENGINE_ROLE } from '../src/filing-check.mjs
 import { writeFix } from '../src/fixes.mjs';
 import { revertFixes } from '../src/watch.mjs';
 import { fileTickets } from '../src/workflows.mjs';
-import { escalateAlarms, fault, tickFinished, watchTick, RECUR } from '../src/intake.mjs';
+import { fault, tickFinished, watchTick, RECUR } from '../src/intake.mjs';
+import { actOnAlarms } from '../src/alarm-fix.mjs';
 import { fileTree } from '../src/outcome-file.mjs';
 import { fileChild } from '../src/child.mjs';
 
@@ -58,7 +59,7 @@ test('each fix kind, a revert, a workflow filing and an alarm fix carry the mark
   // A proof fix names its line; the engine-fault fix names none and takes the outcome's first line not met.
   const proof = await writeFix(db, adapters, 'proof', { outcome: 'G', l: { line: 2, text: 'Second thing holds' }, run: 'G#proof-1', title: 'Fix: Second thing holds', body: 'The check is red.\n\nDone when:\n- It holds' });
   assert.equal(marked(db, proof.id).line, 2);
-  const eng = await writeFix(db, adapters, 'engine', { ticket: 'X-1', run: 'X-1#1', sid: 'build', error: 'boom', found: { kind: 'loop', cause: 'a loop' }, into: { under: 'G', repo: 'r' }, under: 'G', fault: 'loop' });
+  const eng = await writeFix(db, adapters, 'engine', { ticket: 'X-1', run: 'X-1#1', sid: 'build', error: 'boom', found: { kind: 'loop', cause: 'a loop' }, into: { under: 'G', repo: 'r' }, under: 'G', fault: 'loop', record: { code: 'loop', step: 'build', lastRun: { run: 'X-1#1', try: 1 }, noPlace: 'send-back' } });
   assert.equal(marked(db, eng.id).line, 1);
   // A revert of a fix keeps the fix's line.
   db.startRun({ id: `${proof.id}#1`, ticket: proof.id, job: 'build', lane: 'l', owner: 'test' });
@@ -75,7 +76,7 @@ test('each fix kind, a revert, a workflow filing and an alarm fix carry the mark
   adb.lines('P');
   tickFinished(adb);
   for (let i = 0; i < RECUR.count; i++) { t += 11 * 60_000; watchTick(adb, 10 * 60_000); tickFinished(adb); fault(adb, 'tick', new Error('x')); }
-  const [alarm] = await escalateAlarms(adb, local({ db: adb }), { into: { under: 'P', repo: 'r' } });
+  const [alarm] = await actOnAlarms(adb, { tracker: local({ db: adb }) }, { into: { under: 'P', repo: 'r' } });
   assert.ok(alarm, 'an alarm fix was filed');
   marked(adb, alarm);
 });

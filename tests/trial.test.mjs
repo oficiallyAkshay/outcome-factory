@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, readFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { trialGuard, CHANGES, READERS, DAY_MS } from '../src/trial.mjs';
+import { trialGuard, versionOf, CHANGES, OWN_FILES, READERS, DAY_MS } from '../src/trial.mjs';
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'trial-test-'));
@@ -32,16 +32,16 @@ test('a switch with no record, a failed record or a stale record stays off', () 
 
 test('an update that leaves the own files keeps the record; one that touches them runs the quick trial and falls back if it fails', async () => {
   const { dir, own, g } = setup();
-  g.record('sleep', pass); g.turnOn('sleep');
+  g.record('changes', pass); g.turnOn('changes');
   const again = trialGuard({ file: join(dir, 'trial.json'), root: dir, own }); // a new engine process, same files
-  assert.equal(await again.decide('sleep', async () => { throw new Error('must not run'); }), 'new');
+  assert.equal(await again.decide('changes', async () => { throw new Error('must not run'); }), 'new');
   writeFileSync(join(dir, 'own.mjs'), 'changed');
-  assert.equal(again.valid('sleep'), false);
-  assert.equal(await again.decide('sleep', async () => ({ checks: 3, mismatches: 2 })), 'old');
-  assert.equal(again.active('sleep'), false);
-  g.record('sleep', pass); g.turnOn('sleep');
+  assert.equal(again.valid('changes'), false);
+  assert.equal(await again.decide('changes', async () => ({ checks: 3, mismatches: 2 })), 'old');
+  assert.equal(again.active('changes'), false);
+  g.record('changes', pass); g.turnOn('changes');
   writeFileSync(join(dir, 'own.mjs'), 'changed again');
-  assert.equal(await again.decide('sleep', async () => ({ checks: 3, mismatches: 0 })), 'new');
+  assert.equal(await again.decide('changes', async () => ({ checks: 3, mismatches: 0 })), 'new');
 });
 
 test('a fault after the switch puts the old way back at once and raises one alarm', () => {
@@ -82,8 +82,6 @@ test('check prints 1 only when on, valid and every reading of 24 hours is clean;
 
 test('each change gives its own reading', () => {
   assert.equal(READERS.jobs({ leftOutServers: 0, missingToolFailures: 1 }).ok, false);
-  assert.equal(READERS['light-window']({ differences: 0 }).ok, true);
-  assert.equal(READERS.sleep({ hiddenReads: 0, draftSame: false }).ok, false);
   assert.equal(READERS.watcher({ watchers: 1, bytes: 49e6, orphans: 0 }).ok, true);
   assert.equal(READERS.watcher({ watchers: 1, bytes: 51 * 1024 * 1024, orphans: 0 }).ok, false);
   assert.equal(READERS.watcher({ watchers: 2, bytes: 1, orphans: 0 }).ok, false);
@@ -92,7 +90,7 @@ test('each change gives its own reading', () => {
 test('unproved counts the changes that are on without a valid record', () => {
   const { dir, g } = setup();
   assert.equal(g.unproved(), 0);
-  g.record('jobs', pass); g.turnOn('jobs'); g.record('sleep', pass); g.turnOn('sleep');
+  g.record('jobs', pass); g.turnOn('jobs'); g.record('changes', pass); g.turnOn('changes');
   assert.equal(g.unproved(), 0);
   writeFileSync(join(dir, 'own.mjs'), 'moved');
   assert.equal(g.unproved(), 2);
@@ -121,4 +119,38 @@ test('the command prints the number alone, and an error with no number', () => {
     const bad = run('trial', 'check', 'nope');
     assert.equal(bad.stdout, ''); assert.notEqual(bad.status, 0); assert.match(bad.stderr, /unknown change/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the jobs record stays valid when the rest of the agent adapter changes', async () => {
+  const { OWN_FILES, versionOf } = await import('../src/trial.mjs');
+  const { denyArgs } = await import('../adapters/agent/deny.mjs');
+  const root = fileURLToPath(new URL('..', import.meta.url));
+  assert.ok(OWN_FILES.jobs.every(f => !/cli\.mjs|stream\.mjs|presets\.mjs/.test(f)), 'the jobs version hashes only the lighter-start code');
+  const dir = mkdtempSync(join(tmpdir(), 'trial-own-'));
+  try {
+    mkdirSync(join(dir, 'adapters/agent'), { recursive: true }); mkdirSync(join(dir, 'src'), { recursive: true });
+    for (const f of [...OWN_FILES.jobs, 'adapters/agent/cli.mjs']) writeFileSync(join(dir, f), readFileSync(join(root, f)));
+    const before = versionOf('jobs', dir);
+    writeFileSync(join(dir, 'adapters/agent/cli.mjs'), '// an unrelated change to the adapter');
+    assert.equal(versionOf('jobs', dir), before);
+    writeFileSync(join(dir, 'adapters/agent/deny.mjs'), '// the lighter start itself changed');
+    assert.notEqual(versionOf('jobs', dir), before);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  assert.deepEqual(denyArgs({ settings: '--settings' }, ['drive', ' ']), ['--settings', '{"deniedMcpServers":[{"serverName":"drive"}]}']);
+  assert.deepEqual(denyArgs({}, ['drive']), []);
+});
+
+test('a version is the same from any root path that holds the same files', () => {
+  const a = mkdtempSync(join(tmpdir(), 'of-ver-a-')), b = mkdtempSync(join(tmpdir(), 'of-ver-b-'));
+  for (const d of [a, b]) { mkdirSync(join(d, 'src'), { recursive: true }); mkdirSync(join(d, 'adapters/agent'), { recursive: true }); writeFileSync(join(d, 'src/trial-jobs.mjs'), 'x'); writeFileSync(join(d, 'adapters/agent/deny.mjs'), 'y'); }
+  assert.equal(versionOf('jobs', a), versionOf('jobs', b));
+  assert.equal(versionOf('jobs', a), versionOf('jobs', relative(process.cwd(), a)));
+  writeFileSync(join(b, 'src/trial-jobs.mjs'), 'z');
+  assert.notEqual(versionOf('jobs', a), versionOf('jobs', b));
+});
+
+test('only the changes the engine uses have a switch', () => {
+  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes']);
+  assert.deepEqual(Object.keys(READERS), CHANGES);
+  assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
 });

@@ -11,7 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createController } from '../src/controller.mjs';
 import { open } from '../src/db.mjs';
-import { explainer, holdReason, NO_LINE, NO_REPO, markNoLine, noLineStatus } from '../src/router.mjs';
+import { explainer, holdReason, NO_LINE, NO_REPO, UNKNOWN_REPO, markNoLine, noLineStatus } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { ask } from '../src/questions.mjs';
 import { nameFixOutcome } from '../src/watch.mjs';
@@ -31,13 +31,15 @@ const CASES = {
   intent: db => { goal(db, 'G'); kid(db, 'K', 'G', { intent: 'held' }); return db.ticket('K'); },
   gate: db => { goal(db, 'G'); kid(db, 'K', 'G', { kind: 'gate' }); return db.ticket('K'); },
   nojob: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', repo: 'r', parent: 'G', outcome: 'G' }); return db.ticket('K'); },
+  unknownrepo: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', repo: 'ghost', parent: 'G', outcome: 'G' }); db.addEntry({ ticket: 'K', kind: 'note', key: UNKNOWN_REPO('K', 'ghost'), body: { text: 'held: repo:ghost is no repository' } }); return db.ticket('K'); },
   tworepos: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', title: 'Work K', parent: 'G', outcome: 'G', labels: ['repo:a', 'repo:b'] }); return db.ticket('K'); },
   norepo: db => { goal(db, 'G'); db.upsertTicket({ id: 'K', source: 'test', job: 'build', title: 'Work K', parent: 'G', outcome: 'G' }); db.addEntry({ ticket: 'K', kind: 'note', key: NO_REPO('K'), body: { text: 'no repo' } }); return db.ticket('K'); },
   blocked: db => { goal(db, 'G'); kid(db, 'B', 'G'); kid(db, 'K', 'G', { blockers: ['B'] }); return db.ticket('K'); },
   kids: db => { goal(db, 'G'); kid(db, 'K', 'G'); return db.ticket('G'); },
   billing: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.addEntry({ ticket: 'G', kind: 'finding', key: 'billing:r:1', body: { repo: 'r', round: 1, error: 'billing' } }); return db.ticket('K'); },
+  unchanged: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.startRun({ id: 'K#1', ticket: 'K', job: 'build' }); db.moveRun('K#1', ['running'], 'cancelling', { reason: 'withdrawn', by: 'waits' }); db.moveRun('K#1', ['cancelling'], 'cancelled'); db.noteEnd('K#1'); return db.ticket('K'); }, // run ended by a wait, nothing changed since
   tracker: db => { goal(db, 'G'); kid(db, 'K', 'G'); db.setTracker('linear'); return db.ticket('K'); }, // not in the connected tracker: src/off-tracker.mjs files it
-  question: db => { goal(db, 'G'); kid(db, 'K', 'G'); ask(db, 'K', { suggestion: 'yes', evidence: 'a test', text: 'which?' }); return { ...db.ticket('K'), stage: 'ready' }; }, // as a run sent back reads it
+  question: db => { goal(db, 'G'); kid(db, 'K', 'G'); ask(db, 'K', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'which?' }); return { ...db.ticket('K'), stage: 'ready' }; }, // as a run sent back reads it
   watch: db => {
     goal(db, 'G', { body: BODY }); kid(db, 'K', 'G', { line: 1, intent: 'closed' });
     db.judgeLines('G', null, [{ line: 1, state: 'wait', next: db.now() + DAY }]);

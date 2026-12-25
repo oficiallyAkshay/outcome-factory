@@ -131,7 +131,7 @@ test('another question on the watcher replaces an open alarm', async () => {
   clock.now = T0 + 121 * MIN;
   await missedLooks(db);
   const { ask } = await import('../src/questions.mjs');
-  const round = ask(db, 'G', { text: 'Is the billing fixed?', choices: [{ label: 'Billing fixed', description: 'Work starts again.' }], suggestion: 'Fix it', evidence: 'refused', quoted: true });
+  const round = ask(db, 'G', { need: { kind: 'ticket' }, text: 'Is the billing fixed?', choices: [{ label: 'Billing fixed', description: 'Work starts again.' }], suggestion: 'Fix it', evidence: 'refused', quoted: true });
   assert.equal(round, 2, 'a new question, not the alarm round');
   assert.equal(db.openQuestion('G').round, 2);
   assert.equal(questions().length, 2);
@@ -269,5 +269,55 @@ test('an open late-look question closes when its work stream goes off', async ()
   await c.tick();
   assert.equal(db.openQuestion('G'), null, 'the stream went off: the question closed');
   assert.match(db.entries('G', 'note').at(-1).body.text, /Question 1 is closed with no answer needed: its work stream is off/);
+  assert.equal(questions().length, 1);
+});
+
+// A look the engine holds back itself (an open child ticket, an open blocker, a hold) cannot start, so it is not late (OSS-4457).
+const child = db => db.upsertTicket({ id: 'K', source: 's', parent: 'G', job: 'build', intent: 'open', repo: 'r', line: 1, title: 'Fix it' });
+
+test('a watched outcome with an open child ticket raises no late question, and its look is due when the child ends', async () => {
+  const { db, clock, state, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  child(db);
+  clock.now = T0 + 300 * MIN;
+  assert.equal(await missedLooks(db, {}, {}, undefined, 0, () => false, () => true), 0, 'held by the open child: not late');
+  assert.equal(questions().length, 0);
+  state.look = () => new Promise(() => {});
+  db.upsertTicket({ id: 'K', source: 's', parent: 'G', job: 'build', intent: 'closed', repo: 'r', line: 1, title: 'Fix it' });
+  assert.equal(await missedLooks(db), 0, 'the child ended: the look falls due now, one interval after that it is late');
+  clock.now = T0 + 300 * MIN + 61 * MIN;
+  assert.equal(await missedLooks(db), 1, 'late one interval after the hold ended');
+});
+
+test('the controller reads an open child as the reason: no late question while it is open', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  child(db);
+  clock.now = T0 + 300 * MIN;
+  await c.tick();
+  assert.equal(questions().length, 0, 'the board says it waits for the child, so the look is not late');
+});
+
+test('an open late question closes with a note when an open child ticket is the reason', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  clock.now = T0 + 121 * MIN;
+  assert.equal(await missedLooks(db), 1);
+  child(db);
+  await c.tick();
+  assert.equal(db.openQuestion('G'), null, 'the child holds the look: the question closed');
+  assert.match(db.entries('G', 'note').at(-1).body.text, /Question 1 is closed with no answer needed: the engine holds its look back \(an open child ticket/);
+  assert.equal(questions().length, 1);
+});
+
+test('a look that nothing holds back and that does not start still raises the question', async () => {
+  const { db, clock, engine, questions, pass } = install();
+  const c = engine();
+  await pass(c);
+  clock.now = T0 + 121 * MIN;
+  assert.equal(await missedLooks(db, {}, {}, undefined, 0, () => false, () => false), 1);
   assert.equal(questions().length, 1);
 });

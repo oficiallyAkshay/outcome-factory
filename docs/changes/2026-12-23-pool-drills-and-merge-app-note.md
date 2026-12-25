@@ -1,0 +1,1 @@
+The GitHub adapter takes an `onNote` function. It is called once when the merge app has no access to the repository and the login merges in its place, so the board can say so a single time. Three drills with stand-ins (login limited, apps limited, merge app without access) test the pool together.

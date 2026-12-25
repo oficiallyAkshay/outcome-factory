@@ -1,0 +1,1 @@
+An old unread proof read that kept no cause code, and whose text shows an engine copy refusing an option it does not know, now counts as that cause. Before, a new engine copy cleared only the reads that carried the code, so such a proof kept waiting up to a day after the update. Now it is read again at once.

@@ -9,6 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { SCHEMAS } from '../src/schema.mjs';
+import { open } from '../src/db.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bin = join(root, 'bin/of.mjs');
@@ -67,7 +68,7 @@ async function write(p, file, text, kept = true) {
 }
 const edit = (p, file, cfg) => write(p, file, JSON.stringify(cfg, null, 2));
 
-const stop = async (p, ...dirs) => { p.kill('SIGTERM'); await Promise.race([p.exited, new Promise(r => setTimeout(r, 5000))]); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
+const stop = async (p, ...dirs) => { p.kill('SIGTERM'); let giveUp; await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 5000); })]); clearTimeout(giveUp); p.kill('SIGKILL'); for (const d of dirs) rmSync(d, { recursive: true, force: true }); };
 const restartAlarms = async call => (await call('GET', '/api/stats')).body.alarms.filter(a => a.key.startsWith('engine:restart:')).map(a => a.text).sort();
 
 test('a repository added to adapters.repos on a running engine takes its first ticket with no restart', async () => {
@@ -116,12 +117,12 @@ function edits(work) {
     strays: () => ({ everyHours: 400 }),
     updaters: () => [{ tool: 'tp', machine: 'dev Mac', version: 'tp --version' }],
     githubPollSeconds: () => 0,
-    proofCanary: () => ({ repo: 'o/throwaway' }),
     pullEverySeconds: () => 120,
     pullBackoffSeconds: () => 60,
     pullBackoffMaxMinutes: () => 20,
     learn: () => ({ everyHours: 400 }),
     screen: () => ({ maxDeletions: 500 }),
+    spillproof: () => ({ enabled: false }),
     classes: () => ['security'],
     cors: () => ['http://localhost:3000'],
     proxy: () => ({ logins: ['person@corp'] }),
@@ -158,5 +159,24 @@ test('every top-level config section edited on a running engine is applied live 
     // Putting the file back clears every restart alarm: nothing differs from what the engine booted with.
     await edit(p, x.file, x.cfg);
     assert.deepEqual(await restartAlarms(call), []);
+  } finally { await stop(p, x.home, x.work); }
+});
+
+test('a config that still holds the retired proof canary keys starts with no error and no alarm, and an old alarm of its key is cleared', async () => {
+  const x = install();
+  x.cfg.proofCanary = { repo: 'o/throwaway', stream: 'OF-System' };
+  x.cfg.adapters.repos.alpha.canary = true;
+  writeFileSync(x.file, JSON.stringify(x.cfg, null, 2));
+  mkdirSync(join(x.work, 'state'), { recursive: true });
+  const db = open(join(x.work, 'state/work.db'));
+  db.alarm({ key: 'proof-canary', text: 'The proof canary failed after the update to 0.1.0' });
+  db.close();
+  const p = serve(x);
+  try {
+    const call = await started(x.home, p);
+    await until(async () => !(await call('GET', '/api/stats')).body.alarms.some(a => a.key === 'proof-canary'));
+    assert.deepEqual((await call('GET', '/api/stats')).body.alarms.filter(a => /canary/i.test(a.key + a.text)), []);
+    assert.doesNotMatch(p.out, /canary|invalid config|not valid/i);
+    assert.equal((await call('GET', '/api/stats')).body.proof_canary, undefined);
   } finally { await stop(p, x.home, x.work); }
 });

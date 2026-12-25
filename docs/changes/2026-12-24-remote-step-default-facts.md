@@ -1,0 +1,1 @@
+A step on a Railway cell that names no `facts` now gets the status, the open alarms and its own ticket with its runs in its prompt. No runbook names facts, so a review or a check on a cell was never given any and stopped to ask for the engine's Mac when it only had to read. A step that sets `facts: []` still gets none.

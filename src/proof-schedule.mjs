@@ -1,11 +1,8 @@
 // The proof scheduler: plain code on the engine's tick that decides when a proof is due, and lists the outcomes with due proofs.
 // Starting the session that checks them is not done here; a check that ends calls checkEnded.
-//   - Only unlocked proofs of open outcomes count. A proof is locked while a build ticket under its line is open (the engine's one
-//     lock rule, src/proof-look.mjs lockOn); it unlocks when the last one is done, and the unlock time is kept (a ticket filed under
-//     the line later locks it again).
-//   - Except a locked Clock proof that costs no model or runs rarely (src/proof-typed.mjs readsLocked): it stays due on its clock,
-//     so a live limit is still read while fixes under its line are open. Its check-ins never count while locked (src/proof-watch.mjs),
-//     and its clock keeps the time it was first watched across a lock.
+//   - Only unlocked proofs of open outcomes count. Open build tickets under a line lock its proof only when its reads cost an agent: a
+//     judged-text proof on a clock faster than a day (the engine's one lock rule, src/proof-look.mjs lockOn). Every other proof is read
+//     on its clock through open tickets, and the clock keeps the time it was first watched (owner, 2026-12-24).
 //   - Clock: due when its clock time comes, counted from the unlock ("every 2 hours" is due 2, 4, 6 hours after the unlock).
 //   - Event: due when its typed event (src/proof-typed.mjs EVENTS) arrives after the proof's last check. The events are what the
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
@@ -24,7 +21,9 @@
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
 import { EVENTS, DAYS } from './proof-typed.mjs';
-import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod, readsLocked } from './proof-look.mjs';
+import { dayGate } from './proof-print.mjs';
+import { backoffAt } from './proof-unread.mjs';
+import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
@@ -91,15 +90,19 @@ export const clockDue = (s, unlock, last = null, full = last) => {
   return nextClock({ ...s, at: null }, 0) > 3_600_000 ? Math.min(at, unlock + FIRST_CLOCK) : at;
 };
 
-const met = l => l.state === 'met' || l.mark?.state === 'met';
+// When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
+const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(db.checkIns(outcome, l.line), clock.every * MS[clock.unit]) ?? -Infinity);
+
+// A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
+// close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
+// its last ticket is done it is read once at once (recheckOn), because the gate wants one good reading after the last merge.
+const met = l => l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock);
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
 const num = v => (v == null ? null : Number(v));
 
-// The unlock time of each scheduled line of an open outcome (null while locked), kept in the store. A proof read while locked
-// (readsLocked) keeps it through the lock: its clock runs on.
-function unlockOf(db, outcome, l, now, locked = lockOn(db, outcome, l).locked) {
+// The time a line's clock began, kept in the store. Open build tickets never move it (owner, 2026-12-24): the clock runs on.
+function unlockOf(db, outcome, l, now) {
   const key = UNLOCK + lid(outcome, l);
-  if (locked && !readsLocked(l.proof)) { if (db.kv(key) !== null) db.kvDelete(key); return null; }
   if (db.kv(key) === null) db.kv(key, String(now));
   return num(db.kv(key));
 }
@@ -129,12 +132,14 @@ function sameRepo(names, want, slug) {
 // When the engine first watched line `l`'s proof. A lock never moves it: an event that came while the proof was locked still counts.
 export const countingFrom = (db, outcome, l) => num(db.kv(BORN + lid(outcome, l)) ?? l.mark?.since);
 
+// What fromRepo reads of a line, read once at the first event that asks: a line is held against every event since its last check.
+const repoFacts = (db, outcome, l) => { let f; return () => (f ??= { born: countingFrom(db, outcome, l), names: repoNames(db), repos: proofRepos(db, outcome, l) }); };
+
 // Whether GitHub event `ev` is the one line `l`'s proof waits for. A release has no ticket, so it is matched by repository; a
 // pull request proof by its repository and number; a CI check proof by repository, workflow and branch; else by the outcome's tickets.
-function fromRepo(db, outcome, ids, l, ev) {
-  const p = ev.payload ?? {}, source = l.proof?.source ?? {}, names = repoNames(db);
-  const repo = () => proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo));
-  const born = countingFrom(db, outcome, l);
+function fromRepo(facts, ids, l, ev) {
+  const p = ev.payload ?? {}, source = l.proof?.source ?? {}, { born, names, repos } = facts();
+  const repo = () => repos.some(r => sameRepo(names, r, p.repo));
   if (p.at != null && born != null && p.at < born - SKEW) return false; // it happened before the proof was first watched
   if (ev.type === 'release.published') return repo();
   if (source.type === 'pull-request' && ev.type === 'pr.merged') return repo() && String(p.number) === String(source.number).replace(/^#/, '');
@@ -147,10 +152,13 @@ function fromRepo(db, outcome, ids, l, ev) {
 // Whether an event that wakes line `l`'s trigger `t` arrived after `since`: in the store for the outcome or a ticket under it (a
 // GitHub event, by fromRepo), or a run of one of them that ended.
 function heard(db, outcome, ids, t, since, l) {
-  if (t.event === 'run-ended') return ids.some(id => db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)); // a proof check's own run never wakes one
-  const github = GITHUB_EVENTS.includes(t.event);
+  if (t.event === 'run-ended') { // a proof check's own run never wakes one
+    const last = db.lastEnds?.();
+    return ids.some(id => (last ? last.get(id) > since : db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)));
+  }
+  const github = GITHUB_EVENTS.includes(t.event), facts = repoFacts(db, outcome, l);
   return db.eventsOf(github ? null : ids, since).some(ev => typedEvent(ev) === t.event
-    && (!github || fromRepo(db, outcome, ids, l, ev))
+    && (!github || fromRepo(facts, ids, l, ev))
     && (t.event !== 'proof-met' || (ev.ticket === outcome && [ev.payload?.key, String(ev.payload?.line)].includes(t.line))));
 }
 
@@ -167,8 +175,17 @@ function silent(db, outcome, l, event) {
 export function spent(db, outcome, l) {
   const t = triggerOf(l);
   if (t?.event === 'proof-met') return heard(db, outcome, [outcome], t, -Infinity, l);
+  // A report no one has posted for STUCK_DAYS: the report may already be there, so the line is read once a day instead of never.
+  if (t?.event === 'report-landed') {
+    const unlock = num(db.kv(UNLOCK + lid(outcome, l))), now = db.now();
+    return unlock != null && now - unlock >= STUCK_DAYS * DAY && !heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, now - STUCK_DAYS * DAY, l);
+  }
   return !!t?.event && silent(db, outcome, l, t.event);
 }
+
+// A line whose last ticket was done after its last check, with no ticket holding it: it is read at once, so the one good reading the
+// close gate wants never waits for the proof's own clock (owner, 2026-12-24). That reading counts but files nothing (an extra one).
+const afterMerge = (l, last, lock) => last != null && l.mark?.merged != null && l.mark.merged > last && !lock.holding;
 
 const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;
 
@@ -181,16 +198,35 @@ const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' 
 //   - daily: an event that cannot come again; `at` is a day after the last check.
 //   - event: `at` is null; `event` is the event it waits for and `line` the line a proof-met event names.
 // `db` is the store or listReads' reader, so a whole list reads the store a fixed number of times.
-export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).locked, now = db.now() } = {}) {
+// What holds a due check the engine could not start (src/controller.mjs startProofChecks), kept per outcome.
+export const HELD_ON = 'proofsched:heldon:', HELD_AFTER = 15 * 60_000;
+// The wait of each proof check run: from the time its check was taken (the pending record's `at`) to the time its run started, with
+// what held it. One record for each run, `proofwait:<run>`; the newest are read by the stats and `outcome-factory proof waits`.
+const WAIT = 'proofwait:', WAIT_KEEP = 200;
+export function proofWaited(db, d, run, heldOn = null) {
+  const started = db.now();
+  db.kv(WAIT + run, JSON.stringify({ run, outcome: d.outcome, at: d.at, started, waited_ms: Math.max(0, started - d.at), ...(heldOn ? { held: heldOn } : {}), ...(d.manual ? { manual: true } : {}) }));
+  for (const k of db.kvKeys(WAIT).map(k => [k, JSON.parse(db.kv(k)).started]).sort((a, b) => b[1] - a[1]).slice(WAIT_KEEP).map(x => x[0])) db.kvDelete(k);
+}
+// The newest `n` waits, newest first: [{ run, outcome, at, started, waited_ms, held?, manual? }].
+export const proofWaits = (db, n = 10) => db.kvKeys(WAIT).map(k => JSON.parse(db.kv(k))).sort((a, b) => b.started - a.started).slice(0, n);
+export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now = db.now() } = {}) {
   const t = triggerOf(l);
-  if (!t || met(l) || (locked && !readsLocked(l.proof)) || !open(db, outcome)) return null;
+  if (!t || (met(l) && !recheckDue(db, outcome, l)) || lock.locked || !open(db, outcome)) return null;
   const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
-  if (p?.lines?.includes(l.line)) return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}) };
+  if (p?.lines?.includes(l.line)) {
+    const holds = !p.run && now - p.at > HELD_AFTER ? db.kv(HELD_ON + outcome) : null;
+    return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...(holds ? { holds: `waits: ${holds}` } : {}) };
+  }
   if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true };
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
-  if (!locked && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
-  if (t.clock) { const at = clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last); return { kind: at <= now ? 'due' : 'clock', at }; }
+  if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
+  if (afterMerge(l, last, lock)) return { kind: 'due', at: now, ...ev };
+  if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
+    // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
+    if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
+    return { kind: at <= now ? 'due' : 'clock', at }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -201,9 +237,11 @@ export function nextCheckOf(db, outcome, l, { locked = lockOn(db, outcome, l).lo
 export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const PREFIXES = ['proofsched:', 'proofwhy:'];
+  const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
   let kv, checkIns, events, released, runs, from;
-  const kvOf = name => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)]))).get(name) ?? null;
+  const byPrefix = new Map();
+  const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
+  const kvOf = name => kvAll().get(name) ?? null;
   // The earliest last check of an event proof: no event before it can wake one (-Infinity when one was never checked).
   const floor = () => (from ??= Math.min(...[...lines].flatMap(([o, ls]) => ls.filter(l => triggerOf(l)?.event).map(l => num(kvOf(LAST + lid(o, l))) ?? -Infinity))));
   const proofIds = () => [...lines].filter(([, ls]) => ls.some(l => l.proof)).flatMap(([o]) => [o, ...(kids.get(o) ?? []).map(c => c.id)]);
@@ -212,43 +250,62 @@ export function listReads(db, tickets, lines) {
     ticket: id => byId.get(id) ?? null,
     children: id => kids.get(id) ?? [],
     kv: name => (PREFIXES.some(x => name.startsWith(x)) ? kvOf(name) : db.kv(name)),
+    // The filing records of the proof's own fixes (src/proof-look.mjs ownFixes), from the one read of the whole board.
+    // One map for each prefix, shared by every line of the list: a reader does not change it.
+    kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
     checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
+      if (db.shared) return db.shared.eventsOf(ids, since); // the store keeps the events by ticket
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
       const want = new Set(ids);
       return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
     },
-    runsOf: id => (runs ??= db.runsEndedSince(Number.isFinite(floor()) ? floor() : -1)).filter(r => r.ticket === id),
+    // The store keeps the last end of each ticket's runs until a run changes, so a list built after a note reads no run (heard).
+    ...(db.lastEnds && { lastEnds: () => db.lastEnds() }),
+    // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
+    runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };
 }
 
+// The proof-met events this process has written, for each store: events are never deleted (src/db.mjs events_never_deleted), so one
+// that is committed stands, and the pass does not write it again on every tick.
+const writtenMet = new WeakMap();
+const writtenFor = db => writtenMet.get(db) ?? writtenMet.set(db, new Set()).get(db);
+// The full check (src/pass-gate.mjs) writes them all again, so nothing rests on the memory of the process for long.
+export const forgetMet = db => writtenMet.delete(db);
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}) {
-  const added = [];
-  for (const [outcome, lines] of db.proofLines()) {
+  const added = [], proofs = db.proofLines(), written = writtenFor(db);
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
-    for (const l of lines) if (met(l) && l.proof)
-      db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+    for (const l of lines) if (met(l) && l.proof) {
+      const key = `engine:${PROOF_MET}:${lid(outcome, l)}`;
+      if (written.has(key)) continue;
+      db.addEvent({ key, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+      if (db.inTx?.() === false) written.add(key);
+    }
   }
-  for (const [outcome, lines] of db.proofLines()) {
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {
       const t = triggerOf(l);
       if (dropStaleMethod(db, outcome, l) && !met(l)) recheckOn(db, outcome, l);
-      if (!t || met(l)) continue;
+      if (t && l.state !== 'met' && !l.mark?.lock && l.mark?.state === 'met' && db.kv(SHUT + lid(outcome, l)) !== null) { db.kvDelete(SHUT + lid(outcome, l)); recheckOn(db, outcome, l); }
+      if (!t || (met(l) && !recheckDue(db, outcome, l))) continue;
       if (t.event && db.kv(BORN + lid(outcome, l)) === null) db.kv(BORN + lid(outcome, l), String(l.mark?.since ?? now));
-      const locked = lockOn(db, outcome, l).locked, unlock = unlockOf(db, outcome, l, now, locked);
-      if (unlock == null) continue;
-      if (locked) { if (db.kv(SHUT + lid(outcome, l)) === null) db.kv(SHUT + lid(outcome, l), '1'); }
+      const lock = lockOn(db, outcome, l), unlock = unlockOf(db, outcome, l, now);
+      if (lock.open) { if (db.kv(SHUT + lid(outcome, l)) === null) db.kv(SHUT + lid(outcome, l), '1'); }
       else if (db.kv(SHUT + lid(outcome, l)) !== null) { db.kvDelete(SHUT + lid(outcome, l)); recheckOn(db, outcome, l); }
+      // A judged-text proof on a clock faster than a day starts no agent while a build ticket under its line is open.
+      if (lock.locked) continue;
       const last = num(db.kv(LAST + lid(outcome, l)));
       // An event proof skipped because its stream was off keeps its wake until the stream is live (holdEvent).
       if (db.kv(HELD + lid(outcome, l)) !== null) { if (!paused(db.ticket(outcome))) due.push(l); continue; }
       // A proof whose why step filed a build ticket under its line is checked again as soon as that ticket is done (src/proof-why.mjs).
       // Its "check again at once" waits for the unlock: a reading while locked never clears it.
-      if ((!locked && recheckDue(db, outcome, l)) || (t.clock ? clockDue(t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
+      if ((!lock.open && recheckDue(db, outcome, l)) || afterMerge(l, last, lock) || (t.clock ? clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last) <= now
         : heard(db, outcome, ids, t, last ?? -Infinity, l) || firstDue(t, unlock, last, now) || (last != null && (last < unlock || (last + DAY <= now && spent(db, outcome, l)))))) due.push(l);
     }
     if (!due.length || db.kv(PENDING + outcome) !== null) continue;
@@ -259,9 +316,9 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
         const t = triggerOf(l), k = lid(outcome, l), last = num(db.kv(LAST + k)), full = num(db.kv(FULL + k)) ?? last;
         const unlock = num(db.kv(UNLOCK + k));
         if (!t.clock) continue;
-        if (!(recheckDue(db, outcome, l) && !lockOn(db, outcome, l).locked) && clockAt(t.clock, unlock, full) > now) { extra.push(l.line); db.kv(FULL + k, String(full ?? unlock)); } else db.kv(FULL + k, String(now));
+        if (!(recheckDue(db, outcome, l) && !lockOn(db, outcome, l).open) && clockAt(t.clock, unlock, full) > now) { extra.push(l.line); db.kv(FULL + k, String(full ?? unlock)); } else db.kv(FULL + k, String(now));
       }
-      for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); if (!lockOn(db, outcome, l).locked) rechecked(db, outcome, l); }
+      for (const l of due) { db.kv(LAST + lid(outcome, l), String(now)); db.kvDelete(HELD + lid(outcome, l)); if (!lockOn(db, outcome, l).open) rechecked(db, outcome, l); }
       db.kv(PENDING + outcome, JSON.stringify({ at: now, lines: due.map(l => l.line), ...(extra.length ? { extra } : {}) }));
       // A line the owner asked to check that fell due here is read by this check and counts as usual.
       const left = askedLines(db, outcome).filter(n => !due.some(l => l.line === n));
@@ -295,22 +352,31 @@ export function askCheck(db, outcome, line) {
 // A skipped check of an event proof: its event is not used up, so it is read once when the stream is live again.
 export function holdEvent(db, outcome, l) { if (triggerOf(l)?.event) db.kv(HELD + lid(outcome, l), '1'); }
 
-// An unmet event proof no check has read for STUCK_DAYS: nothing may ever wake it. One alarm names them.
+// An unmet event proof no event has woken for STUCK_DAYS: nothing may ever wake it. One alarm names them.
 export const STUCK_DAYS = 3;
 export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {}) {
-  const found = [];
+  const found = [], standing = db.alarms().find(a => a.key === 'proofs-stuck');
   for (const [outcome, lines] of db.proofLines()) {
-    if (!open(db, outcome) || paused(db.ticket(outcome))) continue;
+    if (!open(db, outcome)) continue;
+    // A paused stream raises nothing new, but a proof already named stays in the standing alarm: dropping it recorded a recovery
+    // each time the stream paused and raised the alarm again when it ran.
+    const hold = paused(db.ticket(outcome));
+    if (hold && !standing) continue;
+    const ids = [outcome, ...db.children(outcome).map(c => c.id)];
     for (const l of lines) {
       const t = triggerOf(l), unlock = num(db.kv(UNLOCK + lid(outcome, l)));
-      if (!t?.event || met(l) || unlock == null) continue;
-      if (now - Math.max(unlock, num(db.kv(LAST + lid(outcome, l))) ?? 0) >= STUCK_DAYS * DAY) found.push(`${outcome} line ${l.line} (${t.event})`);
+      if (!t?.event || met(l) || unlock == null || lockOn(db, outcome, l).open) continue;
+      // The age counts from the unlock or the last event that woke the line, never from a daily read of a spent line.
+      if (now - unlock < STUCK_DAYS * DAY || heard(db, outcome, ids, t, now - STUCK_DAYS * DAY, l)) continue;
+      if (hold && !standing.text.includes(`${outcome} line ${l.line} (`)) continue;
+      found.push(`${outcome} line ${l.line} (${t.event}${num(db.kv(LAST + lid(outcome, l))) != null && spent(db, outcome, l) ? ', nothing can emit it' : ''})`);
     }
   }
   const text = found.length ? `No event has woken ${found.length === 1 ? 'this proof' : 'these proofs'} for ${STUCK_DAYS} days: ${found.slice(0, 10).join(', ')}${found.length > 10 ? ` and ${found.length - 10} more` : ''}. Check what each waits for.` : null;
   const had = db.alarms().find(a => a.key === 'proofs-stuck');
-  if (had && had.text !== text) db.clearAlarm('proofs-stuck');
-  if (text && had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
+  // A changed list or wording updates the standing alarm in place: clearing it first logged a recovery each time and raised it again.
+  if (!text) { if (had) db.clearAlarm('proofs-stuck'); }
+  else if (had?.text !== text) db.alarm({ key: 'proofs-stuck', text });
 }
 
 // The scheduler's output: each outcome with a pending check, [{ outcome, at, lines }], oldest first.
@@ -319,7 +385,7 @@ export function dueProofs(db) {
 }
 
 // The check of an outcome ended: its proofs may fall due again.
-export const checkEnded = (db, outcome) => db.kvDelete(PENDING + outcome);
+export const checkEnded = (db, outcome) => { db.kvDelete(PENDING + outcome); db.kvDelete(HELD_ON + outcome); };
 
 // The check of an outcome ended with no count: nothing was read, so its proofs are due again at once, RETRIES times in a row.
 export const RETRIES = 2;

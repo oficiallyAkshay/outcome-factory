@@ -7,6 +7,7 @@
 import { execFileSync } from 'node:child_process';
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
+import { write } from '../../src/github-write.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, statusView } from './core.mjs';
 
 const API = 'https://api.github.com/graphql';
@@ -28,12 +29,12 @@ const DEFAULT_STATES = { in: { ready: 'open', backlog: 'held', completed: 'done'
 export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
   fetchImpl = fetch, readyLabel = READY_LABEL, tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
-  jobLabels = {}, defaultJob = 'build', parentJob = 'review',
+  jobLabels = {}, defaultJob = 'build', designJob = null, parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
-  skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
+  skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(), limiter = null, // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter)
 } = {}) {
   const [owner, name] = String(repo ?? '').split('/');
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
   // With one repository configured, a ticket with no repo: label is built in it.
   const fallbackRepo = teamRepos[team] ?? (repos?.length === 1 ? repos[0] : undefined);
@@ -47,7 +48,11 @@ export function githubIssues({
     remainingHeader: 'x-ratelimit-remaining', resetHeader: 'x-ratelimit-reset', resetScale: 1000,
     isLimited: (r, j) => r.status === 429 || (r.status === 403 && r.headers?.get?.('x-ratelimit-remaining') === '0') || !!j.errors?.some(e => e.type === 'RATE_LIMITED'),
     errorsOf: j => j.errors?.map(e => e.message) ?? null });
-  const gql = async (query, variables = {}) => (await call({ query, variables: { o: owner, r: name, ...variables } })).data;
+  // A mutation is a write to GitHub: it takes its turn from the limiter through write() (src/github-write.mjs), a read goes straight out.
+  const gql = async (query, variables = {}) => {
+    const go = async () => (await call({ query, variables: { o: owner, r: name, ...variables } })).data;
+    return /^\s*mutation\b/.test(query) ? write(limiter, 'graphql.mutation', `${repo}:${query}:${JSON.stringify(variables)}`, go) : go();
+  };
   const numOf = id => Number(String(id).split('-').at(-1));
   const idOfNum = n => `${team}-${n}`;
   const mark = key => `<!-- outcome-factory:${idOf(key)} -->`; // a comment's hidden mark: a repeat with the same key finds its own earlier one

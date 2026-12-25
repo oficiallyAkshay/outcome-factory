@@ -20,6 +20,7 @@
      "index":{"$ref":"#/$defs/target"},"when":{"$ref":"#/$defs/target"},
      "timeout":{"type":"integer","minimum":1,"maximum":86400},"maxTurns":{"type":"integer","minimum":1,"maximum":1000},"denyServers":{"type":"array","maxItems":50,"items":{"type":"string","minLength":1,"maxLength":200}},
      "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100},"silent":{"type":"number","minimum":0,"maximum":2000000},"promptBudget":{"type":"integer","minimum":1},
+     "facts":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":300},"description":"Board facts a step on another machine needs: status, alarms, cells, ticket:<id>, outcome:<id>, settings:<name>,... The engine reads them, read only, and gives them in the step's prompt (src/facts.mjs)."},
      "purpose":{"enum":["check"],"description":"check: a proof check's read step, on the cheapest model that passes (src/proof-read.mjs)."},
      "session":{"$ref":"#/$defs/name","description":"An earlier agent step of the same run whose session this step goes on in, with its context (the proof check's why step)."},
      "secrets":{"type":"array","maxItems":20,"items":{"type":"object","additionalProperties":false,"required":["env","vault","item","field"],"properties":{"env":{"type":"string","pattern":"^[A-Z_][A-Z0-9_]*$","maxLength":100},"vault":{"type":"string","minLength":1,"maxLength":200},"item":{"type":"string","minLength":1,"maxLength":200},"field":{"type":"string","minLength":1,"maxLength":200}}}}}},

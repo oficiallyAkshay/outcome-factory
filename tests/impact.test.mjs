@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { npmReader, githubReader, runlogReader, engineReader, readImpact, liveReaders, READS } from '../src/impact.mjs';
+import { commandReader, npmReader, githubReader, runlogReader, engineReader, readImpact, liveReaders, READS } from '../src/impact.mjs';
 import { SCHEMAS } from '../src/schema.mjs';
 
 const report = () => ({
@@ -115,15 +115,16 @@ test('the npm reader asks the downloads API for the range, or the registry for t
   await assert.rejects(npmReader(async () => ({ ok: false, status: 404 }))({ ref: 'none' }), /answered 404/);
 });
 
-test('the GitHub reader reads stars, releases and merged pull requests through gh api', async () => {
+test('the GitHub reader reads stars, releases and merged pull requests through the GitHub kernel', async () => {
   const paths = [];
-  const run = async (cmd, args) => {
-    assert.equal(cmd, 'gh'); paths.push(args[1]);
-    if (args[1].startsWith('search/')) return JSON.stringify({ total_count: 31 });
-    if (args[1].includes('/releases')) return JSON.stringify(args[1].endsWith('page=1') ? Array(100).fill({}) : [{}, {}]);
-    return JSON.stringify({ stargazers_count: 12 });
+  const get = async (path, { own }) => {
+    paths.push(path);
+    assert.equal(own, path !== 'repos/example/pool', 'an answer that differs with who asks goes with the login');
+    if (path.startsWith('search/')) return { body: { total_count: 31 } };
+    if (path.includes('/releases')) return { body: path.endsWith('page=1') ? Array(100).fill({}) : [{}, {}] };
+    return { body: { stargazers_count: 12 } };
   };
-  const read = githubReader(run);
+  const read = githubReader({ get });
   assert.equal(await read({ ref: 'example/pool' }), 12);
   assert.equal(await read({ ref: 'example/pool', metric: 'releases' }), 102);
   assert.equal(await read({ ref: 'example/pool', metric: 'mergedPullRequests', from: '2026-12-01T00:00:00Z' }), 31);
@@ -147,7 +148,8 @@ test('the run log reader counts the runs of a ticket and every ticket under it',
 test('the report shape allows exactly the source kinds and metrics the live readers read', () => {
   const src = SCHEMAS.report.$defs.source;
   assert.deepEqual(src.properties.kind.enum, Object.keys(READS));
-  assert.deepEqual(Object.fromEntries(src.oneOf.map(b => [b.properties.kind.const, b.properties.metric.enum])), READS);
+  assert.deepEqual(Object.fromEntries(src.oneOf.filter(b => b.properties.kind.const !== 'command').map(b => [b.properties.kind.const, b.properties.metric.enum])), Object.fromEntries(Object.entries(READS).filter(([k]) => k !== 'command')));
+  assert.equal(src.oneOf.find(b => b.properties.kind.const === 'command').properties.metric.type, 'string', 'a command names the label it prints');
   assert.deepEqual(Object.keys(liveReaders({ db: open() })), Object.keys(READS));
 });
 
@@ -177,4 +179,43 @@ test('the engine reader counts the child tickets of a ticket by stage', async ()
   assert.equal(await read({ ref: 'OUT-1' }), 4);
   await assert.rejects(read({ ref: 'NONE' }), /no ticket NONE/);
   await assert.rejects(read({ ref: 'OUT-1', metric: 'sql' }), /no metric sql/);
+});
+
+const SOURCE = { kind: 'command', ref: 'tool', metric: 'Space freed', from: '2026-12-23T00:00:00Z', to: '2026-12-30T00:00:00Z', beforeFrom: '2026-12-16T00:00:00Z', beforeTo: '2026-12-23T00:00:00Z' };
+const printed = 'Window 1\nHot spells: 3\nspace freed = 12.5 GB\nLowest free disk: -1\nnote: none\n';
+
+test('the command reader runs the named report command for the window and reads the labelled number', async () => {
+  const seen = [];
+  const read = commandReader({ tool: ['tool-bin', 'report'] }, async (cmd, args) => { seen.push([cmd, ...args]); return printed; });
+  assert.equal(await read(SOURCE), 12.5);
+  assert.equal(await read({ ...SOURCE, metric: 'HOT SPELLS', from: undefined, to: undefined }), 3);
+  assert.equal(await read({ ...SOURCE, metric: 'Lowest free disk' }), -1);
+  assert.deepEqual(seen[0], ['tool-bin', 'report', '--since', '2026-12-23', '--until', '2026-12-30']);
+  assert.deepEqual(seen[1], ['tool-bin', 'report']);
+});
+
+test('the command reader refuses a command the owner did not list, a missing label and a failing command', async () => {
+  const read = commandReader({ tool: ['tool-bin'], bad: 'tool-bin' }, async () => printed);
+  await assert.rejects(read({ ...SOURCE, ref: 'other' }), /no report command other is set/);
+  await assert.rejects(read({ ...SOURCE, ref: 'bad' }), /no report command bad is set/);
+  await assert.rejects(read({ ...SOURCE, metric: undefined }), /names the label/);
+  await assert.rejects(read({ ...SOURCE, metric: 'Alerts sent' }), /printed no number labelled Alerts sent/);
+  await assert.rejects(commandReader({ tool: ['tool-bin'] }, async () => { throw new Error('exited 2'); })(SOURCE), /exited 2/);
+  await assert.rejects(commandReader({ tool: ['tool-bin'] }, async () => 'no numbers here')(SOURCE), /printed no number/);
+});
+
+test('a command measure shows the value and the before value side by side, and is left out when its command fails', async () => {
+  const windows = [];
+  const run = async (cmd, args) => { windows.push(args.join(' ')); if (cmd === 'broken') throw new Error('exited 1'); return args.includes('2026-12-16') ? 'Space freed: 2' : 'Space freed: 9'; };
+  const readers = liveReaders({ db: open(), run, commands: { tool: ['tool-bin'], dead: ['broken'] } });
+  const r = { ...report(), impact: [
+    { label: 'Space freed', value: 0, unit: 'GB', source: SOURCE },
+    { label: 'Lost', value: 0, unit: 'x', source: { ...SOURCE, ref: 'dead' } },
+    { label: 'Runs', value: 1, unit: 'runs', source: { kind: 'runlog', ref: '*' } }] };
+  const opened = await readImpact(r, { readers: { ...readers, runlog: async () => 4 } });
+  assert.deepEqual(opened.impact.map(m => [m.label, m.value, m.before, m.stale]), [['Space freed', 9, 2, false], ['Runs', 4, undefined, false]]);
+  assert.equal(windows.length, 3, 'the window and the before window, then the broken one');
+  const db = open();
+  assert.doesNotThrow(() => db.saveReport(r), 'a report with a command measure saves');
+  assert.equal(db.report('OUT-1').impact.length, 3);
 });

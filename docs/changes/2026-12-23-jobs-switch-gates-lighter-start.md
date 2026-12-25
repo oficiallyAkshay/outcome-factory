@@ -1,0 +1,1 @@
+A job leaves out the tool servers the board names only while the `jobs` switch is on. Before `outcome-factory trial run jobs` passes, every job starts as before. After the switch, a job that fails because a tool is missing puts the old start back with no restart and raises one alarm. The trial itself always runs the lighter start.

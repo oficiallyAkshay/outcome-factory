@@ -17,7 +17,7 @@ function start(db, id, runbook) {
   return `r-${id}`;
 }
 const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
-const failedWith = (fields = {}) => Object.assign(new Error('agent failed: the API has no such endpoint'), { kind: 'fatal', failed: { reason: 'the API has no such endpoint', tried: 'the v1 and v2 routes', suggestion: 'use the export file', ...fields } });
+const failedWith = (fields = {}) => Object.assign(new Error('agent failed: the API has no such endpoint'), { kind: 'fatal', class: 'owner', failed: { reason: 'the API has no such endpoint', tried: 'the v1 and v2 routes', suggestion: 'use the export file', ...fields } });
 
 test('an agent that could not finish asks Try again or Drop it, with its reason, what it tried and what it recommends', async () => {
   const db = open(':memory:');
@@ -129,7 +129,7 @@ test('a failed result without what was tried or a recommendation is asked for on
   assert.match(db.openQuestion('A-4').body.text, /could not finish this/);
 });
 
-test('a run that keeps breaking asks after its retries; outages and rate limits ask nothing', async () => {
+test('a run that keeps breaking is retried, then held with one alarm and no question; outages and rate limits ask nothing', async () => {
   const db = open(':memory:');
   const run = start(db, 'B-1', crash);
   const short = await executeRun(db, run, { runbooks: { crash }, policy: { transientTries: 2 }, code: { push: () => { throw Object.assign(new Error('the reply was cut short'), { kind: 'transient' }); } } });
@@ -137,7 +137,7 @@ test('a run that keeps breaking asks after its retries; outages and rate limits 
   assert.equal(db.openQuestion('B-1'), null);
   // Its short-fault tries spent, the break has no cause found: the step runs again limits.unknownTries times, then asks (no fix outcome here).
   let res, retries = 0;
-  for (let i = 0; i < 20 && !db.openQuestion('B-1'); i++) {
+  for (let i = 0; i < 12; i++) {
     again(db, run);
     res = await executeRun(db, run, { runbooks: { crash }, policy: { transientTries: 2 }, code: { push: () => { throw Object.assign(new Error('the reply was cut short'), { kind: 'transient' }); } } });
     if (res.kind === 'retry') retries++;
@@ -145,8 +145,8 @@ test('a run that keeps breaking asks after its retries; outages and rate limits 
   assert.equal(retries, 3, 'three reruns with no question first');
   assert.equal(res.state, 'waiting');
   assert.notEqual(db.ticket('B-1').stage, 'stopped');
-  assert.equal(db.openQuestion('B-1').body.text, 'A step of B-1 keeps failing: what next?');
-  assert.match(db.openQuestion('B-1').body.evidence.join('\n'), /the reply was cut short/);
+  assert.equal(db.openQuestion('B-1'), null, 'no place to file a fix: held, never asked');
+  assert.match(db.alarms().find(a => a.key === 'engine:stuck:B-1:crash/push').text, /no cause/);
 
   const run2 = start(db, 'B-2', crash);
   for (let i = 0; i < 5; i++) {
@@ -163,7 +163,7 @@ test('the same fault on three tickets makes one question, and its answer applies
   let broken = true;
   const ran = [];
   // The same error word for word: a text that differs only in a number is another break (OSS-3451).
-  const code = { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('step cut off 3 times'); return 'ok'; } };
+  const code = { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw Object.assign(new Error('step cut off 3 times'), { class: 'owner' }); return 'ok'; } };
   const policy = { unknownTries: 0 }; // the shared question itself: the reruns of a break with no cause found are off
   for (const r of runs) assert.equal((await executeRun(db, r, { runbooks: { crash }, code, policy })).state, 'waiting');
   assert.equal(db.openQuestionIds().length, 1, 'one question');
@@ -183,7 +183,7 @@ test('Drop it on the shared question stops every ticket it holds', async () => {
   const db = open(':memory:');
   const runs = ['D-1', 'D-2', 'D-3'].map(id => start(db, id, crash));
   // A crash, not a RESULT line of the wrong shape: a shape fault is the agent's own and never shares a question.
-  const code = { push: () => { throw new Error('step cut off 3 times'); } }, policy = { unknownTries: 0 };
+  const code = { push: () => { throw Object.assign(new Error('step cut off 3 times'), { class: 'owner' }); } }, policy = { unknownTries: 0 };
   for (const r of runs) await executeRun(db, r, { runbooks: { crash }, code, policy });
   assert.ok(answer(db, 'D-1', { round: db.openQuestion('D-1').round, choice: 'Drop it' }));
   for (const r of runs) { again(db, r); assert.equal((await executeRun(db, r, { runbooks: { crash }, code, policy })).state, 'failed'); }
@@ -202,7 +202,7 @@ test('the controller holds the joined runs until the shared question is answered
   const db = open(':memory:');
   let broken = true;
   const ran = [];
-  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks: { crash }, policy: { unknownTries: 0 }, code: { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw new Error('disk image is malformed in worktree'); return 'ok'; } } });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 3 }], slots: 3, runbooks: { crash }, policy: { unknownTries: 0 }, code: { push: ({ ticket }) => { ran.push(ticket.id); if (broken) throw Object.assign(new Error('disk image is malformed in worktree'), { class: 'owner' }); return 'ok'; } } });
   for (const id of ['F-1', 'F-2', 'F-3']) db.upsertTicket(T(id, 'crash'));
   await c.tick(); await c.settle();
   assert.equal(ran.length, 3);
@@ -228,9 +228,9 @@ test('a failure whose question cannot be stored waits with one alarm, runs its s
   assert.equal(db.run(run).state, 'waiting');
   assert.notEqual(db.ticket('C-1').stage, 'stopped', 'no Canceled without his Drop it');
   assert.equal(db.openQuestion('C-1'), null);
-  const alarms = db.alarms().filter(a => a.key === `engine:ask:${run}`);
+  const alarms = db.alarms().filter(a => a.key === 'engine:stuck:C-1:build/work');
   assert.equal(alarms.length, 1);
-  assert.match(alarms[0].text, /could not be asked.*the questions table refused the write/);
+  assert.match(alarms[0].text, /keeps failing.*the questions table refused the write/);
   assert.equal(db.waitingStep(run).output.until.kind, 'time', 'the hold names the time its step runs again');
   broken = false;
   again(db, run);
@@ -239,7 +239,7 @@ test('a failure whose question cannot be stored waits with one alarm, runs its s
   assert.equal(next.state, 'waiting', JSON.stringify(next));
   assert.equal(ran, 1, 'the held step runs again, and its new failure is asked');
   assert.match(db.openQuestion('C-1').body.text, /could not finish this: the API has no such endpoint/);
-  assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 0, 'the alarm clears once the question is stored');
+  assert.equal(db.alarms().filter(a => a.key === 'engine:stuck:C-1:build/work').length, 1, 'the alarm of the held step stays across runs until the step passes or the ticket ends');
 });
 
 // "Try again" on a wait that sends work back to an agent step is a new agent round, not another look at the same conflict (owner, 2026-12-10).
@@ -250,7 +250,7 @@ test('Try again on a wait whose redo count is spent runs a new agent round with 
   let rounds = 0;
   const agent = { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } };
   // Failed checks: a conflict has rounds of its own and never asks by itself (see the conflict tests below).
-  const waits = { merged: () => { throw Object.assign(new Error('checks failed on pull request 7: test'), { checksFailed: true, kind: 'checks-failed' }); } };
+  const waits = { merged: () => { throw Object.assign(new Error('checks failed on pull request 7: test'), { checksFailed: true, kind: 'checks-failed', class: 'owner' }); } };
   const engine = { runbooks: { merge }, adapters: { agent }, waits };
   const pass = () => { if (db.run(run).state === 'waiting') again(db, run); return executeRun(db, run, engine); };
   const first = await executeRun(db, run, engine);
@@ -282,7 +282,7 @@ test('a pull request that keeps the same failure asks one question per answer, a
   const run = start(db, 'Q-1', pr);
   let rounds = 0, looks = 0;
   const engine = { runbooks: { pr }, adapters: { agent: { run: async () => { rounds++; return { status: 'done', result: 'ok' }; } } },
-    waits: { merged: () => { looks++; throw Object.assign(new Error(`checks failed on pull request 7: test (run ${looks})`), { checksFailed: true, kind: 'checks-failed' }); } } };
+    waits: { merged: () => { looks++; throw Object.assign(new Error(`checks failed on pull request 7: test (run ${looks})`), { checksFailed: true, kind: 'checks-failed', class: 'owner' }); } } };
   const pass = () => { if (db.run(run).state === 'waiting') again(db, run); return executeRun(db, run, engine); };
   const asked = () => db.entries('Q-1', 'question').length, answered = () => db.entries('Q-1', 'answer').length;
   await pass();
@@ -298,7 +298,7 @@ test('a pull request that keeps the same failure asks one question per answer, a
   assert.equal(looks, 6, 'his Try again looked once more, then each pass past a hold runs the step itself again (the controller times the passes)');
   assert.equal(db.waitingStep(run).output.until.kind, 'time', 'the hold names the time its step runs again');
   assert.equal(db.run(run).state, 'waiting');
-  assert.match(db.alarms().find(a => a.key === `engine:ask:${run}`)?.text ?? '', /same way after your answer to question 1/);
+  assert.match(db.alarms().find(a => a.key === `engine:stuck:Q-1:pr/merged`)?.text ?? '', /same way after your answer to question 1/);
   db.upsertTicket({ ...T('Q-1', 'pr'), body: 'Use the other test data.' });
   await pass();
   assert.equal(asked(), 2, 'a change to the ticket asks again');
@@ -309,7 +309,7 @@ test('every path that writes a question goes through the one writer and its repe
   const { ask } = await import('../src/questions.mjs');
   const db = open(':memory:');
   const run = start(db, 'Q-2', build);
-  const q = { text: 'Use the export file?', choices: [{ label: 'Yes', description: 'The work uses it.' }, { label: 'No', description: 'Nothing changes.' }], suggestion: 'Yes', evidence: ['e'] };
+  const q = { need: { kind: 'ticket' }, text: 'Use the export file?', choices: [{ label: 'Yes', description: 'The work uses it.' }, { label: 'No', description: 'Nothing changes.' }], suggestion: 'Yes', evidence: ['e'] };
   assert.equal(ask(db, 'Q-2', q), 1);
   assert.ok(answer(db, 'Q-2', { round: 1, choice: 'Yes' }));
   const raw = { ticket: 'Q-2', kind: 'question', round: 2, key: 'q:Q-2:2', body: { text: q.text, choices: q.choices, suggestion: 'Yes', evidence: ['e'], class: 'other' } };
@@ -317,9 +317,9 @@ test('every path that writes a question goes through the one writer and its repe
   assert.equal(db.addEntry(raw), false, 'a write to the store is refused the same way');
   assert.equal(db.forRun(run, db.run(run).epoch ?? 0).addEntry(raw), false, 'and a write through a run');
   assert.equal(db.entries('Q-2', 'question').length, 1);
-  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 2, 'another question is asked');
+  assert.equal(ask(db, 'Q-2', { need: { kind: 'ticket' }, ...q, text: 'Use the import file?' }), 2, 'another question is asked');
   assert.ok(answer(db, 'Q-2', { round: 2, text: 'not sure, which file is newer?' }));
-  assert.equal(ask(db, 'Q-2', { ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
+  assert.equal(ask(db, 'Q-2', { need: { kind: 'ticket' }, ...q, text: 'Use the import file?' }), 3, 'an answer in his own words is no choice: the question may come again');
 });
 
 // OSS-3451: a conflict at the merge step is routine build work. Two runs sat on "This keeps breaking: merge conflict on pull request
@@ -334,7 +334,7 @@ test('a build whose pull request conflicts with main resolves it, runs the check
   const looks = ['checks', 'checks', 'conflict', 'conflict', 'conflict', 'merged'];
   const waits = { merged: () => {
     const now = looks.shift();
-    if (now === 'checks') throw Object.assign(new Error('checks failed on pull request 466: test'), { checksFailed: true, kind: 'checks-failed' });
+    if (now === 'checks') throw Object.assign(new Error('checks failed on pull request 466: test'), { checksFailed: true, kind: 'checks-failed', class: 'owner' });
     if (now === 'conflict') throw Object.assign(new Error('merge conflict on pull request 466'), { conflict: true, kind: 'conflict' });
     return true;
   } };
@@ -371,7 +371,7 @@ test('the same break in two repositories, or on two pull requests, is never join
     db.upsertTicket({ ...T(id, 'crash'), repo });
     assert.ok(db.startRun({ id: `r-${id}`, ticket: id, job: 'crash', runbook: bundleOf({ crash }, 'crash') }));
   }
-  const code = { push: ({ ticket }) => { throw new Error(at[ticket.id][1]); } };
+  const code = { push: ({ ticket }) => { throw Object.assign(new Error(at[ticket.id][1]), { class: 'owner' }); } };
   const res = {};
   for (const id of Object.keys(at)) res[id] = await executeRun(db, `r-${id}`, { runbooks: { crash }, code });
   assert.deepEqual(db.openQuestionIds().sort(), ['R-1', 'R-2', 'R-3'], 'another repository, or another pull request number, asks on its own');
@@ -401,8 +401,8 @@ test('a held failure ask whose step is then done is never asked again on the tic
   let broken = true;
   const forRun = db.forRun.bind(db);
   db.forRun = (...a) => { const h = forRun(...a); h.openQuestion = (...b) => { if (broken) throw new Error('the questions table refused the write'); return db.openQuestion(...b); }; return h; };
-  await executeRun(db, run, { runbooks: { one }, policy: { unknownTries: 0 }, code: { a: () => { throw new Error('disk image is malformed in worktree'); } } });
-  assert.equal(db.alarms().filter(a => a.key === `engine:ask:${run}`).length, 1, 'the ask is held with one alarm');
+  await executeRun(db, run, { runbooks: { one }, policy: { unknownTries: 0 }, code: { a: () => { throw Object.assign(new Error('disk image is malformed in worktree'), { class: 'owner' }); } } });
+  assert.equal(db.alarms().filter(a => a.key === 'engine:stuck:H-1:one/a').length, 1, 'the ask is held with one alarm');
   assert.ok(db.waitingStep(run)?.output?.failure, 'the failure ask is pending');
   broken = false;
   db.setStep(run, 'one/a', 'done', 'ok'); // the step is done: the pending ask is final
@@ -411,7 +411,7 @@ test('a held failure ask whose step is then done is never asked again on the tic
   await c.tick(); await c.settle(); await c.tick(); await c.settle();
   assert.deepEqual(ran, [], 'the done step does not run again');
   assert.equal(db.openQuestion('H-1'), null, 'no ask retry');
-  assert.deepEqual(db.alarms().filter(a => a.key.startsWith('engine:ask:')).map(a => a.key), [], 'no ask alarm');
+  assert.deepEqual(db.alarms().filter(a => a.key.startsWith('engine:stuck:')).map(a => a.key), [], 'no ask alarm');
 });
 
 test('a second ticket stopped by the same missing browser joins the first question and takes its answer', async () => {

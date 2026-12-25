@@ -74,6 +74,21 @@ export function noteFaults(note, words = leakWords()) {
 // pull request with it once the build's send-backs for the note are spent: a note rule never stops a build (a run broke 4 times
 // on a note of 2 sentences, its build sent back twice).
 export function mendNote(note, words = leakWords()) {
-  const parts = sentences(String(note ?? '').trim());
-  return parts.length > 1 ? parts.map(s => s.trim()).find(s => !noteFaults(s, words).length) ?? null : null;
+  const text = String(note ?? '').trim();
+  const parts = sentences(text);
+  if (parts.length > 1) return parts.map(s => s.trim()).find(s => !noteFaults(s, words).length) ?? null;
+  // One sentence of too many words: cut it at its last comma inside the limit, else at the limit, and end it with a full stop.
+  const all = text.split(/\s+/).filter(Boolean);
+  if (all.length <= MAX_WORDS) return null;
+  const head = all.slice(0, MAX_WORDS).join(' ');
+  const comma = head.lastIndexOf(',');
+  const cut = (comma > head.length / 2 ? head.slice(0, comma) : head).replace(/[\s,;:.!?]+$/, '');
+  const cand = `${cut}.`;
+  return noteFaults(cand, words).length ? null : cand;
+}
+
+// A title of too many words cut to the most the rule allows, or null when it needs no cut or has too few words.
+export function mendTitle(title) {
+  const all = String(title ?? '').trim().split(/\s+/).filter(Boolean);
+  return all.length > TITLE_WORDS[1] ? all.slice(0, TITLE_WORDS[1]).join(' ').replace(/[\s,;:.!?]+$/, '') : null;
 }

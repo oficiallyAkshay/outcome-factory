@@ -16,7 +16,7 @@ const typedTrigger = t => {
   const [event, line] = w[0].split(':');
   return { type: 'event', event, ...(line ? { line } : {}) };
 };
-const proofOf = trigger => ({ target: 'yes', window: null, trigger: typedTrigger(trigger), source: { type: 'file', path: '/tmp/build.log', read: 'the build ran' }, readOn: 'dev Mac' });
+const proofOf = trigger => ({ target: 'yes', window: null, trigger: typedTrigger(trigger), source: { type: 'judged-text', text: 'the build log', question: 'Did the build run?' }, readOn: 'anywhere' });
 
 // An open outcome G whose lines carry proofs with these triggers, each line served by a build ticket G-<line> (closed unless `locked` names it).
 function install(triggers, { locked = [] } = {}) {
@@ -69,16 +69,17 @@ test('a clock is counted from the unlock, and the timer wakes for the earliest d
   clock.now = T0 + 5 * HOUR;
   assert.deepEqual(pass(), [], 'locked');
   db.upsertTicket({ id: 'G-1', source: 's', parent: 'G', line: 1, job: 'build', title: 'Build line 1', intent: 'closed' });
-  pass();
   const unlock = clock.now;
-  assert.equal(proofClockDue(db, clock.now), unlock + FIRST_CLOCK, 'the first reading comes soon after the unlock, not after the outcome began');
-  clock.now = unlock + FIRST_CLOCK - 1;
+  assert.deepEqual(pass(), [[1]], 'its ticket is done: it is read at once, one reading after the last merge');
+  checkEnded(db, 'G');
+  assert.equal(proofClockDue(db, clock.now), unlock + 2 * HOUR, 'then on its own clock, which the open ticket never moved');
+  clock.now = unlock + 2 * HOUR - 1;
   assert.deepEqual(pass(), []);
-  clock.now = unlock + FIRST_CLOCK;
+  clock.now = unlock + 2 * HOUR;
   assert.deepEqual(pass(), [[1]]);
   assert.equal(proofClockDue(db, clock.now), null, 'a pending check arms no timer');
   checkEnded(db, 'G');
-  assert.equal(proofClockDue(db, clock.now), unlock + 2 * HOUR, 'then on its own 2 hour clock');
+  assert.equal(proofClockDue(db, clock.now), unlock + 4 * HOUR, 'then on its own 2 hour clock');
 });
 
 test('the extra hourly readings leave a slow clock its own time', () => {
@@ -206,8 +207,10 @@ test('a proof never checked is read once, half an hour after it unlocks, for an 
   assert.deepEqual(pass(), []);
   db.upsertTicket({ id: 'G-2', source: 's', parent: 'G', line: 2, job: 'build', title: 'Build line 2', intent: 'closed' });
   clock.now += MIN;
+  assert.deepEqual(pass(), [[2]], 'its ticket is done: it is read at once, one reading after the last merge');
+  checkEnded(db, 'G');
   assert.deepEqual(pass(), [], 'its event may still be on the way');
-  assert.equal(proofClockDue(db, clock.now), T0 + 30 * MIN, 'the timer wakes for the first reading');
+  assert.equal(proofClockDue(db, clock.now), T0 + 30 * MIN, 'the timer wakes for the first reading of line 1');
   clock.now = T0 + 30 * MIN;
   assert.deepEqual(pass(), [[1]], 'read once; a "proof met" line waits for its line');
   checkEnded(db, 'G');

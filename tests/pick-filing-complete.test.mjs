@@ -16,7 +16,7 @@ const RB = { id: 'audit', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, 
 const HEAD_BODY = 'Outcome head.\n\n## Done when\n- Every secret is rotated\n- The audit finds no open hole\n';
 const FINDINGS = [
   { key: 'leakgate-ci-x', title: 'The leak check does not run in CI', problem: 'The leak scan is never started by CI.', evidence: '.github/workflows', done: ['CI runs the leak scan on every pull request', 'A seeded leak fails the check'], line: 2 },
-  { key: 'no-security-policy', title: 'The repository has no SECURITY.md', problem: 'No SECURITY.md exists.', evidence: 'repo root' },
+  { key: 'no-security-policy', title: 'The repository has no security policy', problem: 'No security policy exists.', evidence: 'repo root' },
 ];
 
 function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = 'ensemble' } = {}) {
@@ -47,14 +47,14 @@ test('a filed pick body holds a Done-when section from the finding, else the fal
   const by = Object.fromEntries(filed().map(t => [bare(t.title), t]));
   assert.deepEqual(doneWhenDetail(by['The leak check does not run in CI'].body).map(l => l.text), ['CI runs the leak scan on every pull request', 'A seeded leak fails the check']);
   assert.match(by['The leak check does not run in CI'].body, /^The leak scan is never started by CI\./);
-  assert.deepEqual(doneWhenDetail(by['The repository has no SECURITY.md'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
+  assert.deepEqual(doneWhenDetail(by['The repository has no security policy'].body).map(l => l.text), ['The problem described above no longer occurs, and a check proves it']);
 });
 
 test('picks are filed as tickets under the conductor, each on the line its finding names, else the audit\'s line; no root outcome', async () => {
   const { pick, filed, heads } = setup();
   await pick('leakgate-ci-x; no-security-policy');
   assert.equal(heads().length, 0, 'no fixing outcome at the root');
-  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', 'OF-1', 2], ['The repository has no SECURITY.md', 'OF-1', 2]]);
+  assert.deepEqual(filed().map(t => [bare(t.title), t.parent, t.line]), [['The leak check does not run in CI', 'OF-1', 2], ['The repository has no security policy', 'OF-1', 2]]);
 });
 
 test('a line the conductor does not have is not served: the audit\'s own line is', async () => {

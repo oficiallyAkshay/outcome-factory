@@ -7,7 +7,7 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
-import { explainRed, readWhy, LOOSEN } from '../src/proof-why.mjs';
+import { explainRed, readWhy, LOOSEN, PROOF_TICKET_RULE } from '../src/proof-why.mjs';
 import { answer } from '../src/questions.mjs';
 import { filed } from './fixtures/filed.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -16,9 +16,9 @@ import { parseResult } from '../adapters/agent/result.mjs';
 const MIN = 60_000, HOUR = 60 * MIN, T0 = Date.UTC(2026, 11, 20, 15);
 const LINES = '## Done when\n- Posts have 3 reads [reads]\n- Errors stay at 0 [errors]';
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
-const SRC = { type: 'metric', provider: 'posthog', name: 'desk reads' };
+const SRC = { type: 'judged-text', text: 'the desk reads', question: 'How many reads?', evidence: [{ type: 'github-query', repo: 'web', query: 'pulls', select: 'count:' }] };
 const typed = number => ({ target: { comparison: '>=', number, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: SRC, readOn: 'anywhere' });
-const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors' }, readOn: 'anywhere' };
+const ERRORS = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', every: 1, unit: 'hours' }, source: { type: 'metric', provider: 'posthog', name: 'desk errors', select: 'field:count' }, readOn: 'anywhere' };
 
 // One open outcome; the read step reads line 1 as `read1` gives it (line 2 meets its target), and the why step answers `why`.
 function world({ read1, why }) {
@@ -77,12 +77,16 @@ test('work: one build ticket under the line and a locked proof; a second red fil
   const w = world({ read1: down, why: () => [{ line: 1, pick: 'work', reason: 'the reads route was removed', ticket: { title: 'Bring back the reads route', body: 'The reads route is gone.\n\nDone when:\n- GET /api/reads answers' } }] });
   await w.pass();
   await w.hour();
-  const [t, ...more] = work(w.db);
+  const [t, ...more] = work(w.db).filter(x => x.line === 1); // the coded line 2 files its own unread fix
   assert.ok(t, 'one build ticket is filed');
   assert.equal(more.length, 0);
   assert.equal(t.line, 1, 'under the red line');
   assert.match(t.title, /Bring back the reads route/);
+  assert.ok(String(t.body ?? t.text ?? '').includes(PROOF_TICKET_RULE), 'the body carries the shared sentence');
+  assert.doesNotMatch(JSON.stringify(t), /locked until this\s+ticket/, 'the body does not say the proof is locked');
   assert.equal(w.db.lines('G')[0].mark.lock, 1, 'the proof is locked until the ticket is done');
+  assert.match(notes(w.db).join('\n'), new RegExp(`${t.id} is filed under the line\\. ${PROOF_TICKET_RULE.slice(0, 30)}`), 'the note carries the shared sentence');
+  assert.doesNotMatch(notes(w.db).join('\n') + JSON.stringify(t) + PROOF_TICKET_RULE, /locked until|locks until/, 'no note, body or rule says the proof is locked');
   await w.hour();
   assert.equal(whys(w).length, 1, 'a locked proof is not checked, so no second why');
   // A second red on the same line while its ticket is open files nothing more.
@@ -107,34 +111,31 @@ test('cannot read: an unread check-in with the reason; a ticket only when the sa
   assert.deepEqual(w.db.checkIns('G', 1).map(x => [x.unread, x.reason]), [[true, 'the desk answered 503']], 'the check-in is unread, with the reason');
   assert.equal(work(w.db).length, 0, 'the first time files nothing');
   assert.match(notes(w.db).join('\n'), /The next trigger tries again/);
+  w.clock.now += HOUR; // an unread read waits twice its clock before the next one
   await w.hour();
   assert.equal(whys(w).length, 2);
-  const [t, ...more] = work(w.db);
+  const [t, ...more] = work(w.db).filter(x => x.line === 1); // the coded line 2 files its own unread fix
   assert.ok(t, 'the same reason again (another time in it) files one ticket');
   assert.equal(more.length, 0);
   assert.equal(t.line, 1);
   assert.match(t.body, /could not read it for the same reason/);
 });
 
-test('proof is wrong: a tighter source and target are saved through the edit route; a looser target is one question to the owner', async () => {
-  const better = { ...typed(4), source: { type: 'metric', provider: 'posthog', name: 'desk reads v2' } };
-  const w = world({ read1: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high for a day', proof: n < 4 ? better : typed(1) }] });
+test('proof is wrong: a corrected judged-text proof must be a "yes", which cannot be compared, so it is one question to the owner', async () => {
+  const better = { ...typed(4), target: 'yes', source: { type: 'judged-text', text: 'the desk reads', question: 'Were the reads counted the new way enough?', evidence: [{ type: 'github-query', repo: 'web', query: 'pulls', select: 'count:' }] } };
+  const w = world({ read1: down, why: () => [{ line: 1, pick: 'wrong', reason: 'the metric was renamed', proof: better }] });
   await w.pass();
   await w.hour();
-  const l = w.db.lines('G')[0];
-  assert.equal(l.proof.source.name, 'desk reads v2', 'the source is fixed');
-  assert.equal(l.proof.target.number, 4, 'a tighter target is saved');
-  assert.equal(l.edits.at(-1).by, 'proof-check', 'the edit names the proof check');
-  assert.equal(w.db.entries('G', 'question').length, 0, 'a tighter proof asks nothing');
-  await w.hour();
+  assert.equal(typeof w.db.lines('G')[0].proof.target, 'object', 'the old proof stays, unchanged');
   const qs = w.db.entries('G', 'question');
-  assert.equal(qs.length, 1, 'a looser target is one question');
+  assert.equal(qs.length, 1, 'a looser proof is one question');
   assert.match(qs[0].body.text, /Loosen the proof of line 1/);
-  assert.equal(w.db.lines('G')[0].proof.target.number, 4, 'and is not saved before his answer');
   answer(w.db, 'G', { round: qs[0].round, choice: LOOSEN });
   await w.pass(1);
-  assert.equal(w.db.lines('G')[0].proof.target.number, 1, 'his "Loosen it" saves it');
-  assert.equal(w.db.lines('G')[0].edits.at(-1).by, 'owner');
+  const l = w.db.lines('G')[0];
+  assert.equal(l.proof.target, 'yes', 'his "Loosen it" saves it');
+  assert.equal(l.proof.source.question, 'Were the reads counted the new way enough?');
+  assert.equal(l.edits.at(-1).by, 'owner');
 });
 
 test('a why answer the engine cannot read names its fault', () => {
@@ -241,7 +242,8 @@ test('a Clock proof that misses 3 check-ins in a row and never met is red; a wor
   assert.deepEqual(made.map(t => t.line), [2], 'one ticket under the line');
   assert.deepEqual(redOf(db, 'G', at(40, 0)), [], 'a locked line is not red');
   db.markLine('G', 2, { state: 'waiting', reason: 'no lock' });
-  assert.deepEqual(redOf(db, 'G', at(41, 0)), [], 'a line with an open proof ticket is not red');
+  assert.deepEqual(redOf(db, 'G', at(41, 0)).map(r => r.state), ['missed after fix'], 'a fix that landed under the line and still misses wakes it once');
+  assert.deepEqual(redOf(db, 'G', at(42, 0)), [], 'a line with an open proof ticket is not red again for the same landed fix');
   await explainRed(db, 'G#y', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
   assert.equal(work(db).length, 1, 'a second work pick while the ticket is open files nothing more');
 });
@@ -284,4 +286,93 @@ test('an unknown repository is refused with a reason that lists the known ones',
   const red = [{ line: 1 }];
   assert.throws(() => readWhy(pick('elsewhere'), red, { repos: REPOS }), /"elsewhere", which is not a known repository.*api-core, web-app, docs-site/);
   assert.equal(readWhy(pick('docs-site'), red, { repos: REPOS }).get(1).ticket.repo, 'docs-site');
+});
+
+test('a miss on an event proof whose fix tickets are all done is red, so a wrong proof is not left waiting for an event', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, { ...ERRORS, trigger: { type: 'event', event: 'pr-merged' } });
+  const got = new Map([[2, { value: 1 }]]);
+  assert.deepEqual(redOf(db, 'G', got), [], 'no fix ticket yet: not red');
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'open', parent: 'G', line: 2, title: 'Fix' });
+  assert.deepEqual(redOf(db, 'G', got), [], 'a fix is open: the line is locked, not red');
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'closed', parent: 'G', line: 2, title: 'Fix' });
+  assert.deepEqual(redOf(db, 'G', got).map(r => [r.line, r.state]), [[2, 'missed']], 'every fix is done and the check-in still misses');
+});
+
+// ---- Only the gap the open fixes leave -----------------------------------------------------------------------------------
+function gapWorld() {
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 1, { ...typed(3), window: { count: 2, unit: 'hours', reason: 'reads must hold' } });
+  db.upsertTicket({ id: 'G-f', source: 's', job: 'build', intent: 'open', parent: 'G', line: 1, title: 'Bring back the reads route', body: 'The route is gone.\n\nDone when:\n- GET /api/reads answers' });
+  return db;
+}
+
+test('ten bad readings in a row with an open build ticket wake no agent and file nothing', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = gapWorld();
+  db.addCheckIns('G', 1, [{ value: 4, made: T0 - 3 * HOUR }]);
+  for (let i = 0; i < 10; i++) {
+    db.addCheckIns('G', 1, [{ value: 1, made: T0 - 2 * HOUR + i * MIN }]);
+    const red = redOf(db, 'G', new Map([[1, { value: 1 }]]));
+    // The one break (the proof held, then missed) goes once; every reading after it is quiet.
+    assert.equal(red.length, i === 0 ? 1 : 0, `reading ${i + 1}`);
+  }
+  assert.equal(work(db).length, 1, 'only the open fix, nothing new');
+  // A reading that never held and misses ten times: nothing wakes.
+  const db2 = gapWorld();
+  for (let i = 0; i < 10; i++) { db2.addCheckIns('G', 1, [{ value: 1, made: T0 - 3 * HOUR + i * MIN }]); assert.deepEqual(redOf(db2, 'G', new Map([[1, { value: 1 }]])), []); }
+});
+
+test('a fix that lands and leaves a miss wakes the line once, with the open tickets and the fixes done', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = gapWorld();
+  db.upsertTicket({ id: 'G-g', source: 's', job: 'build', intent: 'closed', parent: 'G', line: 1, title: 'Earlier fix' });
+  db.addCheckIns('G', 1, [{ value: 1, made: T0 - HOUR }]);
+  const [r, ...more] = redOf(db, 'G', new Map([[1, { value: 1 }]]));
+  assert.equal(more.length, 0);
+  assert.equal(r.state, 'missed after fix');
+  assert.deepEqual(r.open.map(t => t.id), ['G-f']);
+  assert.match(r.open[0].text, /The route is gone/);
+  assert.deepEqual(r.fixesDone, ['G-g']);
+  assert.deepEqual(redOf(db, 'G', new Map([[1, { value: 1 }]])), [], 'the same landed fix wakes nothing a second time');
+});
+
+test('a work pick that leaves out an open ticket under the line, or states no gap, is sent back', () => {
+  const red = [{ line: 1, state: 'broke', reason: 'x', open: [{ id: 'G-f', title: 'Fix' }, { id: 'G-h', title: 'Other' }] }];
+  const pick = extra => ({ why: [{ line: 1, pick: 'work', reason: 'r', ticket: { title: 'T', body: 'B' }, ...extra }] });
+  assert.throws(() => readWhy(pick({ read: ['G-f'], gap: 'the cache' }), red), /missing G-h/);
+  assert.throws(() => readWhy(pick({ gap: 'the cache' }), red), /missing G-f, G-h/);
+  assert.throws(() => readWhy(pick({ read: ['G-f', 'G-h'], gap: '  ' }), red), /no "gap"/);
+  const ok = readWhy(pick({ read: ['g-f', 'G-h'], gap: 'the cache' }), red).get(1);
+  assert.deepEqual([ok.read, ok.gap], [['G-f', 'G-h'], 'the cache']);
+  assert.doesNotThrow(() => readWhy(pick({}), [{ line: 1, state: 'broke', reason: 'x', open: [] }]), 'no open ticket: no reading to prove');
+});
+
+test('a stated gap files one ticket while an earlier fix is open, and the same gap on the next wake files nothing', async () => {
+  const db = gapWorld();
+  const red = [{ line: 1, state: 'broke', reason: 'x', source: 'desk', open: [{ id: 'G-f', title: 'Bring back the reads route' }] }];
+  const why = (gap, title) => ({ why: [{ line: 1, pick: 'work', reason: 'the route is back but the cache is cold', read: ['G-f'], gap, ticket: { title, body: 'The cache stays cold.\n\nDone when:\n- The first read after a restart is served from the cache' } }] });
+  const run = (n, gap, title) => explainRed(db, `G#${n}`, db.ticket('G'), { count: { red }, why: why(gap, title) }, { tracker: local({ db }) }, {}, 0);
+  const a = await run(1, 'the cache is cold after a restart', 'Warm the reads cache after a restart');
+  assert.ok(a.explained[0].filed, 'one ticket for the gap');
+  assert.equal(work(db).length, 2);
+  const b = await run(2, 'The cache is cold after a restart.', 'Stop the cold cache when the desk boots');
+  assert.equal(b.explained[0].filed, null, 'the same gap files nothing');
+  assert.equal(work(db).length, 2);
+  assert.match(notes(db).join('\n'), /already holds this gap/);
+});
+
+test('the why prompt and the ticket body carry one shared sentence and never say the proof locks until the ticket is done', async () => {
+  const { readFileSync } = await import('node:fs');
+  const md = readFileSync(new URL('../template/index/proof-why.md', import.meta.url), 'utf8');
+  assert.ok(md.includes(PROOF_TICKET_RULE.replace(/^The/, 'the')));
+  assert.doesNotMatch(md, /locks until that ticket is done/);
+});
+
+test('the why step source never says the proof is locked', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.doesNotMatch(readFileSync(new URL('../src/proof-why.mjs', import.meta.url), 'utf8'), /locked until|locks until/);
 });

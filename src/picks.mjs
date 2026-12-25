@@ -33,13 +33,18 @@ const shotsOf = f => (Array.isArray(f?.images) ? f.images : []).filter(s => type
   .map(s => ({ label: String(s.label ?? '').trim().slice(0, 80), image: s.image.trim(), ...(typeof s.shows === 'string' && s.shows.trim() ? { shows: s.shows.trim() } : {}) }));
 const doneOf = d => (Array.isArray(d) ? d : typeof d === 'string' ? [d] : []).map(x => String(x ?? '').trim()).filter(Boolean);
 
+// The parts of an owner's question a finding gives (src/build-findings.mjs, questionFaults): its question, what he decides, and what
+// each choice changes for him. A part left out stays out.
+const askFieldsOf = f => Object.fromEntries(['question', 'decides', 'ifFix', 'ifKeep', 'suggestion'].filter(k => typeof f[k] === 'string' && f[k].trim()).map(k => [k, f[k].trim()]));
+
 // The findings of a result: its `findings` list, and nothing in its prose.
 export function findingsOf(out) {
   if (Array.isArray(out?.findings)) {
     return out.findings.filter(f => f && typeof f === 'object').map((f, i) => ({
       key: slug(f.key ?? f.title) || `finding-${i + 1}`, title: String(f.title ?? f.key ?? '').trim(), ...(typeof f.repo === 'string' && f.repo.trim() ? { repo: f.repo.trim() } : {}),
       ...(doneOf(f.done).length ? { done: doneOf(f.done) } : {}), ...(Number.isInteger(f.line) && f.line >= 1 ? { line: f.line } : {}),
-      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}),
+      ...(typeof f.image === 'string' && f.image.trim() ? { image: f.image.trim() } : {}), ...(shotsOf(f).length ? { images: shotsOf(f) } : {}), ...(typeof f.visible === 'boolean' ? { visible: f.visible } : {}), ...(typeof f.needsOwner === 'boolean' ? { needsOwner: f.needsOwner } : {}), ...(typeof f.shows === 'string' && f.shows.trim() ? { shows: f.shows.trim() } : {}), ...(Number.isInteger(f.rank) ? { rank: f.rank } : {}),
+      ...askFieldsOf(f),
       ...(f.problem ? { plain: String(f.problem).trim() } : {}), ...((f.detail ?? f.evidence) ? { detail: String(f.detail ?? f.evidence).trim() } : {}),
       text: [f.problem, (f.detail ?? f.evidence) && `Evidence: ${f.detail ?? f.evidence}`].filter(Boolean).join(' ').trim() || String(f.title ?? '').trim() })).filter(f => f.key);
   }
@@ -128,7 +133,7 @@ function labelled(list) {
 // What the owner reads under a choice (owner, 2026-12-09: "human unreadable"): at most three short sentences of the finding's plain
 // problem. A sentence that holds a path, a line number, a run id, a commit or code stays out (it is evidence, kept whole in the
 // question's evidence and in the filed ticket), and so does a sentence that only repeats the label.
-const TECH = /`|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w-]+\/[\w-]+\.\w+|\b[\w-]+\.(?:m?js|cjs|json|ya?ml|md|ts|tsx|swift|py|sh|toml|html|css|plist)\b|\b[\w.-]+:\d+(?:-\d+)?\b|\brun \d{6,}|\b[0-9a-f]{9,40}\b/i;
+export const TECH = /`|\b[\w.-]+(?:\/[\w.-]+){2,}|\b[\w-]+\/[\w-]+\.\w+|\b[\w-]+\.(?:m?js|cjs|json|ya?ml|md|ts|tsx|swift|py|sh|toml|html|css|plist)\b|\b[\w.-]+:\d+(?:-\d+)?\b|\brun \d{6,}|\b[0-9a-f]{9,40}\b/i;
 const sentences = t => String(t ?? '').split(/(?<=[.!?])\s+(?=[A-Z0-9"'(])/).map(x => x.trim()).filter(Boolean);
 const same = (a, b) => String(a).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() === String(b).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 export function plainOf(f, label = '') {
@@ -155,7 +160,7 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
     body: [again && 'Your answer did not match a finding.', PICK_BODY].filter(Boolean).join('\n'),
     text: `The audit${repo ? ` of ${String(repo).split('/').pop()}` : ''} found ${list.length} thing${list.length === 1 ? '' : 's'} to fix. Pick the ones to fix, or pick none.`,
     choices: [...list.map(f => { const d = plainOf(f, f.label); return { label: f.label, ...(d ? { description: d } : {}), ...(isRef(f.image) ? { image: f.image } : {}), ...(shown(f).length ? { images: shown(f) } : {}) }; }), { label: NONE, description: 'Nothing is filed. The findings stay unfixed.' }, { label: ELSE, description: 'Type what to file instead' }],
-    multi: true, class: 'owner', suggestion: list[0].label,
+    multi: true, class: 'owner', need: { kind: 'ticket' }, suggestion: list[0].label,
     evidence: list.map(f => `${f.label}: ${f.text}`),
     picks: list.map(({ key, label, title, text, plain, detail, repo, done, line, image, picture, images, pictures }) => ({ key, label, title, text, ...(isRef(image) ? { image } : {}), ...(picture ? { picture } : {}), ...(shown({ images }).length ? { images: shown({ images }) } : {}), ...(pictures?.length ? { pictures } : {}), ...(plain ? { plain } : {}), ...(detail ? { detail } : {}), ...(repo ? { repo } : {}), ...(done ? { done } : {}), ...(line ? { line } : {}) })),
   };
@@ -319,7 +324,7 @@ export function reopenForPicks(db, id, { result = null, findings = null, tracker
   const run = live ? live.id : `${id}#picks-${db.now()}`;
   const round = db.tx(() => {
     if (!live) {
-      if (t.stage === 'done' && !db.reopenDone(id, tracker)) return null;
+      if (t.stage === 'done' && !db.reopenDone(id, tracker, { by: 'engine' })) return null;
       if (!db.startRun({ id: run, ticket: id, job: last.job, lane: last.lane })) return null;
       for (const s of steps) if (s !== make && s.state === 'done') db.setStep(run, s.id, 'done', s.output);
     }

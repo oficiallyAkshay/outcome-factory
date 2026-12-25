@@ -3,11 +3,11 @@
 // no agent). The look at the date that still finds a line at wait asks the owner once: watch 30 more days, or stop watching.
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
-import { dueOf as dateOf } from './due.mjs';
+import { dueOf as dateOf, heldUntil } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
-import { proofFaults, faultText } from './proof-typed.mjs';
+import { proofFaults, faultText, judgedTargetFault } from './proof-typed.mjs';
 import { holdsNoWork } from './stage.mjs';
 
 const DAY = 86_400_000;
@@ -26,6 +26,16 @@ export const dueOf = (text, stored, days = DEFAULT_POLICY.watchDays) => dateOf(t
 const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.isArray(w.events) && w.events.length > 0
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));
 
+// An optional field of a line entry that is empty (null, empty text or an empty list) reads as not given, and nothing is refused for it
+// (live, 2026-12-23: two lines that waited on a date and a ticket gave "waits": [] and the owner was asked after the tries ran out).
+const blank = v => v == null || (typeof v === 'string' && !v.trim()) || (Array.isArray(v) && !v.length);
+export const withoutEmpty = l => {
+  if (!l || typeof l !== 'object') return l;
+  const out = { ...l };
+  for (const k of ['waits', 'afterRow', 'addProof', 'wakeOn']) if (k in out && blank(out[k])) delete out[k];
+  return out;
+};
+
 // The faults of a review's answer shape, one plain sentence each; empty when it holds. A line answers with `result` (met, wait or
 // not met); a wait also gives the minutes to its next look, the value now and the method.
 // A line not met may give "waits": the other lines of the outcome it waits on (count: how many it has), or "owner". A review judges
@@ -35,12 +45,13 @@ const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.i
 // one on a line that already has an After row is left out, never sent back.
 export function shapeFaults(r, count = Infinity, lines = [], { machines } = {}) {
   const out = [];
-  for (const [i, l] of (r.lines ?? []).entries()) {
+  for (const [i, given] of (r.lines ?? []).entries()) {
+    const l = withoutEmpty(given);
     const at = `line entry ${i + 1}${Number.isInteger(l?.line) ? ` (line ${l.line})` : ''}`;
     const other = n => Number.isInteger(n) && n >= 1 && n <= count && n !== l?.line;
     if (l?.waits !== undefined && l.waits !== 'owner' && !(Array.isArray(l.waits) && l.waits.length && l.waits.every(other)))
       out.push(`${at} has "waits" ${JSON.stringify(l.waits)}: give the numbers of the other lines it waits on, or "owner"`);
-    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); }
+    if (l?.addProof !== undefined) { const f = proofFaults(l.addProof, { machines: machines?.length ? machines : undefined, select: true }); if (f.length) out.push(`${at} has an "addProof" that is refused: ${faultText(f)}`); else if (judgedTargetFault(l.addProof)) out.push(`${at} has an "addProof" that is refused: ${judgedTargetFault(l.addProof)}`); }
     if (l?.afterRow !== undefined && !lines.find(x => x.line === l?.line)?.after) { const why = typeof l.afterRow === 'string' || Array.isArray(l.afterRow) ? afterFault(lines, l.line, l.afterRow) : 'it is not text'; if (why) out.push(`${at} has an "afterRow" that cannot be written: ${why}`); }
     if (l?.result === undefined) { out.push(`${at} has no "result": give met, wait or not met`); continue; }
     if (!RESULTS.includes(l.result)) { out.push(`${at} has "result" ${JSON.stringify(l.result)}: give met, wait or not met`); continue; }
@@ -86,7 +97,10 @@ export function containsFix(state, fixedIn) {
 // A look may give each finding its root problem (`group`, a short key, with its likely `cause`); one question and one fix cover a group.
 // Each fixed one seen on a state that holds its fix is pushed to `reverts` ({ fingerprint, fix, fixedIn, state }): its fix did not
 // work. A fix that covers several findings is not reverted for one of them: that finding goes back to new with no group, to be grouped again.
-export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [] } = {}) {
+// A finding with no cause place (no file and function) of an engine or Mac app fault kind: such a kind comes from more than one cause, so
+// a fix aimed at another cause says nothing about this one, and the fix is never reverted for it.
+const unplaced = (f, was) => /^(engine|app)_fault:[a-z_]+$/.test(String(f.fingerprint)) && !textOf(f.cause) && !textOf(was?.cause);
+export function recordFindings(db, outcome, seen, { contains = containsFix, reverts = [], stillSeen = [] } = {}) {
   return db.tx(() => {
     const rows = db.findings(outcome), old = new Map(rows.map(f => [f.fingerprint, f])), due = [];
     const shared = fix => rows.filter(x => x.fix === fix).length > 1;
@@ -95,9 +109,11 @@ export function recordFindings(db, outcome, seen, { contains = containsFix, reve
       // A look may judge itself whether its state holds the fix (`holdsFix`, from the fix's commit it was given); else the states compare.
       const holds = was?.state === 'fixed' && (typeof f.holdsFix === 'boolean' ? f.holdsFix : contains(f.state, was.fixedIn));
       const regroup = holds && !!was.fix && shared(was.fix);
-      if (holds && was.fix && !regroup) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
+      const noPlace = holds && !!was.fix && !regroup && unplaced(f, was);
+      if (noPlace) stillSeen.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
+      if (holds && was.fix && !regroup && !noPlace) reverts.push({ fingerprint: f.fingerprint, fix: was.fix, fixedIn: was.fixedIn, state: f.state ?? null });
       if (regroup) db.addEntry({ ticket: outcome, kind: 'note', key: `regroup:${outcome}:${f.fingerprint}:${was.fix}`, body: { text: `${f.fingerprint} still shows on ${f.state ?? 'a state'} that holds the fix ${was.fix}, which covers several findings: the fix stays, and ${f.fingerprint} is grouped again.` } });
-      const impact = impactOf(f.impact), back = was && holds;
+      const impact = impactOf(f.impact), back = was && holds && !noPlace;
       const state = !was || back ? 'new' : was.state;
       const kept = back || !was ? {} : { skipMeasure: was.skipMeasure, skipImpact: was.skipImpact, fix: was.fix, fixedIn: was.fixedIn };
       const grp = regroup ? null : textOf(f.group) ?? was?.grp ?? null, cause = regroup ? null : textOf(f.cause) ?? was?.cause ?? null;
@@ -192,6 +208,7 @@ export function askedFindings(db, outcome, fingerprints) {
 export function setFinding(db, outcome, fingerprint, { state, fix = null, fixedIn = null, at = null }) {
   if (!FINDING_STATES.includes(state)) throw new Error(`a finding's state is one of ${FINDING_STATES.slice(0, -1).join(', ')} or dropped, not ${JSON.stringify(state)}`);
   if (state === 'fixing' && !fix) throw new Error('a finding at fixing names its fix ticket');
+  if (state === 'fixed' && !fixedIn) throw new Error('a finding at fixed names where its fix is (a version, a commit or a pull request)');
   db.tx(() => {
     const f = db.findings(outcome).find(x => x.fingerprint === fingerprint);
     if (!f) throw new Error(`${outcome} has no finding ${fingerprint}`);
@@ -253,7 +270,7 @@ export async function askFindings(db, watcher, due, adapters, rules, why = new M
     if (q && fps.some(fp => !on.includes(fp)) && on.length) db.addEntry({ ticket: id, kind: 'note', round: q.round, key: `settled:${id}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: more reports of the same root problem joined it.` } });
     const realNone = t.impact && t.impact.installs === 0 && t.impact.events === 0;
     const size = t.impact ? `the installs (${t.impact.installs}) or the events (${t.impact.events})` : 'the measure';
-    await raise(db, id, { ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'owner', suggestion: FIX_IT,
+    await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Fix "${name}", or skip it?`, 'Fix this finding of the watch, or skip it?', body), reports, quoted: true, class: 'owner', suggestion: FIX_IT,
       evidence: one ? [`${watcher} saw ${one.fingerprint} on ${one.looks} look${one.looks > 1 ? 's' : ''}, measure ${one.measure}`] : members.map(f => `${watcher} saw ${f.fingerprint} on ${f.looks} look${f.looks > 1 ? 's' : ''}, measure ${f.measure}`),
       choices: [{ label: FIX_IT, description: `One fix ticket${one ? '' : ` for all ${members.length} reports`} is filed under ${into}. ${watcher} keeps watching.` },
         { label: SKIP, description: realNone ? 'No ticket. You are asked again only when a real report comes.' : `No ticket. You are asked again only when ${size}${one ? '' : ' of the group'} ${t.impact ? 'double' : 'doubles'}.` }] }, adapters, rules);
@@ -308,7 +325,8 @@ export function regroupOnce(db, watcher, tracker = null) {
         if (!q) continue;
         db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
         for (const fp of askedOn(db, watcher, ask)) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'new' });
-        db.setIntent(ask, 'cancelled', tracker);
+        // `superseded`: the watcher's next look asks it again as a new question, which the comment names.
+        db.setIntent(ask, 'cancelled', tracker, { cause: 'superseded', text: `Question ${q.round} is closed with no answer needed: ${why}. The next look of ${watcher} asks it again as a new question.` });
         db.addEntry({ ticket: watcher, kind: 'note', key: `findingdone:${ask}`, body: { text: `The question on ${ask} is closed: its findings are asked again.` } });
         db.refreshStage(ask);
         m++;
@@ -357,11 +375,15 @@ export async function readFixes(db, watcher, adapters) {
     const t = db.ticket(f.fix);
     if (t?.stage === 'done') {
       // Done without the merge step marking it (fixMerged): the state that holds the merge, else its pull request.
-      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t) ?? adapters.github;
+      const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t, db.runsOf(f.fix).findLast(x => db.pr(x.id))?.id) ?? adapters.github;
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
-      setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn: m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null) });
-      mergedNow(db, watcher, f.fix);
+      const fixedIn = m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null);
+      if (fixedIn) { setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, watcher, f.fix); continue; }
+      // Done with no merged change (it closed with no pull request and no release): the fault is not fixed. The finding goes back to the watcher, which asks the owner again.
+      const why = `The fix ticket ${f.fix} closed with no merged change, so nothing holds the fix.`;
+      db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
+      again.set(f.fingerprint, why);
     } else if (t?.stage === 'stopped') {
       const why = `The fix ticket ${f.fix} stopped: ${stopReason(db, f.fix)}.`;
       db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
@@ -399,6 +421,22 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     made.push({ fingerprint: fp, fix, id, state });
+  }
+  return made;
+}
+
+// A fixed finding with no cause place that a look still sees: the fix is not reverted. One note says the fault is still seen, and one ticket
+// under the fix's outcome asks for the cause place, so the next report names it. Returns { fingerprint, fix, id } for each.
+export async function reportStillSeen(db, watcher, items, adapters) {
+  const made = [];
+  for (const { fingerprint: fp, fix, state } of items) {
+    const t = db.ticket(fix);
+    if (!t?.parent) continue;
+    const body = [`The watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''} after the fix ${fix}. The report names no code place, and this kind of fault can come from more than one cause, so the fix is not reverted.`,
+      'Find which cause this report comes from, and make the next report name its code place. Change nothing else.', `Finding: ${fp}`].join('\n');
+    const id = await fileChild(db, adapters, t.parent, { title: `Name the cause still seen after: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', key: `still-seen:${fix}:${fp}`, closed: 'a cause that is named ends the watch of this finding', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
+    db.addEntry({ ticket: watcher, kind: 'note', key: `still-seen:${fix}:${fp}`, body: { text: `${fp} is still seen on a state that holds the fix ${fix}. It names no cause place and its kind has more than one cause, so the fix stays and ${id} asks for the cause.` } });
+    made.push({ fingerprint: fp, fix, id });
   }
   return made;
 }
@@ -449,7 +487,7 @@ export async function fixMerged(db, fix, hub, pr) {
   const open = fixedBy(db, fix).filter(([, f]) => f.state === 'fixing');
   if (!open.length) return 0;
   const m = (await hub?.mergedIn?.(pr)) ?? null;
-  const fixedIn = m?.version ?? m?.commit ?? null;
+  const fixedIn = m?.version ?? m?.commit ?? `pull request ${pr}`;
   db.tx(() => { for (const [w, f] of open) { setFinding(db, w, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, w, fix); } });
   return open.length;
 }
@@ -510,7 +548,7 @@ function closeFindingQuestions(db, watcher, tracker) {
     if (q) db.addEntry({ ticket: ask, kind: 'note', round: q.round, key: `settled:${ask}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: the owner stopped watching ${watcher}.` } });
     const fps = askedOn(db, watcher, ask);
     for (const fp of fps) if (db.findings(watcher).find(x => x.fingerprint === fp)?.state === 'asked') setFinding(db, watcher, fp, { state: 'dropped' });
-    db.setIntent(ask, 'cancelled', tracker);
+    db.setIntent(ask, 'cancelled', tracker, { cause: 'nothing left', text: `This question needs no answer: the owner stopped watching ${watcher}, so nothing is left to decide.` });
     db.addEntry({ ticket: watcher, kind: 'note', key: done, body: { text: `Stopped watching: the question on ${fps.join(', ')} is closed.` } });
     db.refreshStage(ask);
   }
@@ -547,10 +585,13 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
       const { ticket, round } = l.answer;
       return { line: l.line, state: 'met', value: l.result, evidence: `${l.result === 'waived' ? 'Waived' : 'Dropped'} by the owner's answer on ${ticket}, round ${round}${l.evidence ? `: ${l.evidence}` : ''}`, method: null, waits: null, settled: { kind: l.result, ticket, round } };
     }
-    const state = l.result;
+    // A line that runs until a date is never met before it: a met answer is a wait.
+    const held = l.result === 'met' && stored && heldUntil(stored.text, now) !== null;
+    const state = held ? 'wait' : l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
     if (stored?.due == null) return { ...row, state: 'not met' };
+    if (held) return { ...row, next: Math.min(from + policy.watchCeiling, stored.due), wake: null };
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
     return { ...row, next: Math.min(from + minutes, stored.due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
@@ -637,7 +678,8 @@ export const holdsWork = (db, id) => { const q = db.openQuestion(id); return !!q
 const missedKey = (id, last) => `missed:${id}:${last}`;
 const at = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ') + ' UTC';
 
-// A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, then the time it came back on.
+// A watcher's work stream, as missedLooks last read it: 'off' while the stream is off or has 0 slots, or while the engine holds the
+// outcome back itself (an open child ticket, an open blocker, a hold), then the time it came back on.
 const streamKey = id => `lookStream:${id}`;
 
 // When the look of a watched outcome counts as missed, as { last, next, late } (ms); null when it is not watched, its date has come
@@ -658,10 +700,12 @@ export function lookLate(db, id, lines, now = db.now(), policy = DEFAULT_POLICY,
 // Run on each tick of the engine, the first one at its start: note which watchers' work streams are off (`paused`, the controller's
 // pausedLanes: off or 0 slots, owner 2026-12-20), close each alarm whose gap a good look ended or whose stream went off, then raise one
 // for each watcher whose look is late and has no alarm yet for this gap. A watcher with another question open is asked nothing more.
-export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0, paused = () => false) {
+// `held(ticket)` says the engine holds the ticket back itself (the controller's heldBack): its look cannot start, so it is not late;
+// when the hold ends, the look falls due then, as after a pause.
+export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAULT_POLICY, resumed = 0, paused = () => false, held = () => false) {
   const now = db.now(), watched = db.watched();
   for (const [id] of watched) {
-    const off = paused(db.ticket(id) ?? { id }), was = db.kv(streamKey(id));
+    const off = paused(db.ticket(id) ?? { id }) || held(db.ticket(id) ?? { id }), was = db.kv(streamKey(id));
     if (off && was !== 'off') db.kv(streamKey(id), 'off');
     else if (!off && was === 'off') db.kv(streamKey(id), now);
   }
@@ -670,7 +714,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     const q = db.openQuestion(e.ticket);
     if (!q?.body?.missed || q.round !== e.round) continue;
     if (lookLate(db, e.ticket, db.lines(e.ticket), now, policy, resumed)?.last === q.body.missed) continue;
-    const why = db.kv(streamKey(e.ticket)) === 'off' ? 'its work stream is off, so a missed look is not late' : 'the watcher looked again';
+    const why = db.kv(streamKey(e.ticket)) === 'off' ? (held(db.ticket(e.ticket) ?? { id: e.ticket }) && !paused(db.ticket(e.ticket) ?? { id: e.ticket }) ? 'the engine holds its look back (an open child ticket, an open blocker or a hold), so a missed look is not late' : 'its work stream is off, so a missed look is not late') : 'the watcher looked again';
     db.tx(() => {
       db.addEntry({ ticket: e.ticket, kind: 'note', round: q.round, key: `settled:${e.ticket}:${q.round}`, body: { text: `Question ${q.round} is closed with no answer needed: ${why}.` } });
       db.refreshStage(e.ticket);
@@ -682,7 +726,7 @@ export async function missedLooks(db, adapters = {}, rules = {}, policy = DEFAUL
     if (!d || now <= d.late || db.entrySeq(missedKey(id, d.last)) || db.openQuestion(id)) continue;
     const failing = db.runsOf(id).some(r => r.started >= d.next);
     const waiting = lines.filter(l => l.state === 'wait').map(l => l.line);
-    const round = await raise(db, id, { ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
+    const round = await raise(db, id, { need: { kind: 'ticket' }, ...titleBody(`Watcher ${id} has had no good look since ${at(d.last)}. Keep watching, or stop watching?`, 'A watcher has had no good look for more than one look interval. Keep watching, or stop watching?',
       `Watcher ${id} ("${t.title ?? id}") last looked at ${at(d.last)}. Its next look was due at ${at(d.next)}, and ${failing ? 'its looks since then have failed' : 'no look has started since then'}. This question closes by itself at the next good look.`),
       choices: [{ label: WATCH_KEEP, description: 'The engine keeps looking on its timer. Nothing changes.' },
         { label: WATCH_STOP, description: `Line${waiting.length > 1 ? 's' : ''} ${waiting.join(', ')} read not met. The next review files work, or asks you.` }],

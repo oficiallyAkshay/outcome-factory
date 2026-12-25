@@ -11,7 +11,7 @@ import { runTests } from './test.mjs';
 
 const CODE = /^(src|adapters|bin)\/.+\.mjs$/;
 const ENGINE = /^(src|adapters|bin|template|schemas)\/|^package\.json$/;
-// A test that reads the whole tree, not one module: the README size line counts every engine file, so any change can move it.
+// A test that reads the whole tree, not one module: the docs it checks against the schema and the code can move with any change.
 const WHOLE = ['tests/doc-facts.test.mjs'];
 
 // Which test files to run for a list of changed paths.

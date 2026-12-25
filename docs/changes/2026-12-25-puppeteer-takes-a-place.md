@@ -1,0 +1,1 @@
+A browser that a job opens through Puppeteer now takes one of the 3 browser places on the machine too. Before, only a browser opened through `CHROME` did, so a job with Puppeteer could still open any number at once.

@@ -107,7 +107,7 @@ test('the release workflow writes the notes and feed and puts them in the releas
   const wf = read('.github/workflows/release.yml');
   assert.match(wf, /node scripts\/release-notes\.mjs --repo "\$GITHUB_REPOSITORY" --version "\$ver" "\$\{tagv\[@\]\}"/);
   assert.match(wf, /gh release create "\$v" [^\n]*notes\.json notes-assets\/\*[^\n]*--notes-file release-notes\.md --generate-notes/);
-  assert.match(wf, /'scripts\/release-notes\.mjs'/);
+  assert.match(wf, /RELEASE_PATHS: '[^']*scripts\/release-notes\.mjs/);
 });
 
 test('the schema requires a title on every feed entry', () => {

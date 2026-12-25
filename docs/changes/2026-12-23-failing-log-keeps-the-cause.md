@@ -1,0 +1,1 @@
+The failing log sent with a fix round of a pull request now keeps the first error lines of a long job above its last lines, such as a linter's rule and file or a failing test's name, so a build can name the cause and get its branch to green checks.

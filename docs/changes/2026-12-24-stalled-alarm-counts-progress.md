@@ -1,0 +1,1 @@
+The stalled-engine alarm no longer fires on a long tick that is still working. The clock reset only when a whole tick ended, so a tick that took over 10 minutes across its pull, its work and its push raised engine:stalled and then cleared it. Each finished part of the tick now restarts the clock; a part that hangs for 10 minutes still raises the alarm.

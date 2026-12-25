@@ -621,7 +621,7 @@ function story3() {
     const W = win.offsetWidth, H = win.offsetHeight, d = Math.min(2, devicePixelRatio || 1);
     c.width = W * d; c.height = H * d; c.style.width = W + 'px'; c.style.height = H + 'px';
     win.append(c);
-    const g = c.getContext('2d'), R = Math.random, COLORS = ['#8fd08e', '#9bb8e8', '#E0A458', '#f2efe9'], parts = [];
+    const g = c.getContext('2d'), R = Math.random, COLORS = ['#e0a458', '#9bb8e8', '#8a867d', '#f2efe9'], parts = [];
     const add = (x, y, a0, a1, n) => { for (let i = 0; i < n; i++) { const a = a0 + (a1 - a0) * R(), sp = 380 + R() * 620; parts.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, r: R() * 6.28, vr: (R() - .5) * 14, w: 6 + R() * 6, h: 3 + R() * 4, c: COLORS[(R() * 4) | 0], t: -R() * .35, life: 2.1 + R() * .7, dr: .6 + R() * .8 }); } };
     add(W / 2, H * .55, -Math.PI * .85, -Math.PI * .15, 90); add(10, 10, Math.PI * .05, Math.PI * .45, 70); add(W - 10, 10, Math.PI * .55, Math.PI * .95, 70);
     let last = performance.now();

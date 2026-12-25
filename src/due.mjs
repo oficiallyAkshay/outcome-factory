@@ -11,3 +11,12 @@ export function dueOf(text, stored, days) {
   if (m) return stored + Number(m[1]) * (m[2].toLowerCase() === 'week' ? 7 : 1) * DAY;
   return stored + days * DAY;
 }
+
+// The date a line runs until ("Rounds keep running until 2027-12-19"), as the end of that day in ms, while `now` is before it; else null.
+// A line like this is a schedule, never met before its date: the proof mark and a review both read it here (src/proof-watch.mjs
+// stateOf, src/watch.mjs judgedRows).
+export function heldUntil(text, now) {
+  const m = /\buntil\s+(\d{4}-\d{2}-\d{2})\b/i.exec(text ?? '');
+  const end = m && Date.parse(`${m[1]}T23:59:59.999Z`);
+  return Number.isFinite(end) && now < end ? end : null;
+}

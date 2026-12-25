@@ -1,8 +1,9 @@
 // A done report's impact measures, read again from their sources each time the report opens (ruling: read live on
 // every open, no cache longer than the request). Each measure comes back with the value just read and `read`, the
 // time it was read. A source that fails gives the report's saved value with `stale: true` and the `error`; it never
-// fails the other measures or the report.
+// fails the other measures or the report. A report command (kind command) that fails or prints no number leaves its measure out.
 import { exec } from '../adapters/exec.mjs';
+import { processKernel, asksWho } from './github-process.mjs';
 
 const MS = 15_000; // one source read; a slow source goes stale, the report still opens
 const day = at => String(at).slice(0, 10);
@@ -22,6 +23,7 @@ export const READS = {
   github: ['stars', 'forks', 'releases', 'mergedPullRequests'],
   runlog: ['runs', 'done', 'failed', 'minutes'],
   engine: ['children', 'done', 'stopped', 'open'],
+  command: [], // the metric is a label the command prints, so no fixed list
 };
 
 // npm: metric downloads (default; the from..to days, else the last week), version (the latest), or distTags (the count of
@@ -35,11 +37,11 @@ export const npmReader = (fetchFn = fetch) => async ({ ref, metric = 'downloads'
   return need((await getJson(fetchFn, `https://api.npmjs.org/downloads/point/${span}/${ref}`, signal)).downloads, 'downloads');
 };
 
-// GitHub, through the gh CLI the engine already signs in with: metric stars (default), forks, releases, or
+// GitHub, through the engine's GitHub kernel (src/github-kernel.mjs): metric stars (default), forks, releases, or
 // mergedPullRequests (in from..to when given). ref is owner/name.
-export const githubReader = (run = exec) => async ({ ref, metric = 'stars', from, to }, { signal } = {}) => {
+export const githubReader = (kernel = processKernel()) => async ({ ref, metric = 'stars', from, to }) => {
   if (!/^[\w.-]+\/[\w.-]+$/.test(ref)) throw new Error(`${ref} is not owner/name`);
-  const api = async path => JSON.parse(await run('gh', ['api', path], { timeout: MS, signal }));
+  const api = async path => (await kernel.get(path, { timeout: MS, own: asksWho(path) })).body;
   if (metric === 'stars' || metric === 'forks') return need((await api(`repos/${ref}`))[metric === 'stars' ? 'stargazers_count' : 'forks_count'], metric);
   if (metric === 'releases') {
     let n = 0;
@@ -82,7 +84,25 @@ export const engineReader = db => async ({ ref, metric = 'children' }) => {
   throw new Error(`the engine has no metric ${metric}`);
 };
 
-export const liveReaders = ({ db, fetchFn = fetch, run = exec } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(run), runlog: runlogReader(db), engine: engineReader(db) });
+// A report command of the engine Mac: `ref` names an entry of the config's adapters.reportCommands (name -> [program, ...args]),
+// never a command line of the report, so a report cannot run what the owner did not list. The engine adds `--since <day>` and
+// `--until <day>` for the measure's from and to, runs it without a shell, and reads the line `Label: number` (or `Label = number`,
+// then any unit text) whose label is the measure's `metric`, case aside. No such line, or a failing command, is an error.
+export const commandReader = (commands = {}, run = exec) => async ({ ref, metric, from, to }, { signal } = {}) => {
+  const argv = commands?.[ref];
+  if (!Array.isArray(argv) || !argv.length || !argv.every(a => typeof a === 'string')) throw new Error(`no report command ${ref} is set`);
+  if (!metric) throw new Error('a command measure names the label of the number it reads');
+  const args = [...argv.slice(1), ...(from ? ['--since', day(from)] : []), ...(to ? ['--until', day(to)] : [])];
+  const out = String(await run(argv[0], args, { timeout: MS, signal }));
+  const want = String(metric).trim().toLowerCase();
+  for (const line of out.split('\n')) {
+    const m = /^\s*(.+?)\s*[:=]\s*(-?\d+(?:\.\d+)?)(?:\s|$)/.exec(line);
+    if (m && m[1].toLowerCase() === want) return Number(m[2]);
+  }
+  throw new Error(`${ref} printed no number labelled ${metric}`);
+};
+
+export const liveReaders = ({ db, fetchFn = fetch, run = exec, kernel = processKernel(), commands = {} } = {}) => ({ npm: npmReader(fetchFn), github: githubReader(kernel), runlog: runlogReader(db), engine: engineReader(db), command: commandReader(commands, run) });
 
 // The report with every impact measure read now, all sources at once. A measure whose source kind has no reader
 // keeps its saved value and is marked stale, so the owner sees it was not read again.
@@ -95,10 +115,14 @@ export async function readImpact(report, { readers, now = () => new Date().toISO
       let timer;
       const value = await Promise.race([reader(m.source, { signal }),
         new Promise((_, no) => { timer = setTimeout(() => no(new Error(`no answer in ${ms / 1000} s`)), ms); })]).finally(() => clearTimeout(timer));
-      return { ...m, value, read: now(), stale: false };
+      const { beforeFrom, beforeTo } = m.source;
+      const before = m.source.kind === 'command' && (beforeFrom || beforeTo) ? await reader({ ...m.source, from: beforeFrom, to: beforeTo }, { signal }) : undefined;
+      return { ...m, value, ...(before !== undefined && { before }), read: now(), stale: false };
     } catch (e) {
+      // A command measure that cannot be read is left out of the open report: its saved number is no stand-in for a before and after.
+      if (m.source.kind === 'command') return null;
       return { ...m, stale: true, error: String(e?.message ?? e).slice(0, 300) };
     }
   };
-  return { ...report, impact: await Promise.all(report.impact.map(one)) };
+  return { ...report, impact: (await Promise.all(report.impact.map(one))).filter(Boolean) };
 }

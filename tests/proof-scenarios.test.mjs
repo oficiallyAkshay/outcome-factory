@@ -44,7 +44,7 @@ test('a scratch engine broken where a real fault would be makes the cases that n
 });
 
 test('a typed chained proof keeps the line it waits for, so "proof met" can wake it', () => {
-  const p = { target: 'yes', window: null, trigger: { type: 'event', event: 'proof-met', line: 'reads' }, source: { type: 'board-query', query: 'q' }, readOn: 'anywhere' };
+  const p = { target: 'yes', window: null, trigger: { type: 'event', event: 'proof-met', line: 'reads' }, source: { type: 'board-query', query: 'q', select: 'field:count' }, readOn: 'anywhere' };
   assert.deepEqual(triggerOf({ proof: p }), { event: 'proof-met', line: 'reads' });
   assert.deepEqual(triggerOf({ proof: { ...p, trigger: { type: 'event', event: 'pr-merged' } } }), { event: 'pr-merged' });
 });

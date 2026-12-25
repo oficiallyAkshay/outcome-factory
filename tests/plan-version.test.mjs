@@ -21,7 +21,7 @@ const setup = () => {
   db.upsertTicket({ id: 'P', source: 'local', title: 'Plan the pause mark', job: 'review', intent: 'open' });
   return db;
 };
-const asked = (db, attachments, extra = {}) => ask(db, 'P', { text: 'Approve the plan?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['three clean rounds'], attachments, ...extra });
+const asked = (db, attachments, extra = {}) => ask(db, 'P', { need: { kind: 'ticket' }, text: 'Approve the plan?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['three clean rounds'], attachments, ...extra });
 
 test('a revised plan asks as v2 by name, and its build tickets say v2 and link that file', async () => {
   const db = setup();

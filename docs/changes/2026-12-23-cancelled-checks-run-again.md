@@ -1,0 +1,1 @@
+A pull request whose checks the host cancels again after the engine ran them again no longer goes to the build for fix rounds that cannot cure it: the engine runs a cancelled run again up to three times before its checks count as failed.

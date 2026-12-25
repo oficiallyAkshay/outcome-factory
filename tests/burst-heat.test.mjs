@@ -29,7 +29,7 @@ function factory() {
   const say = v => { writeFileSync(file, `${v}\n`); const at = Date.now() / 1000 + ++write / 1000; utimesSync(file, at, at); };
   const adapters = { tracker: local({ db }), agent: { remoteSlots: remote, burst, cells: { tick: async () => {} }, run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0 });
+  const ctl = createController(db, { lanes, slots: total, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, heatFile: () => file, heatRiseMs: 0, heatStopMs: 0 });
   db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
   for (let i = 1; i <= 6; i++) db.upsertTicket({ id: `T${i}`, source: 'local', title: `T${i}`, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
   const places = () => db.runsIn('running').map(r => String(db.kv(`${PLACE}${r.id}`) ?? 'local')).sort();

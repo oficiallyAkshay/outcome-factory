@@ -11,18 +11,24 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
 import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
 
-function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach } = {}) {
+function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach, added } = {}) {
   const db = open(':memory:');
   const dir = mkdtempSync(join(tmpdir(), 'of-seen-'));
   writeFileSync(join(dir, 'board.png'), PNG);
@@ -32,7 +38,7 @@ function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, bo
   db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build' });
   if (burst) db.kv(`${PLACE}ABC-1#1`, `burst:${burst}`);
   const asked = [], bodies = [], uploads = [];
-  const hub = { changed: async () => true, changedFiles: async () => files, ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
+  const hub = { changed: async () => true, changedFiles: async () => files, ...(added ? { addedFiles: async () => added } : {}), ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
   const tracker = { ...local({ db }), ...(attach ? { name: 'linear', attach: async (id, f) => { uploads.push([id, f.name, f.data.length]); return `https://uploads.example/${f.name}`; } } : {}) };
   let n = 0;
   const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
@@ -54,6 +60,16 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.match(res.error, /^blocked: the build changes something the owner sees and ended without its pictures/);
   assert.equal(diagnose(db, { ticket: 'ABC-1', run: 'ABC-1#1', sid: 'build/make', error: res.error, kind: res.kind }).where, 'engine', 'an engine fix ticket, no question');
   assert.equal(bodies.length, 0, 'no pull request opens');
+});
+
+test('a run placed away that forgets its pictures three times takes its fresh try on this machine and ends done with no question', async () => {
+  const none = { status: 'done', result: 'Built.' };
+  const { go, calls, db } = build([none, none, none, { ...none, images: SHOT }], { burst: 'c1' });
+  const res = await go();
+  assert.equal(res.state, 'done', res.error);
+  assert.equal(calls(), 4);
+  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the fresh try stays on this machine');
+  assert.equal(db.openQuestion('ABC-1'), null);
 });
 
 test('a build that forgets its pictures twice and then gives them ends done with no question', async () => {
@@ -143,12 +159,12 @@ test('the branch\'s changed files are read against the base', async () => {
   execFileSync('git', ['clone', '-q', origin, work]);
   git('checkout', '-q', '-b', 'main');
   writeFileSync(join(work, 'a.txt'), '1'); git('add', 'a.txt'); git('commit', '-q', '-m', 'first'); git('push', '-q', 'origin', 'main');
-  git('checkout', '-q', '-b', 'of/T-1');
+  git('checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
   execFileSync('mkdir', ['-p', join(work, 'site')]);
   writeFileSync(join(work, 'site/index.html'), '<p>'); git('add', 'site/index.html'); git('commit', '-q', '-m', 'page');
   const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' });
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
-  assert.deepEqual(await g.changedFiles({ branch: 'of/T-1', base: 'main' }), ['site/index.html']);
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
+  assert.deepEqual(await g.changedFiles({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), ['site/index.html']);
 });
 
 test('a redo of a seen build that gave its images earlier in the run goes on to push without giving them again', async () => {
@@ -222,12 +238,12 @@ test('a file\'s text is read on the branch, and a file the branch lacks reads as
   const ID = ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid'];
   const work = mkdtempSync(join(tmpdir(), 'of-seen-at-'));
   const git = (...a) => execFileSync('git', [...ID, ...a], { cwd: work, encoding: 'utf8' });
-  git('init', '-q', '-b', 'of/T-2');
+  git('init', '-q', '-b', 'of/b-4ed39c7bac26');
   writeFileSync(join(work, 'Reader.swift'), READER); git('add', 'Reader.swift'); git('commit', '-q', '-m', 'reader');
   const run = async (cmd, args, o) => execFileSync(cmd, args, { ...o, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
-  assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Reader.swift' }), READER);
-  assert.equal(await g.fileAt({ branch: 'of/T-2', path: 'Gone.swift' }), null);
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
+  assert.equal(await g.fileAt({ branch: 'of/b-4ed39c7bac26', path: 'Reader.swift' }), READER);
+  assert.equal(await g.fileAt({ branch: 'of/b-4ed39c7bac26', path: 'Gone.swift' }), null);
 });
 
 // The run record of a stopped build: sent back for pictures, it answered that nothing seen changes; then its checks failed, and the
@@ -326,11 +342,11 @@ test('the changed lines of a Swift file are read against the base, a deletion in
   git('checkout', '-q', '-b', 'main');
   writeFileSync(join(work, 'S.swift'), 'a\nb\nc\nd\n'); git('add', 'S.swift'); git('commit', '-q', '-m', 'first');
   git('update-ref', 'refs/remotes/origin/main', 'HEAD');
-  git('checkout', '-q', '-b', 'of/T-3');
+  git('checkout', '-q', '-b', 'of/b-ad567e4e8cd1');
   writeFileSync(join(work, 'S.swift'), 'a\nB\nc\nx\ny\n'); git('add', 'S.swift'); git('commit', '-q', '-m', 'edit');
   const run = async (cmd, args, o) => (args[0] === 'fetch' ? '' : execFileSync(cmd, cmd === 'git' ? [...ID, ...args] : args, { ...o, encoding: 'utf8' }));
-  const g = github({ repo: 'o/r', run, guard: rateGuard(), cwd: work, base: 'main' });
-  assert.deepEqual(await g.changedLines({ branch: 'of/T-3', base: 'main' }), { 'S.swift': [2, 4, 5] });
+  const g = github({ repo: 'o/r', run, cwd: work, base: 'main' });
+  assert.deepEqual(await g.changedLines({ branch: 'of/b-ad567e4e8cd1', base: 'main' }), { 'S.swift': [2, 4, 5] });
 });
 
 test('a change that only deletes or adds files under .proof or .report never asks for screenshots, and a real screen file still does', () => {
@@ -340,4 +356,18 @@ test('a change that only deletes or adds files under .proof or .report never ask
   assert.deepEqual(seenAsk({}, own), { ask: false, why: '' });
   assert.equal(seenChange({}, [...own, 'web/app.css']), true);
   assert.deepEqual(seenFiles([...own, 'site/index.html']).draws, ['site/index.html']);
+});
+
+test('a build whose branch adds a review picture is sent back to take it off, and a branch that holds none goes on', async () => {
+  const shot = ['site/index.html', 'docs/screenshots/board.png'];
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.', images: SHOT }], { files: shot, added: ['docs/screenshots/board.png'] });
+  const res = await go();
+  const sent = db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('picture-files:'));
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].body.text, /docs\/screenshots\/board\.png.*never in the repository/);
+  assert.equal(res.state, 'failed', 'the same file again fails the step');
+  assert.equal(calls(), 2);
+  const ok = build([{ status: 'done', result: 'Built.', images: SHOT }], { added: ['.github/notes/run.svg', 'site/hero.png'] });
+  assert.equal((await ok.go()).state, 'done', 'a release note picture and a product asset stay');
+  assert.equal(ok.calls(), 1);
 });

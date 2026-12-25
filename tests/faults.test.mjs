@@ -12,7 +12,7 @@ import { pullAndTick } from '../src/intake.mjs';
 import { THRESHOLDS, ROOT, codePlace, createFaults, crashMarker } from '../src/faults.mjs';
 
 const ID = '3f1c2a9e-6b7d-4c1e-9a2f-0e8d7c6b5a41';
-const MESSAGE = 'token leaked at /Users/someone/private notes';
+const MESSAGE = 'token leaked at /srv/someone/private notes';
 const KINDS = ALLOWLIST.events.engine_fault.fields.kind.values;
 const LANES = [{ id: 'l', catchAll: true, slots: 2 }];
 
@@ -57,8 +57,8 @@ test('each kind fires at its threshold, not below, and its event passes the allo
 
   // A loop and a stuck run: one step started the limit's number of times, and a running run with no change for the limit.
   const stale = t - THRESHOLDS.stuck.minutes * 60_000 - 1;
-  const busy = { runsIn: () => [{ id: 'r1', state: 'running', started: stale }], runSteps: () => [{ id: 'build', attempts: THRESHOLDS.loop.repeats, at: stale }] };
-  const fresh = { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => [{ id: 'build', attempts: THRESHOLDS.loop.repeats - 1, at: t }] };
+  const busy = { runsIn: () => [{ id: 'r1', state: 'running', started: stale }], runSteps: () => [{ id: 'build', state: 'running', fresh: THRESHOLDS.loop.repeats, attempts: 1, at: stale }] };
+  const fresh = { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => [{ id: 'build', state: 'running', fresh: THRESHOLDS.loop.repeats - 1, attempts: 1, at: t }] };
   const db = open(':memory:', { now: () => t });
   await faults.watch(Object.assign(Object.create(db), fresh), { lanes: LANES, slots: 0, paused: true });
   assert.equal(events().length, 3, 'a fresh run under the loop limit, paused: no loop, no stuck, no idle');
@@ -172,6 +172,25 @@ test('a stuck report names the kind of step that was running, a job step by its 
   assert.deepEqual(got.map(p => [p.kind, p.step_kind, p.step, p.idle_minutes]), [['stuck', 'agent', undefined, 95], ['stuck', 'code', 'github.push', 95]],
     'an agent step is named by its kind only (its id is the user\'s own); a job step by the engine function it runs');
   for (const p of got) assert.doesNotThrow(() => buildEvent('engine_fault', Object.fromEntries(Object.entries(p).filter(([k]) => k in ALLOWLIST.events.engine_fault.fields)), { installId: ID, version: '0.3.0', os: '22.13.0' }));
+});
+
+test('a step that started the limit many times and is done is no loop: the run moved on', async () => {
+  const t = 1_800_000_000_000;
+  const { faults, events } = launch({ now: () => t });
+  const steps = state => [{ id: 'build', state, fresh: THRESHOLDS.loop.repeats, attempts: THRESHOLDS.loop.repeats, at: t }];
+  const db = open(':memory:', { now: () => t });
+  const view = state => Object.assign(Object.create(db), { runsIn: () => [{ id: 'r1', state: 'running', started: t }], runSteps: () => steps(state) });
+  await faults.watch(view('done'), { lanes: LANES, slots: 0, paused: true });
+  assert.equal(events().length, 0, 'a done step reports nothing');
+  await faults.watch(view('running'), { lanes: LANES, slots: 0, paused: true });
+  assert.deepEqual(events().map(e => e.properties.kind), ['loop'], 'the same count on an open step is a loop');
+});
+
+test('a tracker rate-limit wait is no connect fault, however many calls in a row it holds', () => {
+  const { faults, events } = launch({ now: () => 10 ** 9 });
+  const e = Object.assign(ours('adapters/tracker/core.mjs', 133, 'limited'), { retryAt: 10 ** 9 + 60_000, tracker: 'linear', message: 'linear: rate limit, retry at 2026-12-22T00:00:00.000Z' });
+  assert.equal(faults.connect('linear', 99, e), null);
+  assert.equal(events().length, 0);
 });
 
 test('an uncaught report names the class and the Node code of the error from fixed lists, never its message', async () => {

@@ -51,6 +51,8 @@ test("a review whose open lines are all covered by the owner's earlier answers c
 test('a waived line shows as waived in the report, never as met', async () => {
   const { db, apply } = setup();
   await apply(settledReview());
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'closed' }); // the report is written after the close
+  db.refreshStage('G');
   const data = reportData(db, db.ticket('G'));
   assert.deepEqual(data.lines.map(l => l.state), ['waived', 'dropped'], 'the report agent reads waived and dropped');
   const report = { outcome: 'G', kind: 'full', at: '2026-12-22T12:00:00Z', achieved: 'Closed on his answers.', missed: [],

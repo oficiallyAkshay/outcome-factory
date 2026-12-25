@@ -1,0 +1,1 @@
+Four finished one-off scripts are gone: the crossing-link conversion, the audit pick repair, the pick filing rehearsal and the audit conductor reset. Each ran once and nothing calls them. The report line that only the conversion script used (`crossingReport`) is gone with it. The live link code, `fixCrossings` and `setBlockers`, is the same.

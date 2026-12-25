@@ -1,0 +1,1 @@
+The proof canary now runs after every engine update on a board that marks one repository in `adapters.repos` with `"canary": true`, with no `proofCanary` key needed. Each run, a pass too, records the version, the time and the result of each wake type, shown by `proof canary` and the stats API. The start log and `doctor` say plainly when no canary is set.

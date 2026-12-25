@@ -1,0 +1,1 @@
+A release no longer runs the test suite a second time. It starts when the gate finishes green on main for the same commit, so the macOS legs of the gate are the one proof that the suite passed there: before, each merge ran the suite in the gate and again in the release, and 8 of the last 12 release runs were cancelled before they released.

@@ -1,0 +1,1 @@
+A push whose changes are longer than 16 MiB is no longer refused for its size. The outbound screen now reads it in pieces and checks every changed line, so a ticket with a large change goes on instead of stopping with "the diff cannot be read".

@@ -6,7 +6,7 @@ import { runTree } from '../adapters/exec.mjs';
 import { kindOf } from '../src/runner.mjs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { MERGE_LATER } from '../adapters/github.mjs';
+import { MERGE_LATER, failedTestsIn, failedLogTail } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
 
 test('a-silent-run-stops-as-a-typed-fault', async () => {
@@ -98,7 +98,7 @@ test('pause-disarms-a-pull-request-whose-arm-step-holds-no-armed-record', async 
   assert.deepEqual(disarmed.sort(), [10, 20], 'a second paused tick disarms nothing twice');
 });
 
-test('a-cancelled-required-check-runs-again-once', async () => {
+test('a-cancelled-required-check-runs-again-up-to-three-times', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
   const url = 'https://example.invalid/o/r/actions/runs/42/job/9';
@@ -107,11 +107,13 @@ test('a-cancelled-required-check-runs-again-once', async () => {
   const { waits } = builtins({ github: hub });
   db.setPr('T-1#1', 7);
   const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
-  // The first cancel runs the check again and the wait goes on; a second cancel fails as checks failed.
-  assert.equal(await waits['github.pr.merged'](ctx), false);
-  assert.deepEqual(reruns, [url]);
+  // Each of the first three cancels runs the check again and the wait goes on; a fourth fails as checks failed.
+  for (let i = 1; i <= 3; i++) {
+    assert.equal(await waits['github.pr.merged'](ctx), false);
+    assert.deepEqual(reruns, Array(i).fill(url));
+  }
   await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'checks-failed');
-  assert.deepEqual(reruns, [url]);
+  assert.equal(reruns.length, 3);
 });
 
 test('a-failed-rerun-call-does-not-spend-the-rerun', async () => {
@@ -299,4 +301,76 @@ test('a-live-run-disarmed-in-a-pause-is-disarmed-again-when-it-ends-cancelled', 
   assert.deepEqual(disarmed, [4, 4], 'disarmed again in the ended state');
   await c.tick();
   assert.deepEqual(disarmed, [4, 4], 'and only once there');
+});
+
+// Replay of a live run (OSS-4782): the gate failed because its test legs were cancelled, the cancel reruns were spent, and two fix
+// rounds could not cure it. The wait now runs the jobs again and holds as a transient fault: no checks-failed, no fix round.
+test('a gate cut off by cancelled test legs runs again and holds as transient, never as checks failed', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
+  let reruns = 0;
+  const failedLog = '== gate\ngate failed: scope=success test=cancelled test-mac=cancelled pack=success kind=success note=success\nProcess completed with exit code 1.';
+  const hub = { pr: async () => ({ state: 'open', checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: async () => ({ state: 'fail', failing: ['gate'], pending: [] }),
+    failedTests: async () => [], failedLog: async () => failedLog, rerunFailed: async () => { reruns++; } };
+  const { waits } = builtins({ github: hub });
+  db.setPr('T-1#1', 7);
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'transient' && !e.checksFailed);
+  assert.equal(reruns, 1);
+});
+
+// Replay of a live run (OSS-4685, pull request 922): every leg of the gate was cancelled, the gate said so in its log with the
+// script line before it, and two fix rounds were sent for a branch that had no fault. The gate runs again and the step holds as transient.
+test('a gate whose every leg was cancelled, replayed from its run record, runs again and never asks for a fix round', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
+  let reruns = 0;
+  const failedLog = ['== gate',
+    'if [ "cancelled" = success ] && [ "cancelled" = success ] && [ "cancelled" = success ] && { [ "pull_request" != pull_request ] || { [ "success" = success ] && [ "cancelled" = success ]; }; }; then exit 0; fi',
+    'echo "gate failed: scope=cancelled test=cancelled pack=cancelled kind=success note=cancelled"; exit 1',
+    'shell: /usr/bin/bash -e {0}',
+    'gate failed: scope=cancelled test=cancelled pack=cancelled kind=success note=cancelled',
+    '##[error]Process completed with exit code 1.'].join('\n');
+  const hub = { pr: async () => ({ state: 'open', checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: async () => ({ state: 'fail', failing: ['gate'], pending: [] }),
+    failedTests: async () => [], failedLog: async () => failedLog, rerunFailed: async () => { reruns++; } };
+  const { waits } = builtins({ github: hub });
+  db.setPr('T-1#1', 7);
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'transient' && !e.checksFailed && e.kind !== 'checks-failed');
+  assert.equal(reruns, 1);
+});
+
+// Replay of a live run (OSS-4794, pull request 914): two runs of the gate on one head, the second cut off at its test legs, so its gate failed
+// with only cancelled legs while the first run passed. The wait holds as a transient fault and runs the jobs again, with no fix round.
+test('a gate that failed with only its test legs cancelled, beside a passing run of the same head, is held as transient', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', intent: 'open' });
+  let reruns = 0;
+  const failedLog = 'gate\tRun if\techo "gate failed: scope=success test=cancelled pack=success kind=success note=success"; exit 1\ngate failed: scope=success test=cancelled pack=success kind=success note=success\n##[error]Process completed with exit code 1.';
+  const hub = { pr: async () => ({ state: 'open', head: 'eadec73', checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: async () => ({ state: 'fail', failing: ['gate'], pending: [] }),
+    failedTests: async () => [], failedLog: async () => failedLog, rerunFailed: async () => { reruns++; } };
+  const { waits } = builtins({ github: hub });
+  db.setPr('T-2#1', 914);
+  const ctx = { db, run: 'T-2#1', ticket: db.ticket('T-2'), outputs: { open: 'https://example.invalid/o/r/pull/914' }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'transient' && !e.checksFailed && /cancelled before they ended/.test(e.message));
+  assert.equal(reruns, 1);
+});
+
+// Replay of a live run (OSS-4653, pull request 896): every leg of the gate was cancelled, the scope and note legs too, and the
+// failed log held the workflow's own command lines beside the echo. The step holds as transient and ends with no question.
+test('a gate whose every leg was cancelled runs again and holds as transient, with the live log shape', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', intent: 'open' });
+  let reruns = 0;
+  const row = l => `gate\tRun\t${l}`;
+  const raw = [row('if [ "cancelled" = success ] && [ "cancelled" = success ] && { [ "pull_request" != pull_request ] || { [ "cancelled" = success ]; }; }; then exit 0; fi'),
+    row('echo "gate failed: scope=cancelled test=cancelled pack=cancelled kind=cancelled note=cancelled"; exit 1'), row('shell: /usr/bin/bash -e {0}'),
+    row('gate failed: scope=cancelled test=cancelled pack=cancelled kind=cancelled note=cancelled'), row('##[error]Process completed with exit code 1.')].join('\n');
+  const hub = { pr: async () => ({ state: 'open', checks: { failing: ['gate'], pending: [], cancelled: [] } }), checks: async () => ({ state: 'fail', failing: ['gate'], pending: [] }),
+    failedTests: async () => failedTestsIn(raw), failedLog: async () => failedLogTail(raw), rerunFailed: async () => { reruns++; } };
+  const { waits } = builtins({ github: hub });
+  db.setPr('T-1#1', 7);
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { open: 'https://example.invalid/o/r/pull/7' }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => kindOf(e) === 'transient' && !e.checksFailed);
+  assert.equal(reruns, 1);
 });

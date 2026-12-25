@@ -32,7 +32,7 @@ const world = (steps, { act = () => ({ status: 'done', result: 'x' }), hub = {},
   return { db, go, told, reply };
 };
 const diff = ['diff --git a/deploy/a.conf b/deploy/a.conf', '--- a/deploy/a.conf', '+++ b/deploy/a.conf', '@@ -1 +1 @@', '+a = 1'].join('\n');
-const stopped = () => world([MAKE, { id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/T-1' } }], { hub: { diff: async () => diff, named: async () => true, push: async () => 'of/T-1' }, screen: { protected: ['deploy/**'] } });
+const stopped = () => world([MAKE, { id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/b-cd4a8a25abc2' } }], { hub: { diff: async () => diff, named: async () => true, push: async () => 'of/b-cd4a8a25abc2' }, screen: { protected: ['deploy/**'] } });
 
 for (const [name, body] of [['Stop with words', { choice: 'Stop', text: 'Keep the old value.' }], ['words that name no choice', { text: 'Keep the old value.' }], ['Take them out with words', { choice: 'Take them out', text: 'Keep the old value.' }]]) {
   test(`an outbound screen answer, ${name}, sends the work back with the words`, async () => {
@@ -72,7 +72,7 @@ test('"Stop" at the review round cap with words is no stop', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'O', source: 's', title: 'O', intent: 'open' });
   const cap = text => {
-    const round = ask(db, 'O', { text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
+    const round = ask(db, 'O', { need: { kind: 'ticket' }, text: 'Go on, or stop?', choices: ['Go on', 'Stop'], suggestion: 'Go on', evidence: ['e'], cap: true });
     answer(db, 'O', { round, choice: 'Stop', text });
     return capDecision(db, 'O');
   };
@@ -138,7 +138,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
       const git = (...a) => execFileSync('git', a, { cwd, env, stdio: 'pipe' }).toString();
       const push = (name, to) => { try { git('push', 'origin', `HEAD:${to}`); results[name] = 'pushed'; } catch (e) { results[name] = String(e.stderr); } };
       writeFileSync(join(cwd, 'b.txt'), 'clean\n'); git('add', '.'); git('commit', '-qm', 'work');
-      push('own', 'refs/heads/of/T-1');
+      push('own', 'refs/heads/of/b-cd4a8a25abc2');
       push('review', 'refs/heads/review/T-1');
       push('named', 'refs/heads/review/X-9');
       push('stranger', 'refs/heads/review/Z-5');
@@ -149,7 +149,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
       // The word reaches the push only past the commit hooks (src/agent-commit.mjs refuses it when made).
       writeFileSync(join(cwd, 'c.txt'), 'zebracorn\n'); git('add', '.'); git('commit', '--no-verify', '-qm', 'more');
       push('word', 'refs/heads/review/T-1');
-      return 'RESULT: done';
+      return 'RESULT: {"status":"done","result":"done"}';
     } });
   await agent.run({ run: 'T-1#1', ticket: { id: 'T-1', body: 'Show the fixes of X-9 on review/X-9.' } });
   assert.equal(results.own, 'pushed');

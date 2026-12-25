@@ -59,6 +59,12 @@ export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.time
 // A network, service, rate, login or local resource fault holds the whole machine.
 export const isRepoFault = e => GIT_LOCK_TEXT.test(msg(e));
 
+// An agent that worked past its step's time limit (adapters/exec.mjs): the length of that one step, no outage, so it holds that run
+// alone (live, 2026-12-24: one build at its 60 minutes held every start on the board). A git or network command's timeout still holds all.
+const AGENT_TIMEOUT_TEXT = /^(?:\S*\/)?(?:claude|codex) timed out after \d+ ms\b/;
+// The runner's own limit marks its error (agentTimeout), so the rule reads the mark and no wording can break it; the adapter's words still count.
+export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(msg(e));
+
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
 const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
@@ -66,11 +72,49 @@ export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e
 
 // GitHub's rate limit (primary or secondary): like a tracker's, it holds the steps that wait on GitHub, never the machine
 // (live, 2026-12-22: one run's "GraphQL: API rate limit already exceeded" held 22 ready tickets). Claude's own plan limit is no part of it.
-const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit/i;
+// Its limit on new pull requests has its own words (src/pr-limit.mjs), and the engine's card for it names the limit too.
+const PR_LIMIT_TEXT = /was submitted too quickly|temporarily blocked from content creation/i;
+export const isPrLimit = e => PR_LIMIT_TEXT.test(msg(e));
+// The engine's own pace of new pull requests (src/pr-limit.mjs): a turn to wait for, no fault and no limit. It holds that step alone.
+export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub does not refuse them';
+// The same for any other write (a merge, a status, an issue): the caps of the limiter hold it, never the queue of new pull requests.
+export const WRITE_PACE_WORDS = 'GitHub writes go out at the engine pace, so GitHub does not refuse them';
+export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS) || msg(e).startsWith(WRITE_PACE_WORDS);
+// A refusal's shared wait (src/pr-limit.mjs): every run at the step waits for it, and one tries first.
+export const PR_REFUSAL_WORDS = 'GitHub takes no new pull requests for now';
+export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
+// The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
+export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
+const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
+// The words of a token pool command that failed (adapters/github.mjs lender).
+export const POOL_FAULT_TEXT = /^the GitHub token pool command /;
 export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_LIMIT_TEXT.test(msg(e));
+
+// A refusal no retry can clear: GitHub's "permission refused" (a 403 with no rate or write limit sign) or "not found" for a thing the
+// settings name, and a setting that is refused or missing. The timed passes call a stop fault once and then wait for a change
+// (src/engine-alarm.mjs guarded). A 5xx answer, a timeout, a network fault, a 401 (a lost login: held on its timer), every rate and
+// write limit, and a 404 for a thing that may be made later (a branch, a check, a release not yet out) are not stop faults.
+// The error carries the HTTP status (`status`) and, when the answer held a limit sign, `limited` (x-ratelimit-remaining 0 or retry-after).
+// `named`: the caller reads a thing the settings name, so its 404 or 410 is a stop fault too (the error may also carry `named`).
+const REPO_GONE_TEXT = /\bRepository not found\b|Could not resolve to a Repository/i;
+export function isStopFault(e, { named = false } = {}) {
+  if (!e || e.claudeAuth || e.claudeCredit || e.timedOut || e.rateLimited || e.retryAt || e.limited) return false;
+  if (e.setting === 'refused' || e.setting === 'missing') return true;
+  const status = Number(e.status ?? e.statusCode ?? /\b(?:answered|HTTP) (\d{3})\b/.exec(msg(e))?.[1]);
+  if (status === 403) return !(isGithubLimit(e) || isPrLimit(e) || isRateFault(e));
+  if (status === 404 || status === 410) return !!(named || e.named) && !isGithubLimit(e);
+  return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
+}
 
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
+
+// The error of a push that could not read the remote main. A network outage (the host does not resolve, the connection drops) is a
+// short fault the step waits out and tries again; any other failure to read it is a refusal that names the cause.
+export function mainUnread(branch, e) {
+  const why = `push of ${branch} refused: the remote main cannot be read (${String(e?.message ?? e).slice(0, 200)}), so nothing was pushed`;
+  return isServerFault(e) ? Object.assign(new Error(why), { kind: 'transient' }) : Object.assign(new Error(why), { kind: 'refused', faultCause: 'remote-main-unread' });
+}
 
 // The one list of error kinds, and the one ladder that sorts an error into them. A kind set on the error wins; the
 // runner and the GitHub adapter both call this, so a kind added here is read the same way by both.
@@ -82,3 +126,12 @@ export function classify(e) {
   if (e?.checksFailed) return 'checks-failed';
   return isShortFault(e) ? 'transient' : 'fatal';
 }
+
+// A conflict instruction from before the merge change (a rewrites mark and no rebase mark) is read the new way: a merge of main, on any machine.
+export const REBASE_TEXT = 'Fetch origin, rebase this branch on origin/main';
+export const MERGE_TEXT = 'Fetch origin, merge origin/main into this branch (git merge origin/main, never a rebase and never a force push)';
+// The diagnosed send-back of before had no conflict mark: its text names the rebase.
+export const oldConflict = b => !!b?.rewrites && !b.rebase && (!!b.conflict || String(b.text ?? '').includes(REBASE_TEXT));
+
+// What a card says of a run whose checks GitHub started none of because the account's Actions budget is used up (src/actions-budget.mjs).
+export const BUDGET_WORDS = 'GitHub started no check: the Actions budget is used up.';

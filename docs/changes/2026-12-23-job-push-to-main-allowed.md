@@ -1,0 +1,1 @@
+A repository setting, `directPaths`, names the paths that a timed job may push straight to the main branch. A commit that changes only files under those paths no longer stops a build that runs at that time. A commit on any other path, or a push by the step itself, still stops the run, and the alarm names the setting.

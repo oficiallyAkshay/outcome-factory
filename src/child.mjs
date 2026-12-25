@@ -20,6 +20,28 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
+// The key a repository name stands for: a key of the config, else the one key whose GitHub name is the name (owner/name, or the name
+// alone: `outcome-factory` is the key `outcome-factory-engine` for owner/outcome-factory). info: the config's adapters.repos
+// ({ key: { github } }). None, or several keys with that GitHub name: null (a name that matches two is never guessed).
+export function repoKeyOf(name, info) {
+  const want = String(name ?? '').trim().toLowerCase();
+  if (!want || !info) return null;
+  const keys = Object.keys(info);
+  if (keys.includes(name)) return name;
+  const hit = keys.filter(k => { const g = String(info[k]?.github ?? '').toLowerCase(); return g && (g === want || g.split('/').pop() === want); });
+  return hit.length === 1 ? hit[0] : null;
+}
+
+// The repository a filed ticket carries, from a name and the repositories the engine has (keys: a list of keys, info: adapters.repoInfo):
+// a key stays; the GitHub name of one key becomes that key; any other name becomes `fallback` (the repository of the build that
+// left the part), or null when there is none. One function for the filing and for the hold of src/unstick.mjs.
+export function knownRepo(name, keys, info, fallback = null) {
+  if (!name) return fallback ?? null;
+  if (!Array.isArray(keys)) return name; // the engine has no list of repositories here: nothing to check against
+  if (keys.includes(name)) return name;
+  return repoKeyOf(name, info) ?? (fallback && keys.includes(fallback) ? fallback : null);
+}
+
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {
   const seen = new Set();
@@ -49,9 +71,12 @@ export async function fileChild(db, adapters, parent, spec) {
   // A ticket filed under an outcome carries its repository: its own, else one taken as repoFrom says (a filed ticket with no repo label
   // gets no job and never runs). A gate, and a head over several repositories (noRepo), have none. A ticket meant for the owner's look
   // (its text asks him, src/roles.mjs asksOwner, or a parent for his look) carries the owner-review role.
-  const repo = t.kind === 'gate' || t.noRepo ? null
+  const named = t.kind === 'gate' || t.noRepo ? null
     : t.job === (adapters.tracker?.parentJob ?? 'review') ? t.repo ?? null // an outcome: its own repository only, never a guess
     : t.repo ?? repoFrom(t, db.ticket(place) ?? db.ticket(parent), place ? db.children(place) : []) ?? db.ticket(parent)?.repo ?? null;
+  // A name that is no key but is the GitHub name of one repository takes that key, so the repo: label names a repository the engine
+  // runs; any other name is refused below, with the known keys.
+  const repo = named && Array.isArray(adapters.repos) && !adapters.repos.includes(named) ? repoKeyOf(named, adapters.repoInfo) ?? named : named;
   // Its work stream: the stream:<id> label of the source outcome, or of the nearest outcome above it, as the repository is carried
   // (src/router.mjs places an outcome by it). A gate has none.
   const stream = t.kind === 'gate' ? null : t.stream ?? streamAbove(db, parent);
@@ -107,9 +132,9 @@ export async function fileChild(db, adapters, parent, spec) {
   // The ticket row and the 'made' record go in together, so a retry finds the record or finds neither.
   db.tx(() => {
     const stored = db.ticket(made.id);
-    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, ...(roles.length ? { roles: [...new Set([...(made.roles ?? []), ...roles])] } : {}), source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' });
+    if (!stored) db.upsertTicket({ title: t.title, body: t.body ?? null, parent: place, blockers: t.blockers ?? [], job: t.job ?? null, ...made, line, ...(roles.length ? { roles: [...new Set([...(made.roles ?? []), ...roles])] } : {}), source: adapters.tracker.name ?? db.ticket(parent)?.source ?? made.source ?? 'local' }, { by: 'engine' });
     else if ((line !== null && stored.line == null) || (engine && !(stored.roles ?? []).includes(ENGINE_ROLE)))
-      db.upsertTicket({ id: stored.id, source: stored.source, ...(line !== null && stored.line == null ? { line } : {}), ...(engine ? { roles: [...new Set([...(stored.roles ?? []), ENGINE_ROLE])] } : {}) });
+      db.upsertTicket({ id: stored.id, source: stored.source, ...(line !== null && stored.line == null ? { line } : {}), ...(engine ? { roles: [...new Set([...(stored.roles ?? []), ENGINE_ROLE])] } : {}) }, { by: 'engine' });
     for (const error of rings) db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${error}`, body: { error } });
     if (key && parent && !db.entries(parent, 'made').some(e => e.key === key)) db.addEntry({ ticket: parent, kind: 'made', key, body: { id: made.id } });
   });
@@ -120,7 +145,7 @@ export async function fileChild(db, adapters, parent, spec) {
       if (p.problem) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${p.link.waiter}:${p.link.blocker}`, body: { error: `${p.link.waiter} not linked to wait on ${p.link.blocker}: ${p.problem}` } }); continue; }
       if (p.move) await applyMove(db, adapters.tracker, p.move, `${p.link.waiter} waits on ${p.link.blocker}`);
       await adapters.tracker.block?.(p.link.blocker, p.link.waiter);
-      db.upsertTicket({ id: at.id, source: at.source, blockers: [...(at.blockers ?? []), p.link.blocker] });
+      db.upsertTicket({ id: at.id, source: at.source, blockers: [...(at.blockers ?? []), p.link.blocker] }, { by: 'engine' });
       continue;
     }
     const cur = db.ticket(l.waiter);
@@ -128,7 +153,7 @@ export async function fileChild(db, adapters, parent, spec) {
     const ring = ringOf(db.tickets(), l.waiter, l.blocker);
     if (ring) { db.addEntry({ ticket: made.id, kind: 'finding', key: `ring:${made.id}:${l.waiter}:${l.blocker}`, body: { error: `${l.waiter} not linked to wait on ${l.blocker}: ${ringText(ring)}` } }); continue; }
     await adapters.tracker.block?.(l.blocker, l.waiter);
-    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] });
+    db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...(cur.blockers ?? []), l.blocker] }, { by: 'engine' });
   }
   return made.id;
 }

@@ -89,7 +89,8 @@ test('versions compare by number, and a command prints the installed one', async
   assert.equal(compareVersions('v0.2.1', '0.2.1'), 0);
   assert.equal(compareVersions('0.2.1-rc.1', '0.2.1'), -1);
   assert.equal(await readVersion('printf "trash-panda 0.2.1\\n"'), '0.2.1');
-  assert.equal(await readVersion('exit 3'), null);
+  assert.equal(await readVersion('echo nothing'), null);
+  await assert.rejects(readVersion('exit 3'), /exit failed/);
 });
 
 test('the config takes an updaters list and refuses a row with no command', () => {
@@ -118,4 +119,35 @@ test('the controller holds a release wait past its recheck, and resumes it once 
   assert.equal(calls, 2);
   assert.equal(db.runsOf('T-1')[0].state, 'done');
   assert.equal(db.openQuestion('T-1'), null);
+});
+
+test('a version read the server refuses is tried once more, then the wait stops with its cause and is not read again', async () => {
+  const { db, go } = world(() => asks(RELEASE_Q));
+  await go();
+  db.moveRun('r', ['running'], 'waiting');
+  let reads = 0;
+  const refuse = async () => { reads++; throw Object.assign(new Error('tp failed with HTTP 403: forbidden'), { status: 403 }); };
+  assert.deepEqual(await checkReleases(db, UPDATERS, { read: refuse }), []);
+  assert.equal(reads, 2, 'tried once more');
+  assert.match(db.alarms().find(a => a.key === 'release-read:r').text, /refused twice.*HTTP 403/);
+  assert.match(db.waitingStep('r').output.release.refused, /HTTP 403/);
+  await checkReleases(db, UPDATERS, { read: refuse });
+  assert.equal(reads, 2, 'a stopped wait is not read again');
+});
+
+test('a short fault of the read leaves the wait to the next pass, and a good read clears the alarm', async () => {
+  const { db, go } = world(() => asks(RELEASE_Q));
+  await go();
+  db.moveRun('r', ['running'], 'waiting');
+  let reads = 0;
+  await checkReleases(db, UPDATERS, { read: async () => { reads++; throw Object.assign(new Error('tp failed with HTTP 503'), { status: 503 }); } });
+  assert.equal(reads, 1, 'no second try for a short fault');
+  assert.equal(db.waitingStep('r').output.release.refused, undefined);
+  await checkReleases(db, UPDATERS, { read: async () => '0.2.1' });
+  assert.equal(db.entries('T-1', 'release-wait').length, 1);
+});
+
+test('readVersion rejects with the HTTP status its failed command printed', async () => {
+  await assert.rejects(readVersion('echo "HTTP 403 forbidden" >&2; exit 1'), e => e.status === 403 && /HTTP 403/.test(e.message));
+  assert.equal(await readVersion('echo tp 1.2.3'), '1.2.3');
 });

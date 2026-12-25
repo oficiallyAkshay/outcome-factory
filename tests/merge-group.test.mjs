@@ -76,7 +76,17 @@ test('one bad pull request in a group of 5 is found and sent back, and the other
   assert.ok(!s.log.landed.flat().includes(102));
   const run = s.db.runsOf('A-3')[0].id;
   assert.equal(s.db.meta(`landed:${run}`), null);
-  assert.match(s.db.waitingStep(run).output.failure.error, /^checks failed on pull request 102 in the group check on pull request \d+: gate$/, 'the bad one fails its own checks step, which sends it back to its build');
+  const fault = s.db.entries('A-3', 'fault').find(e => e.body.code === 'checks-failed');
+  assert.match(fault.body.error, /^checks failed on pull request 102 in the group check on pull request \d+: gate$/, 'the bad one fails its own checks step, which sends it back to its build');
+  assert.match(fault.body.checks.log, /^log of group \d+$/, 'with the log of the group check');
+});
+
+test('each group keeps its size, split count and time for the trial', async () => {
+  const s = setup(['A-1', 'A-2', 'A-3'], { bad: [101] });
+  await settle(s);
+  const e = ['A-1', 'A-2', 'A-3'].flatMap(id => s.db.entries(id, 'finding')).filter(x => x.body.trial === 'group');
+  assert.ok(e.length >= 1);
+  assert.ok(e.every(x => x.body.size >= 1 && x.body.splits >= 1 && x.body.ms > 0 && x.body.passed === false));
 });
 
 test('main holds exactly the files the group check read', async () => {

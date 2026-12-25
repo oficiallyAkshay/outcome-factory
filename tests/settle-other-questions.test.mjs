@@ -54,7 +54,7 @@ test('a call whose tracker post fails is written by the next repost, once', asyn
   const f = fakes();
   let down = true;
   const tracker = { comment: async (id, body) => { if (down) throw new Error('down'); f.comments.push({ id, body }); return { success: true }; } };
-  await raise(db, 'a', { text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES }, { tracker, chat: f.chat });
+  await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES }, { tracker, chat: f.chat });
   assert.equal(f.comments.length, 0);
   assert.equal(f.posts.length, 0);
   down = false;
@@ -80,7 +80,7 @@ for (const cls of ['money', 'client data', 'brand', 'security', 'accounts', 'del
     const db = fresh();
     db.upsertTicket({ id: 'a', source: 'tracker', job: 'build', outcome: 'o' });
     const f = fakes();
-    await raise(db, 'a', { text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: cls, choices: CHOICES }, f);
+    await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Rename the command?', suggestion: 'Rename it', evidence: 'a test', class: cls, choices: CHOICES }, f);
     assert.equal(f.comments.length, 1);
     assert.equal(db.openQuestion('a').body.class, cls);
     assert.equal(db.entries('a', 'decision').length, 0);
@@ -150,3 +150,23 @@ for (const cls of ['money', 'client data', 'brand', 'security', 'accounts', 'del
     assert.equal(db.entries('L-1', 'decision').length, 0);
   });
 }
+
+test('a choice that only promises a fact is never taken; a choice the run can do alone still is', () => {
+  const where = { class: 'other', suggestion: 'The file is at this path; use it', choices: [{ label: 'The file is at this path; use it', undoable: true }] };
+  assert.equal(settleChoice(where), null);
+  assert.equal(settleChoice({ ...where, suggestion: 'I will give the path of the 2026-10-31 file', choices: [{ label: 'I will give the path of the 2026-10-31 file', undoable: true }] }), null);
+  assert.equal(settleChoice({ ...where, choices: [...where.choices, ...CHOICES] }).choice, 'Keep the old name');
+  assert.equal(settleChoice({ class: 'other', suggestion: 'Rename it', choices: CHOICES }).choice, 'Rename it');
+});
+
+test('a question asked again right after a decision of the engine goes to the owner', async () => {
+  const db = fresh();
+  db.upsertTicket({ id: 'a', source: 'tracker', job: 'build', outcome: 'o' });
+  const f = fakes();
+  const q = text => ({ need: { kind: 'ticket' }, text, suggestion: 'Rename it', evidence: 'a test', class: 'other', choices: CHOICES });
+  await raise(db, 'a', q('Rename the command?'), { tracker: f.tracker, chat: f.chat });
+  assert.equal(db.openQuestion('a'), null, 'round 1 is settled');
+  await raise(db, 'a', q('Rename the command now?'), { tracker: f.tracker, chat: f.chat });
+  assert.equal(db.openQuestion('a')?.round, 2, 'round 2 stays open for the owner');
+  assert.equal(db.entries('a', 'decision').length, 1);
+});

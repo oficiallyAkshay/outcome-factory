@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
-import { isShapeFault } from '../adapters/agent/result.mjs';
+import { isShapeFault, parseResult } from '../adapters/agent/result.mjs';
 import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
@@ -47,8 +47,8 @@ test('a shape fault asks on its own ticket and never waits on the same fault of 
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
   const error = 'invalid result: $.result: expected string, got object';
-  const one = await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
-  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  const one = await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
   assert.equal(one.asked, 1);
   assert.equal(two.asked, 1, 'its own question');
   assert.equal(two.joins, undefined);
@@ -59,7 +59,80 @@ test('other faults still share one question', async () => {
   const db = open(':memory:');
   for (const id of ['T-1', 'T-2']) { db.upsertTicket({ id, source: 'test', title: id, job: 'build', intent: 'open' }); db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
   const error = 'spawn git ENOENT';
-  await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal' });
-  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal' });
+  await askFailure(db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
+  const two = await askFailure(db, { ticket: 'T-2', run: 'T-2#1', sid: 'build/make', error, kind: 'fatal', class: 'owner' });
   assert.deepEqual(two.joins, { ticket: 'T-1', round: 1 });
+});
+
+// OSS-4214 (run OSS-4214#1798000443641-23, step build/make) ended on "$.question: expected object, got string" after every resend.
+test('a question given as one text is read as that question, with no resend and no question to the owner', async () => {
+  const line = 'RESULT: {"status":"done","result":"built","question":"Which look do you want?"}';
+  const { a, calls } = agent([line]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(calls.length, 1, 'no resend');
+  assert.deepEqual(r.question, { text: 'Which look do you want?' });
+  assert.equal(parseResult('RESULT: {"status":"done","result":"ok","question":"  "}').question, undefined);
+  assert.throws(() => parseResult('RESULT: {"status":"done","question":7}'), /question/);
+});
+
+// OSS-4352 (run OSS-4352#1798054266802-20, step review/review) ended on "agent gave no RESULT line" after every resend.
+test('a RESULT line the agent decorated or put after words is still read', () => {
+  const body = '{"status":"done","result":"ok"}';
+  for (const line of [`RESULT: ${body}`, `**RESULT:** ${body}`, `\`RESULT: ${body}\``, `- RESULT: ${body}`, `> RESULT: ${body}`, `All checked. RESULT: ${body}`, `result: ${body}`]) {
+    assert.equal(parseResult(`text\n${line}\n`).result, 'ok', line);
+  }
+  assert.throws(() => parseResult('the RESULT was fine'), /no RESULT line/);
+});
+
+// AST-3469 (run AST-3469#1798063862116-37, step build/make) ended on "agent gave no RESULT line" after every resend.
+test('a final message that is the bare result object, or a RESULT line under a heading mark, is read', () => {
+  const body = '{"status":"done","result":"built"}';
+  assert.equal(parseResult(`Pushed.\n${body}\n`).result, 'built');
+  assert.equal(parseResult(`${body}`).status, 'done');
+  assert.equal(parseResult(`\`\`\`json\n${body}\n\`\`\``).result, 'built');
+  assert.equal(parseResult(`## RESULT: ${body}`).result, 'built');
+  assert.equal(parseResult(`### **RESULT:** ${body}`).result, 'built');
+  assert.throws(() => parseResult('{"note":"no status here"}'), /no RESULT line/);
+  assert.throws(() => parseResult('{"status":"maybe"}'), /no RESULT line/);
+});
+
+test('a resend after no RESULT line names the exact line to send, and the bare object ends the run without it', async () => {
+  const { a, calls } = agent(['Done. Everything is pushed.', GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.match(calls[1].input, /no line that starts with RESULT:/);
+  assert.match(calls[1].input, /RESULT: \{"status":"done","result":/);
+  const bare = agent(['{"status":"done","result":"ok"}']);
+  assert.equal((await bare.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} })).result, 'ok');
+  assert.equal(bare.calls.length, 1, 'no resend');
+});
+
+test('a RESULT line with plain text after it is sent back with the contract example, not read as done', async () => {
+  assert.throws(() => parseResult('RESULT: I could not push the branch'), /RESULT line is not JSON/);
+  const named = '{"status":"done","result":"r","lines":[{"line":1,"result":"met"}]}';
+  assert.equal(parseResult(`RESULT: ${named}\nRESULT: sorry`).result, 'r');
+  const { a, calls } = agent(['RESULT: I could not push the branch', GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 2, 'one resend');
+  assert.match(calls[1].input, /RESULT line is not JSON/);
+  assert.match(calls[1].input, /RESULT: \{"status":"done","result":/);
+  const stuck = agent(['RESULT: nothing to report']);
+  await assert.rejects(stuck.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /not JSON/.test(e.message));
+  assert.equal(stuck.calls.length, 1 + RESULT_RESENDS);
+});
+
+// AST-3435 (run AST-3435#1798106611454-32, step build/make) ended on "agent gave no RESULT line" after every resend: the last turn of
+// the session held no words, so the final text was empty while an earlier message held the line.
+test('a RESULT line in an earlier message is read when the final text is empty, with no resend and no question', async () => {
+  const stream = (final, ...before) => [{ type: 'system', subtype: 'init', session_id: 's1' },
+    ...before.map(t => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } })),
+    { type: 'result', subtype: 'success', result: final, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }].map(o => JSON.stringify(o)).join('\n') + '\n';
+  const calls = [];
+  const a = cliAgent({ run: async () => { calls.push(1); return stream('', 'Batches are pushed.\n' + GOOD, 'Waiting on the helpers.'); } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+  const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
+  await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
 });

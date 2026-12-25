@@ -1,6 +1,8 @@
 // Remote slots (adapters.agent.remoteSlots): a run placed on another machine sends its agent steps through one plugged-in command,
 // and its work comes back over the ticket branch. A job that was not taken, a stop and a dead job process lose no work.
-import { test } from 'node:test';
+import { isPrPace, WRITE_PACE_WORDS } from '../src/error-kind.mjs';
+import { test, before, after } from 'node:test';
+import { diagnose } from '../src/diagnose.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSync, writeFileSync } from 'node:fs';
@@ -10,16 +12,23 @@ import { open } from '../src/db.mjs';
 import { NOCELL } from '../adapters/agent/remote.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { repoMarkOf, releaseRepoMarks, jobRepos } from '../adapters/agent/remote.mjs';
 import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
-import { farFailed, OUT } from '../adapters/agent/cells.mjs';
+import { farFailed, OUT, dropWrongStays } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
-import { seenFaults, signedInSeen } from '../src/seen-build.mjs';
+import { seenFaults, signedInSeen, macSeen, engineSeen } from '../src/seen-build.mjs';
+import { explainer } from '../src/router.mjs';
+import { layoutOf } from '../src/lanes.mjs';
 import { pictured } from '../src/pictures.mjs';
 import { runJob } from '../src/runner.mjs';
 import { remember, forget, MASK } from '../src/secrets.mjs';
+import { noHooks } from './fixtures/no-hooks.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
+// The fixture's repositories are throwaway ones in a temp folder. A push hook the machine sets for real work (it refuses every
+// branch but the one a job owns) must not judge them: git there reads no hooks folder but an empty one, and nothing else changes.
+noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 // A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
@@ -62,10 +71,12 @@ if (e.FAKE_MODE === 'laneOnly') { process.stderr.write('[runner] lane=remote acc
 if (e.FAKE_MODE === 'rejected') { process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma\\n'); process.exit(1); }
 process.stderr.write('[runner] job abc12345 is queued on the job service\\n[runner] job abc12345 is running on the job service\\n');
 if (rest.includes('--steps')) process.stderr.write('[runner] step Reading src/app.mjs\\n[runner] step ' + (e.FAKE_STEP_TEXT ?? 'Running the tests') + '\\n');
+if (e.FAKE_NO_NEWLINE) process.stderr.write('[runner] step Last words');
 if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); process.exit(1); }
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
 else if (e.FAKE_MODE === 'other') process.stdout.write('RESULT: {"status":"blocked","result":"Which colour should the badge be?","class":"brand","suggestion":"Blue","evidence":"The ticket does not say"}\\n');
+else if (e.FAKE_MODE === 'mac') process.stdout.write('RESULT: {"status":"blocked","needs":"engine","result":"it needs a Mac to build the Mac app"}\\n');
 else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":"engine","result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -95,7 +106,7 @@ else {
       const c = join(work, 'c');
       if (e.FAKE_MODE === 'late') { g(c, 'add', 'too-late.txt'); g(c, 'commit', '-q', '-m', 'finished after the saver'); }
       execFileSync('bash', ['-c', /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1]], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+      process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
       process.exit(0);
     }
     process.stderr.write('[runner] lane=remote account=service model=default cost=not reported\\n[runner] job failed: timed out\\n'); process.exit(1);
@@ -116,7 +127,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     g(m, 'add', '.'); g(m, 'commit', '-q', '-m', 'a push while the job ran'); g(m, 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     const c = join(work, 'c');
     if (e.FAKE_MODE === 'refused') {
-      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n'); process.exit(1); }
+      try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n'); process.exit(1); }
     }
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
@@ -127,27 +138,32 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
       process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
       process.exit(0);
     }
-    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+    process.stdout.write('RESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n');
+  } else if (e.FAKE_MODE === 'prepush' || e.FAKE_MODE === 'prepush13') {
+    // The repository's push check refuses the push (the branch did not move). The next try, told the faults, pushes.
+    if (prompt.includes('Fix these faults first')) { writeFileSync(join(work, 'c', 'fixed.txt'), prompt); g(join(work, 'c'), 'add', '.'); g(join(work, 'c'), 'commit', '-q', '-m', 'fix the faults'); g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch')); process.stdout.write('RESULT: {"status":"done","result":"fixed","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(0); }
+    const n = e.FAKE_MODE === 'prepush' ? 3 : 13;
+    process.stderr.write('prepush: ' + n + ' fault(s)\\n  - tests/a.test.mjs: no test reaches src/a.mjs\\nerror: failed to push some refs to \\'origin\\'\\n'); process.exit(1);
   } else if (e.FAKE_MODE === 'rewrote') {
     // The job rewrites the branch (as a rebase on main does) while nobody else pushes: its plain push is no fast-forward, so the
     // remote refuses it, and the job ends with exit 1.
     const c = join(work, 'c');
     g(c, 'checkout', '-q', '--orphan', 'rewritten'); g(c, 'commit', '-q', '-m', 'the same work on a new base');
-    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
-  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + made + '"}\\n');
-  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt"}\\n');
+    try { g(c, 'push', 'origin', 'HEAD:' + arg('--branch')); } catch (x) { process.stderr.write(String(x.stderr)); process.stdout.write('RESULT: {"status":"done","result":"rebased","leftOut":[],"commit":"' + g(c, 'rev-parse', 'HEAD').trim() + '"}\\n'); process.exit(1); }
+  } else if (e.FAKE_MODE === 'unpushed') process.stdout.write('NOT PUSHED: the push hook refused the branch.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + made + '"}\\n');
+  else if (e.FAKE_MODE === 'unnamed') process.stdout.write('NOT PUSHED.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[]}\\n');
   // review: a step that reads only: no commit, no push, and no commit field. forgot: the same from a build, which names "commit": null
   // once the engine sends the step there again for it.
   // headtyped: nothing pushed, the branch did not move, and the commit named has the start of the branch head and a made-up rest.
   else if (e.FAKE_MODE === 'headtyped') process.stdout.write('RESULT: {"status":"done","result":"took the pictures","commit":"' + g(join(work, 'c'), 'rev-parse', 'HEAD~1').trim().slice(0, 7) + '0'.repeat(33) + '"}\\n');
   else if (e.FAKE_MODE === 'review' || (e.FAKE_MODE === 'forgot' && !again)) process.stdout.write('RESULT: {"status":"done","result":"every line is met"}\\n');
-  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
-  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","commit":null}\\n');
+  else if (e.FAKE_MODE === 'forgot') process.stdout.write('RESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
+  else if (e.FAKE_MODE === 'none') process.stdout.write('Main already holds it.\\nRESULT: {"status":"done","result":"nothing to add","leftOut":[],"commit":null}\\n');
   else if (e.FAKE_MODE !== 'shots') {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // mistyped: the push worked, and the commit named has the right start and a made-up rest.
     const typed = e.FAKE_MODE === 'mistyped' ? made.slice(0, 7) + (made[7] === 'a' ? 'b' : 'a').repeat(33) : made;
-    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","commit":"' + typed + '"}\\n');
+    process.stdout.write('I added the file.\\nRESULT: {"status":"done","result":"added made-there.txt","leftOut":[],"commit":"' + typed + '"}\\n');
   } else {
     g(join(work, 'c'), 'push', '-q', 'origin', 'HEAD:' + arg('--branch'));
     // A build of a screen: two pictures in the checkout, not committed with the work, pushed with the command the note gives.
@@ -233,12 +249,12 @@ test('placement: a run whose longest agent step is longer than the other machine
 
 test('the command gets the job without the job tag, the answer comes back, and each kind of end is told apart', async () => {
   const w = world();
-  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  const base = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'do it on another machine', timeoutMs: 600_000, permissionMode: 'bypassPermissions', caller: 'of:T-1' };
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const base = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'do it on another machine', timeoutMs: 600_000, permissionMode: 'bypassPermissions', caller: 'of:T-1' };
   const notes = [];
   const text = await remoteCall({ ...base, env: { ...w.env('ok'), OF_JOB_TAG: 'tag-1' }, onNote: n => notes.push(n) });
   assert.match(text, /RESULT: \{"status":"done"/);
-  assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/T-1', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true, steps: false });
+  assert.deepEqual(JSON.parse(w.said()[0].slice(4)), { repo: 'r', branch: 'of/b-cd4a8a25abc2', timeout: '10', mode: 'bypassPermissions', model: null, caller: 'of:T-1', cwd: realpathSync(w.repo), tag: null, told: true, steps: false });
   assert.deepEqual(notes, ['Queued on the other machine (job abc12345)', 'Running on the other machine (job abc12345)']);
   await assert.rejects(remoteCall({ ...base, env: w.env('busy') }), e => e.remoteDown === true && /no account has room/.test(e.message));
   // A runner with no remote service part names the job service in its last lane: that lane's words come first on the card (a copy
@@ -276,8 +292,8 @@ test('with steps: false the command gets no --steps, and no step line is read', 
 
 test('a runner that refuses --steps as an unknown argument gets the same job without it at once, and no more --steps after', async () => {
   const w = world();
-  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  const notes = [], call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' }, onNote: n => notes.push(n) };
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const notes = [], call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, steps: true, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' }, onNote: n => notes.push(n) };
   assert.match(await remoteCall(call), /RESULT: \{"status":"done"/);
   assert.equal(w.said()[0], 'unknown --steps');
   assert.equal(JSON.parse(w.said()[1].slice(4)).steps, false, 'the same job again, without --steps');
@@ -288,10 +304,31 @@ test('a runner that refuses --steps as an unknown argument gets the same job wit
   assert.equal(JSON.parse(w.said()[2].slice(4)).steps, false);
 });
 
+test('a refusal of --steps lasts ten minutes: the next job after that asks for the live steps again', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const t0 = Date.now() + 86_400_000, notes = [];
+  const call = { cmd: [...w.cmd, 'expiry'], cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, steps: true, onNote: n => notes.push(n) };
+  await remoteCall({ ...call, now: () => t0, env: { ...w.env('ok'), FAKE_UNKNOWN: '--steps' } });
+  await remoteCall({ ...call, now: () => t0 + 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, false, 'still dropped a minute later');
+  await remoteCall({ ...call, now: () => t0 + 11 * 60_000, env: w.env('ok') });
+  assert.equal(JSON.parse(w.said().filter(l => l.startsWith('run ')).at(-1).slice(4)).steps, true, 'asked again after ten minutes');
+  assert.ok(notes.includes('Running the tests'), 'its step lines reach the card');
+});
+
+test('a last step line with no newline, written as the job ends, still reaches the card', async () => {
+  const w = world();
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const notes = [];
+  await remoteCall({ cmd: [...w.cmd, 'nonl'], cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_NO_NEWLINE: '1' }, onNote: n => notes.push(n) });
+  assert.equal(notes.at(-1), 'Last words');
+});
+
 test('a runner that refuses --caller gets the job without it; any other unknown argument is still a refusal', async () => {
   const w = world();
-  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--caller' } };
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, caller: 'of:T-1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--caller' } };
   await remoteCall(call);
   assert.deepEqual([w.said()[0], JSON.parse(w.said()[1].slice(4)).caller], ['unknown --caller', null]);
   await assert.rejects(remoteCall({ ...call, model: 'm1', env: { ...w.env('ok'), FAKE_UNKNOWN: '--model' } }), e => e.remoteDown === true && /unknown argument --model/.test(e.refused), 'a flag the step asked for is not dropped');
@@ -313,11 +350,11 @@ test('a refused --steps holds no ticket, uses no try and does not pause the othe
 
 test('a step line that holds a 1Password value of the step reaches the card masked', async () => {
   const w = world(), secret = 'fake-vault-value-7731';
-  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
   remember(secret);
   try {
     const notes = [];
-    await remoteCall({ cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_STEP_TEXT: `Running curl -H "key: ${secret}"` }, onNote: n => notes.push(n) });
+    await remoteCall({ cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, steps: true, env: { ...w.env('ok'), FAKE_STEP_TEXT: `Running curl -H "key: ${secret}"` }, onNote: n => notes.push(n) });
     assert.equal(notes.at(-1), `Running curl -H "key: ${MASK}"`);
     assert.ok(!notes.some(n => n.includes(secret)));
   } finally { forget(); }
@@ -354,7 +391,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   const local = async (cmd, args, o) => {
     if (cmd !== 'git') { here.push(cmd); prompts.push(o?.input); return answer; }
     // A transfer that breaks: the ticket branch cannot be fetched from fetch number `cut.downFrom` on.
-    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw new Error('the network is down'); }
+    if (args.includes('fetch') && args.some(a => /^\+refs\/heads\/(?!main:).*:refs\/remotes\//.test(String(a)))) { cut.fetches++; if (cut.fetches >= cut.downFrom) throw cut.error ?? new Error('the network is down'); }
     return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
   };
   const saved = { ...process.env };
@@ -406,7 +443,7 @@ test('a ticket branch an earlier run left on the remote, parted from the fresh w
     sh(w.repo, 'checkout', '-q', '-b', 'old');
     writeFileSync(join(w.repo, 'old.txt'), 'an earlier run\n');
     sh(w.repo, 'add', '.'); sh(w.repo, 'commit', '-q', '-m', 'an earlier run');
-    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
     sh(w.repo, 'checkout', '-q', 'main');
     // merged: main took the earlier run's change as a squash; unmerged: main moved on without it.
     if (left === 'merged') sh(w.repo, 'merge', '-q', '--squash', 'old');
@@ -424,7 +461,7 @@ test('a ticket branch an earlier run left on the remote, parted from the fresh w
       assert.ok(existsSync(join(dir, 'made-there.txt')), `${left}: the work made there came back`);
       assert.ok(existsSync(join(dir, 'b.txt')), `${left}: the worktree keeps fresh main`);
       assert.ok(existsSync(join(dir, 'old.txt')), `${left}: the earlier run's change is kept`);
-      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
       const lines = sh(dir, 'log', '--format=%s').split('\n');
       assert.equal(lines.filter(l => l === 'an earlier run').length, left === 'merged' ? 0 : 1, `${left}: a stale copy is replaced, unmerged work is merged in`);
     } finally { rig.done(); }
@@ -437,7 +474,7 @@ test('a ticket branch on the remote that conflicts with a fresh worktree: the ea
   const w = world();
   sh(w.repo, 'checkout', '-q', '-b', 'old');
   writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
-  sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+  sh(w.repo, 'commit', '-q', '-am', 'an earlier run'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
   sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
   writeFileSync(join(w.repo, 'a.txt'), 'main\n');
   sh(w.repo, 'commit', '-q', '-am', 'main moves on'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:main');
@@ -451,7 +488,7 @@ test('a ticket branch on the remote that conflicts with a fresh worktree: the ea
     assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'the earlier run\n', 'the earlier run\'s work is kept');
     assert.ok(existsSync(join(dir, 'made-there.txt')), 'the work made there came back');
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'no merge is left half done');
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
   } finally { rig.done(); }
 });
 
@@ -465,14 +502,14 @@ test('a ticket branch on the remote whose work conflicts with work of the worktr
     sh(w.repo, 'checkout', '-q', '-b', 'old');
     writeFileSync(join(w.repo, 'a.txt'), 'the earlier run\n');
     at(newer === 'worktree' ? 1_800_000_000 : 1_800_009_000, 'commit', '-q', '-am', 'the run there');
-    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
+    sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
     sh(w.repo, 'checkout', '-q', 'main'); sh(w.repo, 'branch', '-q', '-D', 'old');
     // A stopped run left a local ticket branch with commits only this machine has; the new worktree carries on from it.
-    sh(w.repo, 'checkout', '-q', '-b', 'of/T-1');
+    sh(w.repo, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
     writeFileSync(join(w.repo, 'a.txt'), 'here only\n');
     at(1_800_005_000, 'commit', '-q', '-am', 'work only here');
     sh(w.repo, 'checkout', '-q', 'main');
-    const there = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), here = sh(w.repo, 'rev-parse', 'of/T-1').trim();
+    const there = sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), here = sh(w.repo, 'rev-parse', 'of/b-cd4a8a25abc2').trim();
     const rig = agentRig(w, 'ok');
     try {
       const out = await rig.go();
@@ -482,9 +519,9 @@ test('a ticket branch on the remote whose work conflicts with work of the worktr
       assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), newer === 'worktree' ? 'here only\n' : 'the earlier run\n', `${newer}: the newer work goes on`);
       assert.ok(existsSync(join(dir, 'made-there.txt')), `${newer}: the work made there came back`);
       assert.equal(sh(dir, 'status', '--porcelain').trim(), '', `${newer}: no merge is left half done`);
-      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
       const kept = newer === 'worktree' ? there : here;
-      assert.equal(sh(w.repo, 'rev-parse', `refs/parted/of/T-1/${kept.slice(0, 12)}`).trim(), kept, `${newer}: the other side's work is kept`);
+      assert.equal(sh(w.repo, 'rev-parse', `refs/parted/of/b-cd4a8a25abc2/${kept.slice(0, 12)}`).trim(), kept, `${newer}: the other side's work is kept`);
     } finally { rig.done(); }
   }
 });
@@ -511,7 +548,7 @@ test('a build whose branch moved and whose typed commit id has a right start and
   try {
     const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: BUILD, step: BUILD.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
     assert.equal(out.status, 'done');
-    assert.equal(out.commit, sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the head of the fetched branch is the commit');
+    assert.equal(out.commit, sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'the head of the fetched branch is the commit');
   } finally { rig.done(); }
 });
 
@@ -520,7 +557,7 @@ test('a step that left the branch where it was and named an id with the head\'s 
   try {
     const out = await rig.agent.run({ db: rig.db, run: 'T-1#1', runbook: REVIEW, step: REVIEW.steps[0], ticket: rig.db.ticket('T-1'), outputs: {} });
     assert.equal(out.status, 'done');
-    const head = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    const head = sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim();
     assert.equal(head, sh(w.origin, 'rev-parse', 'refs/heads/main').trim(), 'the branch did not move');
     assert.equal(out.commit, head, 'the head of the branch is the commit');
   } finally { rig.done(); }
@@ -678,7 +715,7 @@ test('holds for a short outage raise no alarm, however many: a hold once it has 
     rig.db.kv(`${PLACE}T-1#1`, 'remote');
     assert.equal((await rig.go()).result, 'added made-there.txt');
     assert.equal(downAlarms(rig.db).length, 0, 'a finished step there closes the alarm');
-    assert.equal(JSON.parse(rig.db.kv("recover:engine:remote-down")).at.length, 1, "one recovery is kept: the line that says it is back");
+    assert.equal(JSON.parse(rig.db.alarmRows().find(a => a.key === "engine:remote-down").recovered_at).length, 1, "one recovery is kept: the line that says it is back");
     assert.equal(rig.db.kv(OUT), null);
   } finally { rig.done(); }
 });
@@ -786,8 +823,8 @@ test('answers the job runner gave again from its store are no failure of the oth
 
 test('the job runner\'s lane line alone is still the reason', async () => {
   const w = world();
-  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/T-1');
-  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/T-1', prompt: 'p', timeoutMs: 600_000, env: { ...w.env('unreachable'), FAKE_MODE: 'laneOnly' } };
+  sh(w.repo, 'push', '-q', 'origin', 'HEAD:of/b-cd4a8a25abc2');
+  const call = { cmd: w.cmd, cwd: w.repo, repo: 'r', branch: 'of/b-cd4a8a25abc2', prompt: 'p', timeoutMs: 600_000, env: { ...w.env('unreachable'), FAKE_MODE: 'laneOnly' } };
   await assert.rejects(remoteCall(call), e => /\(exit 7\): \[runner\] lane=remote account=service model=default cost=not reported$/.test(e.message));
 });
 
@@ -817,6 +854,7 @@ test('a step there that needs the engine machine: the run loses its place, asks 
     const e = await rig.go().catch(x => x);
     assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.remote, true);
+    assert.equal(e.lacks, true, 'a try that ends in the other machine lacks adds no fault to the step');
     assert.equal(e.blocked, undefined, 'no question to the owner');
     assert.equal(e.retryAt, rig.now());
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
@@ -980,9 +1018,23 @@ test('a branch that does not come back is a transfer fault: the step waits, asks
   } finally { rig.done(); }
 });
 
+test('a turn of the write limiter while the work comes back keeps its own words and time, so it holds no other run', async () => {
+  const w = world(), rig = agentRig(w, 'shots');
+  try {
+    rig.cut.downFrom = 1;
+    rig.cut.error = Object.assign(new Error(`${WRITE_PACE_WORDS}: the next try is at 19:43 UTC.`), { retryAt: 7 });
+    const e = await rig.go().catch(x => x);
+    assert.ok(isPrPace(e), e.message);
+    assert.equal(e.retryAt, 7, 'the time the limiter gave');
+    rig.cut.downFrom = Infinity;
+    assert.equal((await rig.go()).status, 'done');
+    assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the job ran once: its answer was kept');
+  } finally { rig.done(); }
+});
+
 // The runner refuses a brief that names a push to any branch but the ticket's (0.69.4 named a second pictures branch: every job refused).
 test('the full brief of a repository step passes the job runner\'s own check, and a run with no repository is told to push nothing', () => {
-  const branch = 'of/T-1', note = remoteNote(branch);
+  const branch = 'of/b-cd4a8a25abc2', note = remoteNote(branch);
   assert.deepEqual(otherPushes(note, branch), []);
   assert.ok([...note.matchAll(/git push origin HEAD:(\S+?)`/g)].length >= 2, 'the work and the pictures both go to the ticket branch');
   assert.deepEqual(otherPushes(homeNote(), 'main'), []);
@@ -1080,15 +1132,15 @@ test('jobs that fail there in a row with the same words: new runs stop going the
 test('failures there with different words, or of a refused push, are no row: placements go on', () => {
   const db = open(':memory:', { now: () => 1e12 });
   const fault = (words, more = {}) => Object.assign(new Error(`the job on the other machine failed (exit 1): ${words}`), { kind: 'transient', remote: true, ...more });
-  for (const words of ['the model call failed', 'no room on the disk', 'the model call failed']) farFailed(db, 'T-1#1', fault(words), 300, 'of/T-1');
+  for (const words of ['the model call failed', 'no room on the disk', 'the model call failed']) farFailed(db, 'T-1#1', fault(words), 300, 'of/b-cd4a8a25abc2');
   assert.equal(db.kv(DOWN), null, 'different words in between');
-  for (let i = 0; i < FAILS_IN_ROW + 1; i++) farFailed(db, 'T-1#1', fault('failed to push some refs', { pushRefused: true }), 300, 'of/T-1');
+  for (let i = 0; i < FAILS_IN_ROW + 1; i++) farFailed(db, 'T-1#1', fault('failed to push some refs', { pushRefused: true }), 300, 'of/b-cd4a8a25abc2');
   assert.equal(db.kv(DOWN), null, 'a refused push is its branch\'s fault');
   // The same words from jobs of different tickets are equal: the branch and the numbers in them are not compared.
-  farFailed(db, 'T-1#1', fault('the model call failed'), 300, 'of/T-1');
+  farFailed(db, 'T-1#1', fault('the model call failed'), 300, 'of/b-cd4a8a25abc2');
   for (let i = 2; i <= FAILS_IN_ROW; i++) farFailed(db, `T-${i}#1`, fault(`job ${i}00${i} on of/T-${i}: the model call failed`), 300, `of/T-${i}`);
   assert.equal(db.kv(DOWN), null, 'the first of these had other words');
-  farFailed(db, 'T-9#1', fault('job 9009 on of/T-9: the model call failed'), 300, 'of/T-9');
+  farFailed(db, 'T-9#1', fault('job 9009 on of/b-f5d132d4bb1d: the model call failed'), 300, 'of/b-f5d132d4bb1d');
   assert.equal(Number(db.kv(DOWN)), 1e12 + 300_000);
   assert.match(cellView(db, { remote: remoteOf({ cmd: ['job'], slots: 1, repos: ['r'] }), total: 2 }).remoteDownReason, /^the job on the other machine failed .*the model call failed \(3 jobs in a row failed there with the same words\)$/);
   assert.equal(JSON.parse(db.kv(OUT)).since, 1e12, 'the hold starts the count of time out');
@@ -1107,7 +1159,7 @@ test('a row of failures there: the card and the alarm begin with what the job ru
   assert.match(card.slice(0, 120), /^settled: no answer from the job service after the request left \(TypeError\)/);
   assert.match(card, /3 jobs in a row failed there with the same words/);
   now += 61_000;
-  farFailed(db, 'T-9#1', fault(), 60, 'of/T-9');
+  farFailed(db, 'T-9#1', fault(), 60, 'of/b-f5d132d4bb1d');
   const alarms = db.alarms().filter(a => a.key === 'engine:remote-down');
   assert.equal(alarms.length, 1);
   assert.match(alarms[0].text, /has taken no job for 1 minute: settled: no answer from the job service/);
@@ -1134,11 +1186,22 @@ test('a push the remote refused because the branch moved is a fault of that tick
     assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.remote, true, 'no outage of either machine');
     assert.equal(e.pushRefused, true);
-    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
-    assert.match(e.message, new RegExp(`branch of/T-1 was refused: the branch moved to ${tip.slice(0, 12)}`));
+    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim();
+    assert.match(e.message, new RegExp(`branch of/b-cd4a8a25abc2 was refused: the branch moved to ${tip.slice(0, 12)}`));
     assert.match(e.message, /its commit [0-9a-f]{12} is not on it/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place');
   } finally { rig.done(); }
+});
+
+test('a push refused because the branch moved carries the cause branch-parted, and a rewrite does not', async () => {
+  for (const [mode, cause] of [['refused', 'branch-parted'], ['rewrote', undefined]]) {
+    const rig = agentRig(world(), mode);
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.equal(e.faultCause, cause, mode);
+      if (cause) assert.equal(diagnose(rig.db, { ticket: 'T-1', run: 'T-1#1', sid: 'build/make', error: e.message, kind: e.kind, cause: e.faultCause }).kind, cause);
+    } finally { rig.done(); }
+  }
 });
 
 test('a refused push to a branch that did not move says the job rewrote the branch, and the next try runs here', async () => {
@@ -1148,9 +1211,9 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.remote, true, 'no outage of either machine');
     assert.equal(e.pushRefused, true);
-    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim();
+    const tip = sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim();
     assert.equal(tip, sh(w.origin, 'rev-parse', 'refs/heads/main').trim(), 'the branch on the remote did not move');
-    assert.match(e.message, new RegExp(`branch of/T-1 was refused: the job rewrote the branch\\. The branch still holds ${tip.slice(0, 12)}, the commit the job started from`));
+    assert.match(e.message, new RegExp(`branch of/b-cd4a8a25abc2 was refused: the job rewrote the branch\\. The branch still holds ${tip.slice(0, 12)}, the commit the job started from`));
     assert.match(e.message, /The next try runs on this machine/);
     assert.doesNotMatch(e.message, /the branch moved/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
@@ -1160,6 +1223,39 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1, 'the same job did not run there again');
   } finally { rig.done(); }
+});
+
+for (const [mode, n] of [['prepush', 3], ['prepush13', 13]]) test(`a push the repository's push check refused (${n} faults) keeps no ticket on this machine, names the push check and tells the next try the faults`, async () => {
+  const w = world(), rig = agentRig(w, mode);
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.pushRefused, true);
+    assert.match(e.message, /the push check of the repository refused the push/);
+    assert.match(e.message, new RegExp(`prepush: ${n} fault\\(s\\)`));
+    assert.doesNotMatch(e.message, /rewrote/);
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place: it may run on any machine');
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket is not kept on the engine machine');
+    assert.match(rig.db.kv('pushfaults:T-1'), new RegExp(`^prepush: ${n} fault\\(s\\)`));
+    const out = await rig.go();
+    assert.equal(out.result, 'fixed', 'the next try, sent there again, was told the faults');
+    assert.equal(rig.db.kv('pushfaults:T-1'), null, 'the faults are dropped once a push passed');
+    assert.deepEqual(rig.here, []);
+  } finally { rig.done(); }
+});
+
+test('the update drops once the stay-here mark a push check refusal got, and keeps the one a non-fast-forward refusal got', () => {
+  const db = open(':memory:');
+  const w = (ticket, text) => db.alarm({ key: `a:${ticket}`, ticket, text });
+  w('T-8', 'the push of the other machine to the branch of/b-44b179f3e383 was refused: the job rewrote the branch. The next try runs on this machine. prepush: 3 fault(s)');
+  w('T-7', 'the push of the other machine to the branch of/b-3dd2fe2950b2 was refused: the job rewrote the branch. The next try runs on this machine. ! [rejected] HEAD -> of/b-3dd2fe2950b2 (non-fast-forward)');
+  db.runsOf = t => [{ id: `${t}#1` }];
+  db.kv(`${PLACE}T-8#1`, STAYS); db.kv(`${PLACE}T-7#1`, STAYS);
+  assert.equal(dropWrongStays(db), 1);
+  assert.equal(db.kv(`${PLACE}T-8#1`), null);
+  assert.equal(db.kv(`${PLACE}T-7#1`), STAYS);
+  db.kv(`${PLACE}T-8#1`, STAYS);
+  assert.equal(dropWrongStays(db), 0, 'once');
+  assert.equal(db.kv(`${PLACE}T-8#1`), STAYS);
 });
 
 test('a job the command settled (exit 5, do not re-run): the same request is never sent again, and after two tries with no answer the step runs here', async () => {
@@ -1191,15 +1287,15 @@ test('a job stopped at its limit there keeps its commits, and the next try runs 
     assert.equal(e.limitHit, true, e.message);
     assert.equal(e.kind, 'transient');
     assert.equal(e.remote, true, 'no outage of either machine');
-    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/T-1 and in this worktree; edits it had not committed are lost with its checkout there\. The next try runs on this machine/);
+    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/b-cd4a8a25abc2 and in this worktree; edits it had not committed are lost with its checkout there\. The next try runs on this machine/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
     assert.match(rig.db.kv(`${HERE}T-1`), /^its job there was stopped at the 10-minute limit of the step/, 'and so does every later run of the ticket');
     assert.equal(rig.db.kv(FAILS), null, 'a job stopped at its limit is no failure of that machine');
     // The commit the stopped job made is on the ticket's branch and in the run's worktree; its edit with no commit is not.
     const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
     assert.ok(existsSync(join(dir, 'made-there.txt')) && !existsSync(join(dir, 'half-done.txt')));
     const ticket = rig.db.ticket('T-1');
     assert.equal(placeRun(rig.db, { ...ticket, id: 'T-1' }, { remote: rig.agent.remoteSlots, total: 3 }), 'local', 'a new run of the ticket is placed here from the start');
@@ -1216,13 +1312,13 @@ test('a job stopped at its limit there keeps its edits that no commit held: the 
   try {
     const e = await rig.go().catch(x => x);
     assert.equal(e.limitHit, true, e.message);
-    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/T-1 and in this worktree; the edits it had not committed 4 minutes before the stop are in this worktree, with no commit\. The next try runs on this machine/);
+    assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/b-cd4a8a25abc2 and in this worktree; the edits it had not committed 4 minutes before the stop are in this worktree, with no commit\. The next try runs on this machine/);
     assert.match(rig.db.kv(`${HERE}T-1`), /this worktree holds the commits it made and, with no commit, the edits it had not committed$/);
     // The saver's commit left the branch again: the branch and the worktree hold the job's own commit, and the edit is in the
     // worktree with no commit. An edit made after the saver ran is gone.
     const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '?? half-done.txt');
     assert.equal(readFileSync(join(dir, 'half-done.txt'), 'utf8'), 'no commit holds this\n');
     assert.ok(!existsSync(join(dir, 'too-late.txt')));
@@ -1243,14 +1339,14 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   assert.equal(jobMinutes(60 * 60_000, 120), 60, 'a 60-minute step: a 60-minute job');
   assert.equal(jobMinutes(9 * 3_600_000, 120), 120, 'never longer than the longest job the other machine takes');
   assert.equal(jobMinutes(0, 120), 120, 'a step with no limit of its own gets the longest job');
-  const note = remoteNote('of/T-1', 60);
+  const note = remoteNote('of/b-cd4a8a25abc2', 60);
   assert.match(note, /This job is stopped 60 minutes after it starts, and its checkout is removed then\. Before any other work, start this command/);
-  assert.ok(note.includes(`\`${SAVE_EDITS('of/T-1', 60)}\``) && SAVE_EDITS('of/T-1', 60).includes(`+ ${56 * 60} - $(date +%s) )); [ $s -gt ${56 * 60} ] && s=${56 * 60}; [ $s -lt -240 ] && s=${56 * 60}; [ $s -lt 0 ] && s=0; sleep $s; git add -A -- . ":!.proof" ":!.report"; GIT_AUTHOR_NAME="Outcome Factory" GIT_AUTHOR_EMAIL=noreply@outcome-factory.invalid GIT_COMMITTER_NAME="Outcome Factory" GIT_COMMITTER_EMAIL=noreply@outcome-factory.invalid git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/T-1 ;`), 'the saver runs 4 minutes before the stop, commits as the board, and leaves out the notes of the run');
-  assert.match(SAVE_EDITS('of/T-1', 2), /\+ 60 - \$\(date \+%s\) \)\); \[ \$s -gt 60 \]/, 'a short job: at its half');
+  assert.ok(note.includes(`\`${SAVE_EDITS('of/b-cd4a8a25abc2', 60)}\``) && SAVE_EDITS('of/b-cd4a8a25abc2', 60).includes(`+ ${56 * 60} - $(date +%s) )); [ $s -gt ${56 * 60} ] && s=${56 * 60}; [ $s -lt -240 ] && s=${56 * 60}; [ $s -lt 0 ] && s=0; sleep $s; git add -A -- . ":!.proof" ":!.report"; GIT_AUTHOR_NAME="Outcome Factory" GIT_AUTHOR_EMAIL=noreply@outcome-factory.invalid GIT_COMMITTER_NAME="Outcome Factory" GIT_COMMITTER_EMAIL=noreply@outcome-factory.invalid git commit -q --no-verify -m "${UNFINISHED_MARK}"; git push -q origin HEAD:of/b-cd4a8a25abc2 ;`), 'the saver runs 4 minutes before the stop, commits as the board, and leaves out the notes of the run');
+  assert.match(SAVE_EDITS('of/b-cd4a8a25abc2', 2), /\+ 60 - \$\(date \+%s\) \)\); \[ \$s -gt 60 \]/, 'a short job: at its half');
   assert.match(note, /When that commit is already there as you finish, leave it: commit and push on top of it as before/);
   assert.match(note, /Still commit and push after each part of the work/);
-  assert.deepEqual(otherPushes(note, 'of/T-1'), [], 'a job runner takes the brief: it names no push to another branch');
-  assert.doesNotMatch(remoteNote('of/T-1'), /This job is stopped/);
+  assert.deepEqual(otherPushes(note, 'of/b-cd4a8a25abc2'), [], 'a job runner takes the brief: it names no push to another branch');
+  assert.doesNotMatch(remoteNote('of/b-cd4a8a25abc2'), /This job is stopped/);
   const db = open(':memory:'), remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'], timeoutMin: 120 });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 't' });
   const book = { steps: [{ id: 'make', kind: 'agent', timeout: 121 * 60 }] }, limitMs = s => s.timeout * 1000;
@@ -1263,7 +1359,7 @@ test('the saver counts its wait from the start of the job, so an agent that star
   const waitIn = (dir, age, minutes = 60) => {
     const made = Date.now() / 1000 - age;
     utimesSync(statSync(join(dir, '.git')).isDirectory() ? join(dir, '.git', 'description') : join(dir, '.git'), made, made);
-    return Number(execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(SAVE_EDITS('of/T-1', minutes))[1].split('; git add')[0].replace('sleep $s', 'echo $s')], { cwd: dir, encoding: 'utf8' }).trim());
+    return Number(execFileSync('sh', ['-c', /nohup sh -c '([^']*)'/.exec(SAVE_EDITS('of/b-cd4a8a25abc2', minutes))[1].split('; git add')[0].replace('sleep $s', 'echo $s')], { cwd: dir, encoding: 'utf8' }).trim());
   };
   const near = (got, want) => Math.abs(got - want) <= 5;
   const root = tmp(), clone = join(root, 'clone'), tree = join(root, 'tree');
@@ -1283,8 +1379,8 @@ test('a job that finishes after its saver ran: the saver\'s commit leaves the br
     const out = await rig.go();
     assert.equal(out.status, 'done');
     const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.deepEqual(sh(w.origin, 'log', '--format=%s|%an', 'refs/heads/main..refs/heads/of/T-1').trim().split('\n'), ['finished after the saver|t', 'work from the other machine|t'], 'no commit of the saver is on the branch');
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.deepEqual(sh(w.origin, 'log', '--format=%s|%an', 'refs/heads/main..refs/heads/of/b-cd4a8a25abc2').trim().split('\n'), ['finished after the saver|t', 'work from the other machine|t'], 'no commit of the saver is on the branch');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '', 'nothing is left with no commit');
     assert.deepEqual(sh(dir, 'show', '--name-only', '--format=', 'HEAD').trim().split('\n').sort(), ['half-done.txt', 'too-late.txt'], 'the job\'s commit holds the edits the saver took and its own');
     assert.deepEqual(rig.here, [], 'no agent ran on this machine: the commit the agent named is read as the one that stands for it');
@@ -1298,8 +1394,8 @@ test('a job that finishes with only its saver\'s commit: the commit leaves the b
     const out = await rig.go();
     assert.equal(out.status, 'done');
     const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/T-1').trim(), 'work from the other machine');
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim());
+    assert.equal(sh(w.origin, 'log', '-1', '--format=%s', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim());
     assert.equal(sh(dir, 'status', '--porcelain').trim(), '?? half-done.txt');
   } finally { rig.done(); }
 });
@@ -1323,11 +1419,11 @@ test('commits that conflict with the moved branch send the run back to its build
     const e = await rig.go().catch(x => x);
     assert.equal(e.kind, 'fatal', e.message);
     assert.equal(e.remote, undefined);
-    assert.match(e.sendBack, /branch of\/T-1 moved while it ran/);
-    assert.match(e.sendBack, /The conflict: made-there\.txt, branch of\/T-1, mine [0-9a-f]{40}, the branch [0-9a-f]{40}/);
+    assert.match(e.sendBack, /branch of\/b-cd4a8a25abc2 moved while it ran/);
+    assert.match(e.sendBack, /The conflict: made-there\.txt, branch of\/b-cd4a8a25abc2, mine [0-9a-f]{40}, the branch [0-9a-f]{40}/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, 'the build runs here next');
     const dir = rig.agent.dir({ run: 'T-1#1' });
-    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/T-1').trim(), 'the worktree holds the moved branch');
+    assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', 'refs/heads/of/b-cd4a8a25abc2').trim(), 'the worktree holds the moved branch');
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude'], 'the build ran on this machine');
@@ -1363,4 +1459,115 @@ test('a step a Railway cell lacks something for runs next on the other machine; 
   assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other machine has room');
   db.kv(`${HERE}T-1`, 'the other machine lacks it');
   assert.equal(placeRun(db, t, { remote, total: 3 }), 'local', 'a lack there keeps it here');
+});
+
+test('a body whose only matching words stand in a link address may run on every machine', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const url = 'https://tracker.example/team/issue/T-1/check-the-page-signed-in-to-the-app';
+  const t = body => ({ id: 'T-9', repo: 'r', body });
+  const linked = `Also see [T-1](${url}) and <${url}> and ${url}`;
+  assert.equal(signedInSeen(linked), false);
+  assert.equal(macSeen(`See [T-2](https://tracker.example/t/the-mac-app-window-shows-a-picture)`), false);
+  assert.equal(seats(db, { remote, total: 3 })(t(linked)), 'remote');
+  assert.equal(burstOk(db, t(linked), remote), true);
+  assert.equal(signedInSeen(`Check the page [signed in to the app](${url})`), true);
+});
+
+test('a ticket kept for the engine machine, with no slot there, names that as its waiting reason', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'] });
+  const db = open(':memory:');
+  for (const [id, body] of [['A', 'Fix the footer.'], ['B', 'Check the page signed in to the app.']]) db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [], repo: 'r', body });
+  const L = layoutOf([{ id: 'main', catchAll: true, slots: 1 }], 2, []);
+  const why = explainer(db, L, { seat: () => seats(db, { remote, total: 2 }) });
+  const text = why(db.ticket('B'));
+  assert.match(text, /only on this machine, and this machine has no slot/);
+  assert.doesNotMatch(text, /\bin main\b/);
+});
+
+// OSS-4347: a step that can only run on the engine machine starts there, with no remote try.
+test('a ticket that names the board database, its settings, the engine API or the tracker starts here, on no remote or burst place', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', job: 'build', body });
+  for (const body of ["Read the board's database for the held rows.", "Change the engine's settings file and read it back.", 'Run `curl http://127.0.0.1:4000/api/runs` and check the count.', 'Post the result on the tracker ticket through the tracker API.', 'Use a skill installed on the engine machine only.']) {
+    assert.equal(engineSeen(body), true, body);
+    assert.equal(seats(db, { remote, total: 3 })(t(body)), 'local', body);
+    assert.equal(burstOk(db, t(body), remote), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'local', body);
+  }
+  for (const body of ['Fix the footer text.', 'Add a board game page to the site.', 'A tracker of weights in the app.']) {
+    assert.equal(engineSeen(body), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
+  }
+});
+
+// Live, 2026-12-24: 39 open tickets were held on the engine machine by a word that only describes the product.
+test('a ticket that only describes a sign-in, a route or what is stored may run on every machine', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = body => ({ id: 'T-9', repo: 'r', job: 'build', body });
+  for (const body of ['No account is needed: the tool runs with a local model and no sign-in, and a check covers it.', 'Serve the page behind the login the site has.',
+    'An account whose login expired is used again after the next sign-in.', 'GET /api/tickets gives the planned date and its reason, with a test.',
+    'Keep in the board database, for each cause, when it was first raised.', 'From a clean account with no GitHub sign-in, open the app and reach the first screen.',
+    'Show the owner the last comment on the tracker ticket.']) {
+    assert.equal(signedInSeen(body) || engineSeen(body), false, body);
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'remote', body);
+    assert.equal(burstOk(db, t(body), remote), true, body);
+  }
+  for (const body of ['Reach every screen by clicks, signed in as the owner. Compare each with its sketch.', 'Open the page with OF_BROWSER_CDP.', "Fill the commands into the engine's settings."])
+    assert.equal(placeRun(db, t(body), { remote, total: 3 }), 'local', body);
+});
+
+test('a ticket that needs a Mac never takes a Linux cell and may go to the other Mac', () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const db = open(':memory:');
+  const t = { id: 'T-9', repo: 'r', job: 'build', body: 'Build the Mac app and take a screenshot of the Mac app window.' };
+  assert.equal(burstOk(db, t, remote), false, 'no Linux cell');
+  assert.equal(placeRun(db, t, { remote, total: 3 }), 'remote', 'the other Mac has room');
+});
+
+test('a Linux cell that lacks a Mac sends the ticket on to the other Mac; after one return from there no later step leaves this machine', async () => {
+  const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] });
+  const w = world(), rig = agentRig(w, 'mac');
+  try {
+    rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient', e.message);
+    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the other Mac is still tried');
+    assert.match(rig.db.kv(`${NOCELL}T-1`), /needs a Mac/);
+    const t = rig.db.ticket('T-1');
+    assert.equal(burstOk(rig.db, t, remote), false, 'no Linux cell again');
+    assert.equal(placeRun(rig.db, t, { remote, total: 3 }), 'remote');
+    rig.db.kv(`${HERE}T-1`, 'the other machine lacks it');
+    assert.equal(placeRun(rig.db, t, { remote, total: 3 }), 'local', 'after one return from there it stays here');
+    assert.equal(seats(rig.db, { remote, total: 3 })(t), 'local');
+  } finally { rig.done(); }
+});
+
+// OSS-4347: a mark kept because the job service did not know the repository is dropped once the service lists it.
+test('a mark kept for an unknown repository is dropped when the job service lists the repository now, and any other mark stays', async () => {
+  const db = open(':memory:');
+  db.kv(`${HERE}T-1`, 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.kv(`${HERE}T-2`, 'its job runner refused the step (other-app: the job service rejected the job: repo must be one of alpha, beta)');
+  db.kv(`${HERE}T-3`, 'the other machine lacks what this step needs: the board database');
+  assert.equal(repoMarkOf(db.kv(`${HERE}T-1`)), 'web-app');
+  assert.equal(repoMarkOf(db.kv(`${HERE}T-3`)), null);
+  assert.deepEqual(releaseRepoMarks(db, null), []);
+  assert.deepEqual(releaseRepoMarks(db, ['alpha']), []);
+  assert.deepEqual(releaseRepoMarks(db, ['alpha', 'web-app']), ['T-1']);
+  assert.equal(db.kv(`${HERE}T-1`), null);
+  assert.notEqual(db.kv(`${HERE}T-2`), null);
+  assert.notEqual(db.kv(`${HERE}T-3`), null);
+  const fake = (code, text) => () => ({ stdout: { on: (e, f) => { if (e === 'data') setImmediate(() => f(text)); } }, on: (e, f) => { if (e === 'close') setTimeout(() => f(code), 5); }, kill() {} });
+  assert.deepEqual(await jobRepos({ cmd: ['x'], spawner: fake(0, 'alpha\nweb-app, beta\n') }), ['alpha', 'web-app', 'beta']);
+  assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(2, 'alpha') }), null);
+  assert.equal(await jobRepos({ cmd: ['x'], spawner: fake(0, '') }), null);
+});
+
+test('the notes for the other machine do not tell the agent to manage its temp folder', () => {
+  for (const note of [remoteNote('of/b-cd4a8a25abc2'), homeNote()]) {
+    assert.doesNotMatch(note, /TMPDIR|mktemp|rm -rf/, 'the job service owns the folder');
+  }
 });

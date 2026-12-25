@@ -1,0 +1,187 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen } from '../scripts/culprit.mjs';
+
+const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
+
+const check = { job: 'test', os: 'ubuntu-latest', node: 22, shard: '2/5', tests: ['parses a row'], files: ['tests/b.test.mjs'] };
+const FILES = ['tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs', 'tests/d.test.mjs'];
+
+// A made-up checkout: which test files exist, and which test names fail when a shard runs.
+const ioOf = ({ files = FILES, failing = [], scripts = true } = {}) => {
+  const calls = [];
+  return {
+    calls,
+    exists: () => scripts,
+    tests: () => files,
+    run: async (cmd, args) => {
+      calls.push([cmd, ...args]);
+      return failing.length ? { code: 1, out: failing.map((n) => `✖ ${n} (3ms)`).join('\n') } : { code: 0, out: 'ok' };
+    },
+  };
+};
+
+// A history: P passed; A, B, C came after it; C failed. B breaks the test "parses a row".
+const history = { failed: 'C', commits: ['C', 'B', 'A', 'P', 'O'], passed: ['P', 'O'], breaks: { B: ['parses a row'], C: ['parses a row'] } };
+const atOf = (h, counter = { n: 0 }) => async (sha, c) => { counter.n++; return runCheck(c, ioOf({ failing: h.breaks[sha] ?? [] })); };
+
+test('three commits after the last pass, the second breaks a test: the script names the second', async () => {
+  const order = pickRange(history.commits, history.passed);
+  assert.deepEqual(order, ['A', 'B']);
+  const at = atOf(history);
+  const answer = await investigate({ failed: 'C', checks: [check], order, again: (c) => at('C', c), at });
+  assert.equal(answer.culprit, 'B');
+  assert.equal(answer.failed, 'C');
+  assert.equal(answer.check, 'test, ubuntu-latest, node 22, parses a row');
+});
+
+test('a failure that does not repeat answers "did not repeat" and runs nothing else', async () => {
+  let runs = 0;
+  const at = async () => { runs++; return false; };
+  const answer = await investigate({ failed: 'C', checks: [check], order: ['A', 'B'], again: (c) => at('C', c), at });
+  assert.equal(answer.culprit, 'did not repeat');
+  assert.equal(runs, 1);
+});
+
+test('a range of one commit is named only after it failed again', async () => {
+  const order = pickRange(['C', 'B', 'P'], ['P']);
+  assert.deepEqual(order, ['B']);
+  const a = await investigate({ failed: 'C', checks: [check], order, again: async () => true, at: async () => true });
+  assert.equal(a.culprit, 'B');
+  // B passes the check, so the failed commit is the culprit: the one commit is not named without a failure.
+  const b = await investigate({ failed: 'C', checks: [check], order, again: async () => true, at: async () => false });
+  assert.equal(b.culprit, 'C');
+});
+
+test('a commit where a different test fails is not named', async () => {
+  const h = { ...history, breaks: { A: ['another test'], B: ['parses a row'], C: ['parses a row'] } };
+  const at = atOf(h);
+  const answer = await investigate({ failed: 'C', checks: [check], order: ['A', 'B'], again: (c) => at('C', c), at });
+  assert.equal(answer.culprit, 'B');
+});
+
+test('a test file that does not exist yet at a commit passes there', async () => {
+  const io = ioOf({ files: ['tests/a.test.mjs'], failing: ['parses a row'] });
+  assert.equal(await runCheck(check, io), false);
+  assert.equal(io.calls.length, 0);
+});
+
+test('a check with no test name is the same when its job and leg fail', async () => {
+  const timeout = { job: 'test', os: 'macos-latest', node: 24, shard: '1/1', tests: [], files: [] };
+  const io = ioOf({ failing: ['some other test'] });
+  assert.equal(await runCheck(timeout, io), true);
+  assert.deepEqual(io.calls[0], ['node', 'scripts/test.mjs', '--shard=1/1']);
+  assert.equal(await runCheck(timeout, ioOf()), false);
+});
+
+test('a test file is run in the shard that holds it at that commit', () => {
+  assert.equal(shardHolding(FILES, 'tests/c.test.mjs', 2), '1/2');
+  assert.equal(shardHolding(FILES, 'tests/b.test.mjs', 5), '2/5');
+});
+
+test('a commit without the runner is a fault, not a pass', async () => {
+  await assert.rejects(runCheck(check, ioOf({ scripts: false })), /no test runner/);
+});
+
+test('a failure in a step that cannot be run again gives no answer, not "did not repeat"', async () => {
+  const jobs = [
+    { id: 1, name: 'pack', conclusion: 'failure', steps: [{ name: 'Run actions/checkout@v4', conclusion: 'success' }, { name: 'Run oficiallyAkshay/spillproof@abc', conclusion: 'failure' }] },
+    { id: 2, name: 'gate', conclusion: 'failure', steps: [] },
+  ];
+  const r = await parseFailed(jobs, async () => '');
+  assert.deepEqual(r.checks, []);
+  assert.equal(r.unrunnable.length, 1);
+  const scope = await parseFailed([{ id: 3, name: 'scope', conclusion: 'failure' }], async () => '');
+  assert.match(scope.unrunnable[0], /scope/);
+  assert.equal((await parseFailed([], async () => '')).unrunnable.length, 1);
+});
+
+test('the failed legs and the pack steps that can run again become checks', async () => {
+  const jobs = [
+    { id: 7, name: 'test (ubuntu-latest, 22, 2/5)', conclusion: 'failure' },
+    { id: 8, name: 'test (ubuntu-latest, 24, 2/5)', conclusion: 'success' },
+    { id: 9, name: 'pack', conclusion: 'failure', steps: [{ name: 'Run node scripts/leak-scan.mjs', conclusion: 'failure' }] },
+  ];
+  const log = 'x\n✖ parses a row (3ms)\n  test at file:///srv/work/r/r/tests/b.test.mjs:10:3\n';
+  const r = await parseFailed(jobs, async (id) => (id === 7 ? log : ''));
+  assert.deepEqual(r.unrunnable, []);
+  assert.deepEqual(r.checks[0], { job: 'test', os: 'ubuntu-latest', node: 22, shard: '2/5', tests: ['parses a row'], files: ['tests/b.test.mjs'] });
+  assert.deepEqual(r.checks[1], { job: 'pack', os: 'ubuntu-latest', node: 22, step: 'leak', tests: [], files: [] });
+  assert.equal(label(r.checks[1]), 'pack, ubuntu-latest, node 22, leak scan');
+});
+
+test('the pack steps are run again as the gate runs them', async () => {
+  const io = ioOf({ failing: ['x'] });
+  assert.equal(await runCheck({ job: 'pack', step: 'leak', tests: [], files: [] }, io), true);
+  assert.equal(await runCheck({ job: 'pack', step: 'npm-pack', tests: [], files: [] }, io), true);
+  assert.deepEqual(io.calls, [['node', 'scripts/leak-scan.mjs'], ['npm', 'pack', '--dry-run']]);
+});
+
+test('no earlier pass in reach is a fault, and the result count must match', () => {
+  assert.throws(() => pickRange(['C', 'B', 'A'], []), /no commit that passed/);
+  assert.throws(() => pickRange(['C', 'B', 'P'], ['P'], 2), /no commit that passed/);
+  assert.throws(() => findCulprit({ failed: 'C', order: ['A', 'B'], checks: [check], results: [{ sha: 'A', reproduced: false }] }), /expected/);
+  assert.equal(rangeEntries(['A', 'B'], [check, check]).length, 4);
+});
+
+test('the answer is one line of JSON in an error annotation titled broken-by', () => {
+  const line = annotation({ failed: 'C', culprit: 'B', pull: null, check: '100% of a "name"' });
+  assert.ok(line.startsWith('::error title=broken-by::'));
+  assert.equal(line.split('\n').length, 1);
+  assert.deepEqual(JSON.parse(line.slice('::error title=broken-by::'.length).replace(/%25/g, '%')), { failed: 'C', culprit: 'B', pull: null, check: '100% of a "name"' });
+});
+
+test('the workflow runs after the gate on main, names the failed commit and has no job named gate, test or pack', () => {
+  assert.match(workflow, /workflow_run: \{ workflows: \[gate\], types: \[completed\], branches: \[main\] \}/);
+  assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \}\}$/m);
+  assert.match(workflow, /workflow_run\.event == 'push' && github\.event\.workflow_run\.conclusion == 'failure'/);
+  const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
+  assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
+  for (const bad of ['gate', 'test', 'pack']) assert.ok(!jobs.includes(bad), bad);
+  assert.match(workflow, /max-parallel: 2/);
+  assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
+  assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
+});
+
+test('a culprit run stops when a newer commit of main passed the gate, and runs when none did', () => {
+  const main = ['E', 'D', 'C', 'B', 'A'];
+  assert.equal(newerGreen(main, 'C', ['A', 'D']), 'D', 'the repair on main is a newer green commit');
+  assert.equal(newerGreen(main, 'C', ['A', 'B']), null, 'older passes say nothing');
+  assert.equal(newerGreen(main, 'E', ['D']), null, 'the failed commit is the newest');
+  assert.equal(newerGreen(main, 'E', ['E']), 'E', 'the failed commit passed on a rerun of its gate run');
+  assert.equal(newerGreen(main, 'Z', ['E']), null, 'a commit outside the list is not judged');
+  assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
+  assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
+});
+
+test('exec writes a result and exits 0 for a check that prints and fails, or passes', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const script = fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url));
+  const run = (body) => {
+    const dir = mkdtempSync(join(tmpdir(), 'culprit-exec-'));
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts/leak-scan.mjs'), body);
+    const r = spawnSync('node', [script, 'exec', join(dir, 'out/r.json')], { cwd: dir, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: '22', step: 'leak' }), SHA: 'a'.repeat(40), ENTRY: '0' } });
+    return { status: r.status, result: JSON.parse(read(join(dir, 'out/r.json'), 'utf8')) };
+  };
+  const bad = run("console.log('out'); console.error('err'); process.exit(1);");
+  assert.equal(bad.status, 0);
+  assert.equal(bad.result.reproduced, true);
+  const good = run("console.log('fine');");
+  assert.equal(good.status, 0);
+  assert.equal(good.result.reproduced, false);
+});
+
+test('a failed commit whose red is repaired still gets an answer from the culprit job', async () => {
+  const { repairedAnswer } = await import('../scripts/culprit.mjs');
+  assert.deepEqual(repairedAnswer('C', 'D'), { failed: 'C', culprit: 'repaired', pull: null, check: 'repaired by D' });
+  assert.match(workflow, /green: \$\{\{ steps\.plan\.outputs\.green \}\}/, 'plan hands the repairing commit on');
+  assert.match(workflow, /needs\.plan\.result == 'success'[^\n]*needs\.plan\.outputs\.again == '\[\]'/, 'the culprit job runs after a stale plan');
+  assert.match(workflow, /REPAIRED_BY: \$\{\{ needs\.plan\.outputs\.green \}\}/);
+  assert.match(readFileSync(fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'utf8'), /out\('green', green\)/);
+});

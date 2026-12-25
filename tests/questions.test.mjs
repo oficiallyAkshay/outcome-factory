@@ -37,21 +37,21 @@ test('one open question per ticket: a second ask returns the open round and post
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f), 1);
-  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Another thing?' }, f), 1);
-  assert.equal(ask(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'And a third?' }), 1);
+  assert.equal(await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f), 1);
+  assert.equal(await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Another thing?' }, f), 1);
+  assert.equal(ask(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'And a third?' }), 1);
   assert.equal(db.entries('a', 'question').length, 1);
   assert.equal(f.comments.length, 1);
   assert.equal(f.posts.length, 1);
   await takeNote(db, 'a', { id: 'n1', text: 'x' }, { interpret: f.agent.interpret });
-  assert.equal(await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Next?' }, f), 2);
+  assert.equal(await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Next?' }, f), 2);
 });
 
 test('a question is posted to the tracker as a comment and to chat', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { text: 'Which name?', choices: ['x', 'y'], suggestion: 'x', evidence: 'a test' }, f);
+  await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Which name?', choices: ['x', 'y'], suggestion: 'x', evidence: 'a test' }, f);
   assert.equal(f.comments[0].id, 'a');
   assert.match(f.comments[0].body, /Which name\?/);
   assert.match(f.comments[0].body, /x \/ y/);
@@ -63,7 +63,7 @@ test('a question still posts to chat when the tracker fails', async () => {
   db.upsertTicket(T('a'));
   const f = fakes();
   f.tracker.comment = async () => { throw new Error('down'); };
-  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
+  await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
   assert.equal(f.posts.length, 1);
 });
 
@@ -71,7 +71,7 @@ test('the reply job answers a note that is a question and posts where the note c
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f);
+  await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which name?', choices: ['x', 'y'] }, f);
   const thread = 't1'; // the thread the fake chat opened for the question
   // From chat, in the question's thread: the reply goes to that thread.
   const r1 = await takeNote(db, 'a', { id: 'n1', text: 'what does x mean?', source: 'chat', thread }, { interpret: f.agent.interpret, reply: f });
@@ -105,7 +105,7 @@ test('an instruction note is recorded and does not answer the open question', as
   const db = fresh();
   db.upsertTicket(T('a'));
   const f = fakes();
-  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
+  await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'ok?' }, f);
   const r = await takeNote(db, 'a', { id: 'n1', text: 'please skip the tests' }, { interpret: f.agent.interpret });
   assert.equal(r.kind, 'instruction');
   assert.deepEqual(db.entries('a', 'instruction').map(e => e.body.text), ['skip the tests']);
@@ -154,13 +154,13 @@ test('chat posts by webhook, or by the Web API with thread replies', async () =>
   const hook = chat({ webhook: 'https://hooks.example/x', fetchImpl });
   assert.equal((await hook.post('hi')).ok, true);
   assert.deepEqual(calls[0].body, { text: 'hi' });
-  const api = chat({ token: 'xoxb-test', channel: 'C1', fetchImpl });
+  const api = chat({ token: 'bot-test', channel: 'C1', fetchImpl });
   const first = await api.post('q?');
   assert.equal(first.ts, '111.2');
   assert.equal(first.thread, '111.2');
   await api.post('a', { thread: first.thread });
   assert.equal(calls[1].url, 'https://slack.com/api/chat.postMessage');
-  assert.equal(calls[1].init.headers.authorization, 'Bearer xoxb-test');
+  assert.equal(calls[1].init.headers.authorization, 'Bearer bot-test');
   assert.deepEqual(calls[1].body, { channel: 'C1', text: 'q?' });
   assert.deepEqual(calls[2].body, { channel: 'C1', text: 'a', thread_ts: '111.2' });
   assert.equal((await chat({ fetchImpl }).post('x')).ok, false);
@@ -175,11 +175,11 @@ test('the chat Web API reports a Slack error as not ok', async () => {
 
 test('the CLI agent passes instructions in its prompt and has a reply method', async () => {
   const prompts = [];
-  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: done'; };
+  const run = async (_c, _a, opts) => { prompts.push(opts.input); return 'RESULT: {"status":"done","result":"done"}'; };
   const a = cliAgent({ run, output: 'text' });
   await a.run({ index: 'i.md', ticket: { id: 'a' }, outputs: {}, instructions: ['skip the tests'] });
   assert.match(prompts[0], /skip the tests/);
-  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: done');
+  assert.equal(await a.reply({ ticket: { id: 'a' }, text: 'why?', question: null }), 'RESULT: {"status":"done","result":"done"}');
 });
 
 test('a note that fails to read does not stop the tick: later events apply, work starts, and with a question open the note is taken as the answer', async () => {
@@ -188,7 +188,7 @@ test('a note that fails to read does not stop the tick: later events apply, work
   const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 2 }], slots: 2, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'x' }] } }, code: { x: () => 1 },
     adapters: { agent: { interpret: async () => { throw new Error('capacity: every account is exhausted'); } } } });
   db.upsertTicket({ id: 'A', source: 't', job: 'build' });
-  ask(db, 'A', { suggestion: 'yes', evidence: 'a test', text: 'q' });
+  ask(db, 'A', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'q' });
   db.addEvent({ key: 'n', source: 'linear', type: 'note', ticket: 'A', payload: { text: 'yes' } });
   db.addEvent({ key: 't', source: 't', type: 'ticket.upsert', payload: { id: 'B', job: 'build' } });
   await c.tick(); await c.settle();
@@ -228,14 +228,14 @@ test('an answer names a choice only when it is that choice exactly; any other wo
   const db = open();
   db.upsertTicket({ id: 'X-1', source: 't', job: 'build' });
   for (const [id, text, choice] of [['n1', 'yes, not the second one', null], ['n2', "don't fix it", null], ['n3', '  fix IT ', 'Fix it']]) {
-    const round = ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: `Ship it (${id})?`, choices: ['Yes', 'Fix it'] });
+    const round = ask(db, 'X-1', { need: { kind: 'ticket' }, suggestion: 'Yes', evidence: 'a test', text: `Ship it (${id})?`, choices: ['Yes', 'Fix it'] });
     assert.equal((await takeNote(db, 'X-1', { id, text })).kind, 'answer', text);
     const a = db.entries('X-1', 'answer').find(e => e.round === round);
     assert.equal(a.body.choice, choice, `the choice of "${text}"`);
     assert.equal(a.body.text, text, 'the words are kept as written');
   }
   // A round that is not the open one takes no answer, however it is sent.
-  const open4 = ask(db, 'X-1', { suggestion: 'Yes', evidence: 'a test', text: 'And then?', choices: ['Go'] });
+  const open4 = ask(db, 'X-1', { need: { kind: 'ticket' }, suggestion: 'Yes', evidence: 'a test', text: 'And then?', choices: ['Go'] });
   assert.equal(answer(db, 'X-1', { round: 1, choice: 'Yes' }), false, 'a late answer to an old round');
   assert.equal(db.entries('X-1', 'answer').length, 3);
   assert.equal(answer(db, 'X-1', { round: open4, choice: 'Go' }), true);
@@ -245,7 +245,7 @@ test('an answer is never lost when the note reader fails: with a question open, 
   // Live 2026-12-08: a look review question carried 10 pictures; reading the owner's answer failed (spawn E2BIG) and it was kept as a plain note.
   const db = open();
   db.upsertTicket({ id: 'P-1', source: 't', job: 'build' });
-  ask(db, 'P-1', { suggestion: 'yes', evidence: 'a test', text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
+  ask(db, 'P-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Does it look right?', choices: ['Yes', 'Fix it'], images: ['data:image/jpeg;base64,' + 'A'.repeat(1000)] });
   const r = await takeNote(db, 'P-1', { id: 'n1', text: 'B: Fix it' }, { interpret: async () => { throw new Error('spawn E2BIG'); } });
   assert.equal(r.kind, 'answer');
   assert.equal(db.entries('P-1', 'answer')[0].body.text, 'B: Fix it');
@@ -265,7 +265,7 @@ test('a question is a typed record: choices by label, attachments as blob links,
   db.upsertTicket(T('a'));
   const f = fakes();
   const hash = db.putBlob(Buffer.from('picture bytes'), 'image/png');
-  await raise(db, 'a', { suggestion: 'yes', evidence: 'a test', text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
+  await raise(db, 'a', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which logo?', choices: ['Round', { label: 'Square', description: 'sharp corners' }],
     attachments: [{ hash, name: 'logo.png', type: 'image/png' }] }, f, { base: 'http://engine.test' });
   const q = db.entries('a', 'question')[0].body;
   assert.deepEqual(q.choices, [{ label: 'Round' }, { label: 'Square', description: 'sharp corners' }]);
@@ -333,7 +333,7 @@ test('a question posted to the tracker carries a stable key, so a retried write 
   const db = fresh();
   db.upsertTicket(T('k'));
   const keys = [];
-  await raise(db, 'k', { suggestion: 'yes', evidence: 'a test', text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
+  await raise(db, 'k', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which size?', choices: ['S', 'M'] }, { tracker: { comment: async (id, body, key) => { keys.push(key); } } });
   assert.deepEqual(keys, [db.entries('k', 'question')[0].key]);
 });
 
@@ -348,7 +348,7 @@ test('a reply posted to the tracker carries a stable key, so a retried write pos
 test('a chat note read while a typed answer lands leaves one answer for the round', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { text: 'which?', suggestion: 'x', evidence: 'the note names x' });
+  ask(db, 'a', { need: { kind: 'ticket' }, text: 'which?', suggestion: 'x', evidence: 'the note names x' });
   const r = await takeNote(db, 'a', { id: 'n1', text: 'use x' }, {
     interpret: async n => { answer(db, 'a', { round: 1, text: 'typed' }); return { kind: 'answer', text: n.text }; },
   });
@@ -363,10 +363,10 @@ test('a chat note read while a typed answer lands leaves one answer for the roun
 test('a question with no text or a malformed choice is refused when asked, so every saved question can be answered', () => {
   const db = fresh();
   db.upsertTicket(T('T-1'));
-  assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: undefined, choices: [{ foo: 1 }, null] }), /invalid question/);
-  assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: [null] }), /invalid question/);
+  assert.throws(() => ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'the test needs them', text: undefined, choices: [{ foo: 1 }, null] }), /invalid question/);
+  assert.throws(() => ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: [null] }), /invalid question/);
   assert.equal(db.entries('T-1', 'question').length, 0);
-  assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: ['a', { label: 'b', description: 'bee' }], attachments: [{ hash: 'h', name: 'n', type: 't' }] }), 1);
+  assert.equal(ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'the test needs them', text: 'ok?', choices: ['a', { label: 'b', description: 'bee' }], attachments: [{ hash: 'h', name: 'n', type: 't' }] }), 1);
 });
 
 test('a question whose tracker post fails is recorded and posted again under its stable key', async () => {
@@ -376,7 +376,7 @@ test('a question whose tracker post fails is recorded and posted again under its
   let down = true;
   const tracker = { comment: async (id, body, key) => { if (down) throw new Error('tracker down'); keys.push(key); } };
   const c = createController(db, { adapters: { tracker } });
-  await raise(db, 'a', { text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
+  await raise(db, 'a', { need: { kind: 'ticket' }, text: 'Which one?', suggestion: 'The first', evidence: 'it is the smaller change' }, { tracker });
   await c.tick();
   assert.deepEqual(keys, []);
   down = false;
@@ -388,9 +388,9 @@ test('a question whose tracker post fails is recorded and posted again under its
 test('a-bare-ask-is-refused', () => {
   const db = open();
   db.upsertTicket({ id: 'b', source: 'local' });
-  assert.throws(() => ask(db, 'b', { text: 'Which name?' }), /recommendation and its evidence/);
-  assert.throws(() => ask(db, 'b', { text: 'Which name?', suggestion: 'x' }), /recommendation and its evidence/);
-  assert.throws(() => ask(db, 'b', { text: 'Which name?', evidence: 'x is taken' }), /recommendation and its evidence/);
+  assert.throws(() => ask(db, 'b', { need: { kind: 'ticket' }, text: 'Which name?' }), /recommendation and its evidence/);
+  assert.throws(() => ask(db, 'b', { need: { kind: 'ticket' }, text: 'Which name?', suggestion: 'x' }), /recommendation and its evidence/);
+  assert.throws(() => ask(db, 'b', { need: { kind: 'ticket' }, text: 'Which name?', evidence: 'x is taken' }), /recommendation and its evidence/);
   assert.equal(db.entries('b', 'question').length, 0);
 });
 
@@ -399,8 +399,8 @@ test('a-question-carries-class-recommendation-and-evidence', async () => {
   db.upsertTicket({ id: 'c', source: 'local' });
   db.upsertTicket({ id: 'd', source: 'local' });
   const posted = [];
-  await raise(db, 'c', { text: 'Raise the plan price?', class: 'money', suggestion: 'Yes', evidence: ['costs rose 20%'] }, { tracker: { comment: async (id, text) => posted.push(text) } });
-  ask(db, 'd', { text: 'Which font?', class: 'fonts', suggestion: 'Serif', evidence: 'the logo is serif' });
+  await raise(db, 'c', { need: { kind: 'ticket' }, text: 'Raise the plan price?', class: 'money', suggestion: 'Yes', evidence: ['costs rose 20%'] }, { tracker: { comment: async (id, text) => posted.push(text) } });
+  ask(db, 'd', { need: { kind: 'ticket' }, text: 'Which font?', class: 'fonts', suggestion: 'Serif', evidence: 'the logo is serif' });
   const body = db.entries('c', 'question')[0].body;
   assert.deepEqual([body.class, body.suggestion, body.evidence], ['money', 'Yes', ['costs rose 20%']]);
   assert.equal(db.entries('d', 'question')[0].body.class, 'other'); // a class outside the list
@@ -427,7 +427,7 @@ test('an instruction an agent step never finished with is given again to the nex
 test('an answer reaches the next agent step as an instruction, once', () => {
   const db = fresh();
   db.upsertTicket(T('ad'));
-  ask(db, 'ad', { suggestion: 'A', evidence: 'e', text: 'Keep A or B?', choices: ['A', 'B'] });
+  ask(db, 'ad', { need: { kind: 'ticket' }, suggestion: 'A', evidence: 'e', text: 'Keep A or B?', choices: ['A', 'B'] });
   assert.equal(answer(db, 'ad', { round: 1, choice: 'B', text: 'go' }), true);
   const taken = [];
   const got = takeInstructions(db, 'ad', 'r1', 's', taken);
@@ -441,9 +441,9 @@ test('an answer reaches the next agent step as an instruction, once', () => {
 test('an answer event that drives nothing is kept as a note, and a late answer to an old round never drives the new round', async () => {
   const db = open();
   db.upsertTicket({ id: 'E-1', source: 't', job: 'build' });
-  ask(db, 'E-1', { suggestion: 'A', evidence: 'a test', text: 'First?', choices: ['A', 'B'] });
+  ask(db, 'E-1', { need: { kind: 'ticket' }, suggestion: 'A', evidence: 'a test', text: 'First?', choices: ['A', 'B'] });
   answer(db, 'E-1', { round: 1, choice: 'A' });
-  ask(db, 'E-1', { suggestion: 'C', evidence: 'a test', text: 'Second?', choices: ['C', 'D'] });
+  ask(db, 'E-1', { need: { kind: 'ticket' }, suggestion: 'C', evidence: 'a test', text: 'Second?', choices: ['C', 'D'] });
   const c = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1 });
   db.addEvent({ key: 'late', source: 'ui', type: 'answer', ticket: 'E-1', payload: { round: 1, choice: 'B', text: 'changed my mind' } });
   await c.tick(); await c.settle();
@@ -457,7 +457,7 @@ test('a question whose tracker post keeps failing leaves one alarm after the pus
   db.upsertTicket(T('T-1'));
   let fail = true;
   const tracker = { comment: async () => { if (fail) throw new Error('tracker down'); } };
-  const round = await raise(db, 'T-1', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  const round = await raise(db, 'T-1', { need: { kind: 'ticket' }, text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
   assert.deepEqual(db.alarms(), [], 'one failure is only counted');
   await repost(db, { tracker }); await repost(db, { tracker });
   assert.equal(db.alarms().length, 1);
@@ -469,11 +469,26 @@ test('a question whose tracker post keeps failing leaves one alarm after the pus
   assert.equal(db.keyed(`qt:T-1:${round}`).length, 1);
 });
 
+test('a question the tracker refuses with an argument error is tried once, and its alarm clears when the ticket ends', async () => {
+  const db = fresh();
+  db.upsertTicket(T('T-3'));
+  let calls = 0;
+  const tracker = { comment: async () => { calls++; throw new Error('linear: Argument Validation Error'); } };
+  await raise(db, 'T-3', { need: { kind: 'ticket' }, text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  for (let i = 0; i < 5; i++) await repost(db, { tracker });
+  assert.equal(calls, 1, 'no retry of a refused request');
+  assert.equal(db.alarms().length, 1);
+  assert.match(db.alarms()[0].text, /not posted to the tracker: the tracker refused it/);
+  db.setIntent('T-3', 'cancelled');
+  await repost(db, { tracker });
+  assert.deepEqual(db.alarms(), []);
+});
+
 test('a question the outbound screen refuses to post leaves its alarm at once, not after retries', async () => {
   const db = fresh();
   db.upsertTicket(T('T-2'));
   const tracker = { comment: async () => { throw Object.assign(new Error('outbound screen stopped: private-words (1 line)'), { blocked: true }); } };
-  await raise(db, 'T-2', { text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
+  await raise(db, 'T-2', { need: { kind: 'ticket' }, text: 'Which?', choices: ['A'], suggestion: 'A', evidence: 'e' }, { tracker });
   assert.match(db.alarms()[0].text, /not posted to the tracker: outbound screen stopped/);
 });
 
@@ -489,10 +504,10 @@ test('a chat post that never answers ends after the call time instead of waiting
 test('a note binds a choice only from the owner\'s own words, never from the reader agent\'s', async () => {
   const db = fresh();
   db.upsertTicket(T('a'));
-  ask(db, 'a', { text: 'Push this?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  ask(db, 'a', { need: { kind: 'ticket' }, text: 'Push this?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
   await takeNote(db, 'a', { id: 'n1', text: 'hmm, not sure, maybe later' }, { interpret: async () => ({ kind: 'answer', text: 'Approve' }) });
   assert.equal(choiceOf(db.entries('a', 'question')[0].body, db.entries('a', 'answer')[0].body), null);
-  ask(db, 'a', { text: 'Push again?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
+  ask(db, 'a', { need: { kind: 'ticket' }, text: 'Push again?', choices: ['Approve', 'Refuse'], suggestion: 'Refuse', evidence: 'the screen', class: 'security' });
   await takeNote(db, 'a', { id: 'n2', text: 'approve' }, { interpret: async () => ({ kind: 'answer', text: 'something else' }) });
   const second = db.entries('a', 'answer').find(x => x.round === 2);
   assert.equal(choiceOf(db.entries('a', 'question').find(x => x.round === 2).body, second.body), 'Approve');

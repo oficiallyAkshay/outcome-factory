@@ -8,16 +8,16 @@ import { createApi } from './api.mjs';
 import { builtins } from './steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { PROOF_JOB, PROOF_RUNBOOK } from './proof-read.mjs';
-import { writeProofs } from './proof-write.mjs';
 import { answer } from './questions.mjs';
 import { LOOSEN } from './proof-why.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
-const SRC = { type: 'metric', provider: 'scratch', name: 'reads' };
+const SRC = { type: 'judged-text', text: 'the scratch reads', question: 'How many reads are there?', evidence: [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }] };
+const PAGE = { type: 'web-page', url: 'https://scratch.example/reads', read: 'the reads', select: 'field:n' }; // a typed source: code reads it, so a number target is allowed
 const HOURLY = { type: 'clock', every: 1, unit: 'hours' };
-const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: 'anywhere' });
+const typed = ({ number = 3, trigger = HOURLY, source = SRC, window = null } = {}) => ({ target: { comparison: '>=', number, unit: 'count' }, window, trigger, source, readOn: source.type === 'judged-text' ? 'engine Mac' : 'anywhere' });
 
 class Miss extends Error {}
 const expect = (ok, what) => { if (!ok) throw new Miss(what); };
@@ -25,17 +25,18 @@ const expect = (ok, what) => { if (!ok) throw new Miss(what); };
 // A scratch engine: open outcomes `ids`, each with `lines` (Done-when texts, keyed) and their typed `proofs` (by line), each line served
 // by a finished build ticket and judged at wait by its review. The stub agent answers the read step with `read(a, n)` (fields for each due proof, by line) and the why
 // step with `why(a, n)`; `hold` keeps each answer until it is released. `slots` 0 is a paused work stream.
-export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true } = {}) {
+export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true, proofRead } = {}) {
   const db = open(file, { now: () => clock.now });
   for (const id of seed ? ids : []) {
     db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: `## Done when\n${lines.map(t => `- ${t}`).join('\n')}` });
     lines.forEach((_, i) => db.upsertTicket({ id: `${id}-s${i + 1}`, source: 's', parent: id, outcome: id, job: 'build', intent: 'closed', repo: 'r', line: i + 1, title: `Build line ${i + 1}` }));
-    writeProofs(db, id, Object.entries(proofs).map(([line, proof]) => ({ line: Number(line), proof })), { by: 'owner' });
+    // Old judged-text proofs with a number target are stored as they were before the writers refused new ones: an unchanged old proof still runs.
+    for (const [line, proof] of Object.entries(proofs)) db.setTypedProof(id, Number(line), proof, 'owner');
     // The outcome's review has judged each line at wait: the engine watches its proofs (src/db.mjs watched).
     db.judgeLines(id, 'r0', lines.map((_, i) => ({ line: i + 1, state: 'wait', next: null, value: '0', method: 'scratch' })));
   }
   const calls = [], waiting = [], said = [];
-  const adapters = { tracker: local({ db }) };
+  const adapters = { tracker: local({ db }), ...(proofRead && { proofRead }) };
   adapters.agent = {
     run: async a => {
       calls.push(a);
@@ -97,8 +98,9 @@ export const CASES = [
       close(w.db, 'B1');
       await w.pass();
       expect(w.line().mark?.lock === undefined, 'the proof stayed locked after its build ticket was done');
+      expect(w.reads().length === 1, 'the unlocked proof was not read at once after its last ticket');
       await w.later(HOUR);
-      expect(w.reads().length === 1, 'the unlocked proof was not read on its clock');
+      expect(w.reads().length === 2, 'the unlocked proof was not read on its clock');
       return w;
     } },
   { name: 'a clock trigger is due at its time, not before',
@@ -188,37 +190,35 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.db.checkIns('G', 1).at(-1)?.unread === true, 'no unread check-in');
       expect(w.filedWork().length === 0, 'the first unread filed a ticket');
-      await w.later(HOUR);
+      await w.later(2 * HOUR); // an unread read waits twice its clock
       expect(w.filedWork().length === 1, 'the repeated reason did not file one ticket');
       return w;
     } },
-  { name: 'red, proof is wrong: the source is fixed; a looser target asks the owner',
+  { name: 'red, proof is wrong: a corrected proof that loosens asks the owner, and his "Loosen it" saves it',
     async run(make) {
-      const better = typed({ number: 4, source: { ...SRC, name: 'reads v2' } });
-      const w = make({ read: down, why: (a, n) => [{ line: 1, pick: 'wrong', reason: n < 4 ? 'the metric was renamed' : 'the target is too high', proof: n < 4 ? better : typed({ number: 1 }) }] });
+      // The old proof is a judged-text number target, kept as stored. The corrected one is a judged-text "yes": a new target kind, which cannot be compared, so it is a loosening.
+      const yes = { ...typed(), target: 'yes', source: { ...SRC, question: 'Were the reads counted the new way and enough?' } };
+      const w = make({ read: down, why: () => [{ line: 1, pick: 'wrong', reason: 'the metric was renamed', proof: yes }] });
       await w.pass();
-      await w.later(HOUR);
-      expect(w.line().proof.source.name === 'reads v2' && w.line().edits.at(-1).by === 'proof-check', 'the corrected source was not saved by the proof check');
-      expect(w.db.entries('G', 'question').length === 0, 'a tighter proof asked the owner');
       await w.later(HOUR);
       const [q] = w.db.entries('G', 'question');
       expect(q && /Loosen the proof of line 1/.test(q.body.text), 'a looser target did not ask the owner');
-      expect(w.line().proof.target.number === 4, 'the looser target was saved before the answer');
+      expect(w.line().proof.target.number === 3, 'the looser target was saved before the answer');
       answer(w.db, 'G', { round: q.round, choice: LOOSEN });
       await w.pass(1);
-      expect(w.line().proof.target.number === 1 && w.line().edits.at(-1).by === 'owner', 'the owner\'s "Loosen it" did not save it');
+      expect(w.line().proof.target === 'yes' && w.line().edits.at(-1).by === 'owner', 'the owner\'s "Loosen it" did not save it');
       return w;
     } },
   { name: 'an edit through the edit route counts again from the stored check-ins',
     async run(make) {
-      const w = make({ proofs: { 1: typed({ window: { count: 12, unit: 'hours', reason: 'a day of reads' } }) } });
+      const w = make({ proofs: { 1: typed({ source: PAGE, window: { count: 12, unit: 'hours', reason: 'a day of reads' } }) } });
       w.db.addCheckIns('G', 1, Array.from({ length: 12 }, (_, i) => ({ value: i < 9 ? 1 : 4, made: T0 + i * HOUR })));
       w.clock.now = T0 + 11 * HOUR + MIN; // the last 3 check-ins (4 each) span 2 hours: the 12-hour window waits, a 2-hour one is met
       const srv = createApi(w.db, {}).listen(0, '127.0.0.1');
       try {
         await new Promise(ok => srv.once('listening', ok));
         const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/tickets/G/lines/1/proof`, { method: 'PUT', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ by: 'owner', proof: typed({ window: { count: 2, unit: 'hours', reason: 'reads that hold two hours' } }) }) });
+          body: JSON.stringify({ by: 'owner', proof: typed({ source: PAGE, window: { count: 2, unit: 'hours', reason: 'reads that hold two hours' } }) }) });
         const b = await r.json();
         expect(r.status === 200, `the edit route answered ${r.status}`);
         expect(b.state === 'met' && w.line().mark?.state === 'met', 'the edit did not count the stored check-ins again');

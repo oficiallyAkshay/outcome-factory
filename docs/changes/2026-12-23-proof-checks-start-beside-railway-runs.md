@@ -1,0 +1,1 @@
+A proof check now starts while runs sit on Railway cells and builds hold every slot: those runs no longer count against the room for a check, and up to two checks run beside the builds. A proof due for more than 15 minutes says on its card what holds its check.

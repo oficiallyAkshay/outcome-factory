@@ -65,7 +65,7 @@
       N.stamp = mk('bx-stamp', go, 'Passed');
       N.gc = mk('bx-grp', N.card); N.tmC = mk('bx-t15', N.gc, 'Build the game'); N.sqC = sq(N.gc); N.sqC.on.style.opacity = 1;
       N.chip = mk('bx-chip', null, 'make it load faster');
-      N.cur = mk('bx-cur'); N.cur.innerHTML = '<svg width="16" height="22" viewBox="0 0 16 22"><path d="M1 1 V17 L5.5 13 L8.5 20 L11 19 L8 12 H14 Z" fill="#f2efe9" stroke="#050505" stroke-width="1.2" stroke-linejoin="round"/></svg>';
+      N.cur = mk('bx-cur'); N.cur.innerHTML = '<svg width="16" height="22" viewBox="0 0 16 22"><path d="M1 1 V17 L5.5 13 L8.5 20 L11 19 L8 12 H14 Z" fill="#f2efe9" stroke="#0d0c0a" stroke-width="1.2" stroke-linejoin="round"/></svg>';
     },
     render(p) {
       const g = (a, b) => G(p, a, b), e = (a, b) => E(p, a, b);

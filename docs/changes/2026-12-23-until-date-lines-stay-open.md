@@ -1,0 +1,1 @@
+A goal line that runs "until <date>" is never met before that date: a good check-in keeps it at wait, a review that says met is stored as wait, and a line closed early goes back to wait by itself. Rounds that file audits on a schedule no longer end a year early.

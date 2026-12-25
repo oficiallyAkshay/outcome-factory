@@ -2,8 +2,8 @@
 .scene.compound { justify-content: center; padding-top: clamp(96px, 12vh, 130px); padding-bottom: clamp(40px, 6vh, 70px); }
 .compound h1 { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.045em; line-height: .98; font-size: clamp(40px, 6.4vw, 96px); }
 .compound .sub { margin: 18px auto 0; max-width: 36em; text-align: center; }
-.cp-wrap { position: relative; width: 100%; max-width: 1280px; margin: clamp(22px, 4vh, 40px) auto 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 560px; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; background: #050505; }
-.cp-rail { display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 0 14px 0 22px; text-align: left; border-right: 1px solid #26241f; background: #050505; }
+.cp-wrap { position: relative; width: 100%; max-width: 1280px; margin: clamp(22px, 4vh, 40px) auto 0; display: grid; grid-template-columns: 200px minmax(0, 1fr); height: 560px; border: 1px solid #26241f; border-radius: 14px; overflow: hidden; background: #0d0c0a; }
+.cp-rail { display: flex; flex-direction: column; justify-content: center; gap: 6px; padding: 0 14px 0 22px; text-align: left; border-right: 1px solid #26241f; background: #0d0c0a; }
 .cp-rail li { list-style: none; font-size: 16px; line-height: 1.2; font-weight: 500; color: #8a857c; padding: 11px 0 11px 16px; border-left: 3px solid #2e2c27; transition: color .4s, border-color .4s; }
 .cp-rail li.lit { color: #cfcac1; border-color: #4f7a4f; }
 .cp-rail li.on { color: #fff; border-color: #8fd08e; }

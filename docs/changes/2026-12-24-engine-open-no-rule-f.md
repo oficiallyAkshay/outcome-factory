@@ -1,0 +1,1 @@
+A review the engine itself opens again or takes back no longer counts as a person's input, so it starts again only when a person or an outside event changes something; the cleared cause that the old rule wrote for it is dropped with its reason.

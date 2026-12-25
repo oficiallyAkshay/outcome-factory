@@ -9,8 +9,8 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { doneWhenDetail } from '../src/stage.mjs';
-import { proofsFaults } from '../src/proof-write.mjs';
-import { lineTitleFaults, looseFaults } from '../src/filing-check.mjs';
+import { coverFaults } from '../src/proof-write.mjs';
+import { lineTitleFaults, looseFaults, fateFaults } from '../src/filing-check.mjs';
 import { crossingOf, crossingText } from '../src/ring.mjs';
 
 const OPEN = ['open', 'held'];
@@ -35,6 +35,15 @@ export function draftProofs(text) {
   try { return { proofs: JSON.parse(m[1]), rest }; } catch (e) { return { proofs: undefined, rest, fault: `the proofs block is not JSON: ${e.message}` }; }
 }
 
+// A draft's reasons: a fenced block "```reasons" holding [{ "line": <its 1-based number>, "reason": "<why merged code alone shows it>" }].
+const REASONS_BLOCK = /^```reasons[ \t]*\n([\s\S]*?)^```[ \t]*$/m;
+export function draftReasons(text) {
+  const m = REASONS_BLOCK.exec(String(text ?? ''));
+  if (!m) return { reasons: undefined, rest: String(text ?? '') };
+  const rest = String(text).replace(m[0], '');
+  try { return { reasons: JSON.parse(m[1]), rest }; } catch (e) { return { reasons: undefined, rest, fault: `the reasons block is not JSON: ${e.message}` }; }
+}
+
 // The filing rules a draft can meet before anything is filed. live: what the engine read for it (GET /api/filing: team, labels,
 // repos, key, streams, machines), null when the draft names no repository. Each prerequisite the engine needs is named at once, so a filing
 // stops before any write rather than at the step that would fail.
@@ -49,10 +58,18 @@ export function draftProblems(text, live = null) {
   // A proof is a typed record (src/proof-typed.mjs), checked by the one proof writer's rule (src/proof-write.mjs proofsFaults), with
   // the machines GET /api/filing gives.
   const { proofs, rest, fault } = draftProofs(text);
-  text = rest;
+  const { reasons, rest: bare, fault: reasonFault } = draftReasons(rest);
+  text = bare;
   if (fault) say(fault);
+  if (reasonFault) say(reasonFault);
   const rowed = doneWhenDetail(text, { rows: true });
-  for (const f of proofsFaults(proofs, rowed.length, { machines: live?.machines })) say(f);
+  // Each line has a proof or a reason, the same rule the filing door reads (src/proof-write.mjs coverFaults).
+  for (const f of coverFaults(proofs, reasons, rowed.map((r, i) => ({ line: i + 1, text: r.text })), { machines: live?.machines })) say(f);
+  // The fates: the live check's own rule (src/filing-check.mjs fateFaults) on the open outcomes of the draft's work streams.
+  if (live?.open) {
+    const repos = draftRepos(text), mine = new Set(live.streams.filter(s => repos.some(r => s.values.includes(r))).map(s => s.id));
+    fateFaults({ id: 'draft', body: text }, [], live.open.filter(o => mine.has(o.stream)), () => [], (_t, _r, what) => say(`fate: ${what}`), { draft: true });
+  }
   const lines = doneWhenDetail(text);
   if (!lines.length) say('no "Done when" list');
   lineProblems(lines, say);

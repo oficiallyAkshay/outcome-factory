@@ -36,7 +36,7 @@ function world({ rules = {}, line = 1 } = {}) {
 const FINDINGS = [
   { key: 'leak-in-history', title: 'A key leaked into the history', problem: 'The key sits in git history.', evidence: 'git log', done: ['The key is rotated'], repo: 'ensemble' },
   { key: 'no-scan', title: 'CI runs no leak scan', problem: 'No scan runs.', evidence: '.github', repo: 'acme' },
-  { key: 'no-policy', title: 'The repository has no SECURITY.md', problem: 'None exists.', evidence: 'root', repo: 'acme' },
+  { key: 'no-policy', title: 'The repository has no security policy', problem: 'None exists.', evidence: 'root', repo: 'acme' },
 ];
 async function audited(w, findings = FINDINGS) {
   const { db, tracker, rules } = w;
@@ -65,8 +65,8 @@ const perRepo = {
     children: [
       { key: 'ensemble', title: 'Fix what the audit found in ensemble', goal: 'Ensemble findings.', repo: 'ensemble', line: 1, lines: ['Fixed: A key leaked into the history'],
         children: [{ title: 'A key leaked into the history', body: 'The key sits in git history.', done: ['The key is rotated'], repo: 'ensemble', line: 1 }] },
-      { key: 'acme', title: 'Fix what the audit found in acme', goal: 'Acme findings.', repo: 'acme', line: 2, lines: ['Fixed: CI runs no leak scan', 'Fixed: The repository has a SECURITY.md'],
-        children: [{ title: 'CI runs no leak scan', body: 'No scan runs.', repo: 'acme', line: 1 }, { title: 'The repository has no SECURITY.md', body: 'None exists.', repo: 'acme', line: 2 }] }]
+      { key: 'acme', title: 'Fix what the audit found in acme', goal: 'Acme findings.', repo: 'acme', line: 2, lines: ['Fixed: CI runs no leak scan', 'Fixed: The repository has a security policy'],
+        children: [{ title: 'CI runs no leak scan', body: 'No scan runs.', repo: 'acme', line: 1 }, { title: 'The repository has no security policy', body: 'None exists.', repo: 'acme', line: 2 }] }]
   }],
 };
 
@@ -112,7 +112,7 @@ test('a compound per-repository audit tree: the review agent\'s plan is filed as
     [2, 'A key leaked into the history', 'open', 'ensemble', 1, 'build'],
     [1, 'Fix what the audit found in acme', 'open', 'acme', 2, 'review'],
     [2, 'CI runs no leak scan', 'open', 'acme', 1, 'build'],
-    [2, 'The repository has no SECURITY.md', 'open', 'acme', 2, 'build']]);
+    [2, 'The repository has no security policy', 'open', 'acme', 2, 'build']]);
   const head = w.db.children('C-1').find(x => x.id !== 'C-2');
   assert.deepEqual(doneWhenDetail(head.body).map(l => l.text), perRepo.files[0].lines);
   assert.deepEqual(doneWhenDetail(w.db.children(head.id)[1] ? w.db.ticket(w.db.children(head.id)[0].id).body : '').map(l => l.text), ['Fixed: A key leaked into the history']);
@@ -375,7 +375,7 @@ test('the owner\'s picks are filed into the one compound fix outcome the config 
   assert.ok(doneWhenDetail(w.db.ticket('X-2').body).map(l => bare(l.text)).includes('Every picked finding in Ensemble is fixed'), 'and a Done-when line');
   assert.deepEqual(w.db.children('X-2').map(t => t.line), [2], 'the ticket serves that new line');
   const other = kids.find(k => k.id !== 'X-2');
-  assert.deepEqual(w.db.children(other.id).map(t => bare(t.title)).sort(), ['CI runs no leak scan', 'The repository has no SECURITY.md']);
+  assert.deepEqual(w.db.children(other.id).map(t => bare(t.title)).sort(), ['CI runs no leak scan', 'The repository has no security policy']);
 });
 
 test('a source named in filing.apart keeps a fix outcome of its own, never the compound, and later picks extend it', async () => {

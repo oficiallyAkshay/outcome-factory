@@ -9,6 +9,7 @@ import { mergeTurn, waiting } from './merge-turn.mjs';
 
 export const GROUP_MAX = 8;
 export const GROUP_HOLD_MS = 15000; // a holder that waits for others to reach their merge looks again after this long
+export const GROUP_LOOK_MS = 30000; // a group whose check runs is looked at again after this long
 const driving = new Set(); // groups a look is working on now: one look drives a group at a time
 
 const read = (db, key) => JSON.parse(db.meta(key) ?? 'null');
@@ -49,7 +50,7 @@ export async function groupTurn(db, hub, run, ticket, { behind }) {
       if (others && !db.meta(`groupwait:${run}`)) { db.meta(`groupwait:${run}`, db.now()); return { hold: true }; }
       return null;
     }
-    st = { runs: list.map(w => w.run), queue: [{ runs: list.map(w => w.run), prs: list.map(w => w.pr) }], at: db.now() };
+    st = { splits: 0, runs: list.map(w => w.run), queue: [{ runs: list.map(w => w.run), prs: list.map(w => w.pr) }], began: db.now() };
     write(db, key, st);
   }
   if (driving.has(key)) return said(st, run);
@@ -63,6 +64,9 @@ export async function groupTurn(db, hub, run, ticket, { behind }) {
   return after?.runs?.includes(run) ? said(after, run) : null;
 }
 
+// The engine's look wakes only the holder of the turn: the other runs of a group are marked to look again at each step of it
+// (the mark that wakeMerge in the controller sets).
+const wake = (db, runs) => { for (const r of runs) if (db.kv(`mlook:wake:${r}`) === null) db.kv(`mlook:wake:${r}`, '1'); };
 const said = (st, run) => ({ on: 'group', check: st.queue[0]?.group?.pr ?? null, size: st.queue.find(s => s.runs.includes(run))?.runs.length ?? st.runs.length });
 
 // One step of the group: build and open its check, read it, then land it, split it or hand the failing pull request back.
@@ -78,6 +82,7 @@ async function drive(db, hub, key, st, ticket) {
     sub.runs = sub.runs.filter(r => !out.includes(r));
     if (!g.included.length) { st.queue.shift(); await hub.groupClose?.(g); return save(); }
     sub.group = g;
+    wake(db, sub.runs);
     return save();
   }
   const c = await hub.groupState(sub.group.pr);
@@ -92,11 +97,14 @@ async function drive(db, hub, key, st, ticket) {
       let log = '';
       try { log = String((await hub.failedLog?.(sub.group.pr)) ?? ''); } catch { log = ''; }
       write(db, `bad:${sub.runs[0]}`, { check: sub.group.pr, pr: sub.prs[0], failing: c.failing, log });
+      wake(db, sub.runs);
       st.runs = st.runs.filter(r => r !== sub.runs[0]);
       st.queue.shift();
       return save();
     }
+    st.splits = (st.splits ?? 0) + 1;
     const h = Math.ceil(sub.runs.length / 2);
+    wake(db, sub.runs);
     st.queue.splice(0, 1, { runs: sub.runs.slice(0, h), prs: sub.prs.slice(0, h) }, { runs: sub.runs.slice(h), prs: sub.prs.slice(h) });
     return save();
   }
@@ -112,6 +120,10 @@ async function drive(db, hub, key, st, ticket) {
     db.meta(`landed:${r}`, commit);
     db.addEvent({ key: `engine:grouped:${r}:${sub.prs[i]}`, source: 'engine', type: 'pr.merged', ticket: db.run(r)?.ticket ?? ticket.id, payload: { number: sub.prs[i], group: sub.group.pr } }, { handled: true });
   }
+  // The trial of group merging: size, whether the group check passed (as it stood, before any split), the splits it needed and the time from
+  // the first wait to the last merge, kept as a finding on the ticket; a single merge keeps its time the same way.
+  const first = Math.min(...sub.runs.map(r => Number(db.meta(`armed:${r}`)) || st.began));
+  db.addEntry({ ticket: ticket.id, kind: 'finding', key: `group-trial:${sub.group.pr}`, body: { trial: 'group', size: sub.runs.length, passed: !st.splits, splits: st.splits ?? 0, ms: db.now() - first } });
   st.runs = st.runs.filter(r => !sub.runs.includes(r));
   st.queue.shift();
   save();

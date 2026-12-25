@@ -1,0 +1,1 @@
+A build that ends done while its result text says a part of its own Done when is not done no longer closes at the merge: it is merged, then goes on to that part. A done ticket can be put back to work with a note that says what is missing (`POST /api/tickets/:id/restart` with `{ "note": "..." }`).

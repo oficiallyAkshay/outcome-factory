@@ -21,7 +21,7 @@ const whole = (text, where) => {
 const stored = q => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T', source: 's', job: 'build', intent: 'open' });
-  ask(db, 'T', { suggestion: 's', evidence: ['e'], ...q });
+  ask(db, 'T', { need: { kind: 'ticket' }, suggestion: 's', evidence: ['e'], ...q });
   return db.openQuestion('T').body;
 };
 
@@ -96,7 +96,7 @@ test('a long agent question sent back once and still long is split at a sentence
 test('GET /api/questions returns the body', async () => {
   const db = open();
   db.upsertTicket({ id: 'T', source: 's', job: 'build', intent: 'open' });
-  ask(db, 'T', { text: 'May they move?', body: 'Two tickets wait.', choices: [], suggestion: 'Yes', evidence: ['e'] });
+  ask(db, 'T', { need: { kind: 'ticket' }, text: 'May they move?', body: 'Two tickets wait.', choices: [], suggestion: 'Yes', evidence: ['e'] });
   const srv = createApi(db, {}).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const { address, port } = srv.address();
@@ -109,7 +109,7 @@ test('GET /api/questions returns the body', async () => {
 test('a question written again in long words keeps a whole short title and puts the rest in the body', () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T', source: 's', job: 'build', intent: 'open' });
-  ask(db, 'T', { text: 'Move them?', choices: [{ label: 'Yes', description: 'They move.' }, { label: 'No', description: 'They stay.' }], suggestion: 'Yes', evidence: ['e'] });
+  ask(db, 'T', { need: { kind: 'ticket' }, text: 'Move them?', choices: [{ label: 'Yes', description: 'They move.' }, { label: 'No', description: 'They stay.' }], suggestion: 'Yes', evidence: ['e'] });
   rewriteQuestion(db, 'T', { round: 1, text: LONG, body: 'Yes moves them now.', choices: [{ label: 'Yes', description: 'They move.' }, { label: 'No', description: 'They stay.' }] });
   const v = db.questionView('T', 1);
   whole(v.text, 'rewrite');

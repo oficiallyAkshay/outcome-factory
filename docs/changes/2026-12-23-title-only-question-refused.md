@@ -1,0 +1,1 @@
+The proof writer refuses a judged question that only repeats the line title, such as "Is this line true now: <title>?", because a yes to it proves nothing. The refusal names the fault and asks for a question built from the line's detail.

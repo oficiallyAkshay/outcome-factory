@@ -26,7 +26,7 @@ test('an open pick question asked with cut descriptions is stored again from the
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-1', source: 't', job: 'build', intent: 'open' });
   const picks = [{ key: 'tpl', label: 'Templates path', title: 'Templates path', text: TEXT }];
-  ask(db, 'A-1', { text: 'The audit found 1 thing. Pick the ones to fix; the review groups them into tickets. Or pick none.', multi: true, picks,
+  ask(db, 'A-1', { need: { kind: 'ticket' }, text: 'The audit found 1 thing. Pick the ones to fix; the review groups them into tickets. Or pick none.', multi: true, picks,
     choices: [{ label: 'Templates path', description: `${TEXT.slice(0, 297)}...` }, { label: 'None of these' }], suggestion: 'Templates path', evidence: ['Templates path: cut'] });
   assert.equal(backfillPickLabels(db), 1);
   assert.ok(!/\.\.\.$/.test(db.openQuestion('A-1').body.choices[0].description ?? ''));

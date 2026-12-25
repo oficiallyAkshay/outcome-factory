@@ -1,0 +1,1 @@
+A Railway cell with no recorded commit counts as old when the upload is set: it takes no new run and stops as soon as its run ends. A cell that refuses a repository the engine knows is treated the same way, and the ticket runs on another cell instead of staying on the engine machine.

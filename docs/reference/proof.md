@@ -1,12 +1,24 @@
 # proof
 
 ```bash
-outcome-factory proof audit
+outcome-factory proof audit [--judged-numbers [--list] | --no-evidence [--list]]
 outcome-factory proof scenarios
-outcome-factory proof canary --repo <owner/name> [--live [--stream <id>]]
+outcome-factory proof convert [--apply]
+outcome-factory proof shape [--fix]
+outcome-factory proof agent-reads --hours <n> (--typed | --unchanged | --unread-repeats)
 ```
 
 Checks every proof of every open outcome, in every work stream, and prints one line for each fault. It reads the engine's store and each proof's source. It changes nothing and starts nothing, so a proof in a paused work stream is checked from its definition and its reach, the same as any other.
+
+With `--judged-numbers --list` it prints one tab-split row for each counted line instead (outcome, line, part, source type), so the lines can be worked through. With `--judged-numbers` alone it prints one number and nothing else: the old proofs that still need an agent, on the lines of open outcomes that are open, waiting or met. Each line counts once, by the proof's shape and never by the words of the line. The number adds three parts:
+
+- **Still read:** code cannot read the proof yet. It is `judged-text` with a number target, or a typed source with no `select` that code can run (see the selector list in [filing](../filing.md)). An exception leaves it out: the line's reason counts only when it names the source type or the selector that code lacks.
+- **Converted:** code reads the proof (a typed source with a selector), but no code reading equals the last check-in the agent made. A line whose reason names the source type or the selector (see `proof convert`) is an exception and does not count. A code reading is the newest check-in with no `saw` that was made for the proof's current source (compared by source type and fields, never by the words of a stored method).
+- **Judged, no evidence:** a `judged-text` proof that stays and has no `measure`, the words that name its evidence.
+
+With `--no-evidence` it prints one number: the `judged-text` proofs with the target "yes" and no `evidence` list, on open, waiting or met lines of open outcomes. Such a proof is read at most once a day. A line whose reason names its evidence is an exception (listed on the repair ticket). With `--list` it prints one row for each line (outcome, line, and `hold` when a build ticket holds it). A proof read at most once a day says so on its line, with the next read.
+
+The check changes nothing and starts nothing.
 
 It finds these faults:
 
@@ -14,11 +26,31 @@ It finds these faults:
 - The machine the proof is read on is not `engine Mac` (the Mac the engine runs on, always a machine) and not in `filing.machines`.
 - The source cannot be reached from this machine: a web page that does not answer or answers 400 or more, a file that is not there, a command that is not on the command path (it is never run), or a repository that `gh api repos/<owner/name>` cannot read.
 - An event the engine does not hear, or a chained proof (`proof-met`) that names no line of the outcome, its own line, or a line with no proof.
-- The lock on the line's record does not agree with the open build tickets under the line.
+- The count of open build tickets on the line's record does not agree with the open build tickets under the line.
+
+It also lists each open line of an open outcome that has neither a typed proof nor a reason (see [filing](../filing.md)), one row each that starts with `open`, then the outcome, the line, its title, the fault and its fix, split by tabs. These rows come after the faults and are not counted as faults, so outcomes filed before the rule show here and the count does not jump. The engine adds no proof to an old outcome.
 
 Each fault line has four parts, split by tabs: the outcome, the line, the fault and its fix. The last line is the count of faults alone, so a proof can read it: `0` when every proof is clean. The exit code is 0 when the check ran, whatever the count.
 
+A proof is counted beside its build tickets. An open ticket under a line never stops, hides or restarts the count: the proof is read on its clock, its check-ins count, and its clock keeps running. Only a `judged-text` proof on a clock faster than a day is not read while a build ticket under its line is open, because each of its reads pays for an agent. A proof that is met while a ticket is open waits at the close gate, in state `waiting` with the reason naming what is missing: its line closes when no build ticket under it is open and one good check-in began after the last build ticket under the line was done. A fix ticket the proof check itself filed (known by its filing record) never holds the line, and goes on once the line closes. The line's mark keeps when its last ticket was done (it moves only when the count of done tickets grows, and an edit of the proof keeps it; a cancelled ticket is no merge), and the scheduler reads a proof at once when that time is newer than its last check, even on a daily clock: that extra reading counts but files nothing. A bad check-in sets the count to 0, also while the proof waits at the gate. A proof checked "again at once" after a fix waits until no build ticket under the line is open. An unread source files no fix while a build ticket is open, and the stuck-proof alarm skips a line with one.
+
 The proof check run (`proof-check`, `index/proof-check.md`) is the only reader of a proof. Its first step runs a command proof with a number target that is read on `engine Mac` itself: when the command prints one number (`42` or `42%`), that number is the check-in and no model reads it. So a live limit (free disk, memory, CPU) can be read every few minutes at no model cost. Its why step (`index/proof-why.md`) is the only one that files for a red proof: see the outcome section of the template README.
+
+## proof convert
+
+The one pass over the old proofs of open outcomes. It reuses the code reader of the proof check run, never a new reader. For each line that `proof audit --judged-numbers` counts as converted, it reads the typed source by code once and compares the number with the last agent reading:
+
+- They agree, or no agent read the line: the code reading is stored, so the line stops counting.
+- They differ on a source that has a selector to choose: the selector is rewritten to one that gives the agent's number from the same text (a count of a list, a JSON field, or a field equal to a text), and the line is read again. A rewrite is a proof edit by the engine, so the count of that line restarts. A command has no selector to choose: its reason is recorded.
+- Code cannot read the source, or no selector gives the agent's number: the line's reason is recorded on its outcome. It names the source type or the selector it lacks, so the audit lists the line as an exception.
+- A line whose proof is locked by an open build ticket (a `judged-text` proof on a clock faster than a day) is left for the next pass.
+- A `judged-text` proof that stays and has no `measure` gets one, in the words of its line.
+
+Without `--apply` it writes nothing and prints what it would do: one row for each line, then a summary row with the counts and the audit number before (and after, with `--apply`).
+
+## proof shape
+
+Reads the open round and audit tickets under every parent whose title says "is audited on a schedule", and prints one line for each ticket that is not in the one audit shape (see [filing](../filing.md)): the ticket, a tab, and what is wrong. The words it flags are fixed in `src/audit-shape.mjs`: "owner picks", "his pick", "picks which", "one pick each", "findings come to him", "ask him which", and a text with no "root cause" or no "typed proof". The last line is the count alone, so a proof can read it: `0` when every ticket has the shape, and two reads of one board give one count. With `--fix` it first rewrites the text of each flagged ticket (it drops the sentences with old words and adds the shape once); the tracker gets the new text on the next tick. It closes nothing and files nothing. A title with old words is named and left as it is.
 
 ## proof scenarios
 
@@ -26,7 +58,7 @@ Runs every case of the proof system on a scratch engine and prints one line for 
 
 Each case starts its own engine on a scratch store in memory, with the local tracker and a stub agent. It reads no config, no tracker and no live data, and it changes nothing of the engine's own store. The cases go through the real scheduler, lock, proof check run and counting:
 
-- A proof is locked while a build ticket under its line is open, and unlocks when the ticket is done.
+- A judged-text proof on a fast clock is locked while a build ticket under its line is open, and is read at once when the ticket is done.
 - A clock trigger, and each event trigger: ticket done, pull request merged, CI finished, release published, run ended and report landed.
 - A paused work stream writes the check-in "skipped: stream paused". A full work stream keeps the check in its queue.
 - A question on another line does not stop the check. A question on the proof's own line holds that proof.
@@ -36,18 +68,18 @@ Each case starts its own engine on a scratch store in memory, with the local tra
 
 CI runs it in `tests/proof-scenarios.test.mjs`.
 
-## proof canary
+## proof agent-reads
 
-With `"proofCanary": { "repo": "owner/name", "stream": "OF-System" }` in the config, the live canary also runs once after each engine update: it skips the restart, puts its test outcome in Backlog, and raises the alarm `proof-canary` when a line fails. A stream that is off is tried again at the next start.
+Prints one number from the board database and changes nothing. The proof of done is zero agent reads of lines that code can read, over 24 hours. A read is a stored check-in (not a manual one, not a skip) that began in the last `--hours`, on a line whose proof code does not read (not a command source with a number target on `engine Mac`). Every rule reads the proof's shape, never a line's words. Give `--hours` and one flag:
 
-Scenarios write their events into the store; the canary causes them. It runs a scratch engine with the real GitHub poll, then merges a pull request, lets a one-step CI run finish and publishes a release in the repository you name, which must be private and throwaway (the command adds its workflow file when missing). It also closes a ticket, ends a run, lands a report, meets a proof and lets a clock fall due, turns a work stream off and on across an engine restart, and reads the same events twice. Each line says `pass` or `fail`, the readings and the seconds; the last line is `yes` or `no`. It needs `gh` signed in.
-
-With `--live` the same wake types run on the serving engine: one test outcome in the work stream (`OF-System`), read by the real agent, with one real build ticket in the repository, which must be in `adapters.repos`. It costs one build and a few proof checks. The stream is turned off and on, with an engine restart, only when nothing else runs in it; else that line says `skip`. The limit is 2 minutes.
+- `--typed`: agent reads of typed-source proofs (any source but `judged-text`) in that time, plus each typed proof of an open line, not yet met and not read by code, that is due in that time and whose last check-in is not unread (an unread last check-in means its source is out of reach), plus 1 when code read no proof at all in that time.
+- `--unchanged`: judged-text reads in that time that gave the same value, source and words seen as the read before on the same line, so the evidence they started with had not changed.
+- `--unread-repeats`: unread check-ins in that time that came sooner than the doubled wait of their cause (the first repeat of a cause waits twice the line's clock, each next one twice the gap before it), plus each line of an open outcome whose unread cause repeated in that time and has no open fix ticket under it or more than one.
 
 ## How events arrive
 
-An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only for repositories a waiting proof names, with conditional requests. It slows below 1500 calls of the hourly allowance and stops below 500 until the reset. A release wakes only the proofs of its repository; a pull request or CI check proof is matched by its number, or workflow and branch. An event that arrives while a work stream is off is read once when the stream is live. A comment or attachment on the outcome or a ticket under it wakes its `report-landed` proof. An event proof that nothing has woken for 3 days raises an alarm.
+An engine no webhook can reach reads GitHub every `githubPollSeconds` (30), only for repositories a waiting proof names, through the GitHub kernel ([serve](serve.md#github-calls)): conditional requests, and a spent limit waits until its reset. A quiet repository is read every 5 minutes: one with no run of the engine that has not ended, no red main and no change in that list in the last 10 minutes. The poll counts a list as handled only once it has stored the events, so a change that another reader saw first still wakes its proof. No answer for 5 minutes raises an alarm that names the cause. A release wakes only the proofs of its repository; a pull request or CI check proof is matched by its number, or workflow and branch. An event that arrives while a work stream is off is read once when the stream is live. A comment or attachment on the outcome or a ticket under it wakes its `report-landed` proof. An event proof that nothing has woken for 3 days raises an alarm.
 
-Every command except `proof scenarios` and `proof canary` reads `--config <file>` (default `outcome-factory.json` in the current folder).
+Every command except `proof scenarios` reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)

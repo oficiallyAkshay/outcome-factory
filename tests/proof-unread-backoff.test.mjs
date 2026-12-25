@@ -1,0 +1,88 @@
+// An unread proof backs off (src/proof-unread.mjs): each read waits twice the one before, up to a day; two reasons that differ only in a
+// number are one cause; after the second time one fix ticket names the cause and the machine; a cleared cause makes the line due at once.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { nextCheckOf, scheduleProofs } from '../src/proof-schedule.mjs';
+import { unreadRun, backoffAt, clearUnread, fileUnreadFix, causeOf } from '../src/proof-unread.mjs';
+
+const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 23, 12);
+const proof = { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 5, unit: 'minutes' },
+  source: { type: 'command', command: 'echo 1', read: 'one number' }, readOn: 'engine Mac' };
+
+function world() {
+  const clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'G', body: '## Done when\n- Cmd [cmd]' });
+  db.setTypedProof('G', 1, proof);
+  const l = () => db.lines('G')[0];
+  const unread = (at, extra = {}) => db.addCheckIns('G', 1, [{ unread: true, reason: 'the checkout is behind', made: at, began: at, ...extra }]);
+  return { db, clock, l, unread };
+}
+
+test('each next read of an unread proof waits twice as long, up to a day', () => {
+  const { db, clock, l, unread } = world();
+  let at = T0;
+  const gaps = [];
+  for (let i = 0; i < 12; i++) {
+    unread(at, { code: 'checkout-behind' });
+    clock.now = at;
+    const next = nextCheckOf(db, 'G', l(), { locked: false, now: at }).at;
+    gaps.push((next - at) / MIN);
+    at = next;
+  }
+  assert.deepEqual(gaps.slice(0, 8), [10, 20, 40, 80, 160, 320, 640, 1280], 'a 5 minute clock doubles after each unread read');
+  assert.ok(gaps.slice(8).every(g => g === 1440), 'and never waits past a day');
+});
+
+test('without the unread run the clock is the line\'s own', () => {
+  const { db, l } = world();
+  assert.equal(backoffAt(db.checkIns('G', 1), 5 * MIN), null);
+  db.addCheckIns('G', 1, [{ value: 1, made: T0, began: T0 }]);
+  assert.equal(backoffAt(db.checkIns('G', 1), 5 * MIN), null);
+  assert.equal(l().line, 1);
+});
+
+test('two reasons that differ only in a number are one cause; a code is the cause, never the words', () => {
+  const { db, unread } = world();
+  unread(T0, { reason: 'the source could not be read: 3 of 85 commits behind' });
+  unread(T0 + 10 * MIN, { reason: 'the source could not be read: 4 of 90 commits behind' });
+  assert.equal(unreadRun(db.checkIns('G', 1)).n, 2);
+  unread(T0 + 30 * MIN, { reason: 'words that differ', code: 'checkout-behind' });
+  unread(T0 + 70 * MIN, { reason: 'other words', code: 'checkout-behind' });
+  assert.equal(unreadRun(db.checkIns('G', 1)).n, 2, 'a coded cause differs from the uncoded one');
+  assert.equal(causeOf({ reason: 'Run 12 failed' }), causeOf({ reason: 'Run 7 failed' }));
+});
+
+test('after the second unread read one fix ticket names the cause and the machine, also for a machine cause', async () => {
+  const { db, clock, l, unread } = world();
+  const filed = [], adapters = { tracker: { defaultJob: 'build' } };
+  const seen = new Set();
+  adapters.tracker.create = async t => { filed.push(t); return { id: `F-${filed.length}` }; };
+  unread(T0, { code: 'script-missing' });
+  clock.now = T0;
+  assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r1', 'engine Mac').catch(() => 'x'), null, 'one read files nothing');
+  unread(T0 + 10 * MIN, { code: 'script-missing' });
+  const id = await fileUnreadFix(db, adapters, 'G', l(), 'r2', 'engine Mac');
+  assert.ok(id, 'the second read files a fix');
+  const t = db.ticket(id);
+  assert.match(`${t.title}\n${t.body ?? ''}`, /engine Mac/);
+  assert.match(t.body ?? '', /script-missing/);
+  assert.match(t.body ?? '', /machine/);
+  unread(T0 + 30 * MIN, { code: 'script-missing' });
+  assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), id, 'one open fix: the next read reuses it');
+  assert.equal(db.children('G').filter(c => c.id !== 'G').length, 1);
+  void seen;
+});
+
+test('when the cause clears the next read starts at once', () => {
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10, 30]) unread(T0 + m * MIN, { code: 'checkout-behind' });
+  clock.now = T0 + 31 * MIN;
+  const before = nextCheckOf(db, 'G', l(), { locked: false, now: clock.now });
+  assert.equal(before.kind, 'clock', 'it waits while the cause stands');
+  clearUnread(db, 'script-missing');
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'clock', 'another cause clearing changes nothing');
+  clearUnread(db, 'checkout-behind');
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
+  assert.deepEqual(scheduleProofs(db, clock.now).map(d => d.lines), [[1]]);
+});

@@ -1,0 +1,1 @@
+A release note with a title of more than 6 words or one sentence of more than 25 words no longer stops a run. Before, the pull request step broke 4 times on such a note, with no cause found, and the ticket waited on an engine fix. Once the send-backs are spent, the engine cuts the title to 6 words and the sentence to 25 words at its last comma, then opens the pull request.

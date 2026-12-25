@@ -14,6 +14,12 @@ export const JOB = 'burst:job:'; // burst:job:<cell id> = the run whose job was 
 export const SLOT = 'burst:slot:'; // burst:slot:<run id>: the run took a burst cell (src/place.mjs takeCell); read once at its end
 export const COST = 'burst:cost'; // the alarm of a burst the cost cap stopped
 export const HELD = 'burst:railway:held'; // { until, n, why }: Railway answered 429, and no Railway call goes before `until` (adapters/agent/railway.mjs)
+export const NOROOM = 'burst:noroom'; // { until, why }: every Claude login of the Railway cells is near its limit, so no cell starts and no job goes to Railway (adapters/agent/cells.mjs farLost)
+export const NOROOM_RECHECK_MS = 15 * 60_000; // a hold with no known reset time ends after this wait; the next job there is a recheck with one cell
+// The hold while it lasts ({ until, why }), else null.
+export const noRoomHold = db => { try { const h = JSON.parse(db.kv(NOROOM) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
+// The hold is over but no job has worked on a cell since: the recheck, with one cell and one job, until a job there answers.
+export const noRoomRecheck = db => db.kv(NOROOM) !== null && !noRoomHold(db);
 // The hold of every Railway call while it lasts (GET /api/cells burstHeldUntil, burstHeldReason), else null.
 export const railwayHeld = db => { try { const h = JSON.parse(db.kv(HELD) ?? 'null'); return h && h.until > db.now() ? h : null; } catch { return null; } };
 const NO_CELL = 'burst:no-cell'; // the alarm an earlier version raised when a burst closed with no cell; the next cell start clears it
@@ -40,7 +46,8 @@ export function burstOf(b, now = Date.now()) {
 
 // The Railway block (adapters/agent/railway.mjs): the ids of the project, environment and service whose instances are the cells,
 // and where the token lives in the vault ({ vault, item, field }; the vault must be in adapters.agent.secretVaults); upload: the
-// cell's code ({ repo, paths, ref, cli }), sent to each copy when the template was deployed by an upload.
+// cell's code ({ repo, paths, ref, dockerfile, cli }), sent to each copy when the template was deployed by an upload: `paths` are extra files,
+// the Dockerfile's own COPY lines name the rest (adapters/agent/railway.mjs).
 function railwayOf(r, at) {
   if (typeof r !== 'object' || Array.isArray(r)) throw new Error(`${at} must be an object`);
   for (const f of ['project', 'environment', 'service']) if (typeof r[f] !== 'string' || !r[f].trim()) throw new Error(`${at}.${f} must be the Railway id`);
@@ -48,7 +55,7 @@ function railwayOf(r, at) {
   if (!t || typeof t !== 'object' || !['vault', 'item', 'field'].every(k => typeof t[k] === 'string' && t[k].trim())) throw new Error(`${at}.token must name { vault, item, field } in the vault`);
   const u = r.upload;
   if (u != null && (typeof u !== 'object' || typeof u.repo !== 'string' || !u.repo.trim() || !Array.isArray(u.paths) || !u.paths.length || !u.paths.every(p => typeof p === 'string' && p.trim()))) throw new Error(`${at}.upload must name { repo, paths } of the cell's code`);
-  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
+  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
 }
 
 // The open burst ({ id, openedAt, cells, running, state }), or null.

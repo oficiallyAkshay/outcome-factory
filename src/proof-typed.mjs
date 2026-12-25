@@ -5,14 +5,33 @@
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
 //   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
-//   source:   { type, ...its fields }                                  (SOURCES)
+//   source:   { type, ...its fields, select }                          (SOURCES; select: the selector code reads it by, src/proof-select.mjs)
 //   measure:  optional plain words for what the target counts or what is true: a reader sees "Goal: 3 <measure>"
 //   watchOnly: optional true: no work of ours can make the line true (another person's merge, a round that keeps it true), so the
 //             line is watched and needs no session ticket (src/filing-check.mjs watchedLine)
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
-//   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
+//   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
+//             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
+
+export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
+export const NO_SELECT = new Set(['judged-text']);
+
+// The fault of a selector for a source type, or null when code can run it.
+export function selectFault(type, select) {
+  if (NO_SELECT.has(type)) return null;
+  if (typeof select !== 'string' || select.trim() === '') return `missing: ${SELECT_HELP}`;
+  const [, kind, arg] = /^(number|field|count|match)(?::([\s\S]*))?$/.exec(select) ?? [];
+  if (!kind) return `"${select}" is not a selector code can run: ${SELECT_HELP}`;
+  if (kind === 'number' && arg !== undefined) return '"number" takes no argument';
+  if (kind === 'number' && type !== 'command') return 'number reads a command that prints one number; give field, count or match';
+  if (kind !== 'number' && arg === undefined) return `"${kind}" needs its argument, as ${kind}:<${kind === 'match' ? 'regex' : 'path'}>`;
+  if (kind === 'field' && !arg.split('=')[0].trim()) return 'field names no path';
+  if (kind === 'match') { try { new RegExp(arg); } catch { return `"${arg}" is not a regular expression`; } if (!arg) return 'match gives no pattern'; }
+  return null;
+}
+
 export const COMPARISONS = ['=', '!=', '<', '<=', '>', '>='];
 export const UNITS = ['count', 'percent', 'seconds', 'minutes', 'hours', 'days', 'bytes', 'dollars'];
 export const SPANS = ['minutes', 'hours', 'days'];
@@ -22,16 +41,19 @@ export const EVENTS = ['ticket-done', 'pr-merged', 'ci-finished', 'release-publi
 // Each source type with its own fields, all required text. `local` sources are read on a named machine. A github-query is scoped by
 // one of `scope`: a repository (repo) or, for a user or organisation search, an owner with no repository (owner).
 export const SOURCES = {
-  'pull-request': { fields: ['repo', 'number'] },
-  'ci-check': { fields: ['repo', 'workflow', 'branch'] },
-  'github-query': { fields: ['query'], scope: ['repo', 'owner'] },
-  'web-page': { fields: ['url', 'read'] },
-  file: { fields: ['path', 'read'], local: true },
-  command: { fields: ['command', 'read'], local: true },
-  'board-query': { fields: ['query'] },
-  metric: { fields: ['provider', 'name'] },
-  'judged-text': { fields: ['text', 'question'] },
+  'pull-request': { fields: ['repo', 'number'] , select: true },
+  'ci-check': { fields: ['repo', 'workflow', 'branch'] , select: true },
+  'github-query': { fields: ['query'], scope: ['repo', 'owner'] , select: true },
+  'web-page': { fields: ['url', 'read'] , select: true },
+  file: { fields: ['path', 'read'], local: true , select: true },
+  command: { fields: ['command', 'read'], local: true , select: true },
+  'board-query': { fields: ['query'] , select: true },
+  metric: { fields: ['provider', 'name'] , select: true },
+  'judged-text': { fields: ['text', 'question'], evidence: true },
 };
+// The evidence a judged-text proof reads (owner, 2026-12-23): 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
+// fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
+export const EVIDENCE_MAX = 5;
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
 const FIELDS = ['target', 'window', 'trigger', 'source', 'readOn'];
 // measure is words for the reader: no count, lock or bar reads it, so it is not in FIELDS and a change of it is no edit.
@@ -52,7 +74,7 @@ export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? [
 // Each missing or wrong field of a proof, by name: [{ field, reason }], empty when it is valid. machines (the engine's settings):
 // the machines a proof may be read on; with none given, any named machine is taken. repos (the keys of adapters.repos): with a list
 // given, a GitHub source's bare repository name must be one of them (owner/name is always taken); with none, any name is taken.
-export function proofFaults(proof, { machines, repos } = {}) {
+export function proofFaults(proof, { machines, repos, select = false } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
   for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && !['measure', 'watchOnly'].includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure and watchOnly`);
@@ -60,12 +82,41 @@ export function proofFaults(proof, { machines, repos } = {}) {
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
+  if (select && alwaysTrue(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
-  const type = 'source' in proof ? source(proof.source, repos, bad) : null;
+  const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
+  if (type === 'judged-text' && (select || 'evidence' in proof.source)) evidence(proof.source.evidence, proof.readOn, repos, bad);
   return out;
 }
+
+// The evidence list of a judged-text source: each item a typed source code can read and fingerprint. A new or changed proof names it.
+function evidence(items, on, repos, bad) {
+  if (!Array.isArray(items) || !items.length) return bad('source.evidence', `missing: name the evidence the question reads, 1 to ${EVIDENCE_MAX} typed sources with a selector, that code reads and fingerprints (an old proof with none is read at most once a day)`);
+  if (items.length > EVIDENCE_MAX) return bad('source.evidence', `at most ${EVIDENCE_MAX} sources`);
+  items.forEach((e, i) => {
+    const sub = [], add = (field, reason) => sub.push(`${field}: ${reason}`);
+    if (!isObj(e) || !SOURCES[e.type]?.select) return bad(`source.evidence[${i}]`, 'code cannot fingerprint it: give a typed source (not judged-text) with its fields and a selector');
+    source(e, repos, add, true);
+    if (SOURCES[e.type].local && on !== ENGINE_MACHINE) sub.push(`a ${e.type} is fingerprinted on the ${ENGINE_MACHINE} only: give readOn "${ENGINE_MACHINE}"`);
+    for (const m of sub) bad(`source.evidence[${i}]`, `code cannot fingerprint it: ${m}`);
+  });
+}
+
+// A judged-text source is read by an agent, so its target is "yes": a number is read by code from a typed source (owner, 2026-12-23: no
+// agent reads a line that code can read). The rule reads the proof's shape, never its words. One sentence, or null.
+export function judgedTargetFault(proof) {
+  if (proof?.source?.type !== 'judged-text' || proof.target === 'yes') return null;
+  return `a judged-text source takes the target "yes"; a number target is read by code from a typed source: ${Object.keys(SOURCES).filter(t => t !== 'judged-text').join(', ')}`;
+}
+
+// A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
+const alwaysTrue = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
+
+// What a new proof must also say (the doors of a new outcome): the plain words its card shows after "Goal:". One sentence, or null.
+export const measureFault = proof => (isObj(proof) && !('measure' in proof)
+  ? 'measure: missing: give the plain words a person reads after "Goal:", naming the very thing each check counts' : null);
 
 function target(t, bad) {
   if (t === 'yes') return;
@@ -120,18 +171,19 @@ function trigger(t, bad) {
 }
 
 const REPO = /^[\w.-]+(\/[\w.-]+)?$/, OWNER = /^[A-Za-z0-9][A-Za-z0-9-]*$/;
-function source(s, repos, bad) {
+function source(s, repos, bad, needSelect) {
   if (!isObj(s)) { bad('source', `not { type, ... } with type one of ${list(Object.keys(SOURCES))}`); return null; }
   const spec = SOURCES[s.type];
   if (!spec) { bad('source.type', 'type' in s ? `"${s.type}" is not one of ${list(Object.keys(SOURCES))}` : 'missing'); return null; }
-  const all = [...(spec.scope ?? []), ...spec.fields];
+  const all = [...(spec.scope ?? []), ...spec.fields, ...(spec.select ? ['select'] : []), ...(spec.evidence ? ['evidence'] : [])];
   for (const k of Object.keys(s)) if (k !== 'type' && !all.includes(k)) bad(`source.${k}`, `not a field of a ${s.type} source: its fields are ${list(spec.scope ? [spec.scope.join(' or '), ...spec.fields] : spec.fields)}`);
   if (spec.scope) {
     const given = spec.scope.filter(k => k in s);
     if (!given.length) bad(`source.${spec.scope[0]}`, 'missing: give repo (a repository, owner/name) or owner (a user or organisation, for a search with no repository)');
     if (given.length > 1) bad(`source.${spec.scope[1]}`, 'give repo or owner, not both');
   }
-  for (const k of all) {
+  if (spec.select && (needSelect || 'select' in s)) { const why = selectFault(s.type, s.select); if (why) bad('source.select', why); }
+  for (const k of all.filter(k => k !== 'select' && k !== 'evidence')) {
     const v = s[k];
     if (!(k in s)) { if (!spec.scope?.includes(k)) bad(`source.${k}`, 'missing'); }
     else if (k === 'number' ? !posInt(v) : !text(v)) bad(`source.${k}`, k === 'number' ? 'not a whole number above 0' : 'empty');
@@ -190,13 +242,23 @@ const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled
 export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
   && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
 
-// Whether a proof is still read while its line is locked: a Clock proof whose source costs no model (a command) or that runs at most
-// once a day. Its check-ins are stored and shown, but never count: a locked line is never met and never closed (src/proof-watch.mjs).
-export function readsLocked(proof) {
+// Whether a proof's miss is red while build tickets are open under its line (src/proof-why.mjs afterFix): a Clock proof whose source costs
+// no model (a command) or that runs at most once a day. Its miss after a fix under the line merged is red once for each merged fix.
+export function redWhileOpen(proof) {
   const t = proof?.trigger;
   if (t?.type !== 'clock') return false;
   if (proof.source?.type === 'command') return true;
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
+}
+
+// Whether an open build ticket under a line stops its proof from being READ (owner, 2026-12-24): only a judged-text proof that runs
+// more than once a day, because each of its reads pays for an agent. A clock of a day or slower, and every source code reads, are
+// never locked. An open ticket never stops, hides or restarts a proof's count: it only holds the line open (src/proof-watch.mjs closeMet).
+export function locksReads(proof) {
+  if (proof?.source?.type !== 'judged-text') return false;
+  const t = proof.trigger;
+  if (t?.type !== 'clock') return true;
+  return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) < MS.days : false;
 }
 
 // The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
@@ -206,7 +268,7 @@ export function readsLocked(proof) {
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
 export function countedOf(l, checkIns) {
-  const from = l.mark?.from ?? null, since = l.mark?.lock ? null : l.mark?.since ?? null;
+  const from = l.mark?.from ?? null, since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
@@ -225,43 +287,56 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
-  let start = null;
+  // The run that stands now is judged (owner, 2026-12-24): a met proof can wait at the close gate for its build tickets, so a miss after
+  // the run was long enough sets the count to 0.
+  let start = null, done = null;
   for (const c of values) {
-    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; continue; }
+    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; done = null; continue; }
     start ??= c;
-    if (c.made - start.made >= span) return { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
   }
+  if (done) return done;
   if (Number.isFinite(due) && now > due) return { state: 'not met', reason: `the due date ${iso(due)} passed` };
   if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}` };
   return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
-// How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. It sets no
-// window in its example: one check-in is the default, and a window is given only with its reason.
-export const PROOF_ASK = 'A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
-  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) needs none. '
+// How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. Its standard
+// is that the cell counts what the goal names, cases are counted and not time, and a proof measures from its filing.
+export const PROOF_ASK = 'Every line has a proof or a reason; a line with neither is refused. Ask three questions of each line, in this order. '
+  + '(1) Does it need a proof? Could the claim still be false after its tickets merged and passed their tests and review? If not, it gets a reason and no proof: one short sentence that names what settles it (a test, the design review, a file the change adds, the owner\'s pick). '
+  + 'A screen that matches its design, a feature its tests cover, a one-time move or clean-up, a release or a hand-over needs no proof. A line needs one when only live use can show it: real cases, a value in a live system, a thing a person must do, or a state that can come back or break later. '
+  + '(2) What live thing can code count? Count real cases or things left, as they happen: messages sent, updates installed, old repositories still open. When nothing records the cases yet, a ticket of the line writes one record for each case, and the proof counts the records and reads 0 until then. '
+  + '(3) Only when nothing can be counted, ask a yes or no question of a judged-text source once a day, {"type":"clock","every":1,"unit":"days"}, or on an event. A clock faster than a day holds a judged-text proof until its tickets are done. A time window comes last. '
   + 'A proof is a JSON record, never text in a line: '
   + '{"target":"yes" or {"comparison":"=|!=|<|<=|>|>=","number":<n>,"unit":"<count|percent|seconds|minutes|hours|days|bytes|dollars>"},'
   + '"window":null,"trigger":{...},"source":{"type":"<type>",...its fields},"readOn":"anywhere" or "<machine>"}. '
-  + 'One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why it must hold that long>"}, '
-  + 'only when the claim must keep holding, and always with its reason. '
-  + 'Prefer an event trigger when the engine hears the change, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
-  + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof); '
-  + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
+  + 'A person reads it on a card: "Goal: <number> <measure>", then one cell for each check with the number it read. So the number each check reads is the very thing "measure" names. Count one kind of thing: never add different faults into one number, and never print 0 or 1 for a yes or no. '
+  + 'Prefer a count that moves (files left, machines ready, steps that work) to "yes", which shows no progress. Never set a target that is always true, such as 0 or more. '
+  + 'A claim that something never goes wrong is met by 50 real cases in a row with no fault: the command prints how many of the newest cases in a row were clean, with the target >= 50. When live cases are few, it replays recorded ones. '
+  + 'Count cases, not time. One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why no case can be counted>"}, '
+  + 'only when no case can be counted, as short as the claim allows, and never beside a command that already looks back over hours or days. '
+  + 'A proof measures from the day it is filed and never waits for a merge, a ticket or a release: before the work lands it reads the low number that is true now. '
+  + 'For a source code reads, use a clock of every 15 minutes or faster, or every hour when it calls GitHub (every proof and build shares one GitHub limit), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
+  + 'Use an event trigger, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
+  + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof), only for a judged-text source. '
+  + 'A proof never checks that a ticket closed. '
   + 'A proof that watches a live limit (free disk, memory, CPU, a queue that must stay under a bound) is a command source whose command prints only that number, with a number target and a clock of every 10 minutes or faster, {"type":"clock","every":5,"unit":"minutes"}, and a window with its reason when the limit must keep holding: on "engine Mac" the engine runs that command itself, with no model, so a fast clock costs nothing. '
   + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
-  + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question). '
-  + 'Add "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
+  + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question, evidence). '
+  + 'A judged-text source also gives "evidence": 1 to 5 typed sources, each with its fields and a selector, that code reads and fingerprints; an agent reads the question only when the fingerprint changed, so evidence code cannot read is refused. A file or command in it needs readOn "engine Mac". '
+  + 'Every source except judged-text also gives "select", the selector code reads it by, so no model session reads it: number (a command that prints one number), field:<path> (a JSON field of what the source gives; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match); a proof with no selector is refused, and judged-text is only for what no selector can read. '
+  + 'Give "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
   + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
-  + 'For example {"target":"yes","window":null,"trigger":{"type":"event","event":"pr-merged"},"source":{"type":"pull-request","repo":"web","number":12},"readOn":"anywhere"}. '
+  + 'For example {"target":{"comparison":">=","number":50,"unit":"count"},"window":null,"trigger":{"type":"clock","every":15,"unit":"minutes"},"source":{"type":"command","command":"clean-pushes --in-a-row","read":"the newest pushes in a row with no leak","select":"number"},"readOn":"engine Mac","measure":"pushes in a row leak nothing private"}. '
   + 'A proof with a missing field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused.';
 
 // The faults of proofFaults as one sentence: "window.reason: missing: a window always gives its reason; readOn: ...".
 export const faultText = faults => faults.map(f => `${f.field}: ${f.reason}`).join('; ');
 
 // A proof's source as one line of text, kept on each check-in: its type, its fields and, for a local source, the machine it is read on.
-export const sourceText = p => `${p.source.type} ${[...(SOURCES[p.source.type]?.scope ?? []), ...(SOURCES[p.source.type]?.fields ?? [])].filter(k => k in p.source).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
+export const sourceText = p => `${p.source.type} ${[...(SOURCES[p.source.type]?.scope ?? []), ...(SOURCES[p.source.type]?.fields ?? []), ...(SOURCES[p.source.type]?.select ? ['select'] : [])].filter(k => k in p.source).map(k => p.source[k]).join(' ')}${p.readOn === 'anywhere' ? '' : ` on ${p.readOn}`}`;
 
 // What an edit of a typed proof changed: [{ field, from, to }] for each top field whose value differs (from: null for a new proof).
 export function proofChanges(was, now) {
@@ -283,6 +358,7 @@ export function loosenings(was, now) {
       if (easier !== undefined) out.push(`the target ${b.comparison} ${b.number} is met by ${easier}, which ${a.comparison} ${a.number} is not`);
     }
   }
+  if (was.source?.type && was.source.type !== 'judged-text' && now.source?.type === 'judged-text') out.push('the source moves from a typed source to judged-text, which counts as an agent read of a line code can read');
   if (was.window && !now.window) out.push('the window is taken off');
   else if (was.window && windowMs(now.window) < windowMs(was.window)) out.push(`the window is shorter: ${now.window.count} ${now.window.unit}, was ${was.window.count} ${was.window.unit}`);
   return out;

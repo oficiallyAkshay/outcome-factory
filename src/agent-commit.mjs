@@ -5,7 +5,7 @@
 // argv: the settings file, the hook (pre-commit or commit-msg), and for commit-msg the message file git gives.
 import { readFileSync, realpathSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { privateWords, refusalLines, screenDiff, KEY_SHAPES, found } from './screen.mjs';
+import { privateWords, refusalLines, screenDiff, pictureFolders, KEY_SHAPES, found } from './screen.mjs';
 
 const [file, hook, msgFile] = process.argv.slice(2);
 const say = text => { process.stderr.write(`Outcome Factory refused the commit: ${text}\n`); process.exit(1); };
@@ -25,7 +25,7 @@ try {
   } else {
     // The same fixed read as the push (src/screen.mjs logArgs): nothing in the repository's config may change it.
     const diff = git(['-c', 'core.quotePath=false', 'diff', '--cached', '--text', '--no-color', '--no-ext-diff', '--no-textconv', '-U0', '--src-prefix=a/', '--dst-prefix=b/']);
-    stops = await screenDiff(diff, { words });
+    stops = await screenDiff(diff, { words, pictures: pictureFolders(s.screen, s.repo) });
   }
   if (stops.length) say([`${stops.map(x => x.rule).join(', ')}`, ...refusalLines(stops), 'Take it out and commit again.'].join('\n'));
 } catch (e) {

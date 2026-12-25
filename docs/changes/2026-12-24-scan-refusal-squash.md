@@ -1,0 +1,1 @@
+A fix round for a pull request whose check the public scan refused now tells the build to make the branch one clean commit, because the scan reads every commit and a new commit on top never clears it.

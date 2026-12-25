@@ -5,6 +5,7 @@
 // The interface is in README.md next to this file; what every tracker does the same way is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { withAsked } from '../../src/roles.mjs';
+import { writeStatus } from '../../src/status-write.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, limitedClient, pullChanged, wholeEvery, pushStages, isBacklog, fitsOf, statusView } from './core.mjs';
 
 export const MARKER = '[outcome-factory]';
@@ -31,11 +32,11 @@ export const adfText = doc => (doc == null ? null : typeof doc === 'string' ? do
 export function jira({
   apiKey = process.env.JIRA_API_KEY, email = process.env.JIRA_EMAIL, site, team, // site: "<name>.atlassian.net"; team: the project key
   fetchImpl = fetch, issueType = 'Task', subtaskType = 'Subtask', linkType = 'Blocks',
-  jobLabels = {}, defaultJob = 'build', parentJob = 'review',
+  jobLabels = {}, defaultJob = 'build', designJob = null, parentJob = 'review',
   states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
 } = {}) {
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels });
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels });
   const map = statusMap(DEFAULT_STATES, states);
   const base = `${/^https?:\/\//.test(site ?? '') ? site : `https://${site}`}`.replace(/\/+$/, '');
   // A Cloud API token signs in with the account's email (basic); with no email the key is sent as a bearer token.
@@ -112,7 +113,7 @@ export function jira({
       const { key } = await post('/issue', { fields: { project: { key: team }, issuetype: { name: sub ? subtaskType : issueType }, summary: title,
         ...(body ? { description: toAdf(body) } : {}), ...(labels.length ? { labels } : {}), ...(parent ? { parent: { key: parent } } : {}) } });
       for (const b of blockers) await api.block(b, key);
-      if (isBacklog(stateOf(await must(key)))) await api.moveTo(key, map.out.ready ?? DEFAULT_STATES.out.ready);
+      if (isBacklog(stateOf(await must(key)))) await writeStatus({ moveTo: api.moveTo, id: key, status: map.out.ready ?? DEFAULT_STATES.out.ready, cause: 'filed' }); // no database at hand: nothing stored
       return filed(api.toTicket(await must(key)), job, kind);
     },
     // Put a block: issue `blocked` is blocked by `blocker` (a repeat changes nothing). The link's inward issue is the one that blocks.

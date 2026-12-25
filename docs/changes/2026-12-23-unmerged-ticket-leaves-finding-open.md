@@ -1,0 +1,1 @@
+A watcher finding is no longer marked fixed when its fix ticket closes with no merged change. The finding goes back to the watcher, which asks the owner again, and a finding at fixed must name where its fix is. The outcome review now lists each fixed finding with no fixedIn as a problem, so the "Picked findings fixed" count cannot stay at 1 on a fix that no release holds.

@@ -1,0 +1,1 @@
+A pull request that conflicts again after each resolve round, because main moved while the build worked, is now held and resolved again for as long as each round pushes a new head (up to 12 holds), instead of filing an engine fix ticket.

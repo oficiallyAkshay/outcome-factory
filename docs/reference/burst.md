@@ -23,10 +23,18 @@ A cell is a copy of one Railway service, the cell service (`burst.railway.servic
 | --- | --- |
 | `project`, `environment`, `service` | The Railway ids of the project, its environment and the cell service. |
 | `token` | Where the Railway token is: `{ vault, item, field }`. The vault must be in `adapters.agent.secretVaults`. |
-| `upload` | The cell's code: `{ repo, paths, ref, cli }`. The engine takes `paths` of the git repository `repo` at `ref` (default `origin/main`) and runs `railway up` (`cli`, default `railway`) into the copy. |
+| `upload` | The cell's code: `{ repo, paths, ref, dockerfile, cli }`. The engine takes the Dockerfile (`dockerfile`, default `Dockerfile`), every path its `COPY` and `ADD` lines name, and `paths` of the git repository `repo` at `ref` (default `origin/main`), and runs `railway up` (`cli`, default `railway`) into the copy. `paths` is for extra files: a new `COPY` line needs no change of it. |
 | `upMinutes` | A cell not up in this time stops (default 10). |
 
+Before it makes a copy, the engine checks that each of those paths is at the ref. A path that is not there fails the start, and the reason names it.
+
+When the image build of a new ref fails (the cell ends FAILED, or a path is missing), new cells use the last ref whose cell came up, until the ref moves on. The reason of a cell that did not start holds the last error line of its image build, not only `FAILED`. The third failed start in a row raises one alarm with that reason, and the next starts wait 1, 2, 4 ... minutes, at most 15. The alarm clears when a cell is up.
+
 A copy that gets no address or no code is removed. The engine never deletes the cell service itself: a cell record that names it is dropped on the next tick, and no run takes it.
+
+## When the Claude logins have no room
+
+All Railway cells share the same Claude logins. When one cell refuses a job because no login has room ("no lane with room", "has no headroom"), the engine puts every Railway cell on hold, not that cell: the cell stays up and is not marked dead. While the hold lasts, no new cell starts and no job goes to Railway, and waiting jobs take a free slot on either Mac. The hold ends at the reset time the refusal names, or after 15 minutes when it names none. Then one cell takes one job as a recheck, and the hold is gone when a job there answers. `GET /api/cells` gives `burstNoRoomUntil` and `burstNoRoomReason` while it lasts. A refusal for another reason (a cell that is old or unreachable) still affects only its own cell.
 
 ## When Railway limits the calls
 
@@ -50,7 +58,7 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 
 | Setting | Value | Meaning |
 | --- | --- | --- |
-| `cells` | 4 | The cells the burst may run. |
+| `cells` | 4 | The cells the burst may run. After the first start this is the `railway` slot count in the change record ([slots](slots.md)): `PUT /api/cells/limits` and `outcome-factory slots set railway <n>` write it, 0 to `maxCells`, and a hand edit of the file does not apply. |
 | `maxCells` | 4 | The most cells alive at once, whatever asks. |
 | `endsAt` | `2027-01-03T19:00:00-05:00` | Jan 3 2027, 7 PM Eastern: every cell stops and no burst opens after it. |
 | `idleMinutes` | 20 | A cell with no run for 20 minutes stops. |
@@ -72,6 +80,8 @@ Railway bills what an instance uses, each minute: $0.000463 for one vCPU and $0.
 7. When the burst limit is lower than the cells alive, free cells stop; a busy cell finishes its run.
 
 When the last cell has stopped, the burst stays open: the next ticket that waits starts a cell.
+
+A cell that turns healthy is asked for its own sheet (`<cmd> sheet --host <cell address>`) before a step goes to it; a cell never holds `none`. A Railway slot with no running cell uses the newest sheet any cell sent, whatever its age. See [lanes](lanes.md#sheets).
 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

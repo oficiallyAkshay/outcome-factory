@@ -5,13 +5,18 @@
 // would only repeat the failure.
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { recordedTicket, alarmUnmatched } from './pull-record.mjs';
+import { guarded, SKIPPED } from './refused-call.mjs';
 
 export async function settleStrays(db, hubs, { strays = 'close', prefix = 'of/', limit = DEFAULT_POLICY.startFails } = {}) {
   const open = new Set(db.openRuns().map(r => r.ticket)); // OPEN_RUN, the one list of live states
   const byBranch = new Map(db.tickets().map(t => [branchFor(t.id, prefix), t]));
   for (const hub of hubs) {
-    for (const pr of await hub.openPrs(prefix)) {
-      const t = byBranch.get(pr.head);
+    const prs = await guarded(db, { name: 'strays', target: hub.slug ?? 'repository', settings: { strays, prefix }, named: true }, () => hub.openPrs(prefix));
+    if (prs === SKIPPED) continue; // a repository whose list is refused is read once (src/refused-call.mjs)
+    for (const pr of prs) {
+      const id = recordedTicket(db, { repo: hub.slug, number: pr.number, branch: pr.head }), t = (id && db.ticket(id)) || byBranch.get(pr.head) || (pr.head.startsWith(prefix) ? db.ticket(pr.head.slice(prefix.length)) : null); // an old branch is named by its ticket id
+      if (!t) alarmUnmatched(db, { repo: hub.slug ?? 'repository', number: pr.number, branch: pr.head });
       if (t && open.has(t.id)) continue;
       if (t && db.runsOf(t.id).at(-1)?.state === 'done') continue;
       const runs = t ? db.runsOf(t.id) : [];

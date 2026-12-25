@@ -1,0 +1,1 @@
+The stuck-proof alarm now counts a proof's age from its unlock or the last event that woke it, never from a daily read, so a proof whose event can never come (no release, no run of its workflow) is named after 3 days, and the alarm says nothing can emit it.

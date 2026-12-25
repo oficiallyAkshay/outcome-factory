@@ -1,0 +1,1 @@
+A ticket's words are read without the addresses of its links, so a ticket id that the tracker turns into a link no longer sends a ticket to the engine's own machine, and a ticket kept for that machine while it has no slot says so as its waiting reason, not its place in the queue.

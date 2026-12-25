@@ -93,7 +93,7 @@ test('each source has its own limit, changed with no restart; a lower limit lets
 
 test('PUT /api/cells/limits sets each source on its own, and refuses a burst limit over maxCells', async () => {
   const { db, burst } = world();
-  const srv = createApi(db, { slots: 2, token: '', agent: { remoteSlots: remote, burst } }).listen(0, '127.0.0.1');
+  const srv = createApi(db, { lanes: [{ id: 'rest', catchAll: true, slots: 6 }], slots: 6, token: '', agent: { remoteSlots: remote, burst } }).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   const put = b => fetch(`http://127.0.0.1:${srv.address().port}/api/cells/limits`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
   try {
@@ -102,7 +102,7 @@ test('PUT /api/cells/limits sets each source on its own, and refuses a burst lim
     assert.deepEqual((await r.json()).limits, { remote: 3, burst: 4, maxCells: 4 });
     r = await put({ burst: 2 });
     assert.deepEqual((await r.json()).limits, { remote: 3, burst: 2, maxCells: 4 }, 'the remote limit stays as set');
-    assert.equal(db.kv(`${LIMIT}burst`), '2');
+    assert.equal(db.slotCount('railway'), 2, 'the one table holds the count');
     for (const [b, why] of [[{ burst: 5 }, /over maxCells \(4\)/], [{ remote: -1 }, /whole number/], [{ remote: 1.5 }, /whole number/], [{ local: 2 }, /unknown limit: local/]]) {
       r = await put(b);
       assert.equal(r.status, 400, JSON.stringify(b));
@@ -168,7 +168,7 @@ function hotWorld({ cellUp = false } = {}) {
   const adapters = { tracker: local({ db: w.db }), agent: { remoteSlots: remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), burst: w.burst, cells: cellsFake, run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters), file = hotFile();
   // Settings total 3: one remote slot, two local. The hot verdict cuts it to 2.
-  const c = createController(w.db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: 3, runbooks: { build: BUILD }, code, waits, adapters, heatFile: file, heatRiseMs: 0, minFreeGb: 0, disk: () => 1e12 });
+  const c = createController(w.db, { lanes: [{ id: 'side', slots: 9 }, { id: 'rest', catchAll: true, slots: 0 }], slots: 3, runbooks: { build: BUILD }, code, waits, adapters, heatFile: file, heatRiseMs: 0, heatStopMs: 0, minFreeGb: 0, disk: () => 1e12 });
   w.db.upsertTicket({ id: 'H', source: 'local', title: 'Outcome H', job: 'review', intent: 'open', blockers: [], labels: ['stream:side'] });
   for (const id of ['T1', 'T2', 'T3', 'T4']) w.db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', parent: 'H', outcome: 'H', blockers: [], repo: 'priv' });
   return { ...w, c, file };

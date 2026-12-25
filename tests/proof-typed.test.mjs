@@ -19,7 +19,7 @@ const proof = (over = {}) => ({
   target: { comparison: '>=', number: 1, unit: 'count' },
   window: null,
   trigger: { type: 'event', event: 'pr-merged' },
-  source: { type: 'metric', ...FIELDS.metric },
+  source: { type: 'metric', ...FIELDS.metric, select: 'field:count' },
   readOn: 'anywhere',
   ...over,
 });
@@ -32,8 +32,8 @@ test('a complete proof of each source type is valid, and a file or command needs
     const readOn = SOURCES[type].local ? 'dev Mac' : 'anywhere';
     assert.deepEqual(proofFaults(proof({ source: { type, ...f }, readOn }), { machines: ['dev Mac'] }), [], type);
   }
-  assert.deepEqual(fields(proof({ source: { type: 'file', ...FIELDS.file } })), ['readOn']);
-  assert.deepEqual(fields(proof({ source: { type: 'command', ...FIELDS.command }, readOn: 'build box' })), ['readOn'], 'a machine not in the settings');
+  assert.deepEqual(fields(proof({ source: { type: 'file', ...FIELDS.file, select: 'field:count' } })), ['readOn']);
+  assert.deepEqual(fields(proof({ source: { type: 'command', ...FIELDS.command, select: 'number' }, readOn: 'build box' })), ['readOn'], 'a machine not in the settings');
 });
 
 test('each missing source field is named, and a field of another type is wrong', () => {
@@ -43,9 +43,9 @@ test('each missing source field is named, and a field of another type is wrong',
       assert.ok(fields(proof({ source: { type, ...rest }, readOn: 'dev Mac' })).includes(`source.${k}`), `${type} without ${k}`);
     }
   }
-  assert.deepEqual(fields(proof({ source: { type: 'metric', ...FIELDS.metric, url: 'https://x' } })), ['source.url']);
+  assert.deepEqual(fields(proof({ source: { type: 'metric', ...FIELDS.metric, url: 'https://x', select: 'field:count' } })), ['source.url']);
   assert.deepEqual(fields(proof({ source: { type: 'rumour' } })), ['source.type']);
-  assert.deepEqual(fields(proof({ source: { type: 'pull-request', repo: 'acme/app', number: 0 } })), ['source.number']);
+  assert.deepEqual(fields(proof({ source: { type: 'pull-request', repo: 'acme/app', number: 0, select: 'field:count' } })), ['source.number']);
 });
 
 test('a proof with a missing field fails validation with that field named', () => {
@@ -145,7 +145,7 @@ test('locked wins; not met only once the due date passed', () => {
 });
 
 test('a github-query names a repository or an owner scope, never both, and with the engine\'s repositories given a bare unknown name is refused', () => {
-  const q = source => proof({ source: { type: 'github-query', query: 'is:pr user:someone', ...source } });
+  const q = source => proof({ source: { type: 'github-query', query: 'is:pr user:someone', ...source, select: 'field:count' } });
   assert.deepEqual(fields(q({ owner: 'someone' })), [], 'an owner scope with no repository');
   assert.deepEqual(fields(q({ owner: 'some-org', repo: 'some-org/app' })), ['source.owner'], 'not both');
   assert.deepEqual(fields(q({})), ['source.repo'], 'one of them is needed');
@@ -155,11 +155,11 @@ test('a github-query names a repository or an owner scope, never both, and with 
   assert.deepEqual(known({ repo: 'web' }), []);
   assert.deepEqual(known({ repo: 'someone/app' }), []);
   assert.deepEqual(known({ repo: 'someone' }), ['source.repo'], 'an unknown bare name');
-  assert.deepEqual(proofFaults(proof({ source: { type: 'pull-request', repo: 'nameless', number: 3 } }), { repos: ['web'] }).map(f => f.field), ['source.repo']);
+  assert.deepEqual(proofFaults(proof({ source: { type: 'pull-request', repo: 'nameless', number: 3, select: 'field:count' } }), { repos: ['web'] }).map(f => f.field), ['source.repo']);
 });
 
 test('a check-in in the API view carries when the engine stored it, beside the time of the data it read', () => {
-  const proof = { target: 'yes', window: null, trigger: { type: 'event', event: 'release-published' }, source: { type: 'github-query', repo: 'o/a', query: 'releases' }, readOn: 'anywhere' };
+  const proof = { target: 'yes', window: null, trigger: { type: 'event', event: 'release-published' }, source: { type: 'github-query', repo: 'o/a', query: 'releases', select: 'field:count' }, readOn: 'anywhere' };
   const v = typedView({ proof, samples: [{ value: 1, made: 1_000, got: 54_000 }, { value: 1, made: 2_000 }] }, 60_000);
   assert.deepEqual(v.checkIns.map(c => [c.made, c.got]), [[1_000, 54_000], [2_000, undefined]]);
 });

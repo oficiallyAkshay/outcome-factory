@@ -1,23 +1,36 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
+import { release } from './limiter.mjs';
+import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { gzipSync, gunzipSync } from 'node:zlib';
-import { mkdirSync, existsSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
+import { setPriority } from 'node:os';
+import { mkdirSync, existsSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, OWED_INTENT, tracked } from './stage.mjs';
+import { STOP_WHY } from './status-write.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+
+// The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
+const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
 import { DEFAULT_POLICY } from './policy.mjs';
 import { withAsked } from './roles.mjs';
 import { dueOf } from './due.mjs';
 import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
+import { thingOf } from './thing.mjs';
+import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
+import { MIRROR_FAILED } from './engine-alarm.mjs';
+import { isShortFault } from './error-kind.mjs';
+import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
+const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded']; // the states of a run that has ended (the ENDED list, as values)
 const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
 const ADDED = {
   tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
@@ -32,7 +45,11 @@ const KNOWN = [['runs', 'state', 'run state', `${OPEN},${ENDED}`], ['steps', 'st
 const ABORT = (name, on, table, when, text) =>
   `CREATE TRIGGER ${name} BEFORE ${on} ON ${table} ${when ? `WHEN ${when} ` : ''}BEGIN SELECT RAISE(ABORT, '${text}'); END;`;
 const RUN_ENDED = `EXISTS (SELECT 1 FROM runs WHERE id=NEW.run AND state IN (${ENDED}))`, STEP_OPEN = 'a step is written only while its run is open';
-const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
+// A repeat of an alarm (same text, same episode, count one higher) changes only count, last and until: that is no change, so the row keeps
+// its number. It reads base columns only, so the late alarm columns can be added or dropped with the trigger in place; db.alarm itself
+// writes a repeat only when the cause and text match, and every other write (a new cause, an acted mark, a clear) fails this test.
+const ALARM_REPEAT = `AND NOT (OLD.count > 0 AND NEW.count = OLD.count + 1 AND NEW.text = OLD.text AND NEW.text <> '' AND NEW.first IS OLD.first AND NEW.ticket IS OLD.ticket)`;
+const changeTriggers = t => [['INSERT', ''], ['UPDATE', `WHEN NEW.change IS OLD.change${t === 'alarms' ? ` ${ALARM_REPEAT}` : ''}${t !== 'runs' ? '' : ` AND NOT (NEW.claim_until IS NOT OLD.claim_until
       AND NEW.state IS OLD.state AND NEW.owner IS OLD.owner AND NEW.epoch IS OLD.epoch AND NEW.ended IS OLD.ended)`}`]].map(([on, when]) =>
     `CREATE TRIGGER ${t}_change_${on.toLowerCase()} AFTER ${on} ON ${t} ${when} BEGIN
       UPDATE meta SET value=value+1 WHERE key='change';
@@ -117,14 +134,58 @@ function addExtras(db) {
   // When the ticket was made (ms): the tracker's own creation time when it gives one, else when the board first stored it. A ticket
   // stored before the column takes the time of its first event. A later sync never moves it (`updated` and `seen` do move).
   if (!has('tickets', 'created')) db.exec('ALTER TABLE tickets ADD COLUMN created INTEGER; UPDATE tickets SET created=(SELECT min(at) FROM events WHERE events.ticket=tickets.id)');
+  // Starts of a step with no progress between them, and why it was last started (startedStep): what a loop report reads.
+  if (!has('steps', 'fresh')) db.exec('ALTER TABLE steps ADD COLUMN fresh INTEGER NOT NULL DEFAULT 0');
+  if (!has('steps', 'why')) db.exec('ALTER TABLE steps ADD COLUMN why TEXT');
   if (!has('runs', 'act')) db.exec('ALTER TABLE runs ADD COLUMN act TEXT');
   if (!has('runs', 'act_at')) db.exec('ALTER TABLE runs ADD COLUMN act_at INTEGER');
   // Which rule withdrew the run (moveRun's `by`): heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled or
   // another hold code. Null on every other run, and on a withdrawal from before the column.
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
+  // The slot counts (src/slot-counts.mjs): one row for each change of the machine total, the other Mac count or the Railway count.
+  db.exec(`CREATE TABLE IF NOT EXISTS slot_counts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, name TEXT NOT NULL, old INTEGER, new INTEGER NOT NULL, source TEXT NOT NULL)`);
+  // The sheets of the machines (src/sheets.mjs): one row for each machine and hash of the needs fields and build; the same hash moves `at`.
+  db.exec(`CREATE TABLE IF NOT EXISTS machine_sheets (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, at INTEGER NOT NULL)`);
+  // What the run was started on (src/inputs.mjs, src/restart-gate.mjs): `inputs` is taken when the run ends (and moved by the engine's own later
+  // writes to the ticket, rebaseRecord), `inputs_until` the time after which a person's words were left out of it; `allowed` is the rule
+  // that let the run start: first, new job, or a to f.
+  for (const c of ['inputs TEXT', 'inputs_until INTEGER', 'allowed TEXT']) if (!has('runs', c.split(' ')[0])) db.exec(`ALTER TABLE runs ADD COLUMN ${c}`);
+  // An alarm's class (owner, wait or fix), its cause (the family plus what failed), whether anything acted on it and what, and when it
+  // recovered in the last day (JSON list). Each part is added only when missing; the backfill is safe to run again: a standing alarm takes
+  // its family as cause and its class from the table, and a wait alarm with no end time is cleared (its writer raises it again if it holds).
+  if (!has('alarms', 'until')) db.exec('ALTER TABLE alarms ADD COLUMN until INTEGER');
+  for (const [c, def] of [['class', 'TEXT'], ['cause', 'TEXT'], ['acted', 'INTEGER NOT NULL DEFAULT 0'], ['action', 'TEXT'], ['acted_at', 'INTEGER'], ['recovered_at', 'TEXT']])
+    if (!has('alarms', c)) db.exec(`ALTER TABLE alarms ADD COLUMN ${c} ${def}`);
+  for (const r of db.prepare(`SELECT key, count, until FROM alarms WHERE text<>'' AND cause IS NULL`).all()) {
+    const cls = classOf(r.key);
+    if (cls === 'wait' && r.until == null && r.count > 0) db.prepare(`UPDATE alarms SET count=0, text='recovered', class=?, cause=? WHERE key=?`).run(cls, familyOf(r.key), r.key);
+    else db.prepare('UPDATE alarms SET class=?, cause=? WHERE key=?').run(cls, familyOf(r.key), r.key);
+  }
+  // A database from before the change keeps the old change trigger of the alarms table: swap it for the one that lets a repeat pass quietly.
+  const trig = db.prepare(`SELECT sql FROM sqlite_master WHERE type='trigger' AND name='alarms_change_update'`).get();
+  if (trig && !trig.sql.includes('OLD.count + 1')) {
+    db.exec('DROP TRIGGER alarms_change_update');
+    db.exec(changeTriggers('alarms')[1]);
+  }
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
   // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
   db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
+  // Each turn, pass and refusal of the limiter (src/limiter.mjs), with the service, the kind of write and the time.
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_log (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL,
+    event TEXT NOT NULL CHECK (event IN ('turn','pass','refusal')), at INTEGER NOT NULL)`);
+  db.exec('CREATE INDEX IF NOT EXISTS limiter_log_at ON limiter_log (service, at)');
+  // Each write that took a turn and failed for a reason other than the service's own limit, with its kind and its cause (src/limiter.mjs settle).
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_faults (id INTEGER PRIMARY KEY AUTOINCREMENT, service TEXT NOT NULL, kind TEXT NOT NULL, run TEXT NOT NULL, cause TEXT NOT NULL, at INTEGER NOT NULL)`);
+  // The run list in its own order (page): without it each page sorted every run (live 2026-12-24: 13,300 runs, 21 to 41 ms a page, about
+  // six pages a second, a fifth of the engine's work).
+  db.exec('CREATE INDEX IF NOT EXISTS runs_newest ON runs (started DESC, id)');
+  // Each run's ask for a turn of a paced kind and the time its write went through: the wait is the difference (outcome-factory status --github-limit wait).
+  db.exec(`CREATE TABLE IF NOT EXISTS limiter_asks (service TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL, asked INTEGER NOT NULL, opened INTEGER, PRIMARY KEY (service, run))`);
+  // Each refused answer, each first good answer after one, each planted-refusal check and each time the guard allows a call again
+  // (src/outbound.mjs, src/refused-call.mjs): the call's name, its target, the sign-in's name (never its value), the answer and the time.
+  db.exec(`CREATE TABLE IF NOT EXISTS outbound_log (id INTEGER PRIMARY KEY AUTOINCREMENT, call TEXT NOT NULL, target TEXT NOT NULL, signIn TEXT NOT NULL DEFAULT 'login',
+    event TEXT NOT NULL CHECK (event IN ('refused','good','allowed','planted')), answer TEXT, why TEXT, at INTEGER NOT NULL)`);
+  db.exec('CREATE INDEX IF NOT EXISTS outbound_log_call ON outbound_log (call, target, id)');
   // The findings of each watched outcome's looks (src/watch.mjs recordFindings): one row per outcome and fingerprint, kept across looks.
   db.exec(`CREATE TABLE IF NOT EXISTS watch_findings (outcome TEXT NOT NULL, fingerprint TEXT NOT NULL, title TEXT, detail TEXT, measure REAL NOT NULL,
     seen TEXT, state TEXT NOT NULL DEFAULT 'new' CHECK (state IN ('new','asked','fixing','fixed','skipped','dropped')), skipMeasure REAL, fix TEXT,
@@ -176,6 +237,8 @@ function lineKeys(db) {
   // A line the owner's earlier answer waived or dropped (src/watch.mjs ownerAnswerFaults): { kind, ticket, round }. Its state is met,
   // so the outcome can close, and every reader that shows it says waived or dropped, never met. Null on every other line.
   if (!has('lines', 'settled')) db.exec('ALTER TABLE lines ADD COLUMN settled TEXT');
+  // A line whose proof the owner took off (src/proof-remove.mjs): { by, at, reason }. The line keeps the reason and its check-ins; no check is scheduled.
+  if (!has('lines', 'removed')) db.exec('ALTER TABLE lines ADD COLUMN removed TEXT');
 }
 // The typed proof is the line's only proof (owner, 2026-12-20: the old text proofs were moved, then their system removed). A line's
 // typed proof, kept in its own column beside the row read from the text, becomes its proof; a line with no typed proof has none. Each
@@ -227,8 +290,22 @@ export const MIGRATIONS = [
   lineKeys,
   typedOnly,
 ];
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled';
-const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled'];
+/** Why a step was started again: the fixed list a loop report names. */
+export const START_WHY = ['first', 'restart', 'resume', 'answer', 'send-back', 'retry', 'redo'];
+const RUN_SQL = 'SELECT * FROM runs WHERE id=?', RUNS_OF_SQL = 'SELECT * FROM runs WHERE ticket=? ORDER BY started, id';
+const marks = list => list.map(() => '?').join(',');
+const runsInSql = states => `SELECT * FROM runs WHERE state IN (${marks(states)})`;
+const alarmsSql = tickets => `SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${marks(tickets)})` : ''} ORDER BY last DESC, key`;
+const RUNBOOK_HASH_SQL = 'SELECT runbook_hash h FROM runs WHERE id=?';
+// The first name past every name that starts with the prefix, in SQLite's order (by code point): the prefix with its last code point
+// plus one. The surrogates are no code points of a name, and nothing comes after the last one, so that one takes a longer end.
+function pastPrefix(prefix) {
+  const points = Array.from(prefix), last = points.pop().codePointAt(0);
+  if (last === 0x10ffff) return `${prefix}\u{10ffff}`;
+  return points.join('') + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
+}
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled, removed';
+const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled', 'removed'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
 const waitsText = w => (w == null ? null : JSON.stringify(w));
@@ -261,12 +338,12 @@ function gatherCheckIns(entries, manual = false, first = false) {
 const countedBy = p => (p ? { target: p.target, source: p.source, readOn: p.readOn } : null);
 const SOURCE_FIELDS = ['source', 'readOn'];
 function recount(l, proof, changes, by, at) {
-  const m = countedBy(proof), w = countedBy(l.proof ?? null);
+  const m = countedBy(proof), w = countedBy(l.proof ?? null), kept = { ...(l.mark?.done != null ? { done: l.mark.done } : {}), ...(l.mark?.merged != null ? { merged: l.mark.merged } : {}) };
   const edits = l.proof && changes.length ? [...(l.edits ?? []), { by, at, changes }] : l.edits ?? null;
   if (!w || JSON.stringify(m) === JSON.stringify(w)) return { mark: l.mark ?? null, edits };
-  if (JSON.stringify([m.source, m.readOn]) !== JSON.stringify([w.source, w.readOn])) return { mark: { since: at, from: at }, edits };
+  if (JSON.stringify([m.source, m.readOn]) !== JSON.stringify([w.source, w.readOn])) return { mark: { since: at, from: at, ...kept }, edits };
   const src = Math.max(...(l.edits ?? []).filter(e => e.changes.some(c => SOURCE_FIELDS.includes(c.field))).map(e => e.at)), since = l.mark?.since;
-  const mark = { ...(since != null ? { since } : {}), ...(Number.isFinite(src) ? { from: src } : {}) };
+  const mark = { ...(since != null ? { since } : {}), ...(Number.isFinite(src) ? { from: src } : {}), ...kept };
   return { mark: Object.keys(mark).length ? mark : null, edits };
 }
 const madeAt = m => (typeof m === 'number' ? m : typeof m === 'string' ? Date.parse(m) : NaN);
@@ -277,45 +354,226 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 // migration climb, the rest on a timer (bin/of.mjs).
 const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
 const snapDir = path => `${path}.snapshots`;
-const copiesIn = dir => { try { return readdirSync(dir).filter(f => /^\d+-v\d+\.db$/.test(f)).sort().reverse().map(f => join(dir, f)); } catch { return []; } };
+// A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
+const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;
+const copiesIn = dir => {
+  try {
+    const names = readdirSync(dir), packed = new Set(names.filter(f => f.endsWith('.gz')).map(f => f.slice(0, -3)));
+    return names.filter(f => COPY.test(f) && (f.endsWith('.gz') || !packed.has(f))).sort().reverse().map(f => join(dir, f));
+  } catch { return []; }
+};
 export const snapshots = path => copiesIn(snapDir(path));
-function snapshot(db, path, version, at = Date.now()) {
+// The path a new copy takes once it is whole. It is written as <name>.part first.
+function newCopy(path, version, at = Date.now()) {
   const dir = snapDir(path);
   mkdirSync(dir, { recursive: true });
-  const name = `${String(at).padStart(15, '0')}-v${version}.db`;
-  const tmp = join(dir, `${name}.part`);
+  return join(dir, `${String(at).padStart(15, '0')}-v${version}.db`);
+}
+// The copy before a climb. It is taken inside open, from a file that open has just checked.
+function snapshot(db, path, version) {
+  const to = newCopy(path, version), tmp = `${to}.part`;
   const drop = () => { rmSync(tmp, { force: true }); rmSync(`${tmp}-journal`, { force: true }); };
   drop();
-  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); } catch (e) { drop(); throw e; }
-  renameSync(tmp, join(dir, name));
-  return join(dir, name);
+  try { db.exec(`VACUUM INTO '${tmp.replaceAll("'", "''")}'`); cover(path, tmp, basename(to)); } catch (e) { drop(); throw e; }
+  renameSync(tmp, to);
+  return to;
+}
+// The child ends itself when its parent is gone (a kill or a crash runs no exit handler) or its time is up. A thread of its own
+// watches, as VACUUM INTO and quick_check hold the thread they run on.
+const WATCH = `const { parent, limit } = require('node:worker_threads').workerData;
+const end = () => process.kill(process.pid, 'SIGKILL');
+setTimeout(end, limit);
+setInterval(() => { try { process.kill(parent, 0); if (process.ppid === parent) return; } catch { /* no such process */ } end(); }, 500);`;
+// The work of one child process at the lowest priority, so it never holds the event loop of the caller. With a second path it first
+// copies the file there (VACUUM INTO reads one committed state, and writers go on meanwhile), checks the copy and links the stored
+// files that its emptied rows point to (cover in src/blobs.mjs). It then runs the damage check (quick_check) on the file itself: a
+// copy is built anew, so damage in the page map of the file does not show in it.
+const CHILD = `const { DatabaseSync } = require('node:sqlite');
+const [parent, limit, file, to, name, blobs, copyTo] = process.argv.slice(1);
+new (require('node:worker_threads').Worker)(${JSON.stringify(WATCH)}, { eval: true, workerData: { parent: Number(parent), limit: Number(limit) } }).unref();
+require('node:fs').statSync(file); // a missing file is never made here
+const open = path => { const db = new DatabaseSync(path); db.exec('PRAGMA busy_timeout=5000'); return db; };
+// null for a whole file, else the reason. A copy must also be there, with bytes and its schema version: an open makes a missing
+// file, and quick_check calls an empty one ok.
+const check = (path, copy) => {
+  const size = copy && require('node:fs').statSync(path).size; // throws for a missing copy, before the open
+  if (size === 0) return 'is empty';
+  try {
+    // Not opened read-only: quick_check then leaves out the CHECK rules. query_only still refuses every write.
+    const db = open(path);
+    db.exec('PRAGMA query_only=ON');
+    const r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]);
+    const unmarked = copy && r[0] === 'ok' && !(db.prepare("SELECT 1 FROM pragma_table_info('meta')").get() && db.prepare("SELECT 1 FROM meta WHERE key='version'").get());
+    db.close();
+    if (unmarked) return 'holds no schema version';
+    return r.length === 1 && r[0] === 'ok' ? null : 'failed its integrity check (' + r.slice(0, 3).join('; ').replace(/\\s+/g, ' ') + ')';
+  } catch (e) {
+    if (![11, 26].includes(e.errcode & 255)) throw e; // only a damaged file or one that is no database says so: a lock or a full disk is no damage
+    return 'cannot be read (' + e.message + ')';
+  }
+};
+const said = { lost: [] }, told = e => ({ message: e.message, code: e.code, errcode: e.errcode, errstr: e.errstr });
+(async () => {
+  if (to) try { const db = open(file); db.prepare('VACUUM INTO ?').run(to); db.close(); said.copy = check(to, true); } catch (e) { said.failed = told(e); }
+  if (to && !said.failed && !said.copy) try { (await import(blobs)).cover(file, to, name, { copyTo, lost: h => said.lost.push(h) }); } catch (e) { said.uncovered = told(e); }
+  said.file = check(file);
+  console.log(JSON.stringify(said));
+})();`;
+function inChild(args, what, { timeout, onChild = null, onExit = null }) {
+  return new Promise((ok, no) => {
+    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
+    // First of all: with no free file handle the child has no pid, no stdout and no stderr, only this event.
+    child.on('error', e => { process.off('exit', end); no(Object.assign(new Error(`${what} could not start: ${e.message}`), { code: e.code, syscall: e.syscall })); });
+    try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
+    const end = () => { child.kill('SIGKILL'); onExit?.(); }; // a caller that exits takes the child, and its half file, with it
+    process.once('exit', end);
+    onChild?.(child);
+    let out = '', err = '';
+    child.stdout?.on('data', d => { out += d; });
+    child.stderr?.on('data', d => { err += d; });
+    child.on('close', (code, signal) => {
+      process.off('exit', end);
+      if (code === 0 && out.trim()) return ok(JSON.parse(out));
+      no(new Error(`${what} did not end (${signal ?? `exit ${code}`}${err ? `: ${err.trim().split('\n').find(l => /Error\b/.test(l)) ?? ''}` : ''})`));
+    });
+  });
+}
+// Resolves to null for a whole file and to the reason for a damaged one; it throws when the check did not run to its end.
+export const checkDamage = async (file, { timeout = 10 * 60_000, onChild = null } = {}) => (await inChild([file], `the damage check of ${file}`, { timeout, onChild })).file;
+// The longest one copy and its checks may take. A half file written less than this ago may belong to a copy that another process
+// is still making, so only an older one is a leftover. A name that holds the process number of its maker is one at once when that
+// process is gone: an engine that is killed again and again would else fill the disk.
+const COPY_LIMIT = 30 * 60_000;
+// Removes what earlier copies left: half files and a copy that failed its check. No copy that any list shows has such a name.
+const LEFT = /^\d+-v\d+\.db(\.gz|\.files)?(\.\d+)?\.(part(-journal|-wal|-shm)?|bad)$/;
+const runs = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+// The age counts both ways: a half file dated in the future (the clock was set back) is no newer than one that old.
+function beingMade(dir, f) {
+  const maker = /\.(\d+)\.part/.exec(f)?.[1];
+  return f.includes('.part') && (!maker || runs(+maker)) && Math.abs(Date.now() - statSync(join(dir, f), { throwIfNoEntry: false })?.mtimeMs) < COPY_LIMIT;
+}
+// Is a copy being made in this folder, by any process? Its half file is there before it reads the database, and until its list of
+// stored files is whole and it has its name. Until then nobody else knows which files it needs, so none is removed.
+const copying = dir => { try { return readdirSync(dir).some(f => /^\d+-v\d+\.db(\.\d+)?\.part$/.test(f) && beingMade(dir, f)); } catch { return false; } };
+function sweep(dir) {
+  try { for (const f of readdirSync(dir)) if (LEFT.test(f) && !beingMade(dir, f) && ![...busy].some(p => join(dir, f).startsWith(p))) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+}
+// The whole copies of a damaged live file, newest first.
+const heldIn = (dir, end = '.db.held') => { try { return readdirSync(dir).filter(f => f.endsWith(end)).sort().reverse(); } catch { return []; } };
+// A copy counts as good only after its damage check and once the stored files it needs are linked: until then it stays a .part, which no list, prune, pack or mirror reads as a copy.
+// It throws when the copy or the live file fails, and the older copies then stay as they are. A copy that fails is kept aside as
+// <name>.bad. A whole copy of a damaged live file may hold the newest rows: it is kept aside as <name>.held (the newest such one only,
+// for KEEP_DAYS days, also when later copies pass: they may come from an older file that was restored). The leftovers go first: a full disk must get their space back before the copy needs it.
+// A .held copy keeps its list of stored files, so prune leaves those too. `lost` is told of each stored file that no place holds.
+async function checkedSnapshot(path, version, copyTo, lost) {
+  for (const dir of [snapDir(path), copyTo]) if (dir) sweep(dir);
+  const to = newCopy(path, version), part = `${to}.${process.pid}.part`, dir = snapDir(path);
+  const drop = () => { for (const end of ['', '-journal', '-wal', '-shm']) rmSync(`${part}${end}`, { force: true });
+    if (!existsSync(to) && !existsSync(`${to}.held`)) for (const end of ['', '.part']) rmSync(`${to}.files${end}`, { force: true }); // the list of a copy that did not come to be
+  };
+  busy.add(to); // prune leaves the files of a copy in work
+  try {
+    const said = await inChild([path, part, basename(to), new URL('./blobs.mjs', import.meta.url).href, copyTo ?? ''], 'the snapshot', { timeout: COPY_LIMIT, onExit: drop });
+    said.lost.forEach(lost);
+    const failed = ({ message, ...codes }, text = message) => Object.assign(new Error(text), codes); // the codes tell a short fault (a full disk) from others (src/error-kind.mjs)
+    const live = said.file && `the work database ${said.file}`;
+    if (said.failed) throw failed(said.failed, live ? `${live}, and no copy of it could be taken (${said.failed.message})` : undefined);
+    if (said.copy) {
+      renameSync(part, `${to}.bad`);
+      throw new Error(`${live ? `${live}, and ` : ''}the new snapshot ${said.copy}: it is kept as ${to}.bad, and the older snapshots stay`);
+    }
+    if (live) {
+      for (const f of heldIn(dir)) rmSync(join(dir, f), { force: true });
+      renameSync(part, `${to}.held`);
+      throw new Error(`${live}: the copy taken from it is kept as ${to}.held${said.uncovered ? ` (its stored files are not all beside it: ${said.uncovered.message})` : ''}, and the older snapshots stay`);
+    }
+    if (said.uncovered) throw failed(said.uncovered, `the stored files of the new snapshot could not be kept beside it (${said.uncovered.message}): it is dropped, and the older snapshots stay`);
+    renameSync(part, to);
+    return to;
+  } finally { busy.delete(to); drop(); }
 }
 // What a folder of copies keeps: the newest KEEP, the newest pre-migration copy (one from an older schema version) and
-// the newest copy of each of the last KEEP_DAYS days; a half copy that a kill left behind goes too.
+// the newest copy of each of the last KEEP_DAYS days; an older .held copy and the leftovers (sweep) go too.
 function prune(dir, now = Date.now()) {
   const files = copiesIn(dir), at = f => Number(basename(f).split('-')[0]), days = new Set();
-  const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db$/.exec(f)[1]) < SCHEMA_VERSION)]);
-  for (const f of files) { const d = Math.floor(now / DAY) - Math.floor(at(f) / DAY); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
+  const keep = new Set([...files.slice(0, KEEP), files.find(f => Number(/-v(\d+)\.db(\.gz)?$/.exec(f)[1]) < SCHEMA_VERSION)]);
+  const age = f => Math.floor(now / DAY) - Math.floor(at(f) / DAY);
+  for (const f of heldIn(dir)) if (age(f) >= KEEP_DAYS) rmSync(join(dir, f), { force: true });
+  for (const f of files) { const d = age(f); if (d < KEEP_DAYS && !days.has(d)) { days.add(d); keep.add(f); } }
   for (const f of files) if (!keep.has(f)) rmSync(f, { force: true });
-  try { for (const f of readdirSync(dir)) if (f.includes('.part')) rmSync(join(dir, f), { force: true }); } catch { /* no folder yet */ }
+  // A full copy that a packed one replaced is dropped only here, after the packed one was read back (pack below).
+  sweep(dir);
+  // The stored files that no copy kept here points to. A .bad copy has no list, so every file stays while there is one.
+  if (!copying(dir)) sweepCopies(dir, [...copiesIn(dir), ...[...heldIn(dir), ...heldIn(dir, '.db.bad')].map(f => join(dir, f))]);
 }
-function mirror(path, dir) {
+// Packing: a full copy becomes a gzip file at the lowest priority and with the memory of one gzip stream. The packed file is
+// written beside it as .part, read back whole (gzip -t checks every block and the length), renamed, and only then is the full
+// copy removed. A machine with no gzip keeps the full copy, which is still a good copy.
+const busy = new Set(); // copies that are being checked or packed
+const run = (cmd, args, io) => spawn(process.platform === 'win32' ? cmd : 'nice', process.platform === 'win32' ? args : ['-n', '19', cmd, ...args], io);
+const exited = child => new Promise((ok, no) => { child.on('error', no); child.on('close', code => (code === 0 ? ok() : no(new Error(`${basename(child.spawnargs.at(-1))} exited ${code}`)))); });
+export async function pack(file) {
+  if (!/\.db$/.test(file) || !existsSync(file) || busy.has(file)) return null;
+  busy.add(file);
+  const to = `${file}.gz`, part = `${to}.part`;
+  try {
+    const out = openSync(part, 'w');
+    try { await exited(run('gzip', ['-9c', file], { stdio: ['ignore', out, 'ignore'] })); } finally { closeSync(out); }
+    await exited(run('gzip', ['-t', part], { stdio: 'ignore' }));
+    renameSync(part, to);
+    rmSync(file, { force: true });
+    return to;
+  } catch (e) { rmSync(part, { force: true }); return null; } finally { busy.delete(file); }
+}
+export const packAll = async dir => { const done = []; for (const f of copiesIn(dir)) if (!f.endsWith('.gz')) { const to = await pack(f); if (to) done.push(to); } return done; };
+// Restores a copy (full or packed) to a database file and checks it; it throws when the copy does not pass.
+export function restore(file, to) {
+  rmSync(to, { force: true });
+  if (file.endsWith('.gz')) {
+    const out = openSync(to, 'w');
+    try { const r = spawnSync('gzip', ['-dc', file], { stdio: ['ignore', out, 'pipe'] }); if (r.status !== 0) throw new Error(`the packed copy cannot be read: ${r.stderr || r.error}`); } finally { closeSync(out); }
+  } else copyFileSync(file, to);
+  const db = new DatabaseSync(to);
+  try { const r = db.prepare('PRAGMA integrity_check').all().map(x => Object.values(x)[0]); if (r.length !== 1 || r[0] !== 'ok') throw new Error(`the copy failed its integrity check (${r.slice(0, 3).join('; ')})`); } finally { db.close(); }
+  restoreFiles(file, to);
+  return to;
+}
+// The second folder: each copy with the stored files it points to, those first. The steps are the file copies, run at once or
+// (by the engine) off its loop; a null is no copy but a pause, for the engine's loop.
+function* mirrored(path, dir) {
   mkdirSync(dir, { recursive: true });
-  for (const f of snapshots(path)) { const to = join(dir, basename(f)); if (!existsSync(to)) { copyFileSync(f, `${to}.part`); renameSync(`${to}.part`, to); } }
+  const seen = new Set();
+  for (const f of snapshots(path)) { if (busy.has(f)) continue; yield* mirrorSteps(snapDir(path), dir, f, seen); const to = join(dir, basename(f)); if (!existsSync(to)) yield [f, to]; }
+  // A full copy that an earlier run mirrored stays hidden once its packed copy is there: it goes after that copy was read back.
+  for (const f of readdirSync(dir)) if (f.endsWith('.db.gz') && existsSync(join(dir, f.slice(0, -3))) && spawnSync('nice', ['-n', '19', 'gzip', '-t', join(dir, f)], { stdio: 'ignore' }).status === 0) rmSync(join(dir, f.slice(0, -3)), { force: true });
   prune(dir);
 }
+const mirror = (path, dir) => { for (const step of mirrored(path, dir)) if (step) copyWhole(...step); };
+const mirrorAsync = async (path, dir) => { for (const step of mirrored(path, dir)) await (step ? copyWholeAsync(...step) : new Promise(ok => setImmediate(ok))); };
 // A database that is not whole is never replaced by a fresh one: the engine refuses to start and names the newest copy.
-function refuse(path, why) {
-  const newest = snapshots(path)[0];
-  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then copy ${newest} to ${path} and delete ${path}-wal and ${path}-shm` : 'no snapshot exists'}`);
+function refuse(path, why, copyTo = null) {
+  const newest = snapshots(path)[0], held = heldIn(snapDir(path))[0], stored = join(snapDir(path), 'files');
+  const files = existsSync(stored) ? `, and copy the stored files with cp -R "${stored}/." "${filesDir(path)}/"` : '';
+  const second = copyTo ? `; a second copy of both is in ${copyTo}${files ? ` and ${join(copyTo, 'files')}` : ''}` : '';
+  const later = held && (!newest || held > basename(newest)) ? `. ${join(snapDir(path), held)} is newer and holds later rows (a whole copy of the damaged file): keep it, or restore it in place of the snapshot${newest ? '' : files}` : '';
+  throw new Error(`the work database ${path} ${why}; ${newest ? `restore the newest snapshot: stop the engine, then ${newest.endsWith('.gz') ? `unpack ${newest} to ${path} with gzip -dc` : `copy ${newest} to ${path}`} and delete ${path}-wal and ${path}-shm${files}${second}` : 'no snapshot exists'}${later}`);
 }
-function checkWhole(db, path, existed) {
-  if (existed) {
-    let r;
-    try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`); }
-    if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`);
-  } else if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist');
+// The damage check reads the whole file, so only the engine start runs it (and an opener that is about to climb, which never
+// migrates a damaged file). A job process or a command skips it: the engine checked at its start, and checks each hourly snapshot.
+// Every opener refuses a missing file that has snapshots: that test is cheap.
+function checkWhole(db, path, existed, check, copyTo) {
+  if (!existed) { if (snapshots(path).length) refuse(path, 'is missing but snapshots of it exist', copyTo); return; }
+  if (!check && Number(metaOf(db, 'version')) % MARK === SCHEMA_VERSION) return; // the number is raised by MARK while rows are emptied
+  let r;
+  try { r = db.prepare('PRAGMA quick_check').all().map(x => Object.values(x)[0]); } catch (e) { refuse(path, `cannot be read (${e.message})`, copyTo); }
+  if (r.length !== 1 || r[0] !== 'ok') refuse(path, `failed its integrity check (${r.slice(0, 3).join('; ')})`, copyTo);
 }
+// A meta value, or null when there is none or it cannot be read (a new or old database with no meta table, or a damaged one).
+function metaOf(db, key) { try { return db.prepare('SELECT value FROM meta WHERE key=?').get(key)?.value ?? null; } catch { return null; } }
+// The engine start leaves this mark once the passes of open have run: the hash of this file, so other code never matches it. A job
+// process of the same code then skips the passes whose result no later write can undo (the shape, report titles, unheld fixes).
+// Read as the module loads: a newer file written under a running engine must not pass for the code it runs.
+const CODE = createHash('sha256').update(readFileSync(new URL(import.meta.url))).digest('hex');
 
 // The step-by-step chain that v0.3.1 to v0.3.5 shipped ended at 33. Such a database has the tables already: it takes the
 // columns that chain lacked and this build's triggers in place of its own, and then carries this build's number. Those releases
@@ -352,18 +610,28 @@ function stampTables(db) {
   }
 }
 
-function migrate(db, path) {
-  climb(db, path);
+// The hashes of deleted blob rows, so their files can be removed (src/blobs.mjs). A trigger, so a row an older release deletes is
+// named too. Added without a schema number, as the stamps are.
+const GONE = `CREATE TABLE IF NOT EXISTS blob_gone (hash TEXT PRIMARY KEY);
+  CREATE TRIGGER IF NOT EXISTS blobs_gone AFTER DELETE ON blobs BEGIN INSERT OR IGNORE INTO blob_gone (hash) VALUES (OLD.hash); END;
+  CREATE TRIGGER IF NOT EXISTS blobs_back AFTER INSERT ON blobs BEGIN DELETE FROM blob_gone WHERE hash=NEW.hash; END`;
+
+function migrate(db, path, shaped) {
+  climb(db, path, shaped);
+  if (!shaped && db.prepare(`SELECT count(*) n FROM sqlite_master WHERE name IN ('blob_gone','blobs_gone','blobs_back')`).get().n < 3) {
+    db.exec('BEGIN IMMEDIATE');
+    try { db.exec(GONE); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
+  }
   if (unstamped(db).length) {
     db.exec('BEGIN IMMEDIATE');
     try { stampTables(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
   }
 }
 // The shape the climb leaves: each table it makes with its columns, and each index with its text. The tables added after the climb
-// (stamps) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
+// (stamps, blob_gone) and the triggers are left out; a fresh database's shape is built once per process from an empty one. A database lacks part
 // of it when a table of the fresh shape is missing or has other columns, or an index of it is missing or has other text; a table or
 // index the fresh shape does not hold (a released chain's own) is not a lack.
-const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name<>'stamps'`;
+const CLIMB_TABLES = `type='table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('stamps','blob_gone')`;
 export function shapeOf(db) {
   const tables = db.prepare(`SELECT name FROM sqlite_master WHERE ${CLIMB_TABLES} ORDER BY name`).all().map(r => r.name);
   const cols = tables.map(t => `${t}(${db.prepare(`PRAGMA table_info(${t})`).all().map(c => c.name).sort().join(',')})`);
@@ -377,16 +645,17 @@ export const freshShape = () => {
   if (fresh == null) { const m = new DatabaseSync(':memory:'); try { climb(m, null); fresh = shapeOf(m); } finally { m.close(); } }
   return fresh;
 };
-function climb(db, path) {
+function climb(db, path, shaped = false) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
-  const at = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0);
+  // The number above MARK says that rows are emptied (src/blobs.mjs): an older release then finds it newer and refuses.
+  const number = () => Number(db.prepare(`SELECT value FROM meta WHERE key='version'`).get()?.value ?? 0), at = () => number() % MARK;
   if (at() > SCHEMA_VERSION && !isReleased(at()))
     throw new Error(`database schema ${at()} is newer than this engine (${SCHEMA_VERSION}) or from another build of it: restore a snapshot or start a new database`);
   if (at() === SCHEMA_VERSION) {
     // The extras are added without a new schema number (an older build then still opens the database and ignores the column): a database at this
     // number whose tables, columns or indexes differ from a fresh one's takes them here, under one write lock. The fresh shape comes from the
     // same steps, so a column added in addExtras or lineKeys is checked with no second list to keep.
-    if (lacksPart(db).length) {
+    if (!shaped && lacksPart(db).length) {
       db.exec('BEGIN IMMEDIATE');
       try { addExtras(db); lineKeys(db); db.exec('COMMIT'); } catch (e) { try { db.exec('ROLLBACK'); } catch { /* already rolled back */ } throw e; }
     }
@@ -401,7 +670,7 @@ function climb(db, path) {
     if (isReleased(at())) fromReleased(db);
     else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
-      .run(String(SCHEMA_VERSION));
+      .run(String(SCHEMA_VERSION + (number() >= MARK ? MARK : 0)));
     db.exec('COMMIT');
   } catch (e) { try { db.exec('ROLLBACK'); } catch { /* SQLite already rolled back (full disk, IO error) */ } if (copy) rmSync(copy, { force: true }); throw e; }
   if (copy) prune(snapDir(path));
@@ -435,24 +704,56 @@ function noPickRoles(db) {
   db.exec('COMMIT');
 }
 
+// A finding at fixed names where its fix is. One written before that rule with no `fixedIn` has no fix that anything holds: a planted
+// fault (ruled removed) is dropped, any other goes back to new so the watcher asks again. Done at open while one is left.
+function unheldFixes(db) {
+  if (!db.prepare(`SELECT 1 FROM watch_findings WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='') LIMIT 1`).get()) return;
+  db.exec(`UPDATE watch_findings SET state = CASE WHEN fingerprint LIKE '%#plantedError' THEN 'dropped' ELSE 'new' END WHERE state='fixed' AND (fixedIn IS NULL OR fixedIn='')`);
+}
+
+// What a process that was not told needs to know of the stored files (src/blobs.mjs): where the second copy is, and, from the serving
+// engine only, that it reads them. `tick` and `learn` pack too, and `learn` may run beside a serving engine: neither may take its place.
+function fileReaders(db, copyTo, engine, serving) {
+  const set = db.prepare('INSERT INTO meta (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value<>excluded.value');
+  if (copyTo) set.run('copy_to', copyTo);
+  else if (engine) db.prepare(`DELETE FROM meta WHERE key='copy_to'`).run();
+  if (serving) set.run('files_engine', String(process.pid));
+}
+
 const WAKES = new Set(['event', 'run', 'ticket']);
 // What a running agent does now ('act') is a run change for the stream, but no tick plans from it: it wakes nothing.
 const shown = kind => (kind === 'act' ? 'run' : kind);
 
-export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, log = m => console.error(m) } = {}) {
+// How long a read trusts that no other process wrote, inside one turn of the event loop; and the writes of all connections of this process.
+const LOOK_MS = 20;
+let writes = 0;
+
+// check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
+export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
   let db;
-  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`); throw e; }
+  try { db = new DatabaseSync(path); } catch (e) { if (path !== ':memory:') refuse(path, `cannot be opened (${e.message})`, copyTo); throw e; }
   let lessonRules = { privateWords: [], min: 12, max: 300 };
   db.exec('PRAGMA busy_timeout=5000'); // first: switching to WAL takes a lock, and two processes opening at once must wait for it
   try {
-    if (path !== ':memory:') { checkWhole(db, path, existed); db.exec('PRAGMA journal_mode=WAL'); }
-    migrate(db, path !== ':memory:' ? path : null);
-    reportTitles(db);
-    noPickRoles(db);
-  } catch (e) { try { db.close(); } catch {} throw e; }
+    if (path !== ':memory:') { checkWhole(db, path, existed, check, copyTo); db.exec('PRAGMA journal_mode=WAL'); }
+    const done = job && metaOf(db, 'opened_by') === CODE;
+    migrate(db, path !== ':memory:' ? path : null, done);
+    if (path !== ':memory:' && (copyTo || packCopies)) fileReaders(db, copyTo, packCopies, packCopies && check);
+    if (!done) { reportTitles(db); unheldFixes(db); }
+    noPickRoles(db); // at every open: a parent's text can rule a ticket's role after the engine started
+    if (check && path !== ':memory:' && metaOf(db, 'opened_by') !== CODE) db.prepare(`INSERT INTO meta (key,value) VALUES ('opened_by',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(CODE);
+  } catch (e) {
+    try { db.close(); } catch {}
+    if (existed && [11, 26].includes(e.errcode & 255)) refuse(path, `cannot be read (${e.message})`, copyTo); // damaged, or no database at all
+    throw e;
+  }
+  // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
+  db.exec(`PRAGMA cache_size=${job ? -8_192 : -65_536}`);
   let ticketsCache = null, tracker;
+  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
+  const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -465,23 +766,76 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // Two plain statements that return arrays: the check runs on every read, and this is half the cost of one query that joins them.
   const ownWrites = db.prepare('SELECT total_changes()'), otherWrites = db.prepare('PRAGMA data_version');
   ownWrites.setReturnArrays(true); otherWrites.setReturnArrays(true);
+  // Whether this connection may have written since the view last looked: a statement that is no plain read, or an exec. A pass makes
+  // tens of thousands of reads with no write between them, and the count of its own writes was half the check of each one.
+  let wrote = true;
+  // Whether another process wrote costs two file locks to ask, so it is asked once for each turn of the event loop, and again after
+  // LOOK_MS in a long one. News of another process's write always comes in a later turn. A write by any connection of this process, and
+  // every BEGIN, makes the next read ask at once.
+  let looked = -Infinity, lookedAt = -1;
+  const turnEnds = () => { looked = -Infinity; };
+  const prepare = db.prepare.bind(db), exec = db.exec.bind(db);
+  db.exec = sql => { wrote = true; writes++; try { return exec(sql); } finally { writes++; } };
+  db.prepare = sql => {
+    const p = prepare(sql);
+    if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return f(...a); } finally { writes++; } }; }
+    return p;
+  };
   const stampRows = db.prepare('SELECT tbl, n FROM stamps');
   const TABLES = new Set(stampRows.all().map(r => r.tbl)), ANY = '';
   const depsOf = sql => {
     const names = [...new Set((sql.match(/\b\w+\b/g) ?? []).filter(w => TABLES.has(w)))];
     return !names.length || /'now'|\brandom\(|changes\(|last_insert_rowid|pragma_|sqlite_/i.test(sql) ? [...names, ANY] : names;
   };
-  const sigOf = deps => deps.map(d => (d === ANY ? view.at : view.tabs.get(d))).join(',');
+  // A part of the entries as a dependency: 'entries:<kind>' or 'entries#<the start of a key, up to its first colon>'. It moves when
+  // such an entry is added, or when any entry changes in a way the view cannot place (addedEntries).
+  const partOf = d => (d.startsWith('entries:') || d.startsWith('entries#') ? `${view.parts.all}.${view.parts.get(d) ?? 0}` : view.tabs.get(d));
+  const sigOf = deps => deps.map(d => (d === ANY ? view.at : partOf(d))).join(',');
   let view, proofEvents;
-  const dropView = () => { proofEvents = { to: 0, list: [] }; view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0 }; ticketsCache = null; };
+  const dropView = () => {
+    proofEvents = { to: 0, list: [] };
+    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null };
+    ticketsCache = null; wrote = true;
+  };
   dropView();
-  const fresh = () => {
-    const t = ownWrites.get()[0], d = otherWrites.get()[0];
-    if (t === view.t && d === view.d) return;
+  // The entries added since the view last looked, or null when anything else happened to the table (a changed or removed entry, one moved
+  // to another ticket): then nothing kept from it is safe. Each insert counts twice in the stamps (the insert, and the change number its
+  // trigger writes), so when the new rows past the last rowid make up the whole count, no other write is hidden among them.
+  const newestEntry = db.prepare('SELECT (SELECT max(change) FROM entries) AS change, (SELECT max(rowid) FROM entries) AS last');
+  const entriesPast = db.prepare('SELECT rowid AS id, key, ticket, kind FROM entries WHERE change > ?');
+  const addedEntries = moved => {
+    const { change, last } = view;
+    Object.assign(view, newestEntry.get());
+    if (change === null || last === null || moved > 2000) return null;
+    const rows = entriesPast.all(change);
+    return rows.length * 2 === moved && rows.every(r => r.id > last) ? rows : null;
+  };
+  const dropEntries = moved => {
+    const rows = addedEntries(moved);
+    if (!rows) { view.parts.all++; view.book.clear(); view.size = 0; return; }
+    for (const r of rows) {
+      for (const d of [`entries:${r.kind}`, `entries#${r.key.split(':')[0]}`]) view.parts.set(d, (view.parts.get(d) ?? 0) + 1);
+      const kinds = view.book.get(r.ticket);
+      for (const k of ['', r.kind]) if (kinds?.has(k)) { view.size -= kinds.get(k).size; kinds.delete(k); }
+    }
+  };
+  const moved = (t, d) => {
     view.t = t; view.d = d; view.at = `${t}:${d}`;
+    const was = view.tabs;
     view.tabs = new Map(stampRows.all().map(r => [r.tbl, r.n]));
+    if (view.tabs.get('entries') !== was.get('entries')) dropEntries(view.tabs.get('entries') - (was.get('entries') ?? 0));
+    if (view.tabs.get('question_views') !== was.get('question_views')) { view.book.clear(); view.size = 0; }
     for (const [k, e] of view.rows) if (sigOf(e.deps) !== e.sig) { view.n -= e.rows.size; view.rows.delete(k); }
     for (const [k, e] of view.memo) if (sigOf(e.deps) !== e.sig) view.memo.delete(k);
+  };
+  const fresh = () => {
+    if (!wrote && lookedAt === writes && performance.now() - looked < LOOK_MS) return;
+    const t = wrote ? ownWrites.get()[0] : view.t, d = otherWrites.get()[0];
+    wrote = false;
+    if (looked === -Infinity) setImmediate(turnEnds).unref();
+    looked = performance.now(); lookedAt = writes;
+    if (t === view.t && d === view.d) return;
+    try { moved(t, d); } catch (e) { dropView(); throw e; } // a read of what changed failed: the write is not counted as seen, so nothing kept before it is safe
   };
   const stampOf = t => { fresh(); return view.tabs.get(t); };
   // A value built from reads of the named tables, kept as long as their rows are.
@@ -491,6 +845,32 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!e || e.sig !== sigOf(deps)) view.memo.set(name, e = { deps, sig: sigOf(deps), value: build() });
     return e.value;
   };
+  // One ticket's entries, of one kind or all, kept until an entry of that ticket and kind is written: a note on one ticket leaves the
+  // entries of every other ticket as they are. `text` is the stored row and `read` its frozen form with the body parsed, made at the
+  // first ask. Bounded by the text it holds, as a ticket's saved work may be large.
+  const BOOK_TEXT = 48e6;
+  const entryRows = (ticket, kind = '') => {
+    fresh();
+    const kinds = view.book.get(ticket) ?? view.book.set(ticket, new Map()).get(ticket);
+    if (!kinds.has(kind)) {
+      const text = entriesSt(kind).all(...(kind ? [ticket, kind] : [ticket]));
+      const size = text.reduce((n, r) => n + r.body.length + 200, 100);
+      if (view.size + size > BOOK_TEXT) { view.book.clear(); view.size = 0; view.book.set(ticket, kinds); kinds.clear(); }
+      kinds.set(kind, { text, read: null, size }); view.size += size;
+    }
+    return kinds.get(kind);
+  };
+  const [entriesAll, entriesKind] = ['', 'AND kind=?'].map(w => db.prepare(`SELECT * FROM entries WHERE ticket=? ${w} ORDER BY at, rowid`));
+  const entriesSt = kind => (kind ? entriesKind : entriesAll);
+  // The entries whose key starts with the prefix, as stored: kept until an entry with the same first part of the key is written.
+  const keyedRows = prefix => {
+    const at = prefix.indexOf(':'), part = at < 0 ? 'entries' : `entries#${prefix.slice(0, at)}`;
+    const m = memo(`keyed:${part}`, [part], () => new Map());
+    if (m.size > 500) m.clear();
+    if (!m.has(prefix)) m.set(prefix, keyedSt.all(prefix, `${prefix}\uffff`));
+    return m.get(prefix);
+  };
+  const keyedSt = db.prepare('SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid');
   // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry and without the
   // engine's own copy of a merge (the merge wait stores it beside GitHub's, so one merge would wake a proof twice). Events are append
   // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
@@ -504,7 +884,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(r => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
     return proofEvents.list;
   };
-  const openByTicket = () => memo('openBy', ['entries'], () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
+  const ASKS = ['entries:question', 'entries:answer', 'entries#settled']; // what an open question is read from (src/stage.mjs openQuestionRows)
+  const openByTicket = () => memo('openBy', ASKS, () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
     const deps = depsOf(sql);
     const copy = r => r && Object.assign(Object.create(null), r);
@@ -515,10 +896,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
       let e = view.rows.get(sql);
       if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
-      if (!e.rows.has(key)) { e.rows.set(key, p[how](...a)); view.n++; }
+      if (!e.rows.has(key)) { const v = p[how](...a); if (how === 'all') v.forEach(Object.freeze); else if (v) Object.freeze(v); e.rows.set(key, v); view.n++; }
       return e.rows.get(key);
     };
-    return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), run: (...a) => p.run(...a) };
+    // one and rows: the kept rows themselves, frozen, with no copy (api.shared).
+    return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), one: (...a) => take('get', a), rows: (...a) => take('all', a), run: (...a) => p.run(...a) };
   };
   const cache = new Map();
   // Lines by outcome, in line order, for the outcomes the WHERE clause picks.
@@ -573,7 +955,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (size > 65536) { writeFileSync(wakeFile, ''); at = 0; } // a lost line is covered by the controller's own loop
       } catch { text = 'event\n'; } // unreadable: wake for everything
       const kinds = text.split('\n').filter(Boolean);
-      if (kinds.some(k => WAKES.has(k))) bus.emit('event');
+      if (kinds.some(k => WAKES.has(k))) bus.emit('event', { joined: true }); // another process wrote: its wake joins the next pass (src/pace.mjs)
       for (const k of new Set(kinds.map(shown))) bus.emit('change', k);
     });
     watcher.unref();
@@ -592,16 +974,50 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
+  const files = blobStore(db, { path, copyTo, now, select: hash => st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash), tx: fn => api.tx(fn), inTx: () => depth > 0, log, copying: () => copying(snapDir(path)),
+    // A lost file is found inside a read that may sit in a transaction that then rolls back, so its alarm waits for that to end.
+    lost: hash => {
+      const raise = () => { try { api.alarm({ key: `engine:blob-lost:${hash}`, text: `the stored file ${hash} is missing or damaged, and the database holds no other copy of it` }); } catch (e) { log(`alarm of the lost file ${hash}: ${e.message}`); } };
+      if (depth) queueMicrotask(raise); else raise();
+    },
+    full: text => { try { if (text) api.alarm({ key: 'engine:blob-disk', text }); else api.clearAlarm('engine:blob-disk'); } catch (e) { log(`alarm of the full disk: ${e.message}`); } } });
+  // The second copy of the packed copies. It ends after the snapshot was called good, so it raises and clears the snapshot alarm itself,
+  // with a cause of its own that snapshotPass (src/engine-alarm.mjs) leaves standing.
+  async function mirrorPacked() {
+    let failed = null;
+    if (copyTo) try { await mirrorAsync(path, copyTo); } catch (e) { failed = e; log(`the second copy of the snapshots failed: ${e.message}`); }
+    try {
+      if (failed) api.alarm({ key: 'engine:snapshot', cause: 'mirror', error: failed, text: `snapshot: the second copy in ${copyTo} failed: ${failed.message}` });
+      else if (api.alarms().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) api.clearAlarm('engine:snapshot');
+    } catch (e) { log(`alarm of the second copy: ${e.message}`); }
+  }
+  // The intake rows whose name starts with the prefix, read as a range of names, so a read costs what it returns and not the table.
+  const under = (cols, prefix, order) => (prefix
+    ? st(`SELECT ${cols} FROM intake WHERE name>=? AND name<? ORDER BY ${order}`).all(prefix, pastPrefix(prefix))
+    : st(`SELECT ${cols} FROM intake ORDER BY ${order}`).all());
   const api = {
     // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
     viewMemo: (name, tables, build) => memo(name, tables, build),
     // The database file, for a reader that opens it read-only (the outcome review); null in memory.
     file: path === ':memory:' ? null : path,
-    snapshot: () => { if (path === ':memory:') return null; const copy = snapshot(db, path, SCHEMA_VERSION); prune(snapDir(path)); if (copyTo) mirror(path, copyTo); return copy; },
+    // With pack on (the engine), the full copies are packed in the background; the packed ones are what the folders keep and mirror.
+    // The copy and the checks run in a child process. It rejects when the copy or the live file fails its damage check or a mirror fails.
+    snapshot: async () => {
+      if (path === ':memory:') return null;
+      const copy = await checkedSnapshot(path, SCHEMA_VERSION, copyTo, files.alarmLost); prune(snapDir(path));
+      if (!packCopies) { if (copyTo) mirror(path, copyTo); return copy; }
+      // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
+      api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); await mirrorPacked(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
+      return copy;
+    },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
     now,
+    // Whether a transaction is open: what it wrote may still be rolled back.
+    inTx: () => depth > 0,
+    // The rows this connection has written so far (src/pass-gate.mjs counts what a gated part wrote).
+    writes: () => ownWrites.get()[0],
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -623,7 +1039,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setTracker(name) { tracker = name && name !== 'local' ? name : null; if (api.meta('tracker') !== tracker) api.meta('tracker', tracker); },
     tracker: () => (tracker === undefined ? (tracker = api.meta('tracker')) : tracker),
     offTracker: t => { const n = api.tracker(); return !!n && !!t && t.source !== n; },
-    upsertTicket(t) {
+    // opts.by 'engine': the engine's own write (a label, a blocker, a filed child). The record of what its newest run was started on moves
+    // with it, in this write, so an engine write is never counted as a change a person made (src/inputs.mjs). Any other write is one.
+    upsertTicket(t, opts = {}) {
       assertValid('ticket', t);
       return api.tx(() => {
       const cur = api.ticket(t.id) ?? {};
@@ -635,6 +1053,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const m = { rank: 0, priority: 0, blockers: [], closedBlockers: [], labels: [], roles: [], parent: null, lane: null, job: null, kind: 'work', ...cur, ...t };
       const intent = t.intent ?? cur.intent ?? 'open';
       const opened = cur.intent && cur.intent !== 'open' && intent === 'open' ? now() : cur.opened ?? null;
+      if (opened !== (cur.opened ?? null) && opts.by === 'engine') api.kv(`${ENGINE_OPENED}${t.id}`, String(opened)); // the engine opened it: no person did (src/inputs.mjs ownerInputAfter)
       // The creation time is written once: the tracker's when it gives one, else the first time the board stores the ticket.
       const created = t.created ?? cur.created ?? (cur.id ? null : now());
       // A new ticket's first stage is derived as it is stored; it is no change, so it writes no stage entry.
@@ -650,6 +1069,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // A key in the title decides the line on every read; a title that names none keeps the stored line and is flagged.
       const tie = o && m.kind !== 'gate' ? tieOf(m.title, have) : { line: null, flag: null };
       if (tie.line) line = tie.line;
+      const moved = opts.by === 'engine' ? [api.rebasing(t.id), ...(cur.id ? [] : [api.rebasing(m.parent)])] : [];
       st(`INSERT INTO tickets (id,source,outcome,title,body,repo,team,parent,blockers,rank,priority,stage,lane,job,kind,intent,opened,seen,line,updated,labels,roles,signed,closedBlockers,created)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET source=excluded.source, outcome=excluded.outcome,
         title=excluded.title, body=excluded.body, repo=excluded.repo, team=excluded.team, parent=excluded.parent, blockers=excluded.blockers, rank=excluded.rank, priority=excluded.priority,
@@ -659,6 +1079,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
+      for (const move of moved) move();
       st(`INSERT OR IGNORE INTO outcomes (id,ord,created) SELECT ?,coalesce(max(ord),0)+1,? FROM outcomes`)
         .run(m.outcome ?? m.parent ?? m.id, now());
       changed('ticket');
@@ -682,7 +1103,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
           // Two open runs cannot share a ticket: the old copy's one ends.
           if (st(`SELECT 1 FROM runs WHERE ticket=? AND state IN (${OPEN})`).get(to))
-            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
+            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered', withdrawn_by='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
         } else st('UPDATE tickets SET id=? WHERE id=?').run(to, from);
         for (const [t, c] of [['tickets', 'parent'], ['tickets', 'outcome'], ['runs', 'ticket'], ['alarms', 'ticket'], ['question_views', 'ticket'],
           ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome'], ['watch_findings', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
@@ -715,7 +1136,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // parsing every row each time kept the engine at a full core (live, 2026-12-19). The rows are frozen, as callers share them.
     tickets: () => {
       const k = stampOf('tickets');
-      if (ticketsCache?.k !== k) ticketsCache = { k, list: Object.freeze(st('SELECT * FROM tickets ORDER BY rank DESC, id').all().map(r => deepFreeze(row(r)))) };
+      if (ticketsCache?.k !== k) {
+        // The rows a write changed are read again and the rest are kept as they are (the same frozen objects), not every row of the
+        // board. A row count that does not match the merge (a delete fires no change trigger) reads the whole list.
+        const was = ticketsCache;
+        let list = null, top = was?.top;
+        const moved = top == null ? [] : ticketsAfter.all(top);
+        if (moved.length) {
+          const total = moved[0].total, byId = new Map(was.list.map(t => [t.id, t]));
+          for (const r of moved) { delete r.total; byId.set(r.id, deepFreeze(row(r))); top = Math.max(top, r.change); }
+          if (byId.size === total) list = Object.freeze([...byId.values()].sort((a, b) => (b.rank ?? -Infinity) - (a.rank ?? -Infinity) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)));
+        }
+        if (!list) {
+          const all = st('SELECT * FROM tickets ORDER BY rank DESC, id').all();
+          top = all.reduce((m, r) => Math.max(m, r.change), 0);
+          list = Object.freeze(all.map(r => deepFreeze(row(r))));
+        }
+        ticketsCache = { k, top, list };
+      }
       return ticketsCache.list;
     },
     // The tick's view of the board, one per board change: every ticket by id and each ticket's children, in list order. Shared and frozen.
@@ -749,10 +1187,26 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const stage = stageOf(t, facts);
       if (stage !== t.stage) api.tx(() => {
         st('UPDATE tickets SET stage=?, updated=? WHERE id=?').run(stage, now(), id);
-        api.addEntry({ ticket: id, kind: 'stage', body: { stage }, key: `stage:${id}:${stage}:${now()}` });
+        api.addEntry({ ticket: id, kind: 'stage', body: { stage, ...(stage === 'stopped' ? api.stopCause(t, facts) : {}) }, key: `stage:${id}:${stage}:${now()}` });
+        if (stage !== 'stopped') api.kvDelete(`${STOP_WHY}${id}`);
         changed('ticket');
       });
       return stage;
+    },
+    // Why a ticket is stopped, stored on its stage entry: a person (Drop it, or a move to Canceled in the tracker), a listed close (the
+    // cause and its comment text were kept by setIntent), a failed run, or `run` for a cancelled run that no rule names (src/status-write.mjs).
+    stopCause(t, facts) {
+      if (t.intent === 'cancelled') {
+        let why = null;
+        try { why = JSON.parse(api.kv(`${STOP_WHY}${t.id}`) ?? 'null'); } catch {}
+        return why?.cause ? { cause: why.cause, ...(why.text ? { text: String(why.text).slice(0, 1000) } : {}), ...(why.by ? { by: why.by } : {}) } : { cause: 'person' };
+      }
+      if (facts?.last?.state === 'failed') {
+        if (!api.entries(t.id, 'finding').some(e => e.body?.dropped)) return { cause: 'failed' };
+        const a = api.entries(t.id, 'answer').at(-1);
+        return { cause: 'person', by: a ? `answer:${t.id}:${a.round}` : 'answer' };
+      }
+      return { cause: 'run' };
     },
     // Every ticket's stage cache read again from its runs and questions, at start: a rule that changed how a stage derives reaches the tickets already stored.
     refreshStages() {
@@ -762,10 +1216,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return moved;
     },
     // `tracker`: the name of the tracker whose push writes statuses. Its tickets' intent is owed to it, never set here (OWED_INTENT).
-    setIntent(id, intent, tracker = null) {
+    // A cancel names why (`why`: { cause, text?, by? }, src/status-write.mjs): a person's cancel with the record of the act, or a listed close
+    // with the comment its write posts first. It is kept with the ticket until the stop is written.
+    setIntent(id, intent, tracker = null, why = null) {
       const t = api.ticket(id);
+      if (intent === 'cancelled' && why) api.kv(`${STOP_WHY}${id}`, JSON.stringify(why));
       if (tracked(t, tracker)) { if (t.intent !== intent) api.kv(`${OWED_INTENT}${id}`, intent); }
-      else if (t) api.upsertTicket({ id, source: t.source, intent });
+      else if (t) api.upsertTicket({ id, source: t.source, intent }, { by: 'engine' }); // setIntent is the engine's own write: a person's change comes in by the tracker read or the API
       return api.ticket(id)?.stage ?? null;
     },
     reopen(id, tracker = null) {
@@ -779,13 +1236,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     // A finished ticket the engine takes back (findings that still wait for the owner's picks): open again, now. False when it is not done.
-    reopenDone(id, tracker = null) {
+    reopenDone(id, tracker = null, { by = null } = {}) {
       return api.tx(() => {
         const t = api.ticket(id);
         if (t?.stage !== 'done') return false;
-        const owed = tracked(t, tracker);
+        const owed = tracked(t, tracker), at = now();
         if (owed && t.intent !== 'open') api.kv(`${OWED_INTENT}${id}`, 'open');
-        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, now(), id);
+        st(`UPDATE tickets SET intent=CASE WHEN ?=0 THEN 'open' ELSE intent END, opened=? WHERE id=?`).run(owed ? 1 : 0, at, id);
+        if (by === 'engine') api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine took it back: no person reopened it
         api.refreshStage(id);
         return true;
       });
@@ -794,7 +1252,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     lift(id) {
       return api.tx(() => {
         if (api.ticket(id)?.intent !== 'held') return null;
-        st('UPDATE tickets SET opened=? WHERE id=?').run(now(), id);
+        const at = now();
+        st('UPDATE tickets SET opened=? WHERE id=?').run(at, id);
+        api.kv(`${ENGINE_OPENED}${id}`, String(at)); // the engine lifts the park when the question it waited on ended: no person opened it
         return api.refreshStage(id);
       });
     },
@@ -804,6 +1264,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The lines that carry a proof, by outcome: the proof scheduler's one read on each tick (src/proof-schedule.mjs), never the
     // whole board's lines.
     proofLines: () => linesBy('WHERE proof IS NOT NULL'),
+    // The lines whose proof the owner removed and that no answer has met yet, by outcome (src/proof-remove.mjs).
+    removedLines: () => linesBy("WHERE removed IS NOT NULL AND state != 'met'"),
+    // Takes the proof off line `line`: its reason is kept ({ by, at, reason, pick }), and its judged time is cleared so a review judges it again, its check-ins stay as history, nothing is scheduled.
+    removeProof(outcome, line, { by, reason, pick = true }) {
+      api.tx(() => {
+        const l = api.lines(outcome).find(x => x.line === line);
+        if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
+        st('UPDATE lines SET proof=NULL, mark=NULL, next=NULL, at=NULL, removed=? WHERE outcome=? AND line=?').run(JSON.stringify({ by, at: now(), reason, pick }), outcome, line);
+        changed('line');
+      });
+    },
     // The lines of every outcome, by outcome: a whole ticket list's one read of them, kept until a line is written (a step or act
     // write builds the list again but changes no line). Shared: a reader does not change it.
     allLines: () => memo('allLines', ['lines'], () => linesBy('', allRead ??= db.prepare(linesSql('')))),
@@ -986,7 +1457,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -1002,11 +1473,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The check-ins of every line in one read, as `(outcome, line record) => checkIns` with checkIns' shape: a whole ticket list's
     // one read of them, never one for each line.
     allCheckIns() {
-      const by = new Map();
-      for (const e of api.keyed('sample:')) {
-        const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
-        (by.get(prefix) ?? by.set(prefix, []).get(prefix)).push(e);
-      }
+      const by = memo('allCheckIns', ['entries#sample'], () => {
+        const out = new Map();
+        for (const e of api.keyed('sample:')) {
+          const k = e.key.split('@')[0], prefix = k.slice(0, k.lastIndexOf(':') + 1);
+          (out.get(prefix) ?? out.set(prefix, []).get(prefix)).push(deep(e));
+        }
+        return out;
+      });
       return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual, !!l.proof?.window);
     },
     addEntry(e) {
@@ -1031,26 +1505,75 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // The one failure counter: a fault count and the time (until) before which the next try waits. A row with no text is only a
     // counter, never listed; text makes it an alarm. Returns the count, which a repeat raises from 1 again after a clear.
-    alarm({ key, ticket = null, text = '', until = null }) {
-      const n = st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
-        SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)
-        .get(key, ticket, String(text), now(), now(), until).count;
-      if (text) changed('alarm');
+    // An alarm (text) has a class, a cause and episodes (see src/alarm-classes.mjs). `cause` is what failed, in a short reason code (no
+    // ticket, pull request, run, count or time: they are removed); `error` is the fault that raised it (a short one makes it a wait);
+    // `refused` ({ call, status, untried, named }) is a refused call; `class` is a writer's own class for a raise the table cannot tell.
+    // A new episode starts at the first raise, at a raise after a clear and when the cause changes: first and count start again.
+    // A repeat with the same cause and text changes count, last and until only, and sends no change.
+    alarm({ key, ticket = null, text = '', until = null, cause = null, error = null, refused = null, class: explicit = null }) {
+      text = String(text);
+      if (!text) {
+        return st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
+          SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)
+          .get(key, ticket, text, now(), now(), until).count;
+      }
+      const cls = classOf(key, { short: !!error && isShortFault(error), refused, explicit }), why = causeOf(key, cause, refused), t = now();
+      if (cls === 'wait' && until == null) until = t + WAIT_DEFAULT_MS;
+      const row = st('SELECT text, count, cause FROM alarms WHERE key=?').get(key);
+      if (!row || row.count === 0 || (row.cause != null && row.cause !== why)) {
+        st(`INSERT INTO alarms (key,ticket,text,count,first,last,until,class,cause,acted,action,acted_at) VALUES (?,?,?,1,?,?,?,?,?,0,NULL,NULL) ON CONFLICT(key) DO UPDATE
+          SET ticket=excluded.ticket, text=excluded.text, count=1, first=excluded.first, last=excluded.last, until=excluded.until, class=excluded.class, cause=excluded.cause,
+          acted=0, action=NULL, acted_at=NULL, recovered_at=CASE WHEN alarms.cause IS excluded.cause THEN alarms.recovered_at ELSE NULL END`).run(key, ticket, text, t, t, until, cls, why);
+        changed('alarm');
+        return 1;
+      }
+      if (row.text === text && row.cause === why) return st('UPDATE alarms SET count=count+1, last=?, until=? WHERE key=? RETURNING count').get(t, until, key).count;
+      const n = st('UPDATE alarms SET text=?, count=count+1, last=?, until=?, class=?, cause=? WHERE key=? RETURNING count').get(text, t, until, cls, why, key).count;
+      changed('alarm');
       return n;
     },
     alarmed: key => ({ count: 0, until: null, ...st('SELECT count, until FROM alarms WHERE key=? AND count>0').get(key) }),
-    // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped.
-    clearAlarm(key) {
+    // A cleared alarm keeps its row with count 0, a change the stream sends; a counter row is dropped. The row keeps its class, cause,
+    // acted and acted_at, and adds the recovery to the list of the last day (recovered_at).
+    // `counted: false` is a clear that is no recovery: a wait alarm past its end time, cleared by the alarm pass (src/alarm-fix.mjs).
+    // An alarm of a refused call (engine:refused:<call>:<target>) is not cleared while the call's last logged answer for that target is a
+    // refusal; a good answer, or a target taken out of the settings, clears it with `force`.
+    clearAlarm(key, { counted = true, force = false } = {}) {
+      if (!force && key.startsWith('engine:refused:')) {
+        const rest = key.slice(15), at = rest.indexOf(':'), call = rest.slice(0, at), target = rest.slice(at + 1);
+        const last = at > 0 ? st(`SELECT event FROM outbound_log WHERE call=? AND target=? AND event IN ('refused','good') ORDER BY id DESC LIMIT 1`).get(call, target) : null;
+        if (last?.event === 'refused') return false;
+      }
       st(`DELETE FROM alarms WHERE key=? AND text=''`).run(key);
-      const r = st(`UPDATE alarms SET count=0, text='recovered', last=? WHERE key=? AND count>0`).run(now(), key);
+      const t = now(), was = st(`SELECT recovered_at FROM alarms WHERE key=? AND count>0`).get(key);
+      if (!was) return false;
+      let list = []; try { list = JSON.parse(was.recovered_at ?? '[]'); } catch { /* unreadable: start the list again */ }
+      list = [...list.filter(x => t - x < 24 * 3600_000), ...(counted ? [t] : [])];
+      const r = st(`UPDATE alarms SET count=0, text='recovered', last=?, recovered_at=? WHERE key=? AND count>0`).run(t, JSON.stringify(list), key);
       if (r.changes) changed('alarm');
       return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
     },
-    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
-    keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
-      .map(r => ({ ...r, body: JSON.parse(r.body) })),
-    entries: (ticket, kind) => st(`SELECT * FROM entries WHERE ticket=? ${kind ? 'AND kind=?' : ''} ORDER BY at, rowid`)
-      .all(...(kind ? [ticket, kind] : [ticket])).map(r => ({ ...r, body: viewed(r) })),
+    // Something acted on a standing alarm (a fix ticket, a retry, a question): what it did and when.
+    alarmActed(key, action) {
+      const r = st(`UPDATE alarms SET acted=1, action=?, acted_at=? WHERE key=? AND count>0 AND text<>''`).run(String(action).slice(0, 300), now(), key);
+      if (r.changes) changed('alarm');
+      return r.changes > 0;
+    },
+    // Every alarm row with text, a cleared one too (its recoveries of the last day stay on it): what the alarm pass reads.
+    alarmRows: () => st(`SELECT * FROM alarms WHERE text<>'' ORDER BY first, key`).all(),
+    alarms: (...tickets) => st(alarmsSql(tickets)).all(...tickets),
+    keyed: prefix => keyedRows(prefix).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The stored events whose key starts with the prefix, oldest first (src/fault-untyped.mjs reads the second source of the fault records).
+    eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
+    // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).
+    patchEntry(key, patch) {
+      const row = st('SELECT body FROM entries WHERE key=?').get(key);
+      if (!row) return false;
+      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+      changed('entry');
+      return true;
+    },
+    entries: (ticket, kind) => entryRows(ticket, kind || '').text.map(r => ({ ...r, body: viewed(r) })),
     // The reader's wording of a question (see question_views): the view alone, or null.
     questionView: (ticket, round) => { const v = st('SELECT body FROM question_views WHERE ticket=? AND round=?').get(ticket, round); return v ? JSON.parse(v.body) : null; },
     setQuestionView(ticket, round, view) {
@@ -1062,9 +1585,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       AND (?4 IS NULL OR EXISTS (SELECT 1 FROM tickets t WHERE t.id=e.ticket AND t.source=?4)) ORDER BY e.rowid`).all(seq, ticket, kind, source).map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The outcomes a ticket's own filings made: the head of each, when it was new at that time (a reused one is not counted).
     // Each ticket's latest engine stop (a `stopped` entry, src/controller.mjs) that no run started after: its body and time, by ticket.
+    // The card shows only the stops of CARD_STOPS; every other cut is written for the count of unsaved stops (src/stops-unsaved.mjs) and no more.
     stops() {
-      return new Map(st(`SELECT e.ticket, e.body, e.at FROM entries e WHERE e.kind='stopped'
-        AND e.rowid=(SELECT max(rowid) FROM entries WHERE kind='stopped' AND ticket=e.ticket)
+      const shown = CARD_STOPS.map(x => `'${x}'`).join(',');
+      return new Map(st(`SELECT e.ticket, e.body, e.at FROM entries e WHERE e.kind='stopped' AND json_extract(e.body,'$.reason') IN (${shown})
+        AND e.rowid=(SELECT max(rowid) FROM entries WHERE kind='stopped' AND ticket=e.ticket AND json_extract(body,'$.reason') IN (${shown}))
         AND NOT EXISTS (SELECT 1 FROM runs r WHERE r.ticket=e.ticket AND r.started > e.at)`).all().map(r => [r.ticket, { ...JSON.parse(r.body), at: r.at }]));
     },
     filedOutcomes() {
@@ -1083,21 +1608,17 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     openQuestionIds: () => [...openByTicket().keys()], // in the order asked
     // Open questions that hold work: a missed-look alarm and a producer question hold none (holdsNoWork). One query for the whole board,
     // its bodies read once per view.
-    workQuestionIds: () => [...memo('workQuestions', ['entries'], () => [...openByTicket().values()].filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket))],
-    // A text blob is stored gzipped when that is smaller; the hash is of the text. A row is gzipped when it starts with the gzip mark,
-    // which no UTF-8 text does, so a row stored raw before reads as it is.
-    putBlob(data, type = 'application/octet-stream') {
-      const hash = createHash('sha256').update(data).digest('hex');
-      if (st('SELECT 1 FROM blobs WHERE hash=?').get(hash)) return hash;
-      const packed = type.startsWith('text/') ? gzipSync(data) : null;
-      st('INSERT OR IGNORE INTO blobs (hash,type,data,at) VALUES (?,?,?,?)').run(hash, type, packed && packed.length < Buffer.byteLength(data) ? packed : data, now());
-      return hash;
-    },
-    blob(hash) {
-      const b = st('SELECT hash, type, data FROM blobs WHERE hash=?').get(hash);
-      if (b?.type.startsWith('text/') && b.data[0] === 0x1f && b.data[1] === 0x8b) b.data = gunzipSync(b.data);
-      return b;
-    },
+    workQuestionIds: () => [...memo('workQuestions', ASKS, () => [...openByTicket().values()].filter(r => !holdsNoWork(JSON.parse(r.body))).map(r => r.ticket))],
+    // The bytes of a blob are a file beside the database (src/blobs.mjs). A text is stored gzipped when that is smaller; the hash is
+    // of the text. A row is gzipped when it starts with the gzip mark, which no UTF-8 text does, so a row stored raw before reads as it is.
+    putBlob: (data, type = 'application/octet-stream') => files.put(data, type),
+    blob: hash => files.get(hash),
+    // The background pass that moves rows to files and removes the files of gone rows; `files` empties, fills back and shrinks.
+    tidyFiles: options => files.tidy(options),
+    emptyRows: options => files.drop(options),
+    keepRows: () => files.keep(),
+    filesStatus: () => files.status(),
+    shrink: () => files.shrink(),
     // The inputs of runs that ended more than `days` ago are dropped with their blobs, except the pictures and documents a later run of
     // the ticket reads. A blob another row, a run's runbook or an entry still names stays. Returns the count of blobs deleted.
     pruneRunInputs(days = 14) {
@@ -1116,6 +1637,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Fingerprint a run step's inputs ({ role: text }): each text is a blob, and a role gets a new row only when its
     // hash differs from the one last recorded for the step, so a resumed run with changed inputs records the change.
     recordInputs(run, step, inputs) {
+      for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); // the files first: none is written inside a transaction
       api.tx(() => {
         for (const [role, text] of Object.entries(inputs)) {
           if (text == null) continue;
@@ -1126,6 +1648,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // The agent steps with an index file of the runs started since `since` (they recorded their rules), each with the hash of the last
+    // record of what their instruction text held (role 'instructions'), or null (src/instructions.mjs, `instructions check`).
+    instructionSteps: since => st(`SELECT i."run", i.step, (SELECT hash FROM run_inputs x WHERE x."run"=i."run" AND x.step=i.step AND x.role='instructions' ORDER BY rowid DESC LIMIT 1) AS record
+      FROM run_inputs i JOIN runs ON runs."id"=i."run" WHERE i.role='rules' AND runs.started>=? GROUP BY i."run", i.step`).all(since),
     runRecord(id) {
       const r = api.run(id);
       if (!r) return null;
@@ -1170,11 +1696,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return false;
     },
     markHandled: key => st('UPDATE events SET handled=1 WHERE key=?').run(key),
-    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook }) {
+    // `allowed`: the rule that lets this start (src/restart-gate.mjs), written in the same statement as the run.
+    startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
+      if (runbook) files.stage(JSON.stringify(runbook), 'application/json');
       return api.tx(() => {
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
-        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash) VALUES (?,?,?,?,'running',?,?,?,?)`)
-          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash);
+        const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
+          .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash, allowed ?? null);
         if (r.changes !== 1) return false;
         changed('run'); api.refreshStage(ticket);
         return true;
@@ -1192,42 +1720,96 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The job's heartbeat: renew the claim only while the run is still running at the job's epoch. False means the
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
-    setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
-    run: id => st('SELECT * FROM runs WHERE id=?').get(id),
+    // With its pid, a job of this release says that it reads stored files (src/blobs.mjs drop).
+    setJob: (id, pid, started) => api.tx(() => {
+      api.meta(`files_job:${id}`, pid);
+      return st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1;
+    }),
+    run: id => st(RUN_SQL).get(id),
     runbookOf(id) {
-      const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
-      const b = h && api.blob(h);
+      const h = st(RUNBOOK_HASH_SQL).get(id)?.h;
+      let b = null;
+      try { b = h && api.blob(h); } catch { /* a lost file has raised its alarm; the run is read as one that kept no runbook */ }
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
+    // The tickets that have a run; with `ended`, those that have a run that ended. One row a ticket, never every run.
+    runTickets: ({ ended = false } = {}) => (ended ? st(`SELECT DISTINCT ticket FROM runs WHERE state NOT IN (${marks(OPEN_RUN)})`).all(...OPEN_RUN) : st('SELECT DISTINCT ticket FROM runs').all()).map(r => r.ticket),
+    // The record of what a run was started on, taken as its ticket stands when the run ends (src/inputs.mjs). A hash that cannot be
+    // computed leaves the run with no record, so nothing holds the ticket, and raises one alarm.
+    noteEnd(id) {
+      const r = api.run(id);
+      if (!r) return;
+      const until = st('SELECT max(at) m FROM steps WHERE run=?').get(id)?.m ?? r.started;
+      try { st('UPDATE runs SET inputs=?, inputs_until=? WHERE id=?').run(inputsOf(api, r.ticket, { runbook: r.runbook_hash, until }), until, id); }
+      catch (e) { api.alarm({ key: `inputs:${r.ticket}`, ticket: r.ticket, text: `the inputs of the run ${id} could not be hashed, so no start of ${r.ticket} is held for them: ${e.message}` }); }
+    },
+    // The tickets whose last runs the restart rule can judge, in one query: with a record, or with a record of a withdrawn run.
+    recordedTickets: withdrawn => new Set(st(`SELECT DISTINCT ticket FROM runs WHERE inputs IS NOT NULL AND state IN (${ENDED_RUN.map(() => '?').join(',')}) ${withdrawn ? "AND end_reason='withdrawn'" : ''}`).all(...ENDED_RUN).map(r => r.ticket)),
+    // The newest ended run of a ticket that has a record (optionally of one job).
+    recordOf: (ticket, job) => st(`SELECT * FROM runs WHERE ticket=? AND state IN (${ENDED_RUN.map(() => '?').join(',')}) AND inputs IS NOT NULL ${job ? 'AND job=?' : ''} ORDER BY ended DESC, rowid DESC LIMIT 1`).get(ticket, ...ENDED_RUN, ...(job ? [job] : [])),
+    // The inputs of a ticket now, counted as a record is: with the run's runbook and the cut of a person's words.
+    inputsNow: (ticket, rec) => inputsOf(api, ticket, { runbook: rec.runbook_hash, until: rec.inputs_until ?? Infinity }),
+    // The engine wrote to a ticket (a label, a blocker, a filed child): the record of its newest run moves with the write when it matched
+    // the ticket before it, so the engine's own write is never a change a person made. `before` is what rebasing(id) returned.
+    rebasing(id) {
+      const rec = id ? api.recordOf(id) : null;
+      let same = false;
+      try { same = !!rec && api.inputsNow(id, rec) === rec.inputs; } catch { same = false; }
+      return () => { if (same) try { st('UPDATE runs SET inputs=? WHERE id=?').run(api.inputsNow(id, rec), rec.id); } catch { /* the next start reads the ticket as it is */ } };
+    },
     activeSteps: () => st("SELECT r.ticket, r.id run, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
-    runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
-    runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
+    runsIn: (...states) => st(runsInSql(states)).all(...states),
+    runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
+    // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
+    endedRunMarks: since => endedMarks.all(since),
+    // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
+    // change of the runs (src/proof-schedule.mjs heard). Shared: a reader does not change it.
+    lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job<>'proof-check' GROUP BY ticket`)
+      .all(...ENDED_RUN).map(r => [r.ticket, r.at]))),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
-    openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
+    openRuns: () => st(runsInSql(OPEN_RUN)).all(...OPEN_RUN),
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
     interruptSteps(run) {
-      if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) changed('step');
+      if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) { changed('step'); api.cutRun(run, 'interrupted'); }
+    },
+    // One `stopped` entry for each cut of a run (the only kind: the save writes none): key stopped:<run>, then stopped:<run>:<n>. A cut that
+    // a place already wrote is not written again: an entry at or after the run's latest step write (or its start) is that cut.
+    cutRun(run, reason, { on = [], outcome, ...extra } = {}) {
+      const r = api.run(run);
+      if (!r) return false;
+      const since = st('SELECT max(at) a FROM steps WHERE run=?').get(run).a ?? r.started ?? 0;
+      const mine = st(`SELECT at FROM entries WHERE ticket=? AND kind='stopped' AND json_extract(body,'$.run')=?`).all(r.ticket, run);
+      if (mine.some(e => e.at >= since)) return false;
+      const n = mine.length + 1;
+      return api.addEntry({ ticket: r.ticket, kind: 'stopped', key: n === 1 ? `stopped:${run}` : `stopped:${run}:${n}`, body: { run, reason, on, ...(outcome && { outcome }), ...extra } });
     },
     // Every run transition goes through here: compare-and-set on the state, true when this call moved it. The ticket's stage is written in
     // the same transaction, so no reader sees a run moved and its stage not yet (keepStage leaves it for a wait check).
     // A job passes the epoch it holds: the move then applies only while the run is still at that epoch.
     // A withdrawal names its cause in `by` (the withdrawn_by column); a cleared reason clears it too.
-    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, by, epoch } = {}) {
+    moveRun(id, from, to, { claimUntil, owner, keepStage = false, reason, by, epoch, stop } = {}) {
       return api.tx(() => {
+      const was = to === 'cancelling' || to === 'cancelled' ? api.run(id)?.state : null; // a move out of cancelling only settles a cut already written
       const take = to === 'running' && !from.every(f => f === 'running');
       const set = to === 'running' ? ['claim_until=?', 'owner=COALESCE(?,owner)', ...(take ? ['epoch=epoch+1'] : [])] : to === 'cancelling' ? [] : to === 'interrupted' ? ['claim_until=NULL']
         : ['ended=?', 'claim_until=NULL'];
       const args = to === 'running' ? [claimUntil ?? null, owner ?? null] : set.includes('ended=?') ? [now()] : [];
-      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL', 'withdrawn_by=NULL');
-      if (reason && by) { set.push('withdrawn_by=?'); args.push(by); }
+      if (by != null && !CAUSES.includes(by)) throw new Error(`a run is cancelled for a cause on the list, not "${by}"`);
+      if (reason) { set.push('end_reason=?'); args.push(reason); } else if (reason === null) set.push('end_reason=NULL');
+      // The cause is stored on every cancel, with or without an end reason; the move from cancelling to cancelled, with none given, keeps it.
+      if (by != null && (to === 'cancelled' || to === 'cancelling')) { set.push('withdrawn_by=?'); args.push(by); }
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
+      if (moved && ['done', 'failed', 'cancelled'].includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
+      // Every cut is written, with its cause.
+      if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
+      if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;
       });
@@ -1254,16 +1836,21 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const held = () => { if (st('SELECT epoch FROM runs WHERE id=?').get(run)?.epoch !== epoch) throw lost(); };
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
-      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
-        'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'entriesAfter', 'filedOutcomes', 'stops', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+      const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
+        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
           if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
           return api[m](...a);
         });
+      // Their files are written before the fence opens its transaction.
+      const { putBlob, recordInputs } = h;
+      h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
+      h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
+      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
@@ -1272,11 +1859,30 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     setStep(run, id, state, output, epoch) {
       const no = state === 'waiting' ? untilFault(output?.until) : null;
       if (no) throw Object.assign(new Error(`step ${id} of run ${run} is not written as waiting: ${no}`), { kind: 'fatal' });
+      // Each wait also names its thing, typed (src/thing.mjs): the one the writer gave, else the one its `until` names.
+      if (state === 'waiting') {
+        const ticket = st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null;
+        const { thing: _was, ...rest } = output ?? {}, thing = thingOf(output, { ticket }, { repoOf: t => api.ticket(t)?.repo ?? '', pr: api.pr(run) });
+        output = thing ? { ...rest, thing } : rest;
+      }
+      // A step that goes from running to failed adds one handled event in the same write (the second source of src/fault-record.mjs).
+      const failing = state === 'failed' && st('SELECT state FROM steps WHERE run=? AND id=?').get(run, id)?.state === 'running';
+      const write = () => {
       const r = st(`INSERT INTO steps (run,id,state,attempts,output,at) SELECT ?,?,?,?,?,? WHERE ?7 IS NULL OR (SELECT epoch FROM runs WHERE id=?1)=?7
         ON CONFLICT(run,id) DO UPDATE SET state=excluded.state, attempts=CASE WHEN steps.state='running' AND excluded.state='running' THEN steps.attempts+1 WHEN excluded.state='redo' THEN 1 ELSE steps.attempts END,
         output=excluded.output, at=excluded.at`).run(run, id, state, state === 'running' ? 1 : 0, output === undefined ? null : JSON.stringify(output), now(), epoch ?? null);
       if (!r.changes) throw Object.assign(new Error(`run ${run} was taken over: step ${id} not written`), { kind: 'fatal', lost: true });
       changed('step');
+      if (failing) api.addEvent({ key: `engine:step.failed:${run}:${id}:${api.failCount(run, id) + 1}`, source: 'engine', type: 'step.failed', ticket: st('SELECT ticket FROM runs WHERE id=?').get(run)?.ticket ?? null, payload: { run, step: id } }, { handled: true });
+      };
+      return failing ? api.tx(write) : write();
+    },
+    // How many times a step went from running to failed (the engine:step.failed events of the step).
+    failCount: (run, id) => { const p = `engine:step.failed:${run}:${id}:`; return st('SELECT COUNT(*) n FROM events WHERE key >= ? AND key < ?').get(p, `${p}\uffff`).n; },
+    // The reason of a start just written by setStep(.., 'running'): only an agent started anew (a send-back, a retry, a redo) counts toward
+    // a loop; a start after an engine restart or a resume is no new start, and a first start or an answer is progress and clears the count.
+    startedStep(run, id, why) {
+      if (START_WHY.includes(why)) st(`UPDATE steps SET why=?, fresh=CASE WHEN ? IN ('first','answer') THEN 0 WHEN ? IN ('send-back','retry','redo') THEN fresh+1 ELSE fresh END WHERE run=? AND id=? AND state='running'`).run(why, why, why, run, id);
     },
     // The one rule for a lesson text, kept in the kernel for every writer. privateWords is a list (strings are whole words, regexes as
     // given) or a function read at each check; lessonId(text) is the one definition of "same lesson".
@@ -1351,15 +1957,47 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       else st('INSERT INTO layout (stream,kind,id,body,at) VALUES (?,?,?,?,?) ON CONFLICT(stream,kind,id) DO UPDATE SET body=excluded.body, at=excluded.at')
         .run(stream, kind, id, JSON.stringify(body), now());
     },
+    outboundLog: ({ call, target, signIn = 'login', event, answer = null, why = null }) => { st('INSERT INTO outbound_log (call,target,signIn,event,answer,why,at) VALUES (?,?,?,?,?,?,?)').run(String(call), String(target), String(signIn), event, answer == null ? null : String(answer), why, now()); },
+    // The record, oldest first: { id, call, target, signIn, event, answer, why, at }; from a time on, optionally of one call.
+    outboundLogs: ({ since = 0, call } = {}) => st(`SELECT id, call, target, signIn, event, answer, why, at FROM outbound_log WHERE at>=? ${call ? 'AND call=?' : ''} ORDER BY id`).all(...(call ? [since, call] : [since])),
+    // Rows older than the keep time go, except the last refusal of a call that no good answer or allowed retry has followed.
+    outboundPrune: before => st(`DELETE FROM outbound_log WHERE at<? AND NOT (event='refused' AND id=(SELECT max(r.id) FROM outbound_log r WHERE r.call=outbound_log.call AND r.target=outbound_log.target AND r.event='refused')
+      AND NOT EXISTS (SELECT 1 FROM outbound_log g WHERE g.call=outbound_log.call AND g.target=outbound_log.target AND g.event IN ('good','allowed') AND g.id>outbound_log.id))`).run(before).changes,
+    limitLog: (service, kind, event) => { st('INSERT INTO limiter_log (service,kind,event,at) VALUES (?,?,?,?)').run(service, kind, event, now()); },
+    // A run's ask keeps its first time across refusals; an opened one is kept. limitAsks: { run, kind, asked, opened }, oldest ask first.
+    limitAsk: (service, kind, run, at) => { st('INSERT INTO limiter_asks (service,run,kind,asked) VALUES (?,?,?,?) ON CONFLICT(service,run) DO NOTHING').run(service, run, kind, at); },
+    limitOpened: (service, kind, run) => { st('UPDATE limiter_asks SET opened=? WHERE service=? AND run=? AND kind=? AND opened IS NULL').run(now(), service, run, kind); },
+    limitUnask: (service, run) => { st('DELETE FROM limiter_asks WHERE service=? AND run=? AND opened IS NULL').run(service, run); },
+    limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
+    limitFault: (service, kind, run, cause) => { st('INSERT INTO limiter_faults (service,kind,run,cause,at) VALUES (?,?,?,?,?)').run(service, kind, run, String(cause).slice(0, 300), now()); },
+    // The failed writes, oldest first: { service, kind, run, cause, at }.
+    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
+      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
+    // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
+    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
+      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
     kv(name, value) {
-      if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
+      if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
+    // The slot counts (src/slot-counts.mjs): the newest value of a name, all rows oldest first, and one new row.
+    slotCount: name => st('SELECT new FROM slot_counts WHERE name=? ORDER BY id DESC LIMIT 1').get(name)?.new ?? null,
+    slotRows: () => st('SELECT at, name, old, new, source FROM slot_counts ORDER BY id').all(),
+    // The sheet rows (src/sheets.mjs). sheetPut adds a row for a new hash and moves the time of a row with the same hash; rows older than 30 days go.
+    sheetRows: () => st('SELECT machine, hash, body, sent, at FROM machine_sheets ORDER BY at DESC, id DESC').all().map(r => ({ ...r, sent: !!r.sent })),
+    sheetPut: ({ machine, hash, body, sent }) => {
+      const t = now(), same = st('SELECT id FROM machine_sheets WHERE machine=? AND hash=? AND sent=?').get(machine, hash, sent ? 1 : 0);
+      if (same) st('UPDATE machine_sheets SET at=?, body=? WHERE id=?').run(t, body, same.id);
+      else st('INSERT INTO machine_sheets (machine,hash,body,sent,at) VALUES (?,?,?,?,?)').run(machine, hash, body, sent ? 1 : 0, t);
+      st('DELETE FROM machine_sheets WHERE at<?').run(t - 30 * 86_400_000);
+    },
+    slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
-    kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
-    // The names and values under a prefix in one read: Map name -> value.
-    kvPrefixed: prefix => new Map(st(`SELECT name, value FROM intake WHERE substr(name,1,?)=?`).all(prefix.length, prefix).map(x => [x.name, x.value])),
+    kvKeys: prefix => under('name', prefix, 'name').map(x => x.name),
+    // The names and values under a prefix in one read: Map name -> value, in the order the names were first stored (+rowid keeps the
+    // read on the names' index).
+    kvPrefixed: prefix => new Map(under('name, value', prefix, '+rowid').map(x => [x.name, x.value])),
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
@@ -1376,7 +2014,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     heat: () => JSON.parse(api.meta('heat') ?? 'null'),
     setHeat(h) { const v = h ? JSON.stringify(h) : null; if (v !== api.meta('heat')) { api.meta('heat', v); changed('gate'); } },
     pr: run => Number(api.meta(`pr:${run}`)) || null,
-    setPr: (run, n) => api.meta(`pr:${run}`, n),
+    setPr(run, n) { api.meta(`pr:${run}`, n); if (n != null && api.meta(`prat:${run}`) == null) api.meta(`prat:${run}`, now()); },
+    // When the run opened its pull request (ms): the time it was stored, for a number stored before this was kept, the run's start.
+    prOpened: run => (Number(api.meta(`prat:${run}`)) || api.run(run)?.started) ?? null,
     bumpChange() {
       st(`UPDATE meta SET value=value+1 WHERE key='change'`).run();
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
@@ -1389,9 +2029,66 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     addAccountUsage: (key, account, amount, at) => st('INSERT OR IGNORE INTO account_usage (key,account,amount,at) VALUES (?,?,?,?)').run(key, account, amount, at),
     accountUntil: account => st('SELECT exhausted_until u FROM account_state WHERE account=?').get(account)?.u ?? 0,
     setAccountUntil: (account, t) => st('INSERT INTO account_state (account,exhausted_until) VALUES (?,?) ON CONFLICT(account) DO UPDATE SET exhausted_until=excluded.exhausted_until').run(account, t),
-    close: () => { watcher?.close(); cache.clear(); db.close(); },
+    close: () => { files.close(); watcher?.close(); cache.clear(); db.close(); },
   };
   // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
   Object.defineProperty(api, 'raw', { value: db });
+  // api.shared: the same database for the controller's pass. Its reads give the kept rows themselves, frozen, where api gives a copy:
+  // copying them was most of the time of a pass. A list it returns is the caller's own (callers sort and push); a row or anything in
+  // it is read only, and a write to one throws. Not enumerable, so a job's handle (forRun) never carries it.
+  // ArrayBuffer views stay as they are: freezing one throws.
+  const deep = v => {
+    if (!v || typeof v !== 'object' || Object.isFrozen(v) || ArrayBuffer.isView(v)) return v;
+    Object.freeze(v);
+    for (const x of v instanceof Map ? v.values() : Object.values(v)) deep(x);
+    return v;
+  };
+  // A value of one read of api, deep frozen, kept until one of its tables is written.
+  const kept = (name, tables, key, build) => {
+    const m = memo(`shared:${name}`, tables, () => new Map());
+    if (!m.has(key)) m.set(key, deep(build()));
+    return m.get(key);
+  };
+  const books = new Map(); // by runbook hash: a hash never changes what it holds
+  const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
+  // Every other verb is api's own, read at each call, so a verb replaced on api (a test's fault) is replaced here too.
+  const shared = Object.assign(Object.create(api), {
+    ticket: id => { const b = listed(); return b ? b.byId.get(id) : api.ticket(id); },
+    children: id => { const b = listed(); return b ? [...(b.kids.get(id) ?? [])] : api.children(id); },
+    run: id => st(RUN_SQL).one(id),
+    runsOf: ticket => [...st(RUNS_OF_SQL).rows(ticket)],
+    runsIn: (...states) => [...st(runsInSql(states)).rows(...states)],
+    openRuns: () => [...st(runsInSql(OPEN_RUN)).rows(...OPEN_RUN)],
+    alarms: (...tickets) => [...st(alarmsSql(tickets)).rows(...tickets)],
+    lines: outcome => [...kept('lines', ['lines'], outcome, () => api.lines(outcome))],
+    watched: () => kept('watched', ['lines'], '', () => api.watched()),
+    proofLines: () => kept('proofLines', ['lines'], '', () => api.proofLines()),
+    removedLines: () => kept('removedLines', ['lines'], '', () => api.removedLines()),
+    checkIns: (outcome, line, opts) => (opts ? api.checkIns(outcome, line, opts) : [...kept('checkIns', ['lines', 'entries#sample'], `${outcome}\n${line}`, () => api.checkIns(outcome, line))]),
+    entries: (ticket, kind) => { const e = entryRows(ticket, kind || ''); return [...(e.read ??= e.text.map(r => deep({ ...r, body: viewed(r) })))]; },
+    waitingStep: run => kept('waitingStep', ['steps'], run, () => api.waitingStep(run)),
+    runSteps: run => [...kept('runSteps', ['steps'], run, () => api.runSteps(run))],
+    runbookOf: id => {
+      const h = st(RUNBOOK_HASH_SQL).one(id)?.h;
+      if (!h || books.has(h)) return h ? books.get(h) : null;
+      const b = deep(api.runbookOf(id));
+      if (b) books.set(h, b);
+      return b;
+    },
+    eventsOf(tickets, since = -Infinity) {
+      const all = proofEventList();
+      if (!tickets) { let i = all.length; while (i > 0 && all[i - 1].at > since) i--; return all.slice(i); } // the list is in the order of `at`
+      let places = eventPlaces.get(all);
+      if (!places) {
+        eventPlaces.set(all, places = new Map());
+        all.forEach((e, i) => (places.get(e.ticket) ?? places.set(e.ticket, []).get(e.ticket)).push(i));
+      }
+      const want = new Set(tickets), at = [];
+      for (const t of want) for (const i of places.get(t) ?? []) if (all[i].at > since) at.push(i);
+      if (want.size > 1) at.sort((a, b) => a - b); // the order of the list
+      return at.map(i => all[i]);
+    },
+  });
+  Object.defineProperty(api, 'shared', { value: shared });
   return api;
 }

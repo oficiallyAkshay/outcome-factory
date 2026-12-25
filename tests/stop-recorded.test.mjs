@@ -53,7 +53,7 @@ test('a run stopped for the engine pause records pause', async () => {
   assert.deepEqual(stopEntry(db), [{ run, reason: 'pause', on: [], at: 'number' }]);
 });
 
-test('a run the tracker stops records no engine stop', async () => {
+test('a run the tracker stops shows no engine stop on the card', async () => {
   const db = open(':memory:', { now: clock() });
   goal(db, 'A', { repo: 'x' }); kid(db, 'A-1', 'A');
   const held = new Map();
@@ -65,7 +65,9 @@ test('a run the tracker stops records no engine stop', async () => {
   await ctl.tick();
   for (const f of held.values()) f();
   await ctl.settle();
-  assert.deepEqual(db.entries('A-1', 'stopped'), []);
+  // The cut is written for the count of unsaved stops (src/stops-unsaved.mjs); the card shows none of it.
+  assert.deepEqual(db.entries('A-1', 'stopped').map(e => e.body.reason), ['cancel']);
+  assert.equal(db.stops().size, 0);
 });
 
 test('the ticket API serves the stop, with no failure or retry count, until a new run starts', async () => {

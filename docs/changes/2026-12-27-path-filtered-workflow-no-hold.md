@@ -1,0 +1,1 @@
+A pull request whose repository has a workflow with a path filter no longer waits for ever for the run that filter leaves out: the 3 minutes now count from the first look at the head, not from each look. The alarm merge-stuck:held for such pull requests is gone.

@@ -1,6 +1,6 @@
 /* Work graph scene. Prefix wk. The first three nodes are the app's real node cards (.appui); the sprawl is drawn on a canvas. */
 .workgraph { width: min(100%, 1240px); margin-top: clamp(28px, 5vh, 56px); }
-.workgraph .wkstage { position: relative; height: 640px; background: #050505; border: 1px solid #1c1c1c; border-radius: 12px; overflow: hidden; }
+.workgraph .wkstage { position: relative; height: 640px; background: #0d0c0a; border: 1px solid #1c1c1c; border-radius: 12px; overflow: hidden; }
 .workgraph .wkstage > .appui-canvas { position: absolute; inset: 0; }
 .workgraph .wkstage .gcanvas { background-image: none !important; }
 .workgraph .wkdraw, .workgraph .wkconf { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }

@@ -19,7 +19,8 @@ const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode: 'live' },
 const plan = (o = {}) => ({
   key: 'door',
   outcome: { title: 'Parent: a session files with one command', goal: 'A session files a whole outcome in one step.',
-    lines: [{ title: 'One command files', detail: 'The command files every ticket on its line.' }, 'Receipt is printed\nThe command prints each row as done or not done.'] },
+    lines: [{ title: 'One command files', detail: 'The command files every ticket on its line.' }, 'Receipt is printed\nThe command prints each row as done or not done.'],
+    reasons: [{ line: 1, reason: 'A test of the route shows it, and merged code is all it needs.' }, { line: 2, reason: 'A test of the command shows the receipt.' }] },
   tickets: [
     { key: 'route', title: 'Add the filing route', body: 'Add the route.', done: ['The route files a plan, with a test.'], repo: 'r', line: 1 },
     { key: 'cli', title: 'Print the receipt', body: 'Print it.', done: ['The command prints the receipt, with a test.'], repo: 'r', line: 2, blockers: ['route'] },
@@ -60,6 +61,8 @@ test('outcome-factory file files an outcome with every ticket on its line and pr
       `done  outcome ${head.id}  team ${head.id.split('-')[0]}  Parent: a session files with one command`,
       `done  ticket ${route.id}  line 1  r  Add the filing route`,
       `done  ticket ${cli.id}  line 2  r  Print the receipt  (waits on ${route.id})`,
+      'reason  line 1  One command files  filed with a reason, no proof: A test of the route shows it, and merged code is all it needs.',
+      'reason  line 2  Receipt is printed  filed with a reason, no proof: A test of the command shows the receipt.',
       `first ticket ${route.id} waits on nothing`,
     ].join('\n'));
     const count = db.tickets().length;
@@ -260,5 +263,50 @@ test('a plan with outcome.parent keeps the parent\'s team, whatever team holds m
     assert.equal(calls[0].parent, 'C-1');
     assert.equal(calls[0].teamFrom, null);
     assert.equal(db.ticket(r.receipt.outcome).parent, 'C-1');
+  } finally { srv.close(); }
+});
+
+test('a plan whose outcome.parent is a build ticket is filed under that ticket\'s outcome, and the receipt says so', async () => {
+  const calls = [];
+  const { db, srv, send } = await engine({ create: teamed(calls), seed: db => { db.upsertTicket(head('B-1', 'B')); db.upsertTicket({ ...head('B-2', 'B'), job: 'build', parent: 'B-1', body: '', line: 1 }); } });
+  try {
+    const r = await send(plan({ outcome: { ...plan().outcome, parent: 'B-2' } }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    assert.equal(db.ticket(r.receipt.outcome).parent, 'B-1', 'the outcome sits under the round, not under the build');
+    assert.equal(calls[0].parent, 'B-1');
+    assert.equal(db.children('B-2').length, 0, 'the build gains no sub-ticket');
+    assert.deepEqual(r.notes.filter(n => n.rule === 'parent').map(n => n.text), ['the parent B-2 is a work ticket: the outcome is filed under its outcome B-1']);
+  } finally { srv.close(); }
+});
+
+test('a plan ticket may take the role main-repair, so the engine reads it as the repair of a red main; another role is a fault', async () => {
+  const { db, send, srv } = await engine();
+  try {
+  const bad = await send(plan({ key: 'badrole', tickets: [{ ...plan().tickets[0], role: 'owner-review' }, plan().tickets[1]] }));
+  assert.equal(bad.status, 'refused');
+  assert.match(JSON.stringify(bad.faults), /may take only the role main-repair/);
+  const r = await send(plan({ key: 'repairrole', tickets: [{ ...plan().tickets[0], role: 'main-repair' }, plan().tickets[1]] }));
+  assert.equal(r.status, 'filed');
+  const t = db.tickets().find(x => x.title.includes('Add the filing route'));
+  assert.ok(t.roles.includes('main-repair'));
+  } finally { srv.close(); }
+});
+
+test('a line with neither a proof nor a reason is refused, naming the line and both fixes; a proof or a reason files it', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const bare = plan({ key: 'bare', outcome: { ...plan().outcome, reasons: [{ line: 1, reason: 'A test of the route shows it.' }] } });
+    const r = await send(bare);
+    assert.equal(r.status, 'refused');
+    const f = r.faults.find(x => x.rule === 'proof');
+    assert.match(f.text, /line 2 \("Receipt is printed"\) has no proof and no reason/);
+    assert.match(f.text, /outcome\.proofs/);
+    assert.match(f.text, /outcome\.reasons/);
+    assert.equal(db.tickets().length, 0, 'a refused plan writes nothing');
+    const empty = await send(plan({ key: 'empty', outcome: { ...plan().outcome, reasons: [{ line: 1, reason: ' ' }, { line: 2, reason: 'ok' }] } }));
+    assert.match(empty.faults.find(x => x.rule === 'proof').text, /line 1 has an empty reason/);
+    const ok = await send(plan({ key: 'ok' }));
+    assert.equal(ok.status, 'filed');
+    assert.deepEqual(ok.receipt.reasons.map(x => x.line), [1, 2], 'the receipt lists each line filed with a reason');
   } finally { srv.close(); }
 });

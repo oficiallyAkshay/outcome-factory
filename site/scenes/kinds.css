@@ -7,7 +7,7 @@
 .kinds.kx .kd { margin-top: 10px; font-size: 15px; line-height: 1.45; color: #a9a59d; }
 .kinds.kx .kd i { display: block; font-style: normal; font-size: 11px; letter-spacing: .1em; text-transform: uppercase; color: #6f6b63; margin-bottom: 4px; }
 .kinds.kx .kt { position: absolute; top: 22px; right: 22px; width: 16px; height: 16px; border: 1.5px solid #3a3832; border-radius: 4px; transition: background .25s, border-color .25s; }
-.kinds.kx .kt::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #050505; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; transition: opacity .2s; }
+.kinds.kx .kt::after { content: ""; position: absolute; left: 4px; top: 1px; width: 4px; height: 8px; border: solid #0d0c0a; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); opacity: 0; transition: opacity .2s; }
 .kinds.kx li:hover .kt, .kinds.kx li.own .kt { background: #8fd08e; border-color: #8fd08e; }
 .kinds.kx li:hover .kt::after, .kinds.kx li.own .kt::after { opacity: 1; }
 .kinds.kx li.own { grid-column: span 3; border-color: #2f5a33; }

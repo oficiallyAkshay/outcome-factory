@@ -1,0 +1,1 @@
+A run that works in a bare clone no longer stops with "this operation must be run in a work tree": its worktree now says it is one, so the engine can save and commit its work. Before, the step broke every time and no cause showed.

@@ -69,3 +69,19 @@ test('a note is mended only to a sentence that passes every rule alone', () => {
   assert.equal(mendNote('Search the loads list by city name.', []), null, 'one sentence needs no mend');
   assert.equal(mendNote('Things are made better. Improves things.', []), null, 'no sentence passes: no mend');
 });
+
+// Replay of the run that broke 4 times: a title of 7 words and one sentence of 28 words, kept after both send-backs.
+test('a title of 7 words and a sentence of 28 words are cut after the send-backs, with no fault and no question', async () => {
+  const long = { ...feature, title: 'Search the loads list by city name', note: 'Search the loads list by city name, and see each matching load at once, with its pickup date, its price, its weight and driver, in one clear table.' };
+  const { db, run, given, opened, go } = board(() => long);
+  let res = await go();
+  for (let i = 0; res.state === 'waiting' && i < 5; i++) { again(db, run); res = await go(); }
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.match(given[1].join('\n'), /Rule 8, a title: the title has 7 words; it needs 2 to 6/);
+  assert.match(given[1].join('\n'), /Rule 2, short sentences: the note has 28 words; the most is 25/);
+  assert.equal(opened.length, 1);
+  assert.equal(noteGap(opened[0].body), null, 'the gate check passes the body');
+  assert.equal(noteOf(opened[0].body).title, 'Search the loads list by city');
+  assert.equal(db.openQuestion('ABC-1'), null);
+  assert.deepEqual(db.keyed(`unknown:${run}:`), []);
+});

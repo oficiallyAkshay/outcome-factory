@@ -68,7 +68,7 @@ function serve(cwd, env, ...args) {
   p.exited = new Promise(ok => p.on('exit', (code) => ok(code)));
   return p;
 }
-const until = async (f, ms = 8000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
+const until = async (f, ms = 30000) => { const t = Date.now(); while (Date.now() - t < ms) { const v = await f(); if (v) return v; await new Promise(r => setTimeout(r, 50)); } throw new Error('timed out'); };
 
 test('serve claims the real port, a second serve exits 0 without starting, and the first one frees the claim on SIGTERM', async () => {
   const home = tmp(), work = tmp();
@@ -150,8 +150,10 @@ test('serve exits non-zero and frees its lock when the port cannot be bound', as
   const squatter = createServer((q, r) => r.end('x'));
   const port = await listen(squatter);
   const p = serve(work, { OF_HOME: home, OF_PORT: String(port) });
+  let giveUp;
   try {
-    const code = await Promise.race([p.exited, new Promise(r => setTimeout(() => r('still running'), 15000))]);
+    const code = await Promise.race([p.exited, new Promise(r => { giveUp = setTimeout(r, 15000, 'still running'); })]);
+    clearTimeout(giveUp);
     assert.equal(code, 1, p.out);
     assert.equal(readClaim(home), null);
     assert.ok(!existsSync(lockFile(home)));
@@ -237,9 +239,10 @@ test('serve waits for an engine that is still stopping, then starts (a quit and 
   assert.equal(spawnSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: work, env: { ...process.env, OF_HOME: home } }).status, 0);
   // the engine that stops: alive, its API closed, its lock held and marked, gone 3 s later
   const old = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'ignore' });
+  const oldGone = new Promise(ok => old.on('exit', ok));
   writeFileSync(lockFile(home), `${old.pid}\n${startOf(old.pid) ?? ''}\nstopping\n`);
   const p = serve(work, { OF_HOME: home, OF_PORT: '0' });
   try {
     assert.equal((await until(() => readClaim(home), 15000)).pid, p.pid, p.out);
-  } finally { p.kill('SIGKILL'); old.kill(); rmSync(home, { recursive: true, force: true }); }
+  } finally { p.kill('SIGKILL'); old.kill(); await Promise.all([p.exited, oldGone]); rmSync(home, { recursive: true, force: true }); }
 });

@@ -1,0 +1,1 @@
+The push check's test now runs in a small made-up repository that holds only the push check and the modules it imports, so a leak in any other file can no longer fail a test about the Kind line. The leak scan stays in the gate's pack job and every file is still scanned once.

@@ -156,7 +156,7 @@ test('a tracker state mapped to a word that is no intent or stage is held, never
   for (const [v, want] of [['open', 'open'], ['closed', 'closed'], ['done', 'closed'], ['stopped', 'cancelled'], ['ready', 'open']]) assert.equal(intentOf(v), want);
 });
 
-test('a run that waits only for its agent step to start again (a redo) is running, not waiting for the owner', () => {
+test('a run that waits only for its agent step to start again (a redo) holds no slot: its ticket waits, and runs once the run goes on', () => {
   const db = open(':memory:');
   db.upsertTicket(ticket('T-1'));
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'review' });
@@ -164,7 +164,10 @@ test('a run that waits only for its agent step to start again (a redo) is runnin
   // The apply step failed after an answer: both steps reset, the run waits for a slot.
   db.setStep('r1', 'review/review', 'redo'); db.setStep('r1', 'review/apply', 'redo');
   db.moveRun('r1', ['running'], 'waiting');
-  assert.equal(db.refreshStage('T-1'), 'running', 'no question and nothing to wait on');
+  assert.equal(db.refreshStage('T-1'), 'waiting', 'no question and nothing to wait on, but no slot held');
+  assert.ok(db.moveRun('r1', ['waiting'], 'running'));
+  assert.equal(db.refreshStage('T-1'), 'running', 'it runs from the move that gives it a slot');
+  db.moveRun('r1', ['running'], 'waiting');
   // A run that waits on a check still waits; and an open question still makes the ticket wait.
   db.setStep('r1', 'review/apply', 'waiting', { wake: ['x'], until: { kind: 'event', events: ['x'] } });
   assert.equal(db.refreshStage('T-1'), 'waiting');
@@ -174,11 +177,11 @@ test('no question opens without its words, so the owner never sees a blank box',
   const db = open(':memory:');
   db.upsertTicket(ticket('T-1'));
   for (const text of [undefined, '', '   ', '\n'])
-    assert.throws(() => ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text, choices: ['Yes'] }), /invalid question/);
+    assert.throws(() => ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'e', text, choices: ['Yes'] }), /invalid question/);
   assert.equal(db.entries('T-1', 'question').length, 0);
   assert.equal(db.refreshStage('T-1'), 'ready');
   // A question with words and no choices is a free-text question: it carries its words.
-  assert.equal(ask(db, 'T-1', { class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
+  assert.equal(ask(db, 'T-1', { need: { kind: 'ticket' }, class: 'other', suggestion: 'a', evidence: 'e', text: 'What should the title say?' }), 1);
 });
 
 test('a stage stored under an older rule is derived again when the engine starts', () => {
@@ -187,9 +190,9 @@ test('a stage stored under an older rule is derived again when the engine starts
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'review' });
   db.setStep('r1', 'review/apply', 'redo');
   db.moveRun('r1', ['running'], 'waiting');
-  db.raw.prepare(`UPDATE tickets SET stage='waiting' WHERE id='T-1'`).run(); // what an older engine stored
-  assert.equal(db.ticket('T-1').stage, 'waiting');
-  assert.equal(db.refreshStages(), 1);
+  db.raw.prepare(`UPDATE tickets SET stage='running' WHERE id='T-1'`).run(); // what an older engine stored
   assert.equal(db.ticket('T-1').stage, 'running');
+  assert.equal(db.refreshStages(), 1);
+  assert.equal(db.ticket('T-1').stage, 'waiting');
   assert.equal(db.refreshStages(), 0, 'nothing moves the second time');
 });

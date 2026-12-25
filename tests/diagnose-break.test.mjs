@@ -25,6 +25,7 @@ function start(db, id, parent = 'O-1') {
   return run;
 }
 const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+const stuck = (db, t) => db.alarms().filter(a => a.key.startsWith(`engine:stuck:${t}:`));
 const fixesOf = db => db.tickets().filter(t => t.parent === 'FIXES');
 
 // OSS-3042: the build gave its screenshots after the once-only send-back, a CI redo ran it again, and the redo ended without them.
@@ -122,7 +123,7 @@ test('a ticket under no open outcome files its fix under the fallback outcome, w
   assert.equal(fix.repo, 'engine');
 });
 
-test('a fix whose wait would close a loop between outcomes links nothing and asks', async () => {
+test('a fix whose wait would close a loop between outcomes links nothing and holds the step with an alarm, no question', async () => {
   const db = board();
   db.upsertTicket({ id: 'L-1', source: 'local', title: 'L-1', job: 'build' });
   db.upsertTicket({ id: 'FIXES', source: 'local', blockers: ['L-1'] });
@@ -132,7 +133,8 @@ test('a fix whose wait would close a loop between outcomes links nothing and ask
   await executeRun(db, run, engineOf(db));
   assert.deepEqual(db.ticket('L-1').blockers, []);
   assert.ok(db.entries('L-1', 'finding').some(f => /would wait on each other|would wait on itself/.test(f.body.error)));
-  assert.notEqual(db.openQuestion('L-1'), null, 'the owner is asked');
+  assert.equal(db.openQuestion('L-1'), null, 'no question');
+  assert.equal(stuck(db, 'L-1').length, 1, 'one alarm names the ticket and step');
 });
 
 test('the fix of a work stream filtered by repository is placed in the outcome\'s stream', async () => {
@@ -148,14 +150,15 @@ test('the fix of a work stream filtered by repository is placed in the outcome\'
   assert.deepEqual(db.ticket('S-1').blockers, [fix.id]);
 });
 
-test('the same fault with no redo after its send-back is no engine cause: the agent\'s own wrong answer asks as before, with no reruns', async () => {
+test('the same fault with no redo after its send-back is no engine cause: the agent\'s own wrong answer is held with an alarm, no question and no reruns', async () => {
   const db = board();
   const run = start(db, 'S-3');
   db.addEntry({ ticket: 'S-3', kind: 'instruction', key: `seen-build:${run}:build/make`, body: { text: 'no screenshots' } });
   const res = await executeRun(db, run, { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
   assert.notEqual(res.kind, 'retry');
   assert.equal(fixesOf(db).length, 0);
-  assert.match(db.openQuestion('S-3').body.text, /keeps failing/);
+  assert.equal(db.openQuestion('S-3'), null, 'no question');
+  assert.equal(stuck(db, 'S-3').length, 1);
 });
 
 // Break the run until it stops running its step again: { retries, res, waits } (the waits before each rerun, in ms).
@@ -205,22 +208,30 @@ test('a step that breaks with no cause found runs again 3 times with no question
   assert.equal(fixesOf(db).length, 0, 'nothing under the fallback outcome');
 });
 
-test('the cases that still ask do ask: the agent could not finish, a screen stop he answered Stop, and no place to file a fix', async () => {
+test('an agent that could not finish retries then files one fix; a screen stop he answered Stop asks; no place to file holds with an alarm', async () => {
   const db = board();
-  const ask = async (id, error, engineRules = rules) => {
+  const go = async (id, error, engineRules = rules) => {
     const run = start(db, id);
-    const out = await breakOut(db, run, { runbooks: { build }, rules: engineRules, adapters: { tracker: local({ db }), agent: { run: async () => { throw error(); } } } });
-    assert.notEqual(db.openQuestion(id), null, `${id} asks`);
-    assert.equal(fixesUnder(db, 'O-1').filter(f => f.title.includes(id)).length, 0, `${id} files no fix`);
-    return out.retries;
+    return breakOut(db, run, { runbooks: { build }, rules: engineRules, adapters: { tracker: local({ db }), agent: { run: async () => { throw error(); } } } });
   };
-  assert.equal(await ask('A-1', () => Object.assign(new Error('agent failed: no endpoint'), { kind: 'fatal', failed: { reason: 'no endpoint' } })), 0, 'the agent said itself it could not finish');
-  assert.equal(await ask('A-2', () => Object.assign(new Error('outbound screen refused: private-words (1 line); the owner refused'), { kind: 'refused' })), 0, 'his Stop on a screen stop');
-  assert.equal(await ask('A-3', unknown, {}), 3, 'no place to file a fix: it runs again 3 times, then asks');
-  assert.match(db.openQuestion('A-3').body.body, /broke 4 times/);
+  const a1 = await go('A-1', () => Object.assign(new Error('agent failed: no endpoint'), { kind: 'fatal', failed: { reason: 'no endpoint', tried: 'v1', suggestion: 'use export' } }));
+  assert.equal(a1.retries, 3, 'the agent\'s own failed runs again 3 times');
+  assert.equal(db.openQuestion('A-1'), null, 'no question');
+  const fix = fixesUnder(db, 'O-1').length, unfinished = db.tickets().filter(t => t.parent === 'O-1' && t.title === 'Unblock A-1: its step could not finish');
+  assert.equal(unfinished.length, 1, 'one fix of kind unfinished');
+  assert.match(unfinished[0].body, /no endpoint/);
+  assert.equal(fix, 0);
+  const a2 = await go('A-2', () => Object.assign(new Error('outbound screen refused: private-words (1 line); the owner refused'), { kind: 'refused' }));
+  assert.equal(a2.retries, 0, 'his Stop is not retried');
+  assert.notEqual(db.openQuestion('A-2'), null, 'A-2 asks');
+  const a3 = await go('A-3', unknown, {});
+  assert.equal(a3.retries, 3, 'no place to file a fix: it runs again 3 times, then holds');
+  assert.equal(db.openQuestion('A-3'), null, 'no question');
+  assert.equal(stuck(db, 'A-3').length, 1, 'one alarm');
+  assert.match(stuck(db, 'A-3')[0].text, /broke 4 times/);
 });
 
-test('an engine fix that breaks the same way never files a fix for itself and never waits on itself: it asks', async () => {
+test('an engine fix that breaks the same way never files a fix for itself and never waits on itself: it holds with an alarm', async () => {
   const db = board();
   const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw unknown(); } } } };
   await breakOut(db, start(db, 'S-9'), engine);
@@ -231,7 +242,8 @@ test('an engine fix that breaks the same way never files a fix for itself and ne
   await breakOut(db, run, engine);
   assert.deepEqual(db.ticket(fix.id).blockers ?? [], [], 'the fix waits on nothing');
   assert.equal(fixesUnder(db, 'O-1').length, 1, 'no second fix');
-  assert.notEqual(db.openQuestion(fix.id), null, 'the owner is asked');
+  assert.equal(db.openQuestion(fix.id), null, 'no question');
+  assert.equal(stuck(db, fix.id).length, 1, 'one alarm');
 });
 
 test('a cause in the owner classes still posts the question, with the cause named', async () => {
@@ -247,7 +259,23 @@ test('a cause in the owner classes still posts the question, with the cause name
   assert.equal(fixesOf(db).length, 0, 'nothing filed');
 });
 
-test('a branch that cannot update for conflicts goes back to the build to rebase once, then files an engine fix', async () => {
+test('a push refused because the branch does not build on main goes back to the build to merge main once, with no question', async () => {
+  const db = board();
+  const run = start(db, 'B-1');
+  const told = [];
+  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
+  const waits = { merged: () => { throw Object.assign(new Error('push of of/B-1 refused: it does not build on origin/main, so nothing was pushed; make the branch again from the current origin/main'), { kind: 'refused' }); } };
+  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
+  const first = await executeRun(db, run, engine);
+  assert.equal(first.redo, 'make', JSON.stringify(first));
+  assert.equal(db.openQuestion('B-1'), null, 'no question');
+  again(db, run);
+  await executeRun(db, run, engine);
+  assert.ok(told.at(-1).some(i => /Cause: The branch does not build on the newest main.*merge origin\/main into this branch/s.test(i)), 'the build is told the cause and the merge');
+  assert.equal(db.openQuestion('B-1'), null, 'no question');
+});
+
+test('a branch that cannot update for conflicts goes back to the build to merge main once, then files an engine fix', async () => {
   const db = board();
   const run = start(db, 'C-1');
   const told = [];
@@ -259,7 +287,7 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(db.openQuestion('C-1'), null);
   again(db, run);
   await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /Cause: The pull request branch cannot be brought up to date.*rebase this branch on origin\/main/s.test(i)), 'the build is told the cause and the rebase');
+  assert.ok(told.at(-1).some(i => /Cause: The pull request branch cannot be brought up to date.*merge origin\/main into this branch.*never a force push/s.test(i)), 'the build is told the cause and the merge');
   assert.equal(db.openQuestion('C-1'), null, 'no question');
   const [fix] = fixesUnder(db, 'O-1');
   assert.match(fix.body, /sent back once to rebase, and the branch still conflicts/);
@@ -267,7 +295,7 @@ test('a branch that cannot update for conflicts goes back to the build to rebase
   assert.equal(fix.parent, 'O-1');
 });
 
-test('a branch GitHub cannot rebase goes back to the build once to be one commit on main; a second refusal asks the owner', async () => {
+test('a branch GitHub cannot rebase goes back to the build once to be one commit on main; a second refusal files an engine fix, no question', async () => {
   const db = board();
   const run = start(db, 'R-1');
   const told = [];
@@ -280,10 +308,10 @@ test('a branch GitHub cannot rebase goes back to the build once to be one commit
   again(db, run);
   await executeRun(db, run, engine);
   assert.ok(told.at(-1).some(i => /Cause: GitHub cannot rebase.*one commit on top of the newest main.*git reset --soft origin\/main/s.test(i)), 'the build is told the cause and the one-commit fix');
-  const q = db.openQuestion('R-1');
-  assert.notEqual(q, null, 'the second refusal asks the owner');
-  assert.match(q.body.body, /sent back once to make the branch one commit on top of main, and GitHub still refuses the merge/);
-  assert.equal(fixesUnder(db, 'O-1').length, 0, 'no engine fix');
+  assert.equal(db.openQuestion('R-1'), null, 'the second refusal asks no one');
+  const [fix, ...more] = fixesUnder(db, 'O-1');
+  assert.equal(more.length, 0);
+  assert.match(fix.body, /sent back once to make the branch one commit on top of main, and GitHub still refuses the merge/);
   assert.equal(told.length, 2, 'sent back once only');
 });
 
@@ -305,26 +333,29 @@ test('a merge commit the engine made after the send-back does not use it up: the
   await executeRun(db, run, engine);
   assert.ok(told.at(-1).some(i => /engine's own/.test(i)), 'the build is told the merge commit is the engine\'s');
   assert.equal(told.length, 3);
-  assert.notEqual(db.openQuestion('R-2'), null, 'a refusal with no new engine merge after the send-back asks the owner');
+  assert.equal(db.openQuestion('R-2'), null, 'no question');
+  assert.equal(fixesUnder(db, 'O-1').length, 1, 'a refusal with no new engine merge after the send-back files an engine fix');
 });
 
-test('with no HOME configured, no engine fix is filed on the user\'s board: it asks', async () => {
+test('with no HOME configured, no engine fix is filed on the user\'s board: it holds with an alarm, no question', async () => {
   const db = board();
   const run = start(db, 'N-0');
   like3042(db, run);
   await executeRun(db, run, { runbooks: { build }, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
   assert.equal(fixesUnder(db, 'O-1').length, 0);
-  assert.notEqual(db.openQuestion('N-0'), null);
+  assert.equal(db.openQuestion('N-0'), null);
+  assert.equal(stuck(db, 'N-0').length, 1);
 });
 
-test('with no outcome to file engine fixes in, an engine cause asks, with the cause named', async () => {
+test('with no outcome to file engine fixes in, an engine cause holds with an alarm that names the cause, no question', async () => {
   const db = board();
   db.upsertTicket({ id: 'N-1', source: 'local', title: 'N-1', job: 'build' });
   const run = 'N-1#1';
   assert.ok(db.startRun({ id: run, ticket: 'N-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
   like3042(db, run);
   await executeRun(db, run, { runbooks: { build }, adapters: { tracker: local({ db }), agent: { run: async () => { throw lacks(); } } } });
-  assert.match(db.openQuestion('N-1').body.body, /Cause: The seen-build send-back is given once/);
+  assert.equal(db.openQuestion('N-1'), null);
+  assert.match(stuck(db, 'N-1')[0].text, /Cause: The seen-build send-back is given once/);
 });
 
 // The run record of an outcome's look on a repository that was archived on GitHub: the step's push was refused with a 403. It ran

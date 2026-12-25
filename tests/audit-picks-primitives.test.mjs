@@ -18,7 +18,7 @@ import { rolesOf, isPickGated } from '../src/roles.mjs';
 import { settle } from './fixtures/conductor-review.mjs';
 
 const FINDINGS = [
-  { key: 'no-security-policy', title: 'No SECURITY.md', problem: 'The repository has no SECURITY.md.', evidence: 'repo root' },
+  { key: 'no-security-policy', title: 'No security policy', problem: 'The repository has no security policy.', evidence: 'repo root' },
   { key: 'stale-pull-request', title: 'A stale pull request', problem: 'Pull request 105 is three weeks old.', evidence: 'pr 105' },
 ];
 const OUT = { status: 'done', result: 'Two findings.', findings: FINDINGS };
@@ -64,7 +64,8 @@ test('the audit-pick role and the owner-review role each make the ticket pick-ga
 });
 
 test('the audit runbook with ordinary findings asks the owner nothing, with no role', async () => {
-  const { db, go } = setup({ runbook: 'audit' });
+  const ranked = { ...OUT, dropped: [], findings: FINDINGS.map((f, i) => ({ ...f, rank: i + 1 })) };
+  const { db, go } = setup({ runbook: 'audit', out: ranked });
   assert.equal((await go()).state, 'done');
   assert.equal(db.openQuestion('OSS-2'), null);
 });

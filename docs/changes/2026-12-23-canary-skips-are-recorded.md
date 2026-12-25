@@ -1,0 +1,1 @@
+The proof canary now records every skip with its reason, tries again every 5 minutes while its work stream is off, and raises the proof-canary alarm when the running version has no pass an hour after start.

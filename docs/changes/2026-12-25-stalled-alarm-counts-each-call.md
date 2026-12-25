@@ -1,0 +1,1 @@
+The stalled-engine alarm no longer fires on a tick made of many slow calls. The clock restarted only between whole phases, so a phase of several calls, each within its own limit, could pass 10 minutes in total and raise engine:stalled. Each call that ends now restarts the clock; a call that hangs for 10 minutes still raises the alarm.

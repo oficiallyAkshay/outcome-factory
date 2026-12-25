@@ -1,5 +1,5 @@
 :root {
-  --bg: #050505;
+  --bg: #0d0c0a;
   --ink: #f2efe9;
   --soft: #cfcac1;
   --muted: #9a958c;
@@ -76,7 +76,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .stage:not(.intro) .composer { transform: translate(-50%, -150%) scale(.8); }
 .hl { transition: color .5s; }
 
-.hl.on.k1 { color: #8fd08e; }
+.hl.on.k1 { color: var(--of-amber); }
 .hl.on.k2 { color: var(--info); }
 .hl.on.k3 { color: #7fd1c2; }
 .chint b.hl { font-weight: 600; }
@@ -95,7 +95,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .wtitle { color: #d8d8d8; font-weight: 600; }
 .titlebar .doing { margin-left: auto; color: #a8a8a8; }
 .titlebar.waiting .doing { color: var(--amber); font-weight: 600; }
-.titlebar.live .doing { color: #8fd08e; }
+.titlebar.live .doing { color: var(--of-amber); }
 .titlebar .clock { font: 11.5px -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; color: #8a8a8a; font-variant-numeric: tabular-nums; min-width: 132px; text-align: right; }
 .wbody { position: relative; flex: 1; min-height: 0; display: flex; }
 
@@ -148,7 +148,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .dw .k { justify-content: flex-start !important; }
 .dw .met { margin-left: auto; }
 .dw .k { display: flex; justify-content: space-between; font-size: 10px; color: #8e8e8e; }
-.dw .met { color: #8fd08e; opacity: 0; transition: opacity .3s; }
+.dw .met { color: var(--of-amber); opacity: 0; transition: opacity .3s; }
 .done .dw .met { opacity: 1; }
 .dwt { margin-top: 1px; font-size: 11.5px; line-height: 1.25; font-weight: 600; color: #ececec; }
 .done .dw { border-color: #3f6a44; }
@@ -213,7 +213,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .play.on { opacity: 1; }
 .v-players { align-items: flex-end; gap: 6px; }
 .v-players .num { font-size: 22px; font-weight: 600; letter-spacing: -0.04em; line-height: 1; font-variant-numeric: tabular-nums; color: #ececec; }
-.v-players .num.met { color: #8fd08e; }
+.v-players .num.met { color: var(--of-amber); }
 .v-players .climb { position: relative; flex: 1; height: 100%; display: flex; gap: 2px; align-items: flex-end; }
 .cb { flex: 1; background: #9a9a9e; border-radius: 1px; height: 0; transition: height .5s; }
 .cb.met { background: var(--ok); }
@@ -540,7 +540,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 .scene.tall { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; }
 h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.045em; line-height: .96; font-size: clamp(52px, 8.4vw, 132px); }
 
-.hl.k1 { color: #8fd08e; } .hl.k2 { color: var(--info); } .hl.k3 { color: #7fd1c2; } .hl.amber { color: var(--amber); }
+.hl.k1 { color: var(--of-amber); } .hl.k2 { color: var(--info); } .hl.k3 { color: #7fd1c2; } .hl.amber { color: var(--amber); }
 .reveal { opacity: 0; transform: translateY(28px); transition: opacity .9s, transform .9s; }
 .reveal.seen { opacity: 1; transform: none; }
 .ui { font-family: -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
@@ -594,8 +594,8 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .finale { padding: 0; }
 .wall { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(auto-fill, 22px); grid-auto-rows: 22px; gap: 6px; padding: 6px; justify-content: center; align-content: center; opacity: .55; }
 .wall i { border-radius: 4px; background: #141414; transition: background .5s; }
-.wall i.on { background: #2f5a33; }
-.wall i.first { background: #8fd08e; }
+.wall i.on { background: var(--of-stone); }
+.wall i.first { background: var(--of-amber); }
 .fin { position: relative; z-index: 1; padding: 60px 40px; background: radial-gradient(ellipse at center, rgba(5,5,5,.94) 40%, rgba(5,5,5,0) 72%); }
 .fin h2.big { font-size: clamp(56px, 9vw, 150px); }
 .cta { margin-top: 48px; display: flex; gap: 14px; justify-content: center; flex-wrap: wrap; }
@@ -649,7 +649,7 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .herohold h1.big { font-size: clamp(48px, 7.5vw, 120px); font-weight: 600; letter-spacing: -.045em; line-height: .98; }
 .herohold .sub { margin: 22px auto 0; max-width: 36em; text-align: center; }
 .herohold .btns { justify-content: center; margin-top: 30px; }
-.eyebrow { margin: 0 0 18px; font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: #8fd08e; }
+.eyebrow { margin: 0 0 18px; font-size: 13px; font-weight: 600; letter-spacing: .12em; text-transform: uppercase; color: var(--of-amber); }
 .eyebrow span { color: #8a857c; margin-left: 10px; }
 .scene.closing { padding: clamp(90px, 14vh, 160px) 20px 36px; text-align: center; }
 .scene.closing2 { padding: 44px 20px clamp(80px, 12vh, 140px); text-align: center; }
@@ -666,4 +666,4 @@ h2.big { position: relative; z-index: 1; font-weight: 600; letter-spacing: -0.04
 .kinds li { padding: 20px 20px 22px; border: 1px solid #26241f; border-radius: 10px; background: #0f0f0f; }
 .kinds b { display: block; font-size: 19px; font-weight: 600; letter-spacing: -.01em; color: #f2efe9; }
 .kinds span { display: block; margin-top: 8px; font-size: 15px; color: #a9a59d; }
-.kinds li:last-child { border-color: #2f5a33; } .kinds li:last-child b { color: #8fd08e; }
+.kinds li:last-child { border-color: var(--of-stone); } .kinds li:last-child b { color: var(--of-amber); }

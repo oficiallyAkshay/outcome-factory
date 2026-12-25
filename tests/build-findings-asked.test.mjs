@@ -17,6 +17,9 @@ const OWNER = [
   { key: 'posted-count', needsOwner: true, title: 'Count a post as posted once one platform has it', problem: 'Current: Posted shows 0 while one post is live. Result: you cannot see your live post. Expected: Posted shows it.', detail: 'This changes what Posted means, so it needs your rule.' },
   { key: 'preview-contrast', needsOwner: true, title: 'Raise the contrast of the small text in the drawn post', problem: 'Current: the small grey text is under 4.5 to 1. Result: it is hard to read. Expected: you pick the look.', detail: 'This is the look of the posted image, so it is your call.' },
 ];
+// The four parts of a question (src/build-findings.mjs, questionFaults) that each owner finding carries.
+const PARTS = { question: 'Should the desk fix this now?', decides: 'You decide, because it changes what your users see.', ifFix: 'One build ticket is filed and you see it fixed.', ifKeep: 'Nothing changes for you.', suggestion: FIX_IT };
+for (const f of OWNER) Object.assign(f, PARTS);
 const out = (findings = OWNER, result = RESULT, gate = 'fail') => ({ status: 'done', result, gate, findings });
 
 function setup(make) {
@@ -156,4 +159,47 @@ test('the owner\'s call and the gate are read from their fields only', () => {
   assert.equal(gateFailed({ gate: 'fail' }), true);
   assert.equal(gateFailed({ gate: 'Fail' }), true);
   assert.equal(gateFailed({ gate: 'pass', result: 'Gate FAIL' }), false);
+});
+
+test('an owner finding with a file path or code in its title or problem goes back once and is not shown to the owner', async () => {
+  const dirty = { ...OWNER[0], problem: 'Current: src/drafts/list.mjs counts a sample draft. Result: the count is one too high. Expected: only real posts.' };
+  const { go, gates, calls } = setup(() => out([dirty]));
+  const res = await go('B-1#1');
+  assert.equal(res.state, 'failed');
+  assert.equal(calls(), 2, 'sent back once');
+  assert.equal(gates().length, 0, 'nothing reached the owner');
+  const fixed = setup(n => (n === 1 ? out([dirty]) : out([OWNER[0]])));
+  assert.equal((await fixed.go('B-1#1')).state, 'done');
+  assert.equal(fixed.calls(), 2);
+  assert.equal(fixed.gates().length, 1);
+});
+
+test('a question that lacks its impact, its choices\' effects or its recommendation goes back once, naming the part', async () => {
+  for (const part of ['ifFix', 'ifKeep', 'suggestion', 'decides', 'question']) {
+    const { [part]: _, ...lacking } = OWNER[0];
+    const { go, gates, calls } = setup(() => out([lacking]));
+    assert.equal((await go('B-1#1')).state, 'failed', part);
+    assert.equal(calls(), 2, `${part}: sent back once`);
+    assert.equal(gates().length, 0, `${part}: not asked`);
+  }
+  const noImpact = { ...OWNER[0], problem: 'The drafts list is odd.' };
+  const { go, gates, calls } = setup(() => out([noImpact]));
+  assert.equal((await go('B-1#1')).state, 'failed');
+  assert.equal(calls(), 2);
+  assert.equal(gates().length, 0);
+});
+
+test('a stored question from a finding shows its four parts in order: title, impact, decision, choices with the recommended first', async () => {
+  const f = { ...OWNER[0], suggestion: KEEP, question: 'Should Drafts hide the sample draft?', problem: 'Impact: Drafts counts 1 sample draft, so the count is 1 too high.' };
+  const { db, go, gates } = setup(() => out([f]));
+  await go('B-1#1');
+  const q = db.openQuestion(gates()[0].id).body;
+  assert.ok(q.text.split(/\s+/).length <= 12);
+  assert.equal(q.text, 'Should Drafts hide the sample draft?');
+  const at = s => q.body.indexOf(s);
+  assert.ok(at('Impact: Drafts counts 1 sample draft') === 0 && at('You decide:') > at('Impact:'));
+  assert.deepEqual(q.choices.map(c => c.label), [KEEP, FIX_IT]);
+  assert.equal(q.suggestion, KEEP);
+  assert.equal(q.choices[0].description, f.ifKeep);
+  assert.equal(q.choices[1].description, f.ifFix);
 });

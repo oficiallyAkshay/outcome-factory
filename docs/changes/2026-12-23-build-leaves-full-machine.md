@@ -1,0 +1,1 @@
+A build placed on the other machine that is sent back to work no longer waits for a slot there while this machine or Railway has one free. It is placed again like a new build, once its branch is pushed; with work only on the other machine it stays there and the board says why.

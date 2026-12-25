@@ -1,0 +1,1 @@
+Build pictures: a build that adds a review picture file (a screenshot, a design option, a before and after) to its branch is sent back once to take it off, then fails. Such pictures stay on the ticket and its question in the engine database, never in a repository. The build runbook says so.

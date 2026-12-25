@@ -118,16 +118,16 @@ test('an unfinished run never commits the report folder to its branch', async ()
   const wt = worktrees({ repo, dir: join(folder(), 'wt') });
   report(await wt.open('A#1', 'A'));
   await wt.close('A#1', { done: false, ticket: 'A' });
-  assert.equal(git('log', '--oneline', 'main..of/A').trim(), '', 'a report alone makes no commit');
+  assert.equal(git('log', '--oneline', 'main..of/b-559aead08264').trim(), '', 'a report alone makes no commit');
   const dir = await wt.open('A#2', 'A');
   report(dir); writeFileSync(join(dir, 'b.txt'), 'b');
   await wt.close('A#2', { done: false, ticket: 'A' });
-  assert.equal(git('diff', '--name-only', 'main..of/A').trim(), 'b.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-559aead08264').trim(), 'b.txt');
   // A repository that ignores the folder itself saves its other work the same way.
   const again = await wt.open('A#3', 'A');
   writeFileSync(join(again, '.gitignore'), '.report/\n'); report(again);
   await wt.close('A#3', { done: false, ticket: 'A' });
-  assert.equal(git('diff', '--name-only', 'main..of/A').trim(), '.gitignore\nb.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-559aead08264').trim(), '.gitignore\nb.txt');
 });
 
 test('a run with no repository gets a folder of its own, where a blocked report is found, and it is removed after', async () => {
@@ -217,11 +217,11 @@ test('"Build everything" is one way to apply a report, and stays a bundle in a p
   const db = open(':memory:');
   for (const id of ['A', 'B', 'C']) db.upsertTicket({ id, source: 's', title: id, intent: 'open' });
   const ways = [{ label: 'Build everything', description: '6 days; all of it ships.' }, WAYS[1]];
-  const q = { text: 'What should happen with the report?', choices: ways, suggestion: ways[1].label, evidence: ['e'] };
+  const q = { need: { kind: 'ticket' }, text: 'What should happen with the report?', choices: ways, suggestion: ways[1].label, evidence: ['e'] };
   const attachments = [{ hash: db.putBlob(Buffer.from(REPORT), 'text/markdown'), name: 'install.md', type: 'text/markdown' }];
-  assert.equal(ask(db, 'A', { ...q, attachments }), 1);
+  assert.equal(ask(db, 'A', { need: { kind: 'ticket' }, ...q, attachments }), 1);
   assert.throws(() => ask(db, 'B', q), /bundles several things/);
-  assert.throws(() => ask(db, 'C', { ...q, attachments, multi: true }), /bundles several things/);
+  assert.throws(() => ask(db, 'C', { need: { kind: 'ticket' }, ...q, attachments, multi: true }), /bundles several things/);
 });
 
 test('an unfinished run with files in .proof saves its work, and the saved commit holds none of them, even where git ignores nothing', async () => {
@@ -235,5 +235,5 @@ test('an unfinished run with files in .proof saves its work, and the saved commi
   for (const f of ['card.png', 'dom.html']) { mkdirSync(join(dir, '.proof'), { recursive: true }); writeFileSync(join(dir, '.proof', f), 'x'); }
   report(dir); writeFileSync(join(dir, 'b.txt'), 'b');
   await wt.close('P#1', { done: false, ticket: 'P' });
-  assert.equal(git('diff', '--name-only', 'main..of/P').trim(), 'b.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-5c62e091b8c0').trim(), 'b.txt');
 });

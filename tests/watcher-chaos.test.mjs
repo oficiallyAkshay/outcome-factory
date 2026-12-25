@@ -39,7 +39,8 @@ function setup(t, { jobs = 8 } = {}) {
     const done = join(dir, `done-${i}`), tag = `chaos-${process.pid}-${i}-${Date.now()}`;
     const job = spawn(process.execPath, ['-e', JOB, go, done], { detached: true, stdio: 'ignore', env });
     const group = spawn('sleep', ['120'], { detached: true, stdio: 'ignore', env });
-    const tagged = spawn('sleep', ['120'], { detached: true, stdio: 'ignore', env: { ...env, OF_JOB_TAG: tag } });
+    // Node, not `sleep`: macOS hides the environment, and so the tag, of the programs it ships.
+    const tagged = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, stdio: 'ignore', env: { ...env, OF_JOB_TAG: tag } });
     for (const p of [job, group, tagged]) p.unref();
     fleet.push({ i, job: job.pid, group: group.pid, tagged: tagged.pid, tag, done });
   }
@@ -58,7 +59,9 @@ async function register(dir, fleet) {
   await until(() => fleet.every(j => starts().has(j.group) && starts().has(j.tagged)));
   const lines = fleet.flatMap(j => [{ op: 'job', job: j.job, tag: j.tag }, { op: 'group', job: j.job, pid: j.group }]);
   await say(sock, lines);
-  assert.ok(await until(() => { try { return Object.keys(JSON.parse(readFileSync(listFile(dir), 'utf8')).jobs).length === fleet.length; } catch { return false; } }), 'all jobs are listed');
+  // Each job's group is a line of its own, after the job's: a watcher killed between the two never knew the group (a slow Mac did this).
+  const listed = () => { const { jobs } = JSON.parse(readFileSync(listFile(dir), 'utf8')); return fleet.every(j => jobs[j.job]?.groups[j.group]); };
+  assert.ok(await until(() => { try { return listed(); } catch { return false; } }), 'all jobs and their groups are listed');
   return sock;
 }
 

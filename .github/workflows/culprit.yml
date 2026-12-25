@@ -1,0 +1,162 @@
+name: culprit
+# A red main with several commits after the last pass: names the commit that broke it. It starts when the gate finished on main and
+# works only when that run was a push that failed. It is not a job of gate.yml: there it would hold the one-at-a-time slot of main, and
+# the repair's own gate run would wait behind it. The logic is scripts/culprit.mjs, run from this workflow's own checkout (the "tool"
+# folder): older commits do not hold it. No job here is named gate, test or pack: the engine reads check runs by those names.
+# Jobs: plan (the failed checks and the commits to look at), again (run the failed checks again on the failed commit), decide (did
+# any fail again), range and range-macos (the same checks on each commit between), culprit (the answer, as the broken-by annotation).
+on:
+  workflow_run: { workflows: [gate], types: [completed], branches: [main] }
+run-name: culprit of ${{ github.event.workflow_run.head_sha }}
+permissions:
+  contents: read
+  actions: read
+  checks: read
+  pull-requests: read
+env:
+  FAILED_SHA: ${{ github.event.workflow_run.head_sha }}
+jobs:
+  plan:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      checks: ${{ steps.plan.outputs.checks }}
+      order: ${{ steps.plan.outputs.order }}
+      again: ${{ steps.plan.outputs.again }}
+      green: ${{ steps.plan.outputs.green }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - id: plan
+        run: node scripts/culprit.mjs plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+  # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then only the culprit job runs, and it answers "repaired".
+  again:
+    needs: plan
+    if: needs.plan.outputs.again != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.again) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tool }
+      - uses: actions/checkout@v4
+        with: { ref: '${{ matrix.sha }}', path: sub }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - name: Run the failed tests again
+        if: matrix.job == 'test'
+        working-directory: sub
+        run: node ../tool/scripts/culprit.mjs exec ../out/again-${{ matrix.i }}.json
+        env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
+      - name: Run the failed pack step again
+        if: matrix.job == 'pack'
+        working-directory: sub
+        run: node ../tool/scripts/culprit.mjs exec ../out/again-${{ matrix.i }}.json
+        env:
+          CHECK: '${{ matrix.check }}'
+          SHA: '${{ matrix.sha }}'
+          ENTRY: '${{ matrix.i }}'
+          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }} # the same secret the gate gives the leak scan
+      - uses: actions/upload-artifact@v4
+        with: { name: 'again-${{ matrix.i }}', path: out/ }
+  decide:
+    needs: [plan, again]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      repeated: ${{ steps.decide.outputs.repeated }}
+      linux: ${{ steps.decide.outputs.linux }}
+      mac: ${{ steps.decide.outputs.mac }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'again-*', path: results/again, merge-multiple: true }
+      - id: decide
+        run: node scripts/culprit.mjs decide results/again
+        env: { CHECKS: '${{ needs.plan.outputs.checks }}', ORDER: '${{ needs.plan.outputs.order }}' }
+  range:
+    needs: [plan, decide]
+    if: needs.decide.outputs.linux != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.decide.outputs.linux) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tool }
+      - uses: actions/checkout@v4
+        with: { ref: '${{ matrix.sha }}', path: sub }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - name: Run the check on this commit
+        if: matrix.job == 'test'
+        working-directory: sub
+        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
+        env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
+      - name: Run the pack step on this commit
+        if: matrix.job == 'pack'
+        working-directory: sub
+        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
+        env:
+          CHECK: '${{ matrix.check }}'
+          SHA: '${{ matrix.sha }}'
+          ENTRY: '${{ matrix.i }}'
+          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
+      - uses: actions/upload-artifact@v4
+        with: { name: 'range-linux-${{ matrix.i }}', path: out/ }
+  # The macOS legs of the range: at most 2 at a time, so pull requests keep their runners.
+  range-macos:
+    needs: [plan, decide]
+    if: needs.decide.outputs.mac != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include: ${{ fromJSON(needs.decide.outputs.mac) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: tool }
+      - uses: actions/checkout@v4
+        with: { ref: '${{ matrix.sha }}', path: sub }
+      - uses: actions/setup-node@v4
+        with: { node-version: '${{ matrix.node }}' }
+      - name: Run the check on this commit
+        working-directory: sub
+        run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
+        env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'range-mac-${{ matrix.i }}', path: out/ }
+  # The answer. It runs only when nothing before it failed (a failed checkout or setup gives no answer) and ends successfully.
+  culprit:
+    needs: [plan, again, decide, range, range-macos]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && !contains(needs.*.result, 'failure') && (needs.decide.result == 'success' || needs.plan.outputs.again == '[]') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'range-*', path: results/range, merge-multiple: true }
+        continue-on-error: true # no range artifact when the failure did not repeat
+      - run: node scripts/culprit.mjs answer results/again results/range
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKS: ${{ needs.plan.outputs.checks }}
+          ORDER: ${{ needs.plan.outputs.order }}
+          REPEATED: ${{ needs.decide.outputs.repeated }}
+          REPAIRED_BY: ${{ needs.plan.outputs.green }}

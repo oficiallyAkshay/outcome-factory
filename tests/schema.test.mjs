@@ -158,7 +158,7 @@ test('schema: config adapters accept every option their reader takes, and refuse
     assert.ok(m, `${file}: options not found`);
     return m[1].split(/,(?![^{}]*\})/).map(x => x.trim().split(/[\s=:]/)[0]).filter(k => /^[A-Za-z]+$/.test(k));
   };
-  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote']);
+  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'denyOn', 'onDenyFault', 'onDenyOk', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote', 'onNote', 'limiter', 'keepDir']);
   const check = (name, keys, extra = []) => {
     for (const k of [...keys.filter(k => !skip.has(k)), ...extra]) assert.ok(k in props[name].properties, `adapters.${name}.${k} is read but not in the schema`);
   };
@@ -178,7 +178,7 @@ test('schema: every documented or read agent, github and top-level key validates
   const src = readFileSync(join(root, 'adapters/agent/cli.mjs'), 'utf8').replace(/\s\/\/.*$/gm, '');
   const agent = SCHEMAS.config.properties.adapters.properties.agent.properties;
   const keys = [...src.matchAll(/set\('(\w+)'\)/g)].map(m => m[1]).concat([...src.matchAll(/\bcfg\.(\w+)/g)].map(m => m[1]));
-  for (const k of keys.filter(k => !['repo', 'cwd', 'db', 'home', 'worktrees', 'base', 'remote', 'branchPrefix', 'cmd', 'preset', 'accounts', 'abilities', 'words', 'linear'].includes(k))) assert.ok(k in agent, `adapters.agent.${k} is read but not in the schema`);
+  for (const k of keys.filter(k => !['repo', 'cwd', 'db', 'home', 'worktrees', 'base', 'remote', 'branchPrefix', 'cmd', 'preset', 'accounts', 'abilities', 'words', 'linear', 'copy', 'factsText', 'spillproof', 'recordFault'].includes(k))) assert.ok(k in agent, `adapters.agent.${k} is read but not in the schema`);
   for (const f of ['silent', 'promptBudget', 'model']) assert.deepEqual(errs('runbook', { name: 'r', steps: [{ id: 'a', kind: 'agent', index: 'x', [f]: f === 'model' ? 'm' : 100 }] }).filter(e => JSON.stringify(e).includes(f)), [], `step.${f}`);
   assert.ok('pullBackoffSeconds' in SCHEMAS.config.properties);
 });

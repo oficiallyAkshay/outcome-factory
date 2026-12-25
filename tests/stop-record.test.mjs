@@ -21,6 +21,7 @@ async function stop(db, id, engine) {
   const run = `${id}#${db.runsOf(id).length + 1}`;
   db.startRun({ id: run, ticket: id, job: 'bad' });
   await executeRun(db, run, engine);
+  if (!db.openQuestion(id)) return; // a failure outside the owner's classes is held and asks nothing
   // A failure asks first (src/failure.mjs); only Drop it stops the ticket and writes the stop record.
   answer(db, id, { round: db.openQuestion(id).round, choice: 'Drop it' });
   db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 });
@@ -30,12 +31,14 @@ async function stop(db, id, engine) {
 test('a stop has a typed kind and the owner\'s class from the config list', async () => {
   const db = open(':memory:');
   await stop(db, 'T-1', failing(Object.assign(new Error('a push the remote refused'), { kind: 'refused', class: 'security' })));
+  await stop(db, 'T-3', failing(Object.assign(new Error('spend'), { class: 'money' }), { classes: ['money', 'other'] }));
+  // A class outside the list is other: it is held with an alarm and never asked, so it stops nothing.
   await stop(db, 'T-2', failing(Object.assign(new Error('odd'), { class: 'weather' })));
-  await stop(db, 'T-3', failing(Object.assign(new Error('spend'), { class: 'cost' }), { classes: ['cost', 'other'] }));
+  assert.equal(db.openQuestion('T-2'), null);
+  assert.equal(db.alarms().filter(a => a.key.startsWith('engine:stuck:T-2:')).length, 1);
   const last = id => db.entries(id, 'finding').at(-1).body;
   assert.deepEqual([last('T-1').kind, last('T-1').class], ['refused', 'security']);
-  assert.deepEqual([last('T-2').kind, last('T-2').class], ['fatal', 'other'], 'a class outside the list is other');
-  assert.equal(last('T-3').class, 'cost', 'an install gives its own list');
+  assert.equal(last('T-3').class, 'money', 'an install gives its own list');
 });
 
 test('one alert per ticket and kind: a repeat stop updates its comment, never duplicates it', async () => {

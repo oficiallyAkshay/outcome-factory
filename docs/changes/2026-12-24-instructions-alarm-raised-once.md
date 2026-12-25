@@ -1,0 +1,1 @@
+The alarm for an edited instruction copy is raised once for each text, not at every engine start. Before, the same "new shipped lines were not added" text was raised again at each start, 391 times for one board copy, which filed a repeating-alarm fix ticket. The alarm now stands with its count unchanged until its text changes or you clear it.

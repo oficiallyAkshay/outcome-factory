@@ -135,7 +135,18 @@ test('stats carry the engine-wide alarms a person must act on, such as a lost Cl
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
-    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.' }]);
+    assert.deepEqual(s.alarms, [{ key: 'engine:claude-login', text: 'Claude is not signed in.', todo: 'Sign in to Claude again: run outcome-factory claude login.' }]);
+  } finally { srv.close(); }
+});
+
+test('stats list an owner alarm that is not keyed engine: with its todo, and no fix alarm', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: 'capacity', text: 'Every account is spent.' });
+  db.alarm({ key: 'stuck:X', ticket: 'X', text: 'X is stuck' });
+  const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 1 }] });
+  try {
+    const s = await (await fetch(`${base}/api/stats`)).json();
+    assert.deepEqual(s.alarms, [{ key: 'capacity', text: 'Every account is spent.', todo: 'Add an account or credit, or wait: new runs start again at the time the alarm names.' }]);
   } finally { srv.close(); }
 });
 
@@ -423,7 +434,7 @@ test('every openapi operation needs the bearer token unless it says security: []
 test('a typed answer is recorded through the answer route with no agent in between', async () => {
   const db = open();
   db.upsertTicket({ id: 'A-1', source: 't' });
-  ask(db, 'A-1', { suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
+  ask(db, 'A-1', { need: { kind: 'ticket' }, suggestion: 'yes', evidence: 'a test', text: 'Which colour?', choices: ['Blue', { label: 'Green', description: 'darker' }] });
   const { srv, base } = await serve(db, { token: 's' });
   const post = (id, body) => fetch(`${base}/api/tickets/${id}/answer`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify(body) });
   assert.equal((await post('NO', { round: 1, choice: 'Blue' })).status, 404);
@@ -973,7 +984,7 @@ test('the stream sends a config event then board after a pause, a lane edit or a
     const run = await readStream(base, {}, t => count(t, 'board') >= 1, { act: () => db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' }) });
     assert.match(run, /event: run\n/);
     assert.match(run, /event: board\n/);
-  } finally { srv.close(); }
+  } finally { srv.closeAllConnections(); srv.close(); }
 });
 
 test('the events door namespaces its key and refuses a ticket.upsert that sets tracker truth or a payload of the wrong shape', async () => {
@@ -1066,7 +1077,7 @@ test('a question or billing entry alone sends a board signal; a plain note entry
     assert.match(b, /event: board\n/);
     const n = await readStream(base, {}, t => count(t, 'entry') >= 1, { act: () => db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: {} }) });
     assert.doesNotMatch(n, /event: board\n/);
-  } finally { srv.close(); }
+  } finally { srv.closeAllConnections(); srv.close(); }
 });
 
 
@@ -1386,5 +1397,36 @@ test('an allowed login on the configured https address reads and writes, and a w
   assert.equal((await write('http://engine.example.net', 'w2')).status, 403);
   assert.equal((await write('https://other.example.net', 'w3')).status, 403);
   assert.equal((await viaProxy(port, '/api/tickets', { ...h, host: 'other.example.net' })).status, 403);
+  srv.close();
+});
+
+test('a live update to a stream window that already closed never stops the engine', async () => {
+  const { srv, base } = await serve(open());
+  const ac = new AbortController();
+  const r = await fetch(`${base}/api/stream`, { signal: ac.signal });
+  await r.body.getReader().read(); // the retry line: the window is registered
+  const errors = [];
+  const onFault = e => errors.push(e);
+  process.on('uncaughtException', onFault);
+  try {
+    srv.close(); // ends every window, whose close event has not fired yet
+    srv.changed();
+    await new Promise(res => setTimeout(res, 50));
+  } finally { process.off('uncaughtException', onFault); ac.abort(); }
+  assert.deepEqual(errors.map(e => e.code), []);
+});
+
+test('POST /api/tickets/:id/restart takes a done ticket back to work only with a note that says what is missing', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'D-1', source: 't', job: 'build' });
+  db.setIntent('D-1', 'closed');
+  const { srv, base } = await serve(db);
+  const post = b => fetch(`${base}/api/tickets/D-1/restart`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+  assert.equal(db.ticket('D-1').stage, 'done');
+  assert.equal((await post({})).status, 409, 'no note, no restart');
+  assert.equal((await post({ note: 'The live load on the production machine is not done.' })).status, 200);
+  await apply(db);
+  assert.equal(db.ticket('D-1').stage, 'ready');
+  assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
   srv.close();
 });

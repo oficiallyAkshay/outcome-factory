@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="The engine hands the board facts a step names to the step on a Railway cell">
+<title>The engine hands the board facts a step names to the step on a Railway cell</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="56.5" y="112.5" width="190" height="160" rx="10" fill="#141516" stroke="#34343A"/>
+<text x="76" y="140" font-size="15" font-weight="600" fill="#A4A9B2">Engine</text>
+<rect x="76" y="160" width="120" height="8" rx="4" fill="#454850"/>
+<rect x="76" y="184" width="150" height="8" rx="4" fill="#2a2c31"/>
+<rect x="76" y="208" width="100" height="8" rx="4" fill="#2a2c31"/>
+<rect x="76" y="232" width="130" height="8" rx="4" fill="#2a2c31"/>
+<path d="M246 192 H392" stroke="#E0A458" stroke-width="3" fill="none"/>
+<path d="M384 184 l10 8 l-10 8" stroke="#E0A458" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="268" y="176" font-size="15" font-weight="600" fill="#E0A458">status</text>
+<text x="268" y="220" font-size="15" font-weight="600" fill="#E0A458">outcome runs</text>
+<rect x="400.5" y="112.5" width="190" height="160" rx="10" fill="#141516" stroke="#34343A"/>
+<text x="420" y="140" font-size="15" font-weight="600" fill="#A4A9B2">Railway cell</text>
+<rect x="420" y="160" width="120" height="8" rx="4" fill="#454850"/>
+<rect x="420" y="184" width="150" height="8" rx="4" fill="#2a2c31"/>
+<rect x="420" y="208" width="100" height="8" rx="4" fill="#2a2c31"/>
+<rect x="420" y="232" width="130" height="8" rx="4" fill="#2a2c31"/>
+</g>
+</svg>

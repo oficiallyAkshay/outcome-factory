@@ -1,0 +1,1 @@
+The website now wears the picked brand: the arched opening mark with its amber key replaces the old two-loop mark in the header, the footer and the browser tab, and the page ground is the brand's soft dark `#0d0c0a`. The brand's tokens ship with the site as `tokens.css`.

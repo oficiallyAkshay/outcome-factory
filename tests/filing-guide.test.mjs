@@ -17,7 +17,7 @@ const script = fileURLToPath(new URL('../scripts/check-filing.mjs', import.meta.
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), 'utf8');
 const guide = read('docs/filing.md');
-const example = (name, lang = 'markdown') => guide.match(new RegExp(`<!-- example:${name} -->\\n\`\`\`${lang}\\n([\\s\\S]*?)\`\`\``))[1];
+const example = (name, lang = 'markdown') => guide.match(new RegExp(`<!-- example:${name} -->\\n(\`{3,})${lang}\\n([\\s\\S]*?)\\1`))[2];
 const plan = JSON.parse(example('plan', 'json'));
 
 const head = { id: 'A-1', title: 'Parent: x', body: example('outcome') };

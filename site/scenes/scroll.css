@@ -1,5 +1,5 @@
 /* Scroll story: one pinned stage; chapters render as a pure function of scroll progress */
-.sx { position: relative; background: #050505; }
+.sx { position: relative; background: #0d0c0a; }
 .sx-pin { position: sticky; top: 0; height: 100vh; overflow: hidden; display: flex; flex-direction: column; align-items: center; justify-content: center; }
 .sx-fit { position: relative; width: 100%; flex: 1; min-height: 0; margin-top: 64px; }
 .sx-stage { position: absolute; left: 50%; top: 50%; width: 1280px; height: 720px; transform-origin: 0 0; }

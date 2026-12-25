@@ -1,0 +1,1 @@
+A new or changed proof that has an agent read text and a number as its target is refused at every door that writes a proof, and the fault names the typed sources that code can read. An old proof of that shape that is saved again unchanged still passes.

@@ -46,7 +46,13 @@ only what is its tracker's own.
      status now with the one the stage maps to). Give it `moveTo`, `comment`, `statusOf` and `read`. Every status write
      reads the ticket before and after, and stores the read as a ticket event: only a tracker read sets a ticket's
      intent. A status the owner set since the last read is kept. It also writes the intents the engine owes the tracker
-     (a gate its outcome closed, a restart), queued by `db.setIntent(id, intent, trackerName)`.
+     (a gate its outcome closed, a restart, a park, a cancel), queued by `db.setIntent(id, intent, trackerName, why)`.
+     Every status write goes through `writeStatus` (`src/status-write.mjs`), which stores a `status` entry (ticket, status,
+     cause, time) and then calls the adapter's `moveTo`; a test fails on any other call of `moveTo`. Canceled is written only
+     for a person (`cause: 'person'`, with the act it came from in `by`) or a listed close whose comment is posted first
+     (`duplicate`, `superseded`, `nothing left`); any other Canceled is not sent and raises one alarm. A ticket the tracker
+     already reads as Canceled or Duplicate gets no write and no comment. A stop because a run failed keeps the tracker's status
+     and gets one comment with the step and the error. An adapter's `create` that has no database to hand passes none, and nothing is stored.
      Give it `inBacklog(id)` too (true when that read found the tracker's Backlog, `isBacklog`): over Backlog and behind a
      stop sign (src/sign.mjs) it writes nothing but Done, and the write stays owed until the sign is off.
    - `outcomeScope`: the `outcomes` list of a scoped install. Give it `createdOf(id)` (an ISO time) and call `start(db, name, now)`
@@ -93,7 +99,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `setTitle(ticketId, title)` | no | Replaces the title. The engine calls it to put a Done-when line's key in a child's title. Without it, the key stays in the engine only. |
 | `tick(ticketId, line, text)` | no | Ticks the checkbox of Done-when line `line` (from 1) when it still reads `text`. Nothing else in the text changes. The review calls it once for each met line. |
 | `updateBody(ticketId, body)` | no | Replaces the ticket's text (a reused outcome gains new Done-when lines). |
-| `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. |
+| `moveTo(ticketId, status)` | no | Moves the ticket to a tracker status; `false` when the tracker has none of that name. Only `writeStatus` (`src/status-write.mjs`) calls it. |
 | `read(ticketId)` | no | Reads one ticket now, as `toTicket` maps it; `null` when there is none. The push reads a ticket before and after each status write. |
 | `statuses()` | no | Every status of the tracker, read now, as `statusView` in `core.mjs` builds it: `{ statuses, writes, asks }` for `GET /api/statuses`. |
 | `setStates(states)` | no | Takes new status overrides (`{ in, out }`) at once, with no restart: `PUT /api/statuses` and a config reload call it. |

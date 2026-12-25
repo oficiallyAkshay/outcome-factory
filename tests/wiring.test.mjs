@@ -10,8 +10,14 @@ import { createApi } from '../src/api.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { github } from '../adapters/github.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -31,7 +37,7 @@ test('the Linear adapter turns issues into events and never reads their comments
 
 test('the agent adapter starts from the index file and reads the result line', async () => {
   let seen;
-  const run = async (cmd, args, opts) => { seen = { cmd, input: opts.input }; return 'work\nRESULT: branch-x\n'; };
+  const run = async (cmd, args, opts) => { seen = { cmd, input: opts.input }; return 'work\nRESULT: {"status":"done","result":"branch-x"}\n'; };
   const out = await cliAgent({ run, output: 'text' }).run({ index: 'index/build.md', ticket: { id: 'T-1' }, outputs: {} });
   assert.equal(seen.cmd, 'claude');
   assert.match(seen.input, /index\/build\.md/);

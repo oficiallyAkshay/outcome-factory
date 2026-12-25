@@ -2,7 +2,7 @@
 // that become one, a skipped loop, finished work left alone, and a second run that changes nothing.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { planCrossingFix, crossingReport, applyCrossingFix } from '../src/old-links.mjs';
+import { planCrossingFix, applyCrossingFix } from '../src/old-links.mjs';
 
 // Two outcomes with two tickets each; `links` is [waiter, blocker] pairs; `stages` sets a stage by id.
 function board(links = [], stages = {}) {
@@ -25,9 +25,6 @@ test('a crossing link turns into one outcome link and the ticket link comes off'
   const tickets = board([['A-1', 'B-1']]);
   const plan = planCrossingFix(tickets);
   assert.deepEqual(plan.conversions, [{ waiter: 'O-1', blocker: 'O-2', links: [{ waiter: 'A-1', blocker: 'B-1' }], newlyWait: ['A-2'] }]);
-  const r = crossingReport(plan);
-  assert.deepEqual([r.linksConverted, r.outcomeLinks, r.newlyWait, r.skipped], [1, 1, 1, 0]);
-  assert.deepEqual(r.lines, ['O-1 waits on O-2: replaces A-1->B-1; newly wait: 1']);
   const { calls, put } = route(tickets);
   assert.deepEqual(await applyCrossingFix(plan, put), []);
   assert.deepEqual(calls, [['O-1', { add: ['O-2'], remove: [] }], ['A-1', { add: [], remove: ['B-1'] }]], 'the outcome link goes on before the ticket link comes off');
@@ -40,8 +37,6 @@ test('two crossing links between the same outcomes become one outcome link', () 
   assert.equal(plan.conversions.length, 1);
   assert.deepEqual(plan.conversions[0].links, [{ waiter: 'A-1', blocker: 'B-1' }, { waiter: 'A-2', blocker: 'B-2' }]);
   assert.deepEqual(plan.conversions[0].newlyWait, [], 'both tickets already waited');
-  const r = crossingReport(plan);
-  assert.deepEqual([r.linksConverted, r.outcomeLinks, r.newlyWait], [2, 1, 0]);
 });
 
 test('an outcome link that is already there is kept and only the ticket link comes off', async () => {
@@ -49,7 +44,6 @@ test('an outcome link that is already there is kept and only the ticket link com
   const plan = planCrossingFix(tickets);
   assert.equal(plan.conversions[0].had, true);
   assert.deepEqual(plan.conversions[0].newlyWait, [], 'the outcome already waited, so no ticket newly waits');
-  assert.deepEqual([crossingReport(plan).outcomeLinks, crossingReport(plan).newlyWait], [0, 0]);
   const { calls, put } = route(tickets);
   await applyCrossingFix(plan, put);
   assert.deepEqual(calls, [['A-1', { add: [], remove: ['B-1'] }]]);
@@ -61,9 +55,6 @@ test('a conversion that would make a loop is skipped and listed, never forced', 
   assert.deepEqual(plan.conversions, []);
   assert.equal(plan.skipped.length, 1);
   assert.match(plan.skipped[0].why, /O-1 and O-2 would wait on each other|wait on itself/);
-  const r = crossingReport(plan);
-  assert.equal(r.skipped, 1);
-  assert.match(r.lines[0], /^skipped O-1 waits on O-2 \(A-1->B-1\): /);
   const { calls, put } = route(tickets);
   await applyCrossingFix(plan, put);
   assert.deepEqual(calls, [], 'nothing is written for a skipped loop');

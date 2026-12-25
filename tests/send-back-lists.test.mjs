@@ -85,7 +85,7 @@ test('an open pick that goes back for its pairs at engine start holds its whole 
 
 // ---- A send-back for something else than pictures ------------------------------------------------------------------------------
 const FIRST = [hidden(1), hidden(2), hidden(3)], OTHERS = Array.from({ length: 7 }, (_, i) => hidden(i + 4));
-const LEFT = { leftOut: ['The second page is not checked'] };
+const LEFT = { leftOut: [{ part: 'The second page is not checked', state: 'new', repo: 'desk' }] };
 const undoneBack = db => db.entries('A', 'instruction').find(x => x.key.startsWith('undone:')).body.text;
 
 test('an audit that is sent back for an undone part and gives a new list keeps the findings of its first list in the question', async () => {

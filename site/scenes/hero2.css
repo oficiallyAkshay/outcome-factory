@@ -1,5 +1,5 @@
 /* Hero 2: the wall of ideas becomes a work graph. Prefix h2. Full first screen, no frame. */
-.hero2 { position: relative; width: 100%; height: 100vh; min-height: 720px; background: #050505; overflow: hidden; font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #F7F8F8; }
+.hero2 { position: relative; width: 100%; height: 100vh; min-height: 720px; background: #0d0c0a; overflow: hidden; font-family: "Inter Var", -apple-system, BlinkMacSystemFont, system-ui, sans-serif; color: #F7F8F8; }
 .hero2 *, .hero2 *::before, .hero2 *::after { box-sizing: border-box; }
 .h2-cam { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transition: transform 1.4s cubic-bezier(.3,0,.1,1); }
 .h2-cam.drift { transition: transform 4.6s linear; }

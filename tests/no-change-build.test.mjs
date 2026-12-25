@@ -44,7 +44,7 @@ test('a build that changed the branch is pushed, whatever findings it names', as
   assert.equal(pushed.length, 1);
 });
 
-test('a run sent back to its agent on a ticket with no job raises an alarm and does not read as running', async () => {
+test('a run sent back to its agent on a ticket with no job raises an alarm and reads as waiting', async () => {
   const db = open(':memory:');
   const lanes = [{ id: 'one', catchAll: true, slots: 2 }];
   db.upsertTicket({ id: 'ABC-1', source: 'test', title: 'Send the audit', job: 'build', intent: 'open' });
@@ -59,7 +59,7 @@ test('a run sent back to its agent on a ticket with no job raises an alarm and d
   assert.equal(alarms.length, 1);
   assert.match(alarms[0].text, /no job is set/);
   assert.equal(alarms[0].count, 1);
-  assert.equal(explainer(db, layoutOf(lanes, 2))(db.ticket('ABC-1')), 'not running: no job is set');
+  assert.equal(explainer(db, layoutOf(lanes, 2))(db.ticket('ABC-1')), 'no job is set');
   db.moveRun('ABC-1#1', ['waiting'], 'cancelled');
   await c.tick();
   assert.equal(db.alarms('ABC-1').length, 0);

@@ -20,7 +20,7 @@ test('a question line longer than 160 characters is kept whole, and a very long 
 test('ask keeps a command verbatim in its own field, not tidied and not screened for symbols', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build', intent: 'open' });
-  ask(db, 'T-1', { text: 'Please run the command below, then say so.', commands: CMD.split(' && '), choices: ['I will run the command', 'Leave the tags'], suggestion: 'I will run the command', evidence: ['npm needs his login'] });
+  ask(db, 'T-1', { need: { kind: 'ticket' }, text: 'Please run the command below, then say so.', commands: CMD.split(' && '), choices: ['I will run the command', 'Leave the tags'], suggestion: 'I will run the command', evidence: ['npm needs his login'] });
   // Each command is its own entry (owner, 2026-12-09: never joined with &&); no single `command` string is stored beside the list.
   assert.equal(db.openQuestion('T-1').body.command, undefined);
   assert.deepEqual(db.openQuestion('T-1').body.commands, CMD.split(' && '));

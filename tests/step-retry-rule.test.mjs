@@ -1,0 +1,234 @@
+// A failed step of no owner class is retried by rule, then gets one fix ticket, and asks no one (owner, 2026-12-23: 43 "Try again" answers
+// in 48 hours). A failure in an owner class is asked at once, with its class.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { executeRun, bundleOf } from '../src/runner.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { unstick } from '../src/unstick.mjs';
+import { layoutOf } from '../src/lanes.mjs';
+import { settleUnneeded } from '../src/questions.mjs';
+import { clearStuckAlarms, handledSince } from '../src/step-fails.mjs';
+
+const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+const SID = 'build/make';
+const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
+const failedWith = (fields = {}, extra = {}) => Object.assign(new Error('agent failed: the API has no such endpoint'), { kind: 'fatal', failed: { reason: 'the API has no such endpoint', tried: 'the v1 and v2 routes', suggestion: 'use the export file', ...fields }, ...extra });
+
+function world(now) {
+  const db = open(':memory:', now ? { now } : {});
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  db.upsertTicket({ id: 'O-1', source: 'local', title: 'An outcome', job: 'review' });
+  db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build', parent: 'O-1', outcome: 'O-1' });
+  return db;
+}
+let serial = 0;
+const startRun = (db, ticket) => {
+  for (const r of db.runsOf(ticket)) if (['waiting', 'running', 'interrupted'].includes(r.state)) db.moveRun(r.id, [r.state], 'cancelled', { reason: 'withdrawn' }); // a withdrawn run, then a new one
+  const run = `${ticket}#${++serial}`;
+  assert.ok(db.startRun({ id: run, ticket, job: 'build', runbook: bundleOf({ build }, 'build') }));
+  return run;
+};
+const resume = (db, run) => db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 });
+const engineOf = (db, agent, withTracker = true) => ({ runbooks: { build }, rules: withTracker ? rules : {}, adapters: { ...(withTracker ? { tracker: local({ db }) } : {}), agent: { run: agent } } });
+const fixesOf = db => db.tickets().filter(t => t.parent === 'O-1' && /^Unblock /.test(t.title ?? ''));
+const stuck = db => db.alarms().filter(a => a.key.startsWith('engine:stuck:'));
+
+test('an agent that ends failed twice and then passes asks no one, and the second try reads the first try\'s reason and what was tried', async () => {
+  const db = world();
+  let calls = 0;
+  const engine = engineOf(db, async () => { if (++calls <= 2) throw failedWith(calls === 2 ? { reason: 'the export file is empty', tried: 'the export route' } : {}); return { status: 'done', result: 'built' }; });
+  let run = startRun(db, 'S-1'), res;
+  for (let i = 0; i < 5; i++) { res = await executeRun(db, run, engine); if (res.state === 'done') break; assert.equal(res.kind, 'retry'); assert.ok(resume(db, run)); }
+  assert.equal(res.state, 'done');
+  assert.equal(calls, 3);
+  assert.equal(db.openQuestion('S-1'), null, 'no question');
+  assert.equal(db.entries('S-1', 'question').length, 0);
+  const told = db.entries('S-1', 'instruction').filter(e => e.key.startsWith(`retry:${run}:${SID}:auto`));
+  assert.equal(told.length, 2);
+  assert.match(told[0].body.text, /try 2 of 4/);
+  assert.match(told[0].body.text, /the API has no such endpoint[\s\S]*the v1 and v2 routes[\s\S]*use the export file[\s\S]*Do not repeat what was tried/, 'the second try reads the first try');
+  assert.match(told[1].body.text, /try 3 of 4[\s\S]*the export file is empty[\s\S]*the export route/);
+  assert.equal(db.keyed('stephandled:S-1:').length, 2, 'what handled each failure is stored');
+  assert.equal(handledSince(db, 'S-1', SID, 'retry').length, 0, 'the count starts again once the step passed');
+});
+
+test('a step that fails on every try runs four times across withdrawn runs, then gets exactly one fix of kind unfinished, and the ticket waits on it', async () => {
+  const db = world();
+  let calls = 0;
+  const engine = engineOf(db, async () => { calls++; throw failedWith(); });
+  let run = startRun(db, 'S-1');
+  for (let i = 1; i <= 4; i++) {
+    const res = await executeRun(db, run, engine);
+    if (i < 4) {
+      assert.equal(res.kind, 'retry');
+      if (i === 2) { assert.ok(db.moveRun(run, ['waiting'], 'cancelled', { reason: 'withdrawn' })); run = startRun(db, 'S-1'); } else assert.ok(resume(db, run));
+    } else assert.equal(res.by, 'fix', 'the fourth failure files the fix and withdraws the run');
+  }
+  assert.equal(calls, 4, 'the step runs four times in all');
+  assert.equal(db.entries('S-1', 'question').length, 0);
+  const [fix, ...more] = fixesOf(db);
+  assert.equal(more.length, 0, 'one fix ticket');
+  assert.equal(fix.title, 'Unblock S-1: its step could not finish');
+  assert.match(fix.body, /S-1[\s\S]*build\/make[\s\S]*the API has no such endpoint[\s\S]*the v1 and v2 routes[\s\S]*use the export file/);
+  assert.deepEqual(db.ticket('S-1').blockers, [fix.id], 'the ticket waits on it');
+  // A repeat of the pass files nothing more, and asks no one.
+  const again = startRun(db, 'S-1');
+  const res = await executeRun(db, again, engine);
+  assert.equal(res.state, 'waiting');
+  assert.equal(fixesOf(db).length, 1, 'no second fix ticket');
+  assert.equal(db.openQuestion('S-1'), null);
+  assert.equal(stuck(db).length, 1, 'one alarm for the ticket and the step');
+  assert.match(stuck(db)[0].text, /S-1[\s\S]*build\/make[\s\S]*no such endpoint/);
+});
+
+test('a fix that failed releases the wait; the step runs again and, when it still breaks, asks no one, files no second fix, doubles the wait and keeps one alarm', async () => {
+  const db = world();
+  const engine = engineOf(db, async () => { throw failedWith(); });
+  let run = startRun(db, 'S-1');
+  for (let i = 0; i < 4; i++) { await executeRun(db, run, engine); resume(db, run); }
+  const [fix] = fixesOf(db);
+  assert.deepEqual(db.ticket('S-1').blockers, [fix.id]);
+  // The fix ticket's own run failed: it is stopped. It holds nothing, and no "Drop the blocker" question is asked.
+  db.upsertTicket({ id: fix.id, source: 'local', job: 'build', repo: 'engine' });
+  db.startRun({ id: `${fix.id}#9`, ticket: fix.id, job: 'build', lane: 'oss', ttl: 60_000, owner: 't' });
+  db.moveRun(`${fix.id}#9`, ['running'], 'failed'); db.refreshStage(fix.id);
+  assert.equal(db.ticket(fix.id).stage, 'stopped');
+  const L = layoutOf([{ id: 'oss', slots: 3, mode: 'live' }], 3, []);
+  await unstick(db, L, {}, {});
+  assert.deepEqual(db.ticket('S-1').blockers, [], 'the blocker is off');
+  assert.equal(db.openQuestion('S-1'), null, 'no question about the blocker');
+  const waits = [];
+  for (let i = 0; i < 3; i++) {
+    run = startRun(db, 'S-1');
+    const res = await executeRun(db, run, engine);
+    assert.equal(res.state, 'waiting');
+    waits.push(res.retryAt - db.now());
+  }
+  assert.equal(fixesOf(db).length, 1, 'no second fix ticket');
+  assert.equal(db.openQuestion('S-1'), null);
+  assert.ok(waits[1] > waits[0] && waits[2] > waits[1], `the wait doubles: ${waits.join(', ')}`);
+  assert.equal(stuck(db).length, 1, 'one alarm');
+});
+
+test('with no place to file, and for a fix ticket that breaks, no question is asked, the step waits longer each time and one alarm is open', async () => {
+  const noPlace = world();
+  const engine = engineOf(noPlace, async () => { throw new Error('disk image is malformed in worktree'); }, false);
+  const waits = [];
+  for (let i = 0; i < 7; i++) {
+    const run = startRun(noPlace, 'S-1');
+    const res = await executeRun(noPlace, run, engine);
+    if (i >= 3) waits.push(res.retryAt - noPlace.now());
+    else assert.equal(res.kind, 'retry');
+  }
+  assert.equal(noPlace.entries('S-1', 'question').length, 0);
+  assert.ok(waits.every((w, i) => !i || w > waits[i - 1]), `longer each time: ${waits.join(', ')}`);
+  assert.equal(stuck(noPlace).length, 1);
+
+  // A fix ticket that breaks files no fix of its own.
+  const db = world();
+  const files = engineOf(db, async () => { throw new Error('disk image is malformed in worktree'); });
+  let run = startRun(db, 'S-1');
+  for (let i = 0; i < 4; i++) { await executeRun(db, run, files); resume(db, run); }
+  const [fix] = db.tickets().filter(t => t.parent === 'O-1' && /^Fix the engine fault/.test(t.title ?? ''));
+  assert.ok(fix, 'the fix of S-1 is filed');
+  for (let i = 0; i < 6; i++) { run = startRun(db, fix.id); await executeRun(db, run, files); }
+  assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title ?? '')).length, 1, 'a fix ticket never gets one of its own');
+  assert.equal(db.entries(fix.id, 'question').length, 0);
+  assert.ok(stuck(db).some(a => a.ticket === fix.id));
+});
+
+test('a person\'s move to Canceled closes the question and clears the alarm', async () => {
+  const db = world();
+  const engine = engineOf(db, async () => { throw new Error('disk image is malformed in worktree'); }, false);
+  for (let i = 0; i < 5; i++) await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.equal(stuck(db).length, 1);
+  const money = world();
+  await executeRun(money, startRun(money, 'S-1'), engineOf(money, async () => { throw failedWith({}, { class: 'money' }); }, false));
+  assert.ok(money.openQuestion('S-1'));
+  for (const d of [db, money]) d.upsertTicket({ id: 'S-1', source: 'local', intent: 'cancelled' });
+  settleUnneeded(money);
+  assert.equal(money.openQuestion('S-1'), null, 'the question closes');
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 0, 'the alarm is cleared');
+});
+
+test('a failure of class money is asked at once with that class, and a step refused with Stop on the outbound screen is not retried', async () => {
+  const db = world();
+  let calls = 0;
+  const res = await executeRun(db, startRun(db, 'S-1'), engineOf(db, async () => { calls++; throw failedWith({}, { class: 'money' }); }));
+  assert.equal(res.asked > 0, true);
+  assert.equal(calls, 1, 'no retry');
+  assert.equal(db.openQuestion('S-1').body.class, 'money');
+  assert.deepEqual(db.openQuestion('S-1').body.choices.map(c => c.label), ['Try again', 'Drop it']);
+
+  const stop = world();
+  let tries = 0;
+  const out = await executeRun(stop, startRun(stop, 'S-1'), engineOf(stop, async () => { tries++; throw Object.assign(new Error('outbound screen refused: a key-shaped line; the owner refused'), { kind: 'fatal', class: 'security' }); }));
+  assert.equal(tries, 1);
+  assert.notEqual(out.kind, 'retry');
+  assert.ok(stop.openQuestion('S-1'), 'asked as before');
+});
+
+test('a step that still fails seven days after its fix ended parks its ticket in Backlog with one note, keeps its alarm and starts no further run', async () => {
+  let clock = 1_800_000_000_000;
+  const db = world(() => clock);
+  const engine = engineOf(db, async () => { throw failedWith(); }, false);
+  let res;
+  for (let i = 0; i < 4; i++) res = await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.equal(db.ticket('S-1').intent ?? 'open', 'open', 'not parked yet');
+  clock += 6 * 86_400_000;
+  await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.notEqual(db.ticket('S-1').intent, 'held');
+  clock += 2 * 86_400_000;
+  await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.equal(db.ticket('S-1').intent, 'held', 'moved to Backlog');
+  const notes = db.entries('S-1', 'note').filter(e => /Moved to Backlog/.test(e.body.text));
+  assert.equal(notes.length, 1);
+  assert.match(notes[0].body.text, /build\/make[\s\S]*no such endpoint/);
+  assert.equal(stuck(db).length, 1, 'the alarm stays');
+  await executeRun(db, startRun(db, 'S-1'), engine);
+  assert.equal(db.entries('S-1', 'note').filter(e => /Moved to Backlog/.test(e.body.text)).length, 1, 'parked once');
+  assert.ok(res);
+});
+
+test('the alarm of a held step goes once its step runs or waits on a look again, not only when it passes', () => {
+  let clock = 1_800_000_000_000; // the alarm and the step share one instant until the clock moves
+  const db = world(() => clock);
+  const run = startRun(db, 'S-1');
+  db.alarm({ key: `engine:stuck:S-1:${SID}`, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  db.setStep(run, SID, 'waiting', { failure: { error: 'x' }, holds: 2, until: { kind: 'time', at: db.now() + 3600_000 } });
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 1, 'a step held on its failure keeps the alarm');
+  db.setStep(run, SID, 'waiting', { thing: { type: 'time', at: db.now() + 3600_000 }, until: { kind: 'time', at: db.now() + 3600_000 } });
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 0, 'a step that waits on a look again is no longer failing');
+});
+
+test('a held step that only runs again clears its alarm with no recovery counted; a pass counts one', () => {
+  let clock = 1_000_000;
+  const db = world(() => clock);
+  const run = startRun(db, 'S-1');
+  const key = `engine:stuck:S-1:${SID}`;
+  db.alarm({ key, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  db.setStep(run, SID, 'running', {});
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 0, 'the alarm is cleared');
+  assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at ?? '[]').length, 0, 'a retry start is no recovery');
+  db.alarm({ key, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  clock += 1000;
+  db.setStep(run, SID, 'done', {});
+  clearStuckAlarms(db);
+  assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at).length, 1, 'a pass is one recovery');
+});
+
+test('the alarm of a step whose ticket is stopped goes with no recovery counted', () => {
+  const db = world(() => 1_000_000);
+  startRun(db, 'S-1');
+  const key = `engine:stuck:S-1:${SID}`;
+  db.alarm({ key, ticket: 'S-1', text: 'S-1: the step build/make keeps failing and is not asked about.' });
+  db.setIntent('S-1', 'cancelled');
+  clearStuckAlarms(db);
+  assert.equal(stuck(db).length, 0, 'the alarm is cleared');
+  assert.equal(JSON.parse(db.alarmRows().find(r => r.key === key).recovered_at ?? '[]').length, 0, 'an ended ticket with a failing step is no recovery');
+});

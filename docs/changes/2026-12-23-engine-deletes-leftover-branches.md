@@ -1,0 +1,1 @@
+A step can now hand the engine a list of leftover branches to delete. The engine deletes a branch only when its name starts with `of/`, its pull request is merged or closed, no open run uses it and its last commit is still on the pull request, and it reports each branch it kept with the reason.

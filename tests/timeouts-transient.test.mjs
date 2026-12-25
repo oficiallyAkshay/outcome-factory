@@ -16,7 +16,7 @@ test('a timed-out gh or git call is a transient fault, not a fatal stop', async 
 
 test('gh and git calls get a short default timeout, a push a longer one', async () => {
   const seen = [];
-  const run = async (cmd, args, opts) => { seen.push([cmd, args[0], opts?.timeout]); return args[0] === 'rev-parse' ? 'abc\n' : ''; };
+  const run = async (cmd, args, opts) => { seen.push([cmd, args[0], opts?.timeout]); return args[0] === 'rev-parse' || args[0] === 'rev-list' ? 'abc\n' : ''; };
   const gh = github({ repo: 'o/r', run, guard });
   await gh.push({ branch: 'b', cwd: '/x' });
   const t = Object.fromEntries(seen.map(([c, a, ms]) => [`${c} ${a}`, ms]));
@@ -78,6 +78,7 @@ test('a short fault that is no outage still fails the step after transientTries'
 test('a rate limit charges no try: a step waits for the reset however often it hits it', async () => {
   const { open } = await import('../src/db.mjs');
   const { runJob } = await import('../src/runner.mjs');
+  const { spreadAt } = await import('../src/spread.mjs');
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-12', source: 'tracker', job: 'build', intent: 'open' });
@@ -85,7 +86,7 @@ test('a rate limit charges no try: a step waits for the reset however often it h
   const limited = () => Object.assign(new Error('GitHub rate limit low'), { rateLimited: true, retryAt: t + 60_000 });
   const runbook = { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }, { id: 'merged', kind: 'wait', until: 'merged' }] };
   const go = () => runJob(db, { run: 'r12', runbook, ticket: db.ticket('T-12'), code: { push: () => { throw limited(); } }, waits: { merged: async () => { throw limited(); } }, policy: { transientTries: 2 } });
-  for (let i = 0; i < 5; i++) { const r = await go(); assert.equal(r.state, 'waiting'); assert.equal(r.retryAt, t + 60_000); t += 61_000; }
+  for (let i = 0; i < 5; i++) { const r = await go(); assert.equal(r.state, 'waiting'); assert.equal(r.retryAt, spreadAt(t + 60_000, 'r12:build/push')); t += 61_000; }
   db.setStep('r12', 'build/push', 'done', 'ok');
   for (let i = 0; i < 5; i++) { assert.equal((await go()).state, 'waiting'); t += 61_000; }
 });

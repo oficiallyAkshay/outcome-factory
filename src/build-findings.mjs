@@ -2,9 +2,9 @@
 // owner's call, and none was asked or filed). Each finding that needs the owner becomes one question of its own, on a gate ticket
 // beside the build, on the build's line; each other finding becomes a build ticket there. The finding key keeps both to one each: a
 // second run, or the outcome review that finds them unasked in a child's report, asks and files nothing again.
-import { fileChild } from './child.mjs';
+import { fileChild, knownRepo } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
-import { findingsOf, labelOf, plainOf } from './picks.mjs';
+import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
 
@@ -19,6 +19,39 @@ export const gateFailed = out => /^fail(?:ed)?$/i.test(String(out?.gate ?? '').t
 // A finding the build left to the owner says so in its `needsOwner` field. Its words decide nothing.
 export const needsOwner = f => f?.needsOwner === true;
 export const NEEDS_BACK = names => `Your result has "gate": "fail" and these findings have no "needsOwner" field: ${names.map(n => `"${n}"`).join('; ')}. Give "needsOwner": true on each finding that is the owner's call and "needsOwner": false on each other one. Send the whole RESULT line again.`;
+
+// An audit result ranks its findings (`rank`: 1 is the most serious, each number once) and lists each finding it dropped in `dropped`,
+// one entry { key, reason } each (an empty list says it dropped none). The engine stores both and sends a result without them back once.
+export function rankFaults(out, found) {
+  const faults = [], ranks = found.map(f => f.rank);
+  if (found.length && (ranks.some(r => !Number.isInteger(r) || r < 1) || new Set(ranks).size !== ranks.length)) faults.push('"rank": give each finding its own whole number from 1, the most serious first');
+  if (!Array.isArray(out?.dropped)) faults.push('"dropped": a list of the findings you dropped, one { "key", "reason" } each, or [] when you dropped none');
+  else if (out.dropped.some(d => !d || typeof d !== 'object' || !String(d.key ?? d.title ?? '').trim() || !String(d.reason ?? '').trim())) faults.push('"dropped": each entry needs a "key" and a "reason"');
+  return faults;
+}
+export const RANK_BACK = faults => `An audit result ranks its findings and gives the reason for each finding it dropped. Yours lacks: ${faults.join('; ')}. Send the whole RESULT line again with the fields.`;
+
+// An owner's question has four parts (ticket OSS-4193): a title of at most 12 plain words that asks one question, its impact, what he
+// decides and why it is his, and two choices with what each changes for him, the recommended one first. No path, code, ticket id or
+// run id shows in them: those stay in the evidence. A finding that lacks a part goes back to its run once, with the part named.
+const IDS = /\b[A-Z][A-Z0-9]+-\d+\b|#\d+\b/;
+const noCode = t => !TECH.test(t) && !IDS.test(t);
+const words = t => String(t ?? '').trim().split(/\s+/).filter(Boolean).length;
+const impactOf = f => /\b(?:Impact|Result):\s*(\S[^]*)/i.exec(f.plain ?? '')?.[1]?.split(/\b(?:Expected|Fix):/i)[0].trim() ?? '';
+export const QUESTION_WORDS = 12;
+export function questionFaults(f) {
+  const faults = [], q = f.question ?? '';
+  if (!q || !q.endsWith('?') || words(q) > QUESTION_WORDS) faults.push(`"question": one question of at most ${QUESTION_WORDS} plain words that ends with "?" and names the result`);
+  if (impactOf(f).length < 8) faults.push('"problem": start the impact with "Impact:" and say what goes wrong now, with a real number or the effect he feels');
+  if (!f.decides) faults.push('"decides": one sentence on what he decides and why it is his call');
+  if (!f.ifFix) faults.push('"ifFix": what picking "Fix it" changes for him');
+  if (!f.ifKeep) faults.push('"ifKeep": what picking "Keep it as it is" changes for him');
+  if (![FIX_IT, KEEP].includes(f.suggestion)) faults.push(`"suggestion": "${FIX_IT}" or "${KEEP}", your recommendation`);
+  const dirty = [['title', f.title], ['question', q], ['problem', f.plain], ['decides', f.decides], ['ifFix', f.ifFix], ['ifKeep', f.ifKeep]].filter(([, t]) => t && !noCode(t)).map(([k]) => k);
+  if (dirty.length) faults.push(`${dirty.map(k => `"${k}"`).join(', ')} hold a file path, code, ticket id or run id: put those in "detail" and say it in plain words`);
+  return faults;
+}
+export const QUESTION_BACK = list => `The owner reads each question as four parts: a short question, its impact, what he decides, and two choices with what each changes for him, the recommended one first. These findings lack a part: ${list.map(([f, x]) => `"${f.key}": ${x.join('; ')}`).join(' | ')}. Use short sentences, the active voice and one word for one meaning. Send the whole RESULT line again with the parts as fields of each finding.`;
 
 const holderOf = (db, ticket) => (ticket.parent && db.ticket(ticket.parent) ? ticket.parent : ticket.id);
 const lineOf = ticket => [ticket.line].flat().find(x => Number.isInteger(x) && x >= 1) ?? null;
@@ -38,11 +71,15 @@ export async function askBuildFindings(db, adapters, rules, ticket, found) {
     const gate = await fileChild(db, adapters, holder, { key: made, title: `Your call: ${label}`.slice(0, 200), kind: 'gate', line, body: `${f.text}\n\nFound by ${ticket.id}.` });
     if (!db.entries(gate, 'question').length) {
       const plain = plainOf(f, label) || label;
-      await raise(db, gate, { ...titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain), quoted: true, class: 'owner',
+      const sure = !questionFaults(f).length, keep = f.suggestion === KEEP;
+      const fix = { label: FIX_IT, description: sure ? f.ifFix : `One build ticket is filed under ${holder} to fix it.`, ...(isRef(f.image) ? { image: f.image } : {}) };
+      const stay = { label: KEEP, description: sure ? f.ifKeep : 'Nothing is filed. It stays as it is now.' };
+      const asked = sure ? titleBody(f.question, 'Fix this finding, or keep it as it is?', `Impact: ${impactOf(f)}\nYou decide: ${f.decides}`)
+        : titleBody(`${label}: fix it, or keep it as it is?`, 'Fix this finding of the build, or keep it as it is?', plain);
+      await raise(db, gate, { need: { kind: 'ticket' }, ...asked, quoted: true, class: 'owner',
         suggestion: f.suggestion && [FIX_IT, KEEP].includes(f.suggestion) ? f.suggestion : FIX_IT, evidence: [`${ticket.id}: ${f.text}`],
         ...(f.picture ? { attachments: [f.picture] } : {}),
-        choices: [{ label: FIX_IT, description: `One build ticket is filed under ${holder} to fix it.`, ...(isRef(f.image) ? { image: f.image } : {}) },
-          { label: KEEP, description: 'Nothing is filed. It stays as it is now.' }] }, adapters, rules);
+        choices: keep ? [stay, fix] : [fix, stay] }, adapters, rules);
     }
     db.addEntry({ ticket: ticket.id, kind: 'buildask', key, body: { text: `Asked the owner about "${label}" on ${gate}.`, ask: gate, holder, line, finding: f } });
     asked.push(gate);
@@ -98,13 +135,16 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 
 // A build that closes Done while it leaves part of its Done when open puts that part in its `leftOut` list, one entry each (live,
 // 2026-12-20: a build closed Done with "not built" parts on no ticket). The engine reads that list and nothing in the prose of
-// `result`: the words of a report are for people. An entry is a text, or { part, ticket, plan }: `ticket` names an open ticket that
-// already holds the part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
-const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
+// `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
+// runs), own (the ticket's own Done when) or new (separate work, filed in `repo`). `ticket` names an open ticket that already holds the
+// part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
-export function undoneParts(out) {
+export const STATES = ['running', 'own', 'new'];
+export function undoneEntries(out) {
   if (out?.status !== 'done') return [];
-  return [...new Set(listed(out).filter(e => !e.ticket && !e.plan).map(e => e.part))];
+  const seen = new Set();
+  return listed(out).filter(e => !e.ticket && !e.plan && !seen.has(e.part) && seen.add(e.part));
 }
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
@@ -119,45 +159,26 @@ export function leftOutParts(r) {
 }
 export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
 
-// A part left undone that says the same as the ticket's own Done when (or its title) is no new ticket: filed, it is a copy of the
-// ticket, and a ticket filed from a part left undone has that part as its Done when, so it would file itself again at each end
-// (live, 2026-12-22: three tickets in a row for one long job). It says the same when it shares 60% of its words with one line, and
-// two of them (every one, when it has fewer).
-// The words of a line, cut to four letters, without the small ones: what ownPart compares.
-const SMALL = new Set('this that with from have been will were when each both into them they their there which what also only more still open done left part parts ticket tickets line lines'.split(' '));
-const stems = s => new Set((String(s ?? '').toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter(w => !SMALL.has(w)).map(w => w.slice(0, 4)));
+// A new part whose text equals the ticket's title or one of its Done-when lines exactly is a copy of the ticket: filed, it would file
+// itself again at each end (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
 const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /;
-export function ownPart(ticket, part) {
-  const want = [...stems(part)];
-  if (!want.length) return false;
-  const lines = [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)];
-  return lines.some(l => { const have = stems(l), n = want.filter(w => have.has(w)).length; return n >= Math.min(2, want.length) && n >= 0.6 * want.length; });
-}
+const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.;]+$/, '').trim();
+export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
-// A build with no repository of its own (an outcome's) files each part in the repositories of the tickets the part names, one ticket
-// for each; a part that names none is left to src/child.mjs repoFrom (the tickets on its Done-when line, if they share one), and only
-// with no answer there is the owner asked (live, 2026-12-22: two parts filed with no repository, each asked).
-const namedRepos = (db, adapters, ticket, part) => {
-  const known = Array.isArray(adapters.repos) ? adapters.repos : null;
-  const ids = [...new Set(part.match(/\b[A-Z][A-Z0-9]*-\d+\b/g) ?? [])].filter(id => id !== ticket.id);
-  return [...new Set(ids.map(id => db.ticket(id)?.repo).filter(r => r && (!known || known.includes(r))))];
-};
-export async function fileUndone(db, adapters, ticket, parts) {
+// Each new part is filed in the repository its entry names (`repo`): no other field and no word of it chooses one.
+export async function fileUndone(db, adapters, ticket, entries) {
   const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [];
-  for (const part of parts) {
-    const repos = ticket.repo ? [ticket.repo] : namedRepos(db, adapters, ticket, part);
-    for (const repo of repos.length ? repos : [null]) {
-      const key = `undone:${ticket.id}:${slugOf(part)}${repos.length > 1 ? `:${repo}` : ''}`, where = repos.length > 1 ? ` (${repo})` : '';
-      const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone${where}: ${part}`.slice(0, 200), line, repo,
-        body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
-      db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
-      filed.push({ id, part });
-    }
+  for (const { part, repo } of entries) {
+    const key = `undone:${ticket.id}:${slugOf(part)}`;
+    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: knownRepo(repo, adapters.repos, adapters.repoInfo, ticket.repo),
+      body: `${ticket.id} closed with this part of its Done when not built: ${part}.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n## Done when\n- ${part}` });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: `undone-filed:${ticket.id}:${id}`, body: { text: `Filed ${id} for the part left undone: ${part}` } });
+    filed.push({ id, part });
   }
   return filed;
 }

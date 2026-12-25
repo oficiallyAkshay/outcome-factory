@@ -6,7 +6,9 @@ import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
-import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR } from '../src/secrets.mjs';
+import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
+import { remoteCall } from '../adapters/agent/remote.mjs';
+import { EventEmitter } from 'node:events';
 
 const VALUE = 'made-up-read-key-0000aaaa', ID = 'made-up-project-77';
 const ITEM = { env: 'ANALYTICS_KEY', vault: 'Shared', item: 'Analytics (US, project 1)', field: 'read key' };
@@ -83,4 +85,83 @@ test('the read runs with no prompt: with no token it fails with a plain reason a
   // A failed read never prints the token.
   const failed = opReader({ env: { [TOKEN_VAR]: 'made-up-token' }, run: async () => { throw new Error('op exited 1: bad token made-up-token'); } });
   await assert.rejects(failed(ITEM), e => /op could not read/.test(e.message) && !e.message.includes('made-up-token'));
+});
+
+const GRANT = [{ env: 'SERVICE_KEY', vault: 'Shared', item: 'Test sign-in', field: 'key' }];
+const fakeVault = { 'Test sign-in/key': 'made-up-grant-value-9999' };
+const grantReader = async ({ item, field }) => { const v = fakeVault[`${item}/${field}`]; if (v === undefined) throw new Error(`"${item}" isn't an item in any vault`); return v; };
+
+test('a step gets the item its repository is allowed, is refused any other, and a step on a cell gets the value in the job environment only', async () => {
+  assert.deepEqual(grantOf({ site: GRANT }, 'site'), GRANT);
+  assert.deepEqual(grantOf({ site: GRANT }, 'other'), [], 'a repository with no entry is allowed nothing');
+  assert.deepEqual(grantOf({ site: GRANT }, 'constructor'), []);
+  const got = await grantedEnv(GRANT, { vaults: ['Shared'], reader: grantReader, repo: 'site' });
+  assert.deepEqual(got, { SERVICE_KEY: 'made-up-grant-value-9999' });
+  const get = guardedReader(GRANT, ['Shared'], grantReader);
+  await assert.rejects(get({ vault: 'Shared', item: 'Other item', field: 'key' }), /is not named/);
+  // A step on a Railway cell: the job command gets the value in its environment and the variable name in its arguments.
+  const spawned = [];
+  const spawner = (cmd, args, opts) => {
+    spawned.push({ args, env: opts.env });
+    const c = new EventEmitter(); c.pid = 0; c.stdout = new EventEmitter(); c.stderr = new EventEmitter();
+    c.stdin = Object.assign(new EventEmitter(), { end: () => setImmediate(() => { c.stdout.emit('data', 'ok'); c.emit('close', 0); }) });
+    return c;
+  };
+  const out = await remoteCall({ cmd: ['jobs'], repo: 'site', branch: 'b', prompt: 'do the work', timeoutMs: 60_000, host: 'https://cell.example', secrets: got, spawner });
+  assert.equal(out, 'ok');
+  assert.equal(spawned[0].env.SERVICE_KEY, 'made-up-grant-value-9999');
+  assert.ok(spawned[0].args.includes('--secret-env') && spawned[0].args.includes('SERVICE_KEY'));
+  assert.ok(!spawned[0].args.some(a => a.includes('made-up-grant-value')), 'the value is in no argument');
+});
+
+test('the value is in no prompt, log, board row or commit, and the missing item asks once by name without a value', async () => {
+  const prompts = [];
+  const run = async (cmd, args) => { prompts.push(args.join(' ')); return result('RESULT: {"status":"done","result":"read"}'); };
+  const db = open();
+  db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
+  const agent = cliAgent({ run, secretVaults: ['Shared'] }, { secretReader: grantReader, grant: GRANT, repoName: 'site' });
+  await agent.run({ db, run: 'r2', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} });
+  const stored = db.runInputs('r2').map(i => String(db.blob(i.hash).data)).join('\n');
+  assert.ok(!prompts.join('\n').includes('made-up-grant-value'), 'no prompt or argument holds the value');
+  assert.ok(!stored.includes('made-up-grant-value'));
+  assert.equal(mask('log made-up-grant-value-9999'), `log ${MASK}`, 'the value is masked in a log line, a comment and a commit message');
+  const gone = cliAgent({ run: async () => assert.fail('the agent never starts'), secretVaults: ['Shared'] }, { secretReader: grantReader, grant: [{ ...GRANT[0], item: 'Absent' }], repoName: 'site' });
+  const e = await gone.run({ db, run: 'r3', step: { id: 'a' }, index: 'i.md', ticket, outputs: {} }).catch(x => x);
+  assert.equal(e.blocked, true);
+  assert.equal(e.noMove, true);
+  assert.match(e.question.text, /"Absent"/);
+  assert.equal(e.question.class, 'accounts');
+  assert.ok(e.question.text.length <= 120);
+});
+
+test('after a refusal for the read limit, ten more reads make no call to 1Password and one alarm shows it', async () => {
+  forgetLimit();
+  const alarms = [], calls = [];
+  onLimit(a => alarms.push(a));
+  let t = 1_000_000;
+  const run = async (cmd, args) => { calls.push(args[2]); throw new Error('[ERROR] Too many requests. Your client has been rate-limited. Try again in  seconds.'); };
+  const read = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, now: () => t });
+  const ref = { vault: 'Shared', item: 'Railway token', field: 'credential' };
+  await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  for (let i = 0; i < 10; i++) await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  assert.equal(calls.length, 1);
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /is tried before 1970-01-01T01:16:40/);
+  assert.ok(limitHeld(t));
+  t += 2 * 3600_000; // after the end, one read is tried again
+  await assert.rejects(read(ref), e => e.limited);
+  assert.equal(calls.length, 2);
+  onLimit(null); forgetLimit();
+});
+
+test('the count of reads names the reader and the item, never a value', async () => {
+  forgetLimit();
+  const run = async () => 'made-up-secret-value-9';
+  const a = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'step-grants' });
+  const b = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'railway-token' });
+  await a(ITEM); await a(ITEM); await b({ vault: 'Shared', item: 'Railway token', field: 'credential' });
+  const counts = readCounts();
+  assert.deepEqual(counts, { 'step-grants | Shared / Analytics (US, project 1)': 2, 'railway-token | Shared / Railway token': 1 });
+  assert.ok(!JSON.stringify(counts).includes('made-up-secret-value-9'));
+  forgetLimit();
 });

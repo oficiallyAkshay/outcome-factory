@@ -45,21 +45,6 @@ export function planCrossingFix(tickets, home = null) {
   return { conversions, skipped };
 }
 
-// Counts and ids only, for the report: links converted, outcome links made, tickets that newly wait, and the skipped loops.
-export function crossingReport({ conversions, skipped }) {
-  const waits = [...new Set(conversions.flatMap(c => c.newlyWait))];
-  return {
-    linksConverted: conversions.reduce((n, c) => n + c.links.length, 0),
-    outcomeLinks: conversions.filter(c => !c.had).length,
-    newlyWait: waits.length,
-    skipped: skipped.length,
-    lines: [
-      ...conversions.map(c => `${c.waiter} waits on ${c.blocker}: replaces ${c.links.map(l => `${l.waiter}->${l.blocker}`).join(', ')}; newly wait: ${c.newlyWait.length}`),
-      ...skipped.map(s => `skipped ${s.waiter} waits on ${s.blocker} (${s.links.map(l => `${l.waiter}->${l.blocker}`).join(', ')}): ${s.why}`),
-    ],
-  };
-}
-
 // Each open link between tickets of two outcomes that has `home` at an end of its outcome link: the ticket under `home` moves to the
 // other end's outcome. A move that would loop, or that the tracker cannot make, is not made: the link stays and the ticket says why.
 // Returns { moved, skipped, failed } (the same shape as the outcome-link conversion's failures).
@@ -125,7 +110,7 @@ export async function setBlockers(db, tracker, id, { add = [], remove = [] }, ho
   try { for (const x of add) await tracker?.block?.(x, t.id); for (const x of remove) await tracker?.unblock?.(x, t.id); }
   catch (e) { throw httpError(502, `the tracker did not take it: ${String(e.message ?? e).slice(0, 160)}`); }
   const cur = db.ticket(t.id);
-  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) });
+  db.upsertTicket({ id: cur.id, source: cur.source, blockers: [...new Set([...(cur.blockers ?? []), ...add])].filter(x => !remove.includes(x)) }, { by: 'engine' });
   return db.ticket(t.id);
 }
 
