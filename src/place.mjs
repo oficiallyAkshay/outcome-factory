@@ -5,7 +5,7 @@
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
-import { burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
+import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
 import { macSeen, engineBound } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
@@ -53,6 +53,7 @@ export function cells(db) {
   }
   const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
   dropMarks(db);
+  for (const key of db.kvKeys(MOVED)) if (!KEPT.includes(db.run(key.slice(MOVED.length))?.state)) db.kvDelete(key);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
     if (open.has(id)) { if (db.kv(key) !== STAYS) far.add(id); }
@@ -195,6 +196,7 @@ export function goOn(db, run, at, go, away = false) {
   return db.tx(() => {
     if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at) || !go()) return false;
     if (at.remote) db.kv(`${GOES}${run.id}`, db.now());
+    db.kvDelete(`${MOVED}${run.id}`);
     return true;
   });
 }

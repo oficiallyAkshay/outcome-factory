@@ -18,10 +18,17 @@ export function leaveFar(db, runId) {
 // The run's steps from now on run on this machine, in a local cell, and no fault of a job there places it away again: a step
 // that rewrites its branch (a rebase on main, one commit on top of main) needs a force push, and the job service on the other
 // machine refuses every one by design. A run that was never placed away keeps no record: it is local as it is.
+//
+// The move takes no local cell by itself: the run holds the mark MOVED until the controller admits it (src/place.mjs goOn, which asks
+// roomHere as it does for a run that resumes). The runner makes a run with the mark wait before its next agent step, so it gives its
+// cell back and the card says what it waits for (live, 2026-12-25: three runs moved to a Mac in one second with 1 local slot and 5 jobs).
+export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved to this machine and has not been given a local cell
+export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 export function stayHere(db, runId) {
   if (!isAway(db, runId)) return false;
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
+  db.kv(`${MOVED}${runId}`, db.now());
   return true;
 }
 
