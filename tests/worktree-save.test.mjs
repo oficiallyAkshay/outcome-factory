@@ -84,7 +84,6 @@ test('save takes in a branch the other machine moved on, then pushes: the save i
     return exec(cmd, args, o);
   };
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
-  const b7 = branchFor('T-7');
   const path = await wt.open('T-6#1', 'T-6');
   const b6 = branchFor('T-6');
   g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b6}`);
@@ -102,6 +101,7 @@ test('save takes in a branch the other machine moved on, then pushes: the save i
 });
 
 test('save keeps its own lines when the other machine moved the branch and edited the same file', async () => {
+  const b7 = branchFor('T-7');
   const root = mkdtempSync(join(tmpdir(), 'of-save-clash-'));
   const repo = join(root, 'repo'), remote = join(root, 'remote.git'), other = join(root, 'other');
   mkdirSync(repo);
@@ -119,7 +119,6 @@ test('save keeps its own lines when the other machine moved the branch and edite
     return exec(cmd, args, o);
   };
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
-  const b7 = branchFor('T-7');
   const path = await wt.open('T-7#1', 'T-7');
   g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b7}`);
   g(root, 'clone', '-q', remote, other);
