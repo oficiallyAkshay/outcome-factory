@@ -121,6 +121,21 @@ test('a saved commit that is on neither side raises one alarm that names it, and
   assert.equal(existsSync(r.wt.path('R-2')), false);
 });
 
+test('a lost newest saved commit falls back to an older saved entry that is reachable, and the alarm clears', async () => {
+  const r = rig();
+  const main = g(r.repo, 'rev-parse', 'origin/main').trim();
+  r.db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-0:1', body: { run: 'R-0', cause: 'withdrawn:order', head: main, files: [], commits: [main] } });
+  await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  g(r.origin, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'branch', '-D', 'of/b-cd4a8a25abc2');
+  g(r.repo, 'reflog', 'expire', '--expire=now', '--all'); g(r.repo, 'gc', '-q', '--prune=now');
+  r.db.alarm({ key: 'saved:missing:saved:R-1:1', ticket: 'T-1', text: 'lost' });
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
+  assert.ok(existsSync(got.path));
+  assert.equal(r.db.entries('T-1', 'resumed')[0].body.saved, 'saved:R-0:1');
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+});
+
 test('a saved entry with no files and no commits resumes with nothing to carry; a branch already in main starts from main', async () => {
   const r = rig();
   await stop(r, 'R-1', {});
