@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { faultSoon, healed, FAIL_STREAK } from '../src/engine-alarm.mjs';
+import { faultSoon, healed, FAIL_STREAK, FAIL_MS } from '../src/engine-alarm.mjs';
 
 const fakeDb = () => { const a = new Set(); return { a, alarm: ({ key }) => a.add(key), clearAlarm: key => a.delete(key), kv: () => null, now: () => 1 }; };
 
@@ -11,8 +11,16 @@ test('a failure alarms only at the third in a row, and a success starts the coun
   healed(db, 'streak-test');
   for (let i = 1; i < FAIL_STREAK; i++) faultSoon(db, 'streak-test', new Error('x'));
   assert.equal(db.a.size, 0);
-  faultSoon(db, 'streak-test', new Error('x'));
+  faultSoon(db, 'streak-test', new Error('x'), Date.now() + FAIL_MS);
   assert.deepEqual([...db.a], ['engine:streak-test']);
+});
+
+test('failures within one short blip never alarm, however many; they alarm once they last', () => {
+  const db = fakeDb();
+  for (let i = 0; i < 10; i++) faultSoon(db, 'blip-test', new Error('x'), 1000 + i * 30_000); // 10 failures in 4.5 minutes
+  assert.equal(db.a.size, 0);
+  faultSoon(db, 'blip-test', new Error('x'), 1000 + FAIL_MS);
+  assert.deepEqual([...db.a], ['engine:blip-test']);
 });
 
 test('a fault raised again with the same text at each start leaves the standing alarm and its count alone', async () => {

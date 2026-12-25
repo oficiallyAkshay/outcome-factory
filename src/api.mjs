@@ -50,7 +50,7 @@ import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
-import { fileFiling, planTeam } from './filing-door.mjs';
+import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
 import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
@@ -1056,7 +1056,8 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       // An outside tracker connected: the outcome is filed there first, under its id (src/outcomes.mjs fileGoal); the key is kept after.
       if (db.tracker()) {
         const job = tracker?.parentJob ?? outcomeJob;
-        const t = await fileGoal(db, tracker, g, { key: ck, job, stream, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
+        const teamFrom = streamTeam(db, stream, { inStream: s => [...board(db, L, db.tickets()).place.values()].filter(p => p.lane === s).map(p => p.id), parentJob: job || REVIEW_JOB }) ?? undefined;
+        const t = await fileGoal(db, tracker, g, { key: ck, job, stream, teamFrom, proofs: b.proofs?.length ? b.proofs : null, machines: withEngine(rules.filing?.machines) });
         writeReasons(db, t.id, b.reasons, doneWhenDetail(g.body).map(l => l.text));
         if (evKey) db.addEvent({ key: evKey, source: 'ui', type: 'goal', ticket: t.id, payload: { text: g.body, repo: g.repo } }, { handled: true });
         return json(res, 201, view(t.id));

@@ -31,6 +31,7 @@ const ALLOWED = {
   'src/agent-push.mjs': 'pushes from a job step: ' + JOB,
   'src/caller.mjs': 'reads the process table: ' + LOCAL,
   'src/controller.mjs': 'starts the job processes: ' + JOB,
+  'src/db.mjs': 'runs gzip on a database copy: ' + LOCAL,
   'src/engine.mjs': 'passes the command runner to the adapters it builds and runs the version command of a job: ' + JOB,
   'src/fault-record.mjs': 'reads the local git log for a fault record: ' + LOCAL,
   'src/impact.mjs': 'reads the diff of a branch locally: ' + LOCAL,

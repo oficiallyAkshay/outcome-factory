@@ -534,15 +534,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       await git('fetch', '--quiet', cfgRemote, p.headRefOid);
       // Down from the head, each commit is a pictures commit or the saver's "of: unfinished" commit (one parent). The chain ends on ours, or
       // on GitHub's update of it (a merge or a replay of the base): the branch goes back to that commit, and the merge waits for its checks.
-      let at = p.headRefOid, steps = 0;
+      let at = p.headRefOid, steps = 0, lifted = 0;
       for (; at !== ours && steps < 10; steps++) {
+        // GitHub's clean updates of the branch can sit on top of the pictures commit (the update came after the push of the pictures).
+        const low = await updatedFrom(ours, at, p.baseRefName, true);
+        if (low && low !== at && low !== ours) { at = low; continue; }
         const pics = await picturesCommit(a => run('git', a), cwd ?? '.', at);
-        if (pics) { at = pics.parent; continue; }
+        if (pics) { at = pics.parent; lifted++; continue; }
         const [subject, parents = ''] = String(await git('log', '-1', '--format=%s%x00%P', at)).replace(/\n$/, '').split('\0');
         if (subject !== UNFINISHED_MARK || !/^\S+$/.test(parents.trim())) break;
-        at = parents.trim();
+        at = parents.trim(); lifted++;
       }
-      if (!steps || at === p.headRefOid) return false;
+      if (!lifted || at === p.headRefOid) return false;
       if (at !== ours && !(await updatedFrom(ours, at, p.baseRefName) || await rebasedFrom(ours, at, p.baseRefName) || await updatedAfterRebase(ours, at, p.baseRefName))) return false;
       await put('git.push', `restore:${p.headRefName}:${p.headRefOid}`, () => git('push', '-q', `--force-with-lease=refs/heads/${p.headRefName}:${p.headRefOid}`, cfgRemote, `${at}:refs/heads/${p.headRefName}`));
       return true;
@@ -858,9 +861,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const { failing, pending } = summarizeChecks(rollup);
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
       const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
-      const missing = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
+      const running = absent.length > 0 && summarizeChecks(p.statusCheckRollup ?? []).pending.length > 0;
+      const missing = running ? [] : absent;
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND',
-        checks: { failing, pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
@@ -1053,6 +1059,17 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         text = cut.join('\n');
       }
       return text;
+    },
+    // A head no workflow ever started a run for (the push event was lost): closing and reopening the pull request sends the
+    // pull_request event again. Done only when the host holds no run at all for the head; true when it was done.
+    async startChecks(number) {
+      const p = await prView(number, 'headRefOid,state');
+      if (!p?.headRefOid || String(p.state).toUpperCase() !== 'OPEN') return false;
+      const runs = await runsOf(p.headRefOid);
+      if (!runs || runs.size) return false;
+      await put('pr.close', `restart:${number}:${p.headRefOid}`, () => gh('pr', 'close', String(number)));
+      await put('pr.reopen', `reopen:${number}:${p.headRefOid}`, () => gh('pr', 'reopen', String(number)));
+      return true;
     },
     async rerunFailed(number) {
       const rollup = await rollupOf(number);
