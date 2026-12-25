@@ -80,7 +80,10 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
 test('a saved commit the outbound screen stops pushes nothing, and the step runs on this machine', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
-  const out = await go(w, { words: async () => [/bluefalcon/i] });
+  const words = async () => [/bluefalcon/i];
+  await assert.rejects(go(w, { words }), e => e.lacks === true && /waits for a free local slot/.test(e.message));
+  assert.deepEqual(w.here, [], 'no agent started here before the local slot is asked for');
+  const out = await go(w, { words });
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
@@ -91,28 +94,31 @@ test('a saved commit the outbound screen stops pushes nothing, and the step runs
   assert.equal(w.db.entries('T-1', 'saved')[0].body.folded, undefined, 'the entry is as it was');
 });
 
-test('a kept picture keeps the step on this machine, with the reason', async () => {
+test('a kept picture goes nowhere, the step still goes to the other machine, and the brief names the picture', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'the work\n', '.proof/shot.png': Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 1, 2]) });
   const out = await go(w);
   assert.equal(out.status, 'done');
-  assert.deepEqual(w.jobs(), []);
-  assert.deepEqual(w.here, ['claude']);
-  assert.equal(w.db.kv(`${PLACE}T-1#1`), STAYS);
-  assert.match(w.db.entries('T-1', 'note').map(e => e.body.text).join('\n'), /\.proof\/shot\.png is not text/);
-  assert.equal(w.db.entries('T-1', 'resumed').at(-1).body.notes, 'on this machine');
+  assert.deepEqual(w.here, [], 'no agent ran on this machine');
+  assert.equal(w.jobs().length, 1);
+  assert.match(w.jobs()[0], /- \.proof\/shot\.png \(it is not text\)/);
+  assert.equal(w.db.kv(`${PLACE}T-1#1`), 'remote');
+  assert.equal(w.db.entries('T-1', 'resumed').at(-1).body.notes, 'in prompt');
 });
 
-test('notes past the budget, a note that is no text and a kept file outside the notes keep the step on this machine', async () => {
+test('a picture, a cache file and notes over the limit are left behind with a line each, and none ties the step to this machine', async () => {
   const root = mkdtempSync(join(tmpdir(), 'of-notes-')), kept = join(root, 'k');
-  mkdirSync(join(kept, '.proof'), { recursive: true });
-  writeFileSync(join(kept, '.proof/big.md'), randomBytes(1500).toString('base64')); writeFileSync(join(kept, 'src.txt'), 'held back\n');
+  mkdirSync(join(kept, '.proof'), { recursive: true }); mkdirSync(join(kept, '.cache'), { recursive: true });
+  writeFileSync(join(kept, '.proof/big.md'), randomBytes(1500).toString('base64')); writeFileSync(join(kept, '.proof/small.md'), 'SMALL\n');
+  writeFileSync(join(kept, '.proof/shot.png'), Buffer.from([0x89, 0x50, 0, 1])); writeFileSync(join(kept, '.cache/answer.json'), '{}');
   const file = (path, where = 'kept') => ({ path, where });
-  const r = keptNotes({ saved: { kept, files: [file('.proof/big.md')] }, room: 1000 });
-  assert.equal(r.how, 'on this machine'); assert.match(r.reason, /bytes \(\d+ compressed\), over the 1000/);
-  assert.match(keptNotes({ saved: { kept, files: [file('src.txt')] } }).reason, /no note/);
-  assert.match(keptNotes({ saved: { kept, files: [file('.proof/gone.md')] } }).reason, /cannot be read/);
-  assert.equal(keptNotes({ saved: { kept, files: [file('.proof/big.md')] } }).how, 'in prompt');
+  const r = keptNotes({ saved: { kept, files: ['.proof/small.md', '.proof/big.md', '.proof/shot.png', '.cache/answer.json', '.proof/gone.md'].map(f => file(f)) }, room: 1000 });
+  assert.equal(r.how, 'in prompt');
+  assert.deepEqual(r.files.map(f => f.name), ['.proof/small.md']);
+  assert.deepEqual(r.left.map(l => l.name), ['.proof/shot.png', '.cache/answer.json', '.proof/gone.md', '.proof/big.md']);
+  assert.match(r.text, /- \.proof\/big\.md \(it is 2000 bytes and only \d+ are left/);
+  assert.match(r.text, /- \.cache\/answer\.json \(it is no note of the run\)/);
+  assert.match(r.text, /- \.proof\/gone\.md \(it cannot be read\)/);
   assert.equal(keptNotes({ saved: { files: [file('work.txt', 'commit')] } }).how, 'none');
   assert.equal(keptNotes({ saved: null }).how, 'none');
 });

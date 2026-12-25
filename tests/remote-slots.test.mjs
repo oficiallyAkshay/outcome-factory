@@ -887,7 +887,10 @@ test('a run placed there for an archived repository runs its step here, asks nob
       return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
     } });
   try {
-    const out = await agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    const go = () => agent.run({ db: rig.db, run: 'T-1#1', step: { id: 'review' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go(), e => e.lacks === true && e.blocked === undefined && /waits for a free local slot/.test(e.message));
+    assert.deepEqual(rig.here, [], 'no agent started before the local slot is asked for');
+    const out = await go();
     assert.equal(out.status, 'done', 'no fault and no question to the owner');
     assert.equal(out.result, 'ran here');
     assert.deepEqual(w.said(), [], 'no job went to the other machine');

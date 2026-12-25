@@ -211,6 +211,12 @@ test('gateNoFindings: a failed gate that names no finding fails the step', () =>
   assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c), GO);
 });
 
+test('gateNoFindings: a failed gate whose open work is in leftOut goes on to the undone check, in a redo too', () => {
+  const out = { status: 'done', gate: 'fail', leftOut: [{ part: 'carry on with the merge', state: 'own' }] };
+  assert.deepEqual(entry('gateNoFindings')(mk({ out }).c), GO);
+  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', leftOut: [] } }).c).fail.shape, true);
+});
+
 test('noFindingsNote: a plain "no findings" is noted', () => {
   const { c, db } = mk({ required: 'must', out: { status: 'done', findings: [], result: 'Nothing wrong.' } });
   assert.deepEqual(entry('noFindingsNote')(c), GO);
