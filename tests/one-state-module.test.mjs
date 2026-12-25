@@ -3,9 +3,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { OPEN_RUN, ENDED_RUN, CLOSED_TICKET } from '../src/stage.mjs';
 
-const dir = new URL('../src/', import.meta.url).pathname;
+const dir = fileURLToPath(new URL('../src/', import.meta.url));
 // proof-typed.mjs stays a leaf the kernel loads, so it cannot import stage.mjs: its one closed-intent test is the single exception.
 const copy = /'done'\s*,\s*'failed'\s*,\s*'cancelled'\s*,\s*'superseded'|'closed'\s*,\s*'cancelled'\s*\]|'running'\s*,\s*'waiting'\s*,\s*'interrupted'\s*,\s*'cancelling'|'running'\s*,\s*'interrupted'\s*,\s*'cancelling'\s*,\s*'waiting'|'waiting'\s*,\s*'running'\s*,\s*'interrupted'\s*,\s*'cancelling'/;
 
