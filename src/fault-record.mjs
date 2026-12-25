@@ -32,6 +32,10 @@ export const RAISED = {
   'unknown-repo': 'A ticket names a repository that adapters.repos does not list, so no agent can start in it',
   'pr-closed': 'The pull request of the run was closed without merging, so its work did not land',
   'unknown-revision': 'Git refused a revision or branch name that this checkout does not hold',
+  'push-screen-unset': 'The push hook found no settings file, so the private patterns were not checked and the push failed',
+  'saved-commit-missing': 'The saved commit of a run is on neither the local branch nor the remote one, so the run does not start',
+  'filing-owed': 'A build ended done with tickets owed and none filed, again after its send-back',
+  'gate-no-findings': 'A build said its gate failed and named no finding to ask or file',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
