@@ -15,13 +15,13 @@ const push = { id: 'push', kind: 'code', run: 'push' };
 const build = { id: 'build', steps: [make, push] };
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: [] }), total = 3; // 2 remote cells, 1 local cell
 
-function rig(db) {
+function rig(db, { remote: far = remote, total: all = total } = {}) {
   const blocks = new Map(), pushes = [], logs = [];
   const code = {
     make: ctx => new Promise(ok => blocks.set(ctx.ticket.id, () => ok({ ok: true }))),
     push: ctx => { pushes.push(ctx.ticket.id); return { ok: true }; },
   };
-  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: total }], slots: total, runbooks: { build }, code, adapters: { agent: { remoteSlots: remote } }, log: l => logs.push(l) });
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: all }], slots: all, runbooks: { build }, code, adapters: { agent: { remoteSlots: far } }, log: l => logs.push(l) });
   const run = id => { db.upsertTicket(T(id)); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
   // A run stopped at its make step (an engine stop): interrupted, its step still marked running.
   const interrupted = id => { const r = run(id); db.setStep(r, 'build/make', 'running'); assert.ok(db.moveRun(r, ['running'], 'interrupted')); return r; };
@@ -33,7 +33,7 @@ function rig(db) {
     assert.ok(db.moveRun(r, ['running'], 'waiting'));
     return r;
   };
-  const local = () => cellView(db, { remote, total }).local.filter(Boolean).length;
+  const local = () => cellView(db, { remote: far, total: all }).local.filter(Boolean).length;
   return { ctl, blocks, pushes, logs, run, interrupted, waiting, local };
 }
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
@@ -91,4 +91,15 @@ test('a resume goes before a new pick, a run placed there keeps its place, and a
   assert.ok(await until(() => w.pushes.includes('c1')), 'the waiting run went on');
   assert.equal(db.runsOf('n1').length, 0, 'the new ticket waits for the next free cell');
   await w.ctl.settle();
+});
+
+test('with the other machine set to 0 slots, waiting runs still wait for a local cell', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, { remote: remoteOf({ cmd: ['runner'], slots: 0, repos: [] }), total: 1 });
+  w.run('a1'); // holds the one local cell
+  const b = w.interrupted('b1'), c = w.waiting('c1'), d = w.waiting('d1');
+  for (let i = 0; i < 30; i++) db.now(); // the retry times pass
+  await w.ctl.tick();
+  assert.deepEqual([b, c, d].map(r => db.run(r).state), ['interrupted', 'waiting', 'waiting']);
+  assert.ok(w.logs.some(l => l.startsWith(`${b} waits for a free local cell: 1 of 1`)), w.logs.join('\n'));
 });
