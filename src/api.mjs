@@ -116,7 +116,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 60_000 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -178,8 +178,8 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     for (const k of kinds) dirty.delete(k);
     if (on && list) check(Math.max(0, ...Object.values(now)));
   }
-  // The live reading: the rows as sent against the list they were read from, at most once in checkMs, since it writes the whole list to
-  // JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
+  // The live reading: the rows as sent against the list they were read from, after each change (`checkMs` can space them out; 0 by default,
+  // so each change adds one reading), though it writes the whole list to JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
   function check(change) {
     const at = Date.now(), all = list;
     list = null; // the check holds no list between two reads
@@ -188,7 +188,7 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     try {
       const d = held.differences(all), detail = `${d} difference(s) between the held board and a full read`;
       if (d) for (const c of clients) send(c, frame(change, 'board', { change }));
-      changes.reading?.({ ok: d === 0, detail });
+      changes.reading?.({ ok: d === 0, detail, each: true });
       if (d) changes.fault?.(new Error(detail));
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
