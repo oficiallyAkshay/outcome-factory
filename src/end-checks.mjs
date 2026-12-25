@@ -336,7 +336,7 @@ async function undoneBack(c) {
 }
 
 async function undoneFile(c) {
-  const { self, skips, runs, own, parts } = c.undone;
+  const { self, skips = [], runs, own, parts } = c.undone;
   if (skips.length) recordSkips(c.db, self, skips);
   const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts) : [];
   if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: filed.map(f => f.id) };
