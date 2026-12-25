@@ -78,6 +78,12 @@ test('a merge or a status is held by the shared caps only, never behind a queue 
   assert.ok(held.at - g.db.now() > 50_000 && held.at - g.db.now() <= 60_000);
 });
 
+test('450 writes go out in an hour, under the 500 GitHub allows, and the next one waits', () => {
+  const f = mk();
+  for (let i = 0; i < 450; i++) { assert.equal(hold(f.db, 'github', 'status', `s${i}`), null, `write ${i + 1} goes at once`); f.at(7_000); }
+  assert.equal(hold(f.db, 'github', 'status', 'one more')?.kind, 'pace');
+});
+
 // A gh that answers every call, and keeps what it was asked.
 const fakeRun = () => { const calls = []; const run = async (cmd, args) => { calls.push([cmd, ...args]); return args[0] === 'release' && args[1] === 'view' ? Promise.reject(new Error('release not found')) : args[0] === 'api' && !args.some(a => a === '-X' || a === '-f') ? '{"allow_squash_merge":true}' : args[0] === 'pr' ? '{"state":"OPEN"}' : ''; }; return { run, calls }; };
 
