@@ -83,3 +83,15 @@ test('with both machines full it takes a free Railway cell', async () => {
   assert.ok(w.logs.some(l => l.startsWith(`${r} finds no free slot on the other machine`) && l.endsWith('goes burst')), w.logs.join('\n'));
   await w.ctl.settle();
 });
+
+test('a lost network on the hand back is a wait the engine retries, never an alarm', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, { handBack: () => { throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: example.invalid"); } });
+  w.full();
+  const r = w.waiting('c1');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote');
+  assert.equal(db.alarms().find(a => a.key === `handback:${r}`), undefined, JSON.stringify(db.alarms()));
+  assert.ok(w.logs.some(l => l.startsWith(`${r} stays on the other machine`)), w.logs.join('\n'));
+});
