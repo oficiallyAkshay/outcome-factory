@@ -31,6 +31,7 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
 import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
+import { pace as joinPasses } from '../src/pace.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
@@ -431,10 +432,11 @@ const commands = {
       const ms = b.ctl.nextDue?.();
       if (ms != null) { dueTimer = setTimeout(() => wake(), Math.min(Math.max(ms + 5, 1000), 2 ** 31 - 1)); dueTimer.unref?.(); }
     };
-    const timed = async opts => { const t0 = Date.now(); await pullAndTick(b, opts); faults.slow(Date.now() - t0); };
+    const p = sched.own(joinPasses(() => wake())); // wakes from other processes join the next pass
+    const timed = async opts => { const t0 = Date.now(); p.began(); try { await pullAndTick(b, opts); } finally { p.ended(); } faults.slow(Date.now() - t0); };
     const loop = one(async () => { try { platform.rotateLog(); await endingTick(b.db, timed); } finally { arm(); } });
     const wake = one(async () => { try { await endingTick(b.db, () => timed({ pull: false })); } finally { arm(); } });
-    sched.listen(b.db, 'event', wake);
+    sched.listen(b.db, 'event', ev => (ev?.joined ? p.soon() : p.go()));
     loop();
     const beat = () => sched.timeout(async () => { try { await loop(); } finally { beat(); } }, pullSeconds(o.every, b.cfg, b.adapters?.tracker) * 1000);
     beat();
