@@ -48,7 +48,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -592,6 +592,7 @@ export function createController(db, cfg) {
   // A run placed on the other machine that goes back into work and finds no free slot there (mayGo: 'far') is placed again by the rule
   // a new pick has (placeRun): a free local cell, then a Railway cell. What the other machine pushed comes in first (adapters/agent/cli.mjs
   // handBack); work only there (a commit or an edit not pushed) keeps the run in its place, and the board says why. null: it stays.
+  const handBackWaits = new Set();
   async function placedBack(r) {
     const far = adapters.agent?.remoteSlots ?? null, at = cellsOf();
     if (!far || !adapters.agent?.handBack || db.kv(`${PLACE}${r.id}`) !== 'remote') return null;
@@ -601,10 +602,14 @@ export function createController(db, cfg) {
     const key = `handback:${r.id}`;
     try { await adapters.agent.handBack({ db, run: r.id, ticket: t }); }
     catch (e) {
+      // A lost network (a host that does not resolve, a timeout) ends by itself: the run stays and the next pass tries again, so it is
+      // logged once and raised never (it raised on every offline spell, 3 tickets at once).
+      if (isShortFault(e)) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
       const text = `${r.ticket} waits for a free slot on the other machine: its work is only there (${String(e?.message ?? e).slice(0, 200)}), so it cannot go on ${where === 'local' ? 'here' : 'on Railway'} yet.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays on the other machine: ${text}`); }
       return null;
     }
+    handBackWaits.delete(r.id);
     if (db.alarms().some(a => a.key === key)) db.clearAlarm(key);
     leaveFar(db, r.id);
     log(`${r.id} finds no free slot on the other machine: its work is on its branch and it goes ${where}`);
