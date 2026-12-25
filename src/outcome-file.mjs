@@ -114,7 +114,7 @@ export async function fileTree(db, adapters, rules, { key, parent, plan, source 
     // proof keeps it (a repeat of the filing writes nothing new).
     const typed = (n.proofs ?? []).map(p => ({ line: mine.indexOf(norm(lineTitle(lines[p.line - 1]))) + 1, proof: p.proof }))
       .filter(p => p.line >= 1 && !db.lines(head).find(l => l.line === p.line)?.proof);
-    if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo });
+    if (typed.length) writeProofs(db, head, typed, { machines, repoInfo: adapters.repoInfo, standard: true });
     // Its reasons are stored with the proofs, by the line's title. A line of the plan with neither is still filed; the receipt names it.
     if (n.lines?.length && n.children?.length) {
       const titles = db.lines(head).map(l => l.text), at = r => titles.findIndex(t => norm(t) === norm(lineTitle(lines[r.line - 1]))) + 1;

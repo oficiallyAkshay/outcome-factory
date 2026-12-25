@@ -755,7 +755,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
-  const thaw = t => { if (!t) return t; const c = Object.assign(Object.create(null), t); for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
+  const thaw = t => { if (!t) return t; const c = { ...t }; for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
   const listed = () => (ticketsCache?.byId && ticketsCache.k === stampOf('tickets') ? ticketsCache : null);
   // The view: a read's rows are kept until a write changes a table its SQL names. Any write, from this connection (total_changes) or
@@ -888,7 +888,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const openByTicket = () => memo('openBy', ASKS, () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
     const deps = depsOf(sql);
-    const copy = r => r && Object.assign(Object.create(null), r);
+    // A row comes from node:sqlite with no prototype, which the JavaScript engine keeps as a slow hash table: each copy of one took ten
+    // times as long as of a plain object, and copies were over a quarter of the engine's work on a live board. So the kept row is made
+    // plain once.
+    const plain = r => r && Object.freeze({ ...r });
+    const copy = r => r && { ...r };
     const take = (how, a) => {
       if (a.some(x => x !== null && typeof x === 'object')) return p[how](...a); // named or binary values: read as asked
       fresh();
@@ -896,7 +900,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
       let e = view.rows.get(sql);
       if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
-      if (!e.rows.has(key)) { const v = p[how](...a); if (how === 'all') v.forEach(Object.freeze); else if (v) Object.freeze(v); e.rows.set(key, v); view.n++; }
+      if (!e.rows.has(key)) { const v = p[how](...a); e.rows.set(key, how === 'all' ? v.map(plain) : plain(v)); view.n++; }
       return e.rows.get(key);
     };
     // one and rows: the kept rows themselves, frozen, with no copy (api.shared).
@@ -1013,6 +1017,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
+    wakeSoon: () => bus.emit('event', { joined: true }), // the end of background work: it joins the next pass (src/pace.mjs)
     now,
     // Whether a transaction is open: what it wrote may still be rolled back.
     inTx: () => depth > 0,
@@ -1759,6 +1764,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return () => { if (same) try { st('UPDATE runs SET inputs=? WHERE id=?').run(api.inputsNow(id, rec), rec.id); } catch { /* the next start reads the ticket as it is */ } };
     },
     activeSteps: () => st("SELECT r.ticket, r.id run, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
+    // The waiting runs that joined another ticket's question: by = the run's ticket. The list of questions asks this for each question,
+    // so it is one kept query for the few steps that join: 100 questions that each read 290 waiting runs took 230 ms (2026-12-25).
+    joins: () => st(`SELECT r.ticket AS by, json_extract(s.output,'$.joins.ticket') AS ticket, json_extract(s.output,'$.joins.round') AS round
+      FROM runs r JOIN steps s ON s.run=r.id WHERE r.state='waiting' AND s.state='waiting' AND json_type(s.output,'$.joins')='object' ORDER BY r.rowid`).all(),
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
@@ -2022,7 +2031,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return Number(st(`SELECT value FROM meta WHERE key='change'`).get().value);
     },
     waitingStep(run) {
-      const h = st(`SELECT id, output, at FROM steps WHERE run=? AND state='waiting'`).get(run);
+      const h = st(`SELECT id, output, at FROM steps WHERE run=? AND +state='waiting' ORDER BY rowid LIMIT 1`).get(run); // + : the run's own few steps are read, not every waiting step of the board
       return h && { id: h.id, output: h.output ? JSON.parse(h.output) : null, at: h.at };
     },
     accountUsage: (account, since) => st('SELECT COALESCE(SUM(amount),0) s FROM account_usage WHERE account=? AND at>?').get(account, since).s,
@@ -2049,6 +2058,21 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (!m.has(key)) m.set(key, deep(build()));
     return m.get(key);
   };
+  // The waiting step of each run, as api.waitingStep gives it: one read of them all after a write of any step. A pass asks it for every
+  // waiting run, and a read for each took a fifth of the pass on a live board. A step that did not change keeps its parsed form.
+  const waitingAll = db.prepare(`SELECT run, id, output, at FROM steps WHERE state='waiting' ORDER BY rowid`);
+  let waitingWas = new Map();
+  const waitingSteps = () => memo('waitingSteps', ['steps'], () => {
+    const now = new Map(), out = new Map();
+    for (const h of waitingAll.all()) {
+      if (now.has(h.run)) continue;
+      const had = waitingWas.get(h.run), same = had && had.h.id === h.id && had.h.at === h.at && had.h.output === h.output;
+      const e = same ? had : { h, v: deep({ id: h.id, output: h.output ? JSON.parse(h.output) : null, at: h.at }) };
+      now.set(h.run, e); out.set(h.run, e.v);
+    }
+    waitingWas = now;
+    return out;
+  });
   const books = new Map(); // by runbook hash: a hash never changes what it holds
   const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
   // Every other verb is api's own, read at each call, so a verb replaced on api (a test's fault) is replaced here too.
@@ -2066,7 +2090,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     removedLines: () => kept('removedLines', ['lines'], '', () => api.removedLines()),
     checkIns: (outcome, line, opts) => (opts ? api.checkIns(outcome, line, opts) : [...kept('checkIns', ['lines', 'entries#sample'], `${outcome}\n${line}`, () => api.checkIns(outcome, line))]),
     entries: (ticket, kind) => { const e = entryRows(ticket, kind || ''); return [...(e.read ??= e.text.map(r => deep({ ...r, body: viewed(r) })))]; },
-    waitingStep: run => kept('waitingStep', ['steps'], run, () => api.waitingStep(run)),
+    waitingStep: run => waitingSteps().get(run),
     runSteps: run => [...kept('runSteps', ['steps'], run, () => api.runSteps(run))],
     runbookOf: id => {
       const h = st(RUNBOOK_HASH_SQL).one(id)?.h;

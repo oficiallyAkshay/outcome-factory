@@ -17,10 +17,10 @@ import { checkPlan } from '../src/filing-door.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
-const MERGED = { target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const MERGED = { measure: 'the dark mode change is merged', target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
 const NAMED = { ...MERGED, measure: 'the pull request is merged' };
 const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
-const FREE = { target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
+const FREE = { measure: 'free disk space on the dev Mac', target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
   trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
 const machines = ['dev Mac'];
 
@@ -139,7 +139,7 @@ test('a target no reading can miss is refused at the doors, and a stored one is 
 });
 
 test('a new outcome with a proof that has no measure is refused, naming its line', () => {
-  const measure = 'of the disk is free', bare = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
+  const measure = 'of the disk is free', { measure: _, ...bare } = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
   assert.match(coverFaults([{ line: 1, proof: bare }], undefined, lines).join(), /line 1 proof is refused: measure: missing/);
   assert.deepEqual(coverFaults([{ line: 1, proof: { ...bare, measure } }], undefined, lines), []);
 });
@@ -174,11 +174,12 @@ test('a proof may say in words what it counts: at most 120 characters, and no ed
 
 test('a save with no measure keeps the line\'s words while the target and source stay, and drops them when one changes', () => {
   const db = open();
+  const { measure: _m, ...BARE } = MERGED;
   db.upsertTicket({ id: 'O', source: 'local', job: 'review', intent: 'open', body: '## Done when\n- Dark mode is merged' });
   writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, measure: 'dark mode is in the app' } }]);
-  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, trigger: { type: 'clock', every: 6, unit: 'hours' } } }]);
+  writeProofs(db, 'O', [{ line: 1, proof: { ...BARE, trigger: { type: 'clock', every: 6, unit: 'hours' } } }]);
   assert.equal(db.lines('O')[0].proof.measure, 'dark mode is in the app');
-  writeProofs(db, 'O', [{ line: 1, proof: { ...MERGED, source: { ...MERGED.source, number: 13 } } }]);
+  writeProofs(db, 'O', [{ line: 1, proof: { ...BARE, source: { ...MERGED.source, number: 13 } } }]);
   assert.equal(db.lines('O')[0].proof.measure, undefined);
 });
 

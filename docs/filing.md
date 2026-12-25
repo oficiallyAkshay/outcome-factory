@@ -75,6 +75,7 @@ for each part ([file](reference/file.md)).
   refuse a line with neither, and the fault names the line and both ways to fix it. The engine does not guess from a line's words
   which one it needs, and it adds no proof to an outcome filed before this rule. The receipt lists each line filed with a reason
   in place of a proof. `outcome-factory proof audit` lists each open line of an open outcome that has neither.
+  A new proof also gives `measure` and a target a value can miss: a proof with no `measure`, or one such as "at least 0 count", is refused at the filing door, as is one a review adds. A stored proof is not refused for it until it changes. `outcome-factory proof audit --standard` lists the stored ones that break a rule.
 - **A review's plan.** A plan a review files (verdict `files`, `schemas/plan.json`) takes `reasons` on an outcome head, one
   `{ "line": <its number in the head's `lines`>, "reason": "<one sentence, at most 200 characters>" }` each, the same form as the filing door,
   and `proofs` as before. The engine stores each reason with the proofs. A bad reason (an unknown line, an empty or too long reason, a
