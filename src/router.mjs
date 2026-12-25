@@ -347,9 +347,10 @@ const byTurn = (B, keep = new Set()) => (a, b) => {
 export function checkingRuns(db) {
   const ids = db.checkingRuns();
   for (const r of db.runsIn('running')) {
-    if (ids.has(r.id) || db.pr(r.id) === null) continue;
+    if (ids.has(r.id)) continue;
     const rb = db.runbookOf(r.id);
     if (!Array.isArray(rb?.steps)) continue;
+    if (db.pr(r.id) === null && !db.runSteps(r.id).some(s => s.state === 'running' && opensPull(rb, s.id))) continue;
     if (!db.runSteps(r.id).some(s => (s.state === 'running' || s.state === 'redo') && isAgentStep(rb, s.id))) ids.add(r.id);
   }
   return ids;
@@ -357,10 +358,16 @@ export function checkingRuns(db) {
 
 const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
 
-const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
+// The step that opens the pull request: the work is on its branch, and what is left is one call to GitHub, so it holds no slot. New pull
+// requests go out in turns, and a run whose turn came while the one local cell was taken lost it: two waited 1 and 2 hours past
+// their turn (live, 2026-12-25).
+const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.run === 'github.pr.open' && String(id).endsWith(`${rb.id}/${s.id}`));
+
+const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && !opensPull(rb, id) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
 
 // Does a waiting run go back to work that holds a slot once it goes on? The same rule as checkingRuns: a redo (no step left
-// to wait on), a retry of an agent step, or a retry of another work step before the pull request. A wait step (a check, merge
+// to wait on), a retry of an agent step, or a retry of another work step before the pull request, but for the step that opens it
+// (opensPull). A wait step (a check, merge
 // or pull-request wait, or its transient retry), or a step of a runbook the run did not keep, only re-checks and goes on at its
 // due time, slot or no slot: gating it on a free slot left its retry with no timer while the slots were full.
 export function resumesIntoWork(db, r, held = db.waitingStep(r.id)) {
