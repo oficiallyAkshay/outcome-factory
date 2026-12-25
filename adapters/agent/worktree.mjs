@@ -193,6 +193,17 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       return true;
     },
     head: async id => String(await run('git', ['-C', join(root, name(id)), 'rev-parse', 'HEAD'])).trim(),
+    // An agent that went on from the branch an older engine named for the ticket (<prefix><ticket>) moves its commits to the run's own branch:
+    // the work is the run's, only the name is old. Any other branch is left as it is. Returns whether the worktree moved.
+    async adoptLegacy(id, ticket) {
+      const path = join(root, name(id));
+      if (!existsSync(path) || !ticket) return false;
+      const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+      if (!at || at !== ticketBranch(ticket, prefix) || at === branch(id, ticket)) return false;
+      await release(branch(id, ticket), path);
+      await run('git', ['-C', path, 'checkout', '-q', '-B', branch(id, ticket)]);
+      return true;
+    },
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
     dropKept(ticket) { dropKept(join(dirname(root), 'kept', name(ticket))); },
