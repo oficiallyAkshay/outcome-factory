@@ -47,7 +47,7 @@ async function install({ files = ['src/engine.mjs'], releaseOf = async () => nul
   const fix = finding().fix;
   db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });
   db.setPr(`${fix}#1`, 12);
-  const arm = () => code['github.pr.arm']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: {} });
+  const arm = () => code['github.pr.arm']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: { make: { result: 'The pane shows a new header.', attachments: ['pane.png'] } } });
   const merge = () => waits['github.pr.merged']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: {}, step: {} });
   const later = h => { t += h * HOUR; };
   const open_ = () => asks().filter(x => db.openQuestion(x.id));

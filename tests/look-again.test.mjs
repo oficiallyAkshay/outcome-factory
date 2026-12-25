@@ -478,3 +478,15 @@ test('a running part on a line with no proof still waits for its look', async ()
   const s = shipping([RUNS, RUNS]);
   assert.equal((await s.go()).state, 'waiting');
 });
+
+// OSS-5909 (step build/make) was stopped by "invalid result: $.watches: expected object, got array" after every resend: the schema took
+// only an object, though the engine's reader (oneThing) takes a list of one. A list now passes the shape check; the look reads it.
+test('a look that lists what it watches passes the result shape check', async () => {
+  const one = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":30,"watches":[{"type":"process","pid":4242}]}');
+  assert.deepEqual(one.watches, [{ type: 'process', pid: 4242 }]);
+  const two = parseResult('RESULT: {"status":"waiting","result":"two jobs run","waitsFor":"look-again","lookIn":30,"watches":[{"type":"process","pid":4242},{"type":"ticket","id":"X-1"}]}');
+  assert.equal(two.watches.length, 2);
+  const { oneThing } = await import('../src/moot.mjs');
+  assert.deepEqual(oneThing(one.watches), { type: 'process', pid: 4242 });
+  assert.equal(oneThing(two.watches), null);
+});

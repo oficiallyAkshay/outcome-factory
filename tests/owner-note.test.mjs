@@ -15,7 +15,7 @@ const world = () => {
   db.upsertTicket({ id: 'T', source: 's', title: 'Change the page', job: 'build', intent: 'open', roles: ['owner-review'] });
   const told = [];
   const adapters = { tracker: local({ db }), github: { armMerge: async () => 'armed' },
-    agent: { run: async ({ instructions }) => { told.push(JSON.stringify(instructions ?? [])); return { status: 'done', result: 'x' }; } } };
+    agent: { run: async ({ instructions }) => { told.push(JSON.stringify(instructions ?? [])); return { status: 'done', result: 'The page header shows a new colour.', attachments: ['look.png'] }; } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);

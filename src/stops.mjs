@@ -2,8 +2,8 @@
 // (src/restart-gate.mjs). The goal is 0. Each part is computed again from the stored runs, entries and tickets.
 import { partsOf, ownerInputAfter } from './inputs.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
+import { HOUR } from './time.mjs';
 
-const HOUR = 3600_000;
 const ENDED = ['done', 'failed', 'cancelled', 'superseded'];
 export const SIDE = ['filing', 'report', 'posthog-watch', 'proof-check']; // the jobs on their own clocks (src/router.mjs SIDE_JOBS): never judged or counted
 
