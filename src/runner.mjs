@@ -6,9 +6,10 @@ import { assertValid } from './schema.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
+import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
 import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { aboutLook, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -550,7 +551,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           return { state: 'waiting', step: sid, release };
         }
         if (e?.blocked && e.question?.text) {
-          const r = await askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo });
+          const r = await askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook, outputs });
           if (r.again) continue;
           return r;
         }
@@ -824,7 +825,7 @@ async function pickAnswer(db, { run, sid, step, prior, ticket, runbook, scope, a
 // A blocked agent's question: it is joined to another ticket's, goes back to the agent once for what it lacks (AGAIN), or is
 // asked, and the step waits for the answer (the result).
 const AGAIN = Object.freeze({ again: true });
-async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo }) {
+async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook = null, outputs = {} }) {
   const labelOf = c => String(typeof c === 'string' ? c : c?.label ?? '').trim().toLowerCase();
   // A question for what his last answer on this ticket already granted, with the named thing unchanged, never goes to him again, however
   // its words read: the ticket holds, and one fix is filed for the cause (src/ask-cause.mjs).
@@ -946,6 +947,19 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     const tail = ` Your question was: ${q.text.slice(0, 1500)} Your choices were: ${backList(given, given, CHOICES)}`;
     if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) return AGAIN;
     if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) return AGAIN;
+  }
+  // A design run puts a look to the owner only after its method ran: the brief, the reference board and a passed review of exactly
+  // these pictures (src/design-gate.mjs). The engine holds the gate; the refusal names what is missing. A picture changed after
+  // the review has another hash, so the question is refused until a new review. The ask goes back twice; then the step fails.
+  if (step.kind === 'agent' && isDesign(runbook) && aboutLook({ ...q, choices: shown })) {
+    const names = new Map(attachments.map(a => [a.hash, a.name]));
+    const missing = designFaults(outputs, hashesOf(byHash), names);
+    if (missing.length) {
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-design:${at}:`)).length;
+      if (sent < 2 && refuse(`ask-design:${at}:${sent}`, ASK_DESIGN(missing, q.text))) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the design question was refused: ${missing.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    q.body = [q.body, stepsLine(outputs, runbook)].filter(Boolean).join('\n');
   }
   const loose = step.kind === 'agent' ? pairFaults(q, attachments.map(a => a.name)) : [];
   const bare = q.multi ? unpictured(shown.filter(isThing)) : [];
