@@ -2,10 +2,10 @@
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
-import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync } from 'node:fs';
+import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
-import { execFile, execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn, fork } from 'node:child_process';
 import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -247,6 +247,24 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
+// The front process of the `reader` change: forked with the engine's socket, token and database; it answers with the port it holds.
+// Null when the change is off or no front process can run (the engine then binds the port itself).
+async function startFront({ on, db, token, web, port }) {
+  if (!on) return null;
+  const socket = join(dirname(resolve(db)), 'engine.sock');
+  try { rmSync(socket, { force: true }); } catch {}
+  try {
+    const child = fork(fileURLToPath(new URL('../src/front-main.mjs', import.meta.url)), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    const bound = await new Promise((ok, no) => {
+      const t = setTimeout(() => no(new Error('no answer in 10 s')), 10_000);
+      child.once('message', m => { clearTimeout(t); m.bound ? ok(m.bound) : no(new Error(m.failed ?? 'refused')); });
+      child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
+      child.send({ socket, token, db: resolve(db), web, port });
+    }).catch(e => { try { child.kill(); } catch {} throw e; });
+    return { child, socket, port: bound };
+  } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
+}
+
 const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | proof audit [--judged-numbers [--list] | --no-evidence [--list]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink] | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
@@ -429,9 +447,14 @@ const commands = {
     b.gate = () => api.changed();
     b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
-    api.listen(port, '127.0.0.1', () => {
+    // The `reader` change (src/trial.mjs), off until its trial passes: a front process holds the port and passes on to the engine over a
+    // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
+    const front = await startFront({ on: trialGuard({ file: trialFile(b.cfg.db), root }).active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port });
+    if (front) { const closeApi = api.close.bind(api); api.close = cb => { front.child.kill(); return closeApi(cb); }; }
+    const listening = cb => (front ? api.listen(front.socket, cb) : api.listen(port, '127.0.0.1', cb));
+    listening(() => {
       try {
-        const bound = api.address().port;
+        const bound = front ? front.port : api.address().port;
         claim({ port: bound, version: VERSION, token });
         b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: b.cfg.webhooks?.publicUrl?.replace(/\/+$/, '') }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
         console.log(`api on http://127.0.0.1:${bound}`);

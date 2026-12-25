@@ -1457,11 +1457,15 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
         if (why) return fail(res, httpError(403, why));
       }
       if (p.startsWith('/api/')) {
+        // Every answer carries the change number of the board as it was when the answer was written: a save's answer says what the save
+        // reached, and a list says how new it is (the front process, src/front.mjs, keeps it with the list it holds).
+        const writeHead = res.writeHead.bind(res);
+        res.writeHead = (...a) => { if (!res.headersSent) { try { res.setHeader('x-change', String(db.meta('change') ?? 0)); } catch {} } return writeHead(...a); };
         const origin = allowOrigin(req.headers.origin, req.headers.host, proxied);
         if (origin) {
           res.setHeader('access-control-allow-origin', origin);
           res.setHeader('vary', 'origin');
-          res.setHeader('access-control-expose-headers', 'x-total-count');
+          res.setHeader('access-control-expose-headers', 'x-total-count, x-change');
         }
         if (req.method === 'OPTIONS') {
           if (origin) {
