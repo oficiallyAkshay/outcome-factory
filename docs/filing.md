@@ -49,7 +49,7 @@ for each part ([file](reference/file.md)).
   in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
   live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
 - **Its team.** A new outcome with no parent, and all its tickets, go in the tracker team that holds most of its work
-  stream's outcomes. A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
+  stream's open outcomes (its closed outcomes when none is open). A work stream with no outcome yet uses the first team of the tracker settings. A plan with `into` or
   `outcome.parent` keeps that ticket's team. The labels the check reads are that team's, and the receipt names the team.
 - **Into an open outcome.** To add tickets to an outcome that exists, send `"into": "<outcome id>"` in place of `outcome` and `fates`. The tickets
   go under that outcome, in its team, by the same rules; `line` counts the outcome's Done-when lines (1 is the first), and a ticket's

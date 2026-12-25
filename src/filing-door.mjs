@@ -71,7 +71,7 @@ const planOutcome = (p, parentJob) => ({ id: PLAN_OUTCOME, title: p.title, body:
 export const teamOf = t => t?.team ?? /^([A-Za-z][A-Za-z0-9]*)-\d/.exec(String(t?.id ?? ''))?.[1] ?? null;
 
 // The team a plan files in. A plan with `into` or `outcome.parent` keeps that ticket's team. A new outcome with no parent goes to
-// the team that holds most of its work stream's outcomes (the first such team on a tie); a stream with no outcome yet gives
+// the team that holds most of its work stream's open outcomes (closed ones when none is open; the first such team on a tie); a stream with no outcome yet gives
 // null, and the tracker then uses the first team of its settings. ctx: streamsFor, inStream and parentJob as checkPlan reads them.
 export function planTeam(db, plan, { streamsFor = () => () => null, inStream = () => [], parentJob = 'review' } = {}) {
   const p = shapePlan(plan), held = p.into || roundOf(db, p.parent, parentJob) || p.parent;
@@ -80,14 +80,15 @@ export function planTeam(db, plan, { streamsFor = () => () => null, inStream = (
   return streamTeam(db, streamsFor(o, [])(o)?.id, { inStream, parentJob });
 }
 
-// The team that holds most of a work stream's outcomes (the first such team on a tie), or null for no stream or no outcome yet.
-// The one rule of `outcome-factory file` and POST /api/goals.
+// The team that holds most of a work stream's open outcomes (the first such team on a tie). A stream with no open outcome counts its
+// closed ones; a stream with no outcome, or no stream, gives null. The one rule of `outcome-factory file` and POST /api/goals.
 export function streamTeam(db, stream, { inStream = () => [], parentJob = 'review' } = {}) {
-  const count = new Map();
+  const open = new Map(), closed = new Map();
   for (const id of stream ? inStream(stream) : []) {
     const t = db.ticket(id), team = isOutcome(db, t, parentJob) ? teamOf(t) : null;
-    if (team) count.set(team, (count.get(team) ?? 0) + 1);
+    if (team) { const m = ended(t) ? closed : open; m.set(team, (m.get(team) ?? 0) + 1); }
   }
+  const count = open.size ? open : closed;
   let best = null;
   for (const [team, n] of count) if (!best || n > count.get(best)) best = team;
   return best;
