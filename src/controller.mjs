@@ -49,7 +49,7 @@ import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isAgentTimeout, isGithubLimit, isPrPace, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -199,6 +199,10 @@ export function createController(db0, cfg) {
   let tmpSwept = false;
   const unswept = new Set(JSON.parse(db.meta('unswept') ?? '[]'));
   const keepUnswept = () => db.meta('unswept', unswept.size ? JSON.stringify([...unswept]) : null);
+  // A folder that could not be cleared is tried again after a minute, then after twice as long each time, up to an hour: each try saves the
+  // branch with a push, and a push that a hook refuses uses the turn of every other push. A restart of the engine tries once at once.
+  const SWEEP_AGAIN_MS = 60_000, SWEEP_AGAIN_MAX_MS = 3_600_000;
+  const sweepLater = new Map(); // run id -> { wait, at }: the last wait, and when the next try is due
   function handle(ev) {
     const p = ev.payload;
     if (ev.type === 'ticket.upsert') {
@@ -449,8 +453,11 @@ export function createController(db0, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      if (db.now() < (sweepLater.get(r.id)?.at ?? 0)) { unswept.add(r.id); continue; }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); sweepLater.delete(r.id); }
       catch (e) {
+        const wait = Math.min(2 * (sweepLater.get(r.id)?.wait ?? SWEEP_AGAIN_MS / 2), SWEEP_AGAIN_MAX_MS);
+        sweepLater.set(r.id, { wait, at: db.now() + wait });
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
       }
@@ -1068,7 +1075,7 @@ export function createController(db0, cfg) {
       // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output) && !isPrPace({ message: held.output.error }) && !isAgentTimeout({ message: held.output.error, agentTimeout: held.output.agentTimeout })) outage ||= `held: ${r.ticket} waits out a fault (${String(held.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -1576,6 +1583,8 @@ export function createController(db0, cfg) {
   // A step held by GitHub's rate limit holds no start either (src/error-kind.mjs isGithubLimit). It has no probe: it goes on at its retry
   // time. The board line names the limit and its end (the latest retry time of the steps held on it) and goes with the last of them.
   const onGithub = o => o?.kind === 'transient' && !o.remote && isGithubLimit({ message: String(o.error ?? '') });
+  // A failed GitHub token pool (adapters/github.mjs lender) stops reads of GitHub alone: it holds the runs that need one, never a new start.
+  const onPool = o => o?.kind === 'transient' && !o.remote && POOL_FAULT_TEXT.test(String(o.error ?? ''));
   // The Actions budget hold (src/actions-budget.mjs): its own pass, so the ticket that carries the question needs no look.
   async function budgetTick() {
     const hubOf = id => adapters.githubFor?.(db.ticket(id), db.runsOf(id).findLast(r => db.pr(r.id))?.id) ?? adapters.github;

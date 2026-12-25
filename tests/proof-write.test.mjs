@@ -10,7 +10,7 @@ import { plan, cleanPlan } from '../src/planner.mjs';
 import { doneSection, fileOutcome } from '../src/outcome-file.mjs';
 import { planErrors } from '../src/filing.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
+import { coverFaults, proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { PROOF_ASK, proofFaults, proofChanges } from '../src/proof-typed.mjs';
 import { byCode } from '../src/proof-read.mjs';
 import { checkPlan } from '../src/filing-door.mjs';
@@ -18,6 +18,7 @@ import { draftProblems } from '../scripts/check-filing.mjs';
 import { shapeFaults } from '../src/watch.mjs';
 
 const MERGED = { measure: 'the dark mode change is merged', target: 'yes', window: null, trigger: { type: 'event', event: 'pr-merged' }, source: { type: 'pull-request', repo: 'web', number: 12, select: 'field:count' }, readOn: 'anywhere' };
+const NAMED = { ...MERGED, measure: 'the pull request is merged' };
 const EVIDENCE = [{ type: 'pull-request', repo: 'web', number: 12, select: 'field:merged' }];
 const FREE = { measure: 'free disk space on the dev Mac', target: { comparison: '>=', number: 10, unit: 'percent' }, window: { count: 1, unit: 'days', reason: 'a nightly job fills the disk' },
   trigger: { type: 'clock', every: 6, unit: 'hours' }, source: { type: 'command', command: 'df -h /', read: 'free percent', select: 'number' }, readOn: 'dev Mac' };
@@ -31,11 +32,11 @@ async function serve(db, opts) {
 
 test('a proof the planner gives lands on its line as a typed record, and the description holds no proof text', async () => {
   const agent = { complete: async () => JSON.stringify({ reply: 'Here.', title: 'Dark mode ships',
-    lines: ['Dark mode is merged', 'The toggle is shown'], proofs: [{ line: 1, proof: MERGED }], reasons: [{ line: 2, reason: 'A test of the toggle shows it.' }] }) };
+    lines: ['Dark mode is merged', 'The toggle is shown'], proofs: [{ line: 1, proof: NAMED }], reasons: [{ line: 2, reason: 'A test of the toggle shows it.' }] }) };
   const r = await plan(agent, { message: 'Ship dark mode' }, { jobs: ['build'] });
   assert.equal(r.status, 200);
   assert.deepEqual(r.body.lines, ['Dark mode is merged', 'The toggle is shown']);
-  assert.deepEqual(r.body.proofs, [{ line: 1, proof: MERGED }]);
+  assert.deepEqual(r.body.proofs, [{ line: 1, proof: NAMED }]);
   // Filed as a goal: the proof goes through the API's check and the controller's one writer.
   const db = open();
   const { srv, base } = await serve(db, { rules: { filing: { machines } } });
@@ -47,10 +48,10 @@ test('a proof the planner gives lands on its line as a typed record, and the des
     await c.tick(); await c.settle();
     const { id } = await res.json();
     const [one, two] = db.lines(id);
-    assert.deepEqual(one.proof, MERGED);
+    assert.deepEqual(one.proof, NAMED);
     assert.equal(two.proof ?? null, null);
     // A bad proof is refused before anything is written.
-    const bad = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: [{ line: 1, proof: { ...MERGED, trigger: undefined } }], reasons: r.body.reasons }) });
+    const bad = await fetch(`${base}/api/goals`, { method: 'POST', body: JSON.stringify({ text, proofs: [{ line: 1, proof: { ...NAMED, trigger: undefined } }], reasons: r.body.reasons }) });
     assert.equal(bad.status, 400);
   } finally { srv.close(); }
 });
@@ -111,17 +112,36 @@ test('an unchanged old judged-text proof with a number target saves again, a cha
 test('the ticket door takes a typed proof on the line', () => {
   const db = open();
   const doorPlan = proof => ({ outcome: { title: 'Disk', goal: 'g', lines: ['Disk stays free'], proofs: [{ line: 1, proof }] }, tickets: [{ title: 'Free it', body: 'b', line: 1, repo: 'r' }] });
-  assert.ok(!checkPlan(db, doorPlan(FREE), { machines }).faults.some(f => f.rule === 'proof'));
+  assert.ok(!checkPlan(db, doorPlan({ ...FREE, measure: 'of the disk is free' }), { machines }).faults.some(f => f.rule === 'proof'));
 });
 
 test('the one prompt text asks for a typed proof, with one check-in by default and no long window in its example', () => {
+  const asks = ['Does it need a proof?', 'What live thing can code count?', 'Only when nothing can be counted'].map(q => PROOF_ASK.indexOf(q));
+  assert.ok(asks[0] > 0 && asks[0] < asks[1] && asks[1] < asks[2], 'need first, then a live count, then a yes or no question');
+  assert.match(PROOF_ASK, /A time window comes last/);
   assert.match(PROOF_ASK, /One check-in meets it by default/);
-  assert.match(PROOF_ASK, /Prefer an event trigger when the engine hears the change/);
-  assert.match(PROOF_ASK, /only when nothing announces it/);
+  assert.match(PROOF_ASK, /the number each check reads is the very thing "measure" names/);
+  assert.match(PROOF_ASK, /50 real cases in a row/);
+  assert.match(PROOF_ASK, /never waits for a merge, a ticket or a release/);
   const example = JSON.parse(/For example (\{.*\})\. A proof/.exec(PROOF_ASK)[1]);
   assert.equal(example.window, null);
-  assert.deepEqual(proofFaults(example), []);
+  assert.deepEqual(proofFaults(example, { select: true }), []);
+  assert.ok(example.measure && example.trigger.type === 'clock' && example.target !== 'yes');
   assert.doesNotMatch(PROOF_ASK, /3 days|every 6 hours/);
+});
+
+test('a target no reading can miss is refused at the doors, and a stored one is still read', () => {
+  for (const t of [{ comparison: '>=', number: 0, unit: 'bytes' }, { comparison: '>', number: -1, unit: 'days' }]) {
+    assert.match(proofFaults({ ...FREE, target: t }, { select: true }).map(f => f.reason).join(), /always true/);
+    assert.deepEqual(proofFaults({ ...FREE, target: t }), []);
+  }
+  assert.deepEqual(proofFaults({ ...FREE, target: { comparison: '=', number: 0, unit: 'count' } }, { select: true }), []);
+});
+
+test('a new outcome with a proof that has no measure is refused, naming its line', () => {
+  const measure = 'of the disk is free', bare = FREE, lines = [{ line: 1, text: 'Disk stays free' }];
+  assert.match(coverFaults([{ line: 1, proof: bare }], undefined, lines).join(), /line 1 proof is refused: measure: missing/);
+  assert.deepEqual(coverFaults([{ line: 1, proof: { ...bare, measure } }], undefined, lines), []);
 });
 
 test('the one prompt text asks for a live limit as a command proof read every 10 minutes or faster, which code reads', () => {
