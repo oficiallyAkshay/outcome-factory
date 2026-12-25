@@ -76,7 +76,7 @@ for each part ([file](reference/file.md)).
   through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is a clock (every 15 minutes or faster for a source
-  code reads) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
+  code reads, every hour when it calls GitHub) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
   each of its fields filled (a pull request's `repo` and `number`, a file's `path` and `read`, and so on); `readOn` is
   `"anywhere"`, or a named machine for a file or command source: `"engine Mac"`, the Mac the engine runs on, which is always a
   machine, or one of the engine's settings (`filing.machines`). A proof with a missing
