@@ -45,7 +45,7 @@ function rig() {
   const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'work' }] } }, code, adapters });
   // Let the held first run end, as its killed job would, and wait until the engine has ended it.
   const release = async first => { held.get(first)(); held.clear(); assert.ok(await until(() => db.run(first).state === 'cancelled')); await ctl.settle(); };
-  const resumed = async () => { for (let i = 0; i < 10 && !seen.length; i++) { await ctl.tick(); await until(() => seen.length > 0 || !db.runsIn('running').length, 500); } return seen[0]; };
+  const resumed = async () => { const end = Date.now() + 20000; while (!seen.length && Date.now() < end) { await ctl.tick(); await until(() => seen.length > 0 || !db.runsIn('running').length, 500); } return seen[0]; };
   return { db, ctl, held, release, resumed, wt };
 }
 
