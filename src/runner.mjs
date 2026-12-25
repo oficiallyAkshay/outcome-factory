@@ -740,6 +740,12 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
           : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}CI tests this branch together with the newest main, so a test that main changed can fail there and pass on a branch that lacks main: ${MERGE_TEXT} before you read the failing logs, and fix the cause in the merged tree. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${SCAN_REFUSED.test(String(e.failedLog ?? '')) ? `${SCAN_SQUASH} ` : ''}${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
       if (r) return r;
     }
+    // A pull request closed without merging: the work is on its branch, so the build runs again, pushes it and opens a new pull request.
+    // The closed one is forgotten for this run. Once the rounds are spent, the step fails with its own cause as before.
+    if (e?.closedPr && step.onConflict) {
+      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, text: `Pull request ${e.closedPr} was closed without merging. Check that every commit of your work is on the branch and push it; the engine opens a new pull request from it. Do not ask the owner.` });
+      if (r) { db.setPr(run, null); return r; }
+    }
     return failStep(db, run, sid, e, rules.classes);
   }
   // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.

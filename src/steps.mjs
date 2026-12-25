@@ -342,7 +342,7 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       }
-      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed' });
+      if (state === 'closed') throw Object.assign(new Error(`pull request ${n} closed without merging`), { kind: 'fatal', faultCause: 'pr-closed', closedPr: n });
       if (conflicting) throw Object.assign(new Error(`merge conflict on pull request ${n}`), { conflict: true, kind: 'conflict', head });
       // Failed checks never merge: once every check has finished, the run goes back to fix them (onConflict).
       // A cancelled check (a lost runner, a newer push) runs again up to CANCEL_RERUNS times per run before it counts as failed:
