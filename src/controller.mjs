@@ -124,7 +124,10 @@ export function freeBytes(path) {
 
 // A read that is still open after this long on the first pass goes on beside the tick (see `slow` in createController).
 export const FIRST_PASS_MS = 3000;
-export function createController(db, cfg) {
+export function createController(db0, cfg) {
+  // The pass reads the kept rows with no copy (db.shared): read only, and a write to one throws. A job run in this process and an
+  // adapter call that keeps the database get db0, whose reads are copies.
+  const db = db0.shared ?? db0;
   let { lanes = [], slots = 1, pools = [], paused = false, runbooks = {}, code = {}, waits = {}, adapters = {}, rules = {}, log = () => {}, policy = {}, ttl = policy.claimTtl ?? DEFAULT_POLICY.claimTtl, guard, awake, recheck = policy.recheck ?? DEFAULT_POLICY.recheck,
     minFreeGb = 5, workDir = '.', disk = () => freeBytes(workDir), heatFile = null, heatRiseMs = HEAT_RISE_MS, heatStopMs = HEAT_STOP_MS, remoteMeter = null, withdrawnAlarm = WITHDRAWN_ALARM } = cfg;
   const pol = k => policy[k] ?? DEFAULT_POLICY[k]; // the one policy: a key the caller leaves out reads the engine default
@@ -136,6 +139,7 @@ export function createController(db, cfg) {
   // cfg.watcher: { dir, on() } (bin/of.mjs); none, or a fault reading the switch, keeps each job's own watcher.
   const sharedWatcher = () => { try { return proc && cfg.watcher?.on() ? ensureWatcher(cfg.watcher.dir) : null; } catch { return null; } };
   const live = new Map(); // run id -> { done: Promise, child? }
+  const hashes = new WeakMap(); // a runbook -> the hash of its bundle and the runbooks under it (hashOf)
   let listFaulted = false; // the log says once that the repository list cannot be read
   const listFault = t => { if (!listFaulted) { listFaulted = true; log(`${t}: tickets kept here for an unknown repository stay`); } };
   let repoRead = 0; // when the job service's repository list was last read for a kept mark
@@ -293,7 +297,7 @@ export function createController(db, cfg) {
     const launched = db.now();
     const handle = {}; // this launch's own entry: an end acts on the run only while the entry is still this one
     if (!proc) {
-      const done = executeRun(db, runId, { runbooks, code, waits, adapters, rules, policy }, { ttl, stopping: () => stopping, log })
+      const done = executeRun(db0, runId, { runbooks, code, waits, adapters, rules, policy }, { ttl, stopping: () => stopping, log })
         .then(res => ({ lost: res?.state === 'lost' }), e => { log(`${runId} ${e.message ?? e}`); return { fault: true }; }) // a job process exits 2 on the same throw
         .then(({ lost, fault }) => {
           const mine = live.get(runId) === handle;
@@ -429,7 +433,7 @@ export function createController(db, cfg) {
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   async function saveKept(r, cause) {
     if (!adapters.agent?.save) return;
-    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db, ticket: db.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
+    try { recordSaved(r, await bound(adapters.agent.save({ run: r.id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } })), cause); db.clearAlarm(`saved:${r.id}`); }
     catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
@@ -441,7 +445,7 @@ export function createController(db, cfg) {
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
       if (live.has(r.id)) continue;
-      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db, done: r.state === 'done', ticket: db.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
+      try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); }
       catch (e) {
         unswept.add(r.id); log(`${r.id} worktree not removed: ${e.message ?? e}`);
         if (e?.saved || /could not be saved/.test(String(e?.message))) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of a stopped run could not be saved whole, so its folder is kept and the sweep tries again. ${e.message ?? e}` });
@@ -578,7 +582,7 @@ export function createController(db, cfg) {
     const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
     if (where !== 'remote' && where !== 'burst') return 'kept';
     const key = `handoff:${r.id}`;
-    try { await adapters.agent.handOff({ run: r.id, ticket: t, db }); }
+    try { await adapters.agent.handOff({ run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket }, db: db0 }); }
     catch (e) {
       if (e?.stays) { if (db.alarms().some(a => a.key === key)) db.clearAlarm(key); log(`${r.id} stays: ${e.message}`); return 'kept'; }
       const why = String(e?.message ?? e);
@@ -605,7 +609,7 @@ export function createController(db, cfg) {
     const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
     if (where !== 'local' && where !== 'burst') { if (farWas) db.kv(`${FAR_HELD}${r.id}`, farWas); return null; }
     const key = `handback:${r.id}`;
-    try { await adapters.agent.handBack({ db, run: r.id, ticket: t }); }
+    try { await adapters.agent.handBack({ db: db0, run: r.id, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }); }
     catch (e) {
       // A lost network (a host that does not resolve, a timeout) ends by itself: the run stays and the next pass tries again, so it is
       // logged once and raised never (it raised on every offline spell, 3 tickets at once).
@@ -876,7 +880,7 @@ export function createController(db, cfg) {
     if (wasPaused) { wasPaused = false; resumed = db.now(); }
     for (const h of adapters.githubs ?? []) if (h?.slug && !looked.has(h.slug)) { looked.add(h.slug); await slow(`look ${h.slug}`, () => look(h, true)); }
     // Once an hour: the writes GitHub shows against the turns the limiter gave (src/write-audit.mjs).
-    try { await slow('write-audit', () => auditWrites({ db, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
+    try { await slow('write-audit', () => auditWrites({ db: db0, hubs: adapters.githubs ?? [adapters.github], prefix: adapters.agent?.branchPrefix })); } catch (e) { log(`write audit: ${e.message ?? e}`); }
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
     holdAdopted();
@@ -928,7 +932,7 @@ export function createController(db, cfg) {
     // The line links pass runs beside the tick, one outcome at a time, until every outcome of every work stream (open, or done in the
     // last 30 days) has its After rows and blockers linked once (src/line-links.mjs).
     if (!chores.has(LINKS_KEY) && adapters.agent?.complete && db.kv(LINKS_KEY) === null) {
-      chores.set(LINKS_KEY, lineLinksStep(db, adapters, { parentJob: adapters.tracker?.parentJob })
+      chores.set(LINKS_KEY, lineLinksStep(db0, adapters, { parentJob: adapters.tracker?.parentJob })
         .then(o => o && db.wake(), e => log(`line links not made: ${e.message ?? e}`)).finally(() => chores.delete(LINKS_KEY)));
     }
     db.setCapacityUntil(null);
@@ -1022,7 +1026,7 @@ export function createController(db, cfg) {
     if (!sheetBusy && adapters.agent?.sheetAsk && (sheetAt === 0 || sig !== sheetSig || db.kv(ASK_NOW) !== null || db.now() - sheetAt >= ASK_EVERY_MS)) {
       sheetSig = sig; sheetAt = db.now(); sheetBusy = true; db.kvDelete(ASK_NOW);
       const keys = Object.keys(cfg.repoMap ?? {});
-      askSheets(db, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))
+      askSheets(db0, { far, repoKeys: keys, repoNames: repoNamesOf(cfg.repoMap), version: VERSION, runner: runnerVer, runnerRepos: () => adapters.agent.repoList().catch(() => null), cells: burstCells(db) }, host => adapters.agent.sheetAsk(host))
         .catch(e => log(`sheets not read: ${e.message ?? e}`)).finally(() => { sheetBusy = false; });
     }
     const farHeld = far?.guard && farMeter ? remoteHold(farMeter, far.guard, db.now()) : null; // read at the start of the tick (readFar)
@@ -1124,7 +1128,7 @@ export function createController(db, cfg) {
     // With a burst block the burst is open until endsAt, unless the owner or the cost cap stopped it (src/burst.mjs).
     try { burstTick(db, adapters.agent?.burst); } catch (e) { log(`burst not counted: ${e.message ?? e}`); }
     // The burst's Railway cells start, stop and go down on demand (adapters/agent/railway.mjs).
-    if (adapters.agent?.cells) { try { await bound(adapters.agent.cells.tick(db, adapters.agent.burst)); } catch (e) { log(`burst cells not checked: ${e.message ?? e}`); } }
+    if (adapters.agent?.cells) { try { await bound(adapters.agent.cells.tick(db0, adapters.agent.burst)); } catch (e) { log(`burst cells not checked: ${e.message ?? e}`); } }
     // An open burst adds the cells no run holds to the picks, beside the heat-capped total (they run on Railway). A pick over that
     // total (`over`) may start only on a burst cell; with none free it waits and is counted, so a cell starts for it
     // (adapters/agent/railway.mjs). The withdraw plan counts the same slots, so no pass stops what this one starts: placed by the
@@ -1137,7 +1141,7 @@ export function createController(db, cfg) {
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
-      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = createHash('sha256').update(JSON.stringify(runbookOf(job))).digest('hex'); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
+      for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) db.kv(`${RUNBOOK}${job}`, h); }
       noteClears(db, [...SIDE_JOBS]);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
@@ -1189,7 +1193,7 @@ export function createController(db, cfg) {
     if (!(load?.busy || room || outage)) started += startFiling() + startReports();
     // The daily test stop (src/stops-unsaved.mjs): a throwaway repository, no agent and no run slot. Off unless the config of the engine asks (cfg.selfTest).
     if (cfg.selfTest && !chores.has('stops:selftest') && selfTestDue(db))
-      chores.set('stops:selftest', selfTest(db, cfg.selfTest === true ? {} : cfg.selfTest).catch(e => log(`test stop not run: ${e.message ?? e}`)).finally(() => { chores.delete('stops:selftest'); try { db.wake(); } catch {} }));
+      chores.set('stops:selftest', selfTest(db0, cfg.selfTest === true ? {} : cfg.selfTest).catch(e => log(`test stop not run: ${e.message ?? e}`)).finally(() => { chores.delete('stops:selftest'); try { db.wake(); } catch {} }));
     if (!tmpSwept) { tmpSwept = true; try { adapters.agent?.sweepTmp?.(db.openRuns().map(r => r.id)); } catch (e) { log(`run temp folders not swept: ${e.message ?? e}`); } } // once, at the engine's start
     await sweep();
     return started;
@@ -1595,6 +1599,16 @@ export function createController(db, cfg) {
   }
   // The runbook a new run keeps. One that cannot load is not kept: the job meets the same fault and the start-fail count handles it.
   function runbookOf(job) { try { return bundleOf(runbooks, job); } catch { return undefined; } }
+  // The hash of what runbookOf gives, made once for the same runbook objects: a reload gives new ones (configure).
+  function hashOf(job) {
+    const rb = runbookOf(job), top = runbooks?.[job], parts = Object.values(rb?.children ?? {});
+    let had = top && hashes.get(top);
+    if (!had || had.parts.length !== parts.length || had.parts.some((p, i) => p !== parts[i])) {
+      had = { parts, hash: createHash('sha256').update(JSON.stringify(rb)).digest('hex') };
+      if (top) hashes.set(top, had);
+    }
+    return had.hash;
+  }
   // The longest agent step of a run that goes on: the runbook it started with (src/place.mjs longestAgentMs).
   function longestOf(r) { let rb; try { rb = db.runbookOf(r.id) ?? runbookOf(r.job); } catch {} return longestAgentMs(rb, adapters.agent?.limitMs); }
 

@@ -288,6 +288,18 @@ export const MIGRATIONS = [
 ];
 /** Why a step was started again: the fixed list a loop report names. */
 export const START_WHY = ['first', 'restart', 'resume', 'answer', 'send-back', 'retry', 'redo'];
+const RUN_SQL = 'SELECT * FROM runs WHERE id=?', RUNS_OF_SQL = 'SELECT * FROM runs WHERE ticket=? ORDER BY started, id';
+const marks = list => list.map(() => '?').join(',');
+const runsInSql = states => `SELECT * FROM runs WHERE state IN (${marks(states)})`;
+const alarmsSql = tickets => `SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${marks(tickets)})` : ''} ORDER BY last DESC, key`;
+const RUNBOOK_HASH_SQL = 'SELECT runbook_hash h FROM runs WHERE id=?';
+// The first name past every name that starts with the prefix, in SQLite's order (by code point): the prefix with its last code point
+// plus one. The surrogates are no code points of a name, and nothing comes after the last one, so that one takes a longer end.
+function pastPrefix(prefix) {
+  const points = Array.from(prefix), last = points.pop().codePointAt(0);
+  if (last === 0x10ffff) return `${prefix}\u{10ffff}`;
+  return points.join('') + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
+}
 const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled';
 const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
@@ -627,10 +639,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
       let e = view.rows.get(sql);
       if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
-      if (!e.rows.has(key)) { e.rows.set(key, p[how](...a)); view.n++; }
+      if (!e.rows.has(key)) { const v = p[how](...a); if (how === 'all') v.forEach(Object.freeze); else if (v) Object.freeze(v); e.rows.set(key, v); view.n++; }
       return e.rows.get(key);
     };
-    return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), run: (...a) => p.run(...a) };
+    // one and rows: the kept rows themselves, frozen, with no copy (api.shared).
+    return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), one: (...a) => take('get', a), rows: (...a) => take('all', a), run: (...a) => p.run(...a) };
   };
   const cache = new Map();
   // Lines by outcome, in line order, for the outcomes the WHERE clause picks.
@@ -685,7 +698,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (size > 65536) { writeFileSync(wakeFile, ''); at = 0; } // a lost line is covered by the controller's own loop
       } catch { text = 'event\n'; } // unreadable: wake for everything
       const kinds = text.split('\n').filter(Boolean);
-      if (kinds.some(k => WAKES.has(k))) bus.emit('event');
+      if (kinds.some(k => WAKES.has(k))) bus.emit('event', { joined: true }); // another process wrote: its wake joins the next pass (src/pace.mjs)
       for (const k of new Set(kinds.map(shown))) bus.emit('change', k);
     });
     watcher.unref();
@@ -704,6 +717,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // line: one whole number, or a list of them (a ticket may serve several Done-when lines), stored as the number or 'a,b,c'.
   const lineList = l => (Array.isArray(l) ? [...new Set(l)].sort((a, b) => a - b) : l === null || l === undefined ? [] : [l]);
   const lineStore = l => { const a = lineList(l); return a.length === 0 ? null : a.length === 1 ? a[0] : a.join(','); };
+  // The intake rows whose name starts with the prefix, read as a range of names, so a read costs what it returns and not the table.
+  const under = (cols, prefix, order) => (prefix
+    ? st(`SELECT ${cols} FROM intake WHERE name>=? AND name<? ORDER BY ${order}`).all(prefix, pastPrefix(prefix))
+    : st(`SELECT ${cols} FROM intake ORDER BY ${order}`).all());
   const api = {
     // A value built from reads of the named tables only, kept until a write changes one of them (the read view).
     viewMemo: (name, tables, build) => memo(name, tables, build),
@@ -722,6 +739,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
     now,
+    // Whether a transaction is open: what it wrote may still be rolled back.
+    inTx: () => depth > 0,
     tx(fn) {
       if (depth) {
         const sp = `sp${depth}`, kept = held.length;
@@ -1251,7 +1270,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     // Every alarm row with text, a cleared one too (its recoveries of the last day stay on it): what the alarm pass reads.
     alarmRows: () => st(`SELECT * FROM alarms WHERE text<>'' ORDER BY first, key`).all(),
-    alarms: (...tickets) => st(`SELECT * FROM alarms WHERE count>0 AND text<>'' ${tickets.length ? `AND ticket IN (${tickets.map(() => '?').join(',')})` : ''} ORDER BY last DESC, key`).all(...tickets),
+    alarms: (...tickets) => st(alarmsSql(tickets)).all(...tickets),
     keyed: prefix => st(`SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid`).all(prefix, `${prefix}\uffff`)
       .map(r => ({ ...r, body: JSON.parse(r.body) })),
     // The stored events whose key starts with the prefix, oldest first (src/fault-untyped.mjs reads the second source of the fault records).
@@ -1415,13 +1434,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // run was taken over (or ended) and the job must stop.
     renewClaim: (id, epoch, ttl) => st(`UPDATE runs SET claim_until=? WHERE id=? AND state='running' AND epoch=?`).run(now() + ttl, id, epoch).changes === 1,
     setJob: (id, pid, started) => st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1,
-    run: id => st('SELECT * FROM runs WHERE id=?').get(id),
+    run: id => st(RUN_SQL).get(id),
     runbookOf(id) {
-      const h = st('SELECT runbook_hash h FROM runs WHERE id=?').get(id)?.h;
+      const h = st(RUNBOOK_HASH_SQL).get(id)?.h;
       const b = h && api.blob(h);
       return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
+    // The tickets that have a run; with `ended`, those that have a run that ended. One row a ticket, never every run.
+    runTickets: ({ ended = false } = {}) => (ended ? st(`SELECT DISTINCT ticket FROM runs WHERE state NOT IN (${marks(OPEN_RUN)})`).all(...OPEN_RUN) : st('SELECT DISTINCT ticket FROM runs').all()).map(r => r.ticket),
     // The record of what a run was started on, taken as its ticket stands when the run ends (src/inputs.mjs). A hash that cannot be
     // computed leaves the run with no record, so nothing holds the ticket, and raises one alarm.
     noteEnd(id) {
@@ -1447,15 +1468,19 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     activeSteps: () => st("SELECT r.ticket, r.id run, r.act, r.act_at, s.id step, s.state, s.at FROM runs r JOIN steps s ON s.run=r.id WHERE r.state IN ('running','waiting') AND s.state IN ('running','waiting') ORDER BY s.at, s.rowid").all(),
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
-    runsIn: (...states) => st(`SELECT * FROM runs WHERE state IN (${states.map(() => '?').join(',')})`).all(...states),
-    runsOf: ticket => st('SELECT * FROM runs WHERE ticket=? ORDER BY started, id').all(ticket),
+    runsIn: (...states) => st(runsInSql(states)).all(...states),
+    runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
+    // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
+    // change of the runs (src/proof-schedule.mjs heard). Shared: a reader does not change it.
+    lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job<>'proof-check' GROUP BY ticket`)
+      .all(...ENDED_RUN).map(r => [r.ticket, r.at]))),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
       WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
-    openRuns: () => st(`SELECT * FROM runs WHERE state IN (${OPEN_RUN.map(() => '?').join(',')})`).all(...OPEN_RUN),
+    openRuns: () => st(runsInSql(OPEN_RUN)).all(...OPEN_RUN),
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
     interruptSteps(run) {
       if (st(`UPDATE steps SET state='interrupted' WHERE run=? AND state='running'`).run(run).changes) { changed('step'); api.cutRun(run, 'interrupted'); }
@@ -1520,7 +1545,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
-        'blob', 'runInputs', 'runRecord', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
@@ -1655,7 +1680,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
       .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
     kv(name, value) {
-      if (value === undefined) return st('SELECT value FROM intake WHERE name=?').get(name)?.value ?? null;
+      if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
     },
@@ -1672,9 +1697,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     },
     slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
     kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
-    kvKeys: prefix => st(`SELECT name FROM intake WHERE substr(name,1,?)=? ORDER BY name`).all(prefix.length, prefix).map(x => x.name),
-    // The names and values under a prefix in one read: Map name -> value.
-    kvPrefixed: prefix => new Map(st(`SELECT name, value FROM intake WHERE substr(name,1,?)=?`).all(prefix.length, prefix).map(x => [x.name, x.value])),
+    kvKeys: prefix => under('name', prefix, 'name').map(x => x.name),
+    // The names and values under a prefix in one read: Map name -> value, in the order the names were first stored (+rowid keeps the
+    // read on the names' index).
+    kvPrefixed: prefix => new Map(under('name, value', prefix, '+rowid').map(x => [x.name, x.value])),
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
@@ -1710,5 +1736,60 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   // The handle is for tests that forge a state no verb can reach; no file in src/ reads it, and a job's fenced handle does not copy it.
   Object.defineProperty(api, 'raw', { value: db });
+  // api.shared: the same database for the controller's pass. Its reads give the kept rows themselves, frozen, where api gives a copy:
+  // copying them was most of the time of a pass. A list it returns is the caller's own (callers sort and push); a row or anything in
+  // it is read only, and a write to one throws. Not enumerable, so a job's handle (forRun) never carries it.
+  // ArrayBuffer views stay as they are: freezing one throws.
+  const deep = v => {
+    if (!v || typeof v !== 'object' || Object.isFrozen(v) || ArrayBuffer.isView(v)) return v;
+    Object.freeze(v);
+    for (const x of v instanceof Map ? v.values() : Object.values(v)) deep(x);
+    return v;
+  };
+  // A value of one read of api, deep frozen, kept until one of its tables is written.
+  const kept = (name, tables, key, build) => {
+    const m = memo(`shared:${name}`, tables, () => new Map());
+    if (!m.has(key)) m.set(key, deep(build()));
+    return m.get(key);
+  };
+  const books = new Map(); // by runbook hash: a hash never changes what it holds
+  const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
+  // Every other verb is api's own, read at each call, so a verb replaced on api (a test's fault) is replaced here too.
+  const shared = Object.assign(Object.create(api), {
+    ticket: id => { const b = listed(); return b ? b.byId.get(id) : api.ticket(id); },
+    children: id => { const b = listed(); return b ? [...(b.kids.get(id) ?? [])] : api.children(id); },
+    run: id => st(RUN_SQL).one(id),
+    runsOf: ticket => [...st(RUNS_OF_SQL).rows(ticket)],
+    runsIn: (...states) => [...st(runsInSql(states)).rows(...states)],
+    openRuns: () => [...st(runsInSql(OPEN_RUN)).rows(...OPEN_RUN)],
+    alarms: (...tickets) => [...st(alarmsSql(tickets)).rows(...tickets)],
+    lines: outcome => [...kept('lines', ['lines'], outcome, () => api.lines(outcome))],
+    watched: () => kept('watched', ['lines'], '', () => api.watched()),
+    proofLines: () => kept('proofLines', ['lines'], '', () => api.proofLines()),
+    checkIns: (outcome, line, opts) => (opts ? api.checkIns(outcome, line, opts) : [...kept('checkIns', ['lines', 'entries'], `${outcome}\n${line}`, () => api.checkIns(outcome, line))]),
+    waitingStep: run => kept('waitingStep', ['steps'], run, () => api.waitingStep(run)),
+    runSteps: run => [...kept('runSteps', ['steps'], run, () => api.runSteps(run))],
+    runbookOf: id => {
+      const h = st(RUNBOOK_HASH_SQL).one(id)?.h;
+      if (!h || books.has(h)) return h ? books.get(h) : null;
+      const b = deep(api.runbookOf(id));
+      if (b) books.set(h, b);
+      return b;
+    },
+    eventsOf(tickets, since = -Infinity) {
+      const all = proofEventList();
+      if (!tickets) return all.filter(e => e.at > since);
+      let places = eventPlaces.get(all);
+      if (!places) {
+        eventPlaces.set(all, places = new Map());
+        all.forEach((e, i) => (places.get(e.ticket) ?? places.set(e.ticket, []).get(e.ticket)).push(i));
+      }
+      const want = new Set(tickets), at = [];
+      for (const t of want) for (const i of places.get(t) ?? []) if (all[i].at > since) at.push(i);
+      if (want.size > 1) at.sort((a, b) => a - b); // the order of the list
+      return at.map(i => all[i]);
+    },
+  });
+  Object.defineProperty(api, 'shared', { value: shared });
   return api;
 }
