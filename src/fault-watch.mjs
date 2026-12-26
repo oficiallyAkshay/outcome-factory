@@ -160,6 +160,8 @@ function againOf(db, fix, upTo = Infinity) {
 // ends cancelled, never done. Written once.
 export async function endFix(db, tracker, fix, reason, text, { now = db.now() } = {}) {
   if (endOf(db, fix)) return false;
+  // A fix is never closed as confirmed before the fault is shown gone: the step ran, the quiet hours passed and the fault did not return.
+  if (reason === 'confirmed' && earlyReason(db, fix, { now })) return false;
   put(db, `${K.end}${fix}`, fix, text, { reason, at: now });
   try { await tracker?.comment?.(fix, text, `${K.end}${fix}`); } catch { /* the entry is the record */ }
   if (reason !== 'confirmed') db.setIntent(fix, 'cancelled', tracker?.name ?? null, { cause: reason, text, by: 'engine' });
@@ -224,23 +226,35 @@ export function reopenAgain(db, tracker = null) {
   return n;
 }
 
-// `faults --closed-early`: one number (docs/reference/faults.md).
-export function closedEarly(db, { policy = DEFAULT_POLICY, now = db.now() } = {}) {
+// Why a fix may not close as confirmed, as a typed reason, or null when it may: the broken step never ran after the merge, less than
+// faultQuietHours passed since it ran, or the same fault came again on a version that holds the fix.
+export function earlyReason(db, fix, { now = db.now(), policy = DEFAULT_POLICY } = {}) {
+  const c = confirmation(db, fix, { now, policy });
+  if (c.ok) return null;
+  if (c.miss.includes('the same fault came again on a version that holds the fix')) return 'fault-returned';
+  if (c.miss.includes('no pass of the broken step') || c.miss.includes('no install ran a version that holds the fix')) return 'step-never-ran';
+  if (c.miss.includes('the quiet time has not passed') || c.miss.includes('the window with no sighting has not passed')) return 'under-quiet-hours';
+  return 'not-confirmed';
+}
+
+// `faults --closed-early`: one entry {id, reason} for each wrongly closed fix (docs/reference/faults.md).
+export function closedEarlyList(db, { policy = DEFAULT_POLICY, now = db.now() } = {}) {
   const fixes = faultFixes(db), done = id => db.ticket(id)?.stage === 'done';
   const confirmed = fixes.filter(f => done(f) && (endOf(db, f)?.body?.read?.reason === 'confirmed' || confirmation(db, f, { now, policy }).ok));
   const doneAt = f => endOf(db, f)?.body?.read?.at ?? db.keyed('diagnose:').find(e => e.kind === 'made' && e.body?.id === f)?.at ?? 0;
   const since = confirmed.length ? Math.min(...confirmed.map(doneAt)) : null;
-  let n = 0;
+  const out = [];
   for (const f of fixes) {
     const e = endOf(db, f), reason = e?.body?.read?.reason;
-    if (done(f) && since != null && doneAt(f) >= since && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) n++;
-    if (confirmed.includes(f) && reason === 'confirmed' && againOf(db, f).some(r => r.at > e.at) && ended(db.ticket(f))) n++;
-    if (reason === 'unconfirmed' && db.keyed(`${K.pass}${rk(db, f)}:`).length) n++;
+    if (done(f) && since != null && doneAt(f) >= since && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) out.push({ id: f, reason: earlyReason(db, f, { now, policy }) ?? 'not-confirmed' });
+    else if (confirmed.includes(f) && reason === 'confirmed' && againOf(db, f).some(r => r.at > e.at) && ended(db.ticket(f))) out.push({ id: f, reason: 'fault-returned' });
+    else if (reason === 'unconfirmed' && db.keyed(`${K.pass}${rk(db, f)}:`).length) out.push({ id: f, reason: 'ended-unconfirmed-with-pass' });
     // A ticket the running engine's hold still keeps waiting on a fix it holds: the planner and the router would have freed it.
-    if (heldOf(db, f) && !done(f)) n += db.tickets().filter(t => (t.blockers ?? []).includes(f) && !ended(t) && holdReason(db, t)?.open?.includes(f)).length;
+    if (heldOf(db, f) && !done(f)) for (const t of db.tickets()) if ((t.blockers ?? []).includes(f) && !ended(t) && holdReason(db, t)?.open?.includes(f)) out.push({ id: f, reason: 'dependent-still-waiting', waiting: t.id });
   }
-  return n + (confirmed.length ? 0 : 1);
+  return out;
 }
+export const closedEarly = (db, opts) => closedEarlyList(db, opts).length;
 
 // The card of a merged fault fix that is still watched says so, in place of the deploy wait it sits in.
 export const watchingLabel = (db, id) => (mergeOf(db, id) && !endOf(db, id) ? WATCHING : null);
