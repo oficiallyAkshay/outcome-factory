@@ -116,6 +116,27 @@ test('a cell takes runs by the first part of its version; any other version is r
   } finally { await s.close(); }
 });
 
+test('with no work asking for a cell, one cell still starts on a new version, and the others follow it', async () => {
+  const s = await standIn();
+  try {
+    const { db, burst, tick } = world({ cells: 8, maxCells: 8, railway: { ...RAILWAY, image: IMAGE } });
+    const p = provider(s);
+    db.kv('burst:image', JSON.stringify({ good: '2', bad: null }));
+    s.services.set('c-prev', { status: 'SUCCESS', url: 'c-prev.example.invalid', n: 90 });
+    db.kv('burst:cell:c-prev', JSON.stringify({ id: 'c-prev', state: 'up', url: 'https://c-prev.example.invalid', startedAt: db.now(), upAt: db.now(), idleSince: db.now(), run: null, ref: '2' }));
+    db.kv('place:r-prev', 'burst:c-prev'); // a waiting run keeps its place, so the old cell is not stopped as idle
+    const was = db.run.bind(db);
+    db.run = id => id === 'r-prev' ? { id, state: 'waiting' } : was(id);
+    tick(1000);
+    await p.tick(db, burst);
+    assert.equal(s.ops('cellStart'), 1, 'no run waits for a cell, and one starts on the new version');
+    assert.equal(burstCells(db).find(c => c.id === 'c-prev').state, 'up', 'the old one works until the new one is up');
+    for (let i = 0; i < 4; i++) { tick(30_000); await p.tick(db, burst); }
+    assert.equal(s.ops('cellStart'), 1, 'one only');
+    assert.notEqual(burstCells(db).find(c => c.id === 'c-prev')?.state, 'up', 'the new one came up, so the old one is replaced');
+  } finally { await s.close(); }
+});
+
 test('a move to another project: old cells finish and stop where they are, new ones start in the new project', async () => {
   const s = await standIn();
   try {
