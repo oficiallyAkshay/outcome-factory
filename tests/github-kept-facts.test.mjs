@@ -20,7 +20,7 @@ function answers(routes) {
   const find = path => { const k = Object.keys(routes).sort((a, b) => b.length - a.length).find(x => path.startsWith(x)); if (!k) throw missing(); const v = typeof routes[k] === 'function' ? routes[k](path) : routes[k]; if (v instanceof Error) throw v; return v; };
   return { asked, routes, gh: async args => { const path = args.find(a => a.startsWith('repos/')); asked.push(path); return JSON.stringify(find(path)); }, get: async path => { asked.push(path); return { status: 200, body: find(path) }; } };
 }
-const check = (id, conclusion, status = 'completed') => ({ check_runs: [{ id, name: 'gate', status, conclusion, details_url: `https://example.invalid/runs/${id}` }] });
+const check = (id, conclusion, status = 'completed') => ({ check_runs: [{ id, name: 'gate', status, conclusion, details_url: `https://example.invalid/runs/${id}` }, ...(conclusion === 'success' ? [{ id: -id, name: 'test (ubuntu-latest)', status: 'completed', conclusion }] : [])] });
 const commit = (n, ageMs) => ({ sha: sha(n), commit: { message: 'x', committer: { date: iso(Date.now() - ageMs) } } });
 
 // A kernel on a pool that lends another token at each call; `tagOf(path, token)` is GitHub's ETag.
@@ -78,10 +78,10 @@ test('a passed check of an older commit is kept over a restart; the newest commi
     [`repos/o/r/commits/${sha(3)}/check-runs`]: check(3, 'success'),
   });
   const hub = () => github({ repo: 'o/r', base: 'main', kernel: k, facts: keptFacts(db) }); // each one a new adapter: nothing in memory
-  const read = async (h, o) => { k.asked.length = 0; const res = await h.mainRun(o); return { res, asked: k.asked.filter(p => p.includes('/check-runs')).map(p => p.split('/')[4][0]).join('') }; };
+  const read = async (h, o) => { k.asked.length = 0; const res = await h.mainRun(o); return { res, asked: k.asked.filter(p => p.includes('/check-runs')).map(p => p.split('/')[4][0]).filter((c, i, a) => a.indexOf(c) === i).join('') }; }; // which commits, not how many reads
   assert.equal((await read(hub())).asked, '123');
   const second = await read(hub());
-  assert.equal(second.asked, '1', 'only the newest commit is asked again');
+  assert.equal(second.asked, '13', 'the newest commit is asked again, and the passed one once more for its tests');
   assert.equal(second.res.sha, sha(3));
   assert.equal(second.res.conclusion, 'success');
   assert.equal(second.res.id, 3);

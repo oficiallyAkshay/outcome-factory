@@ -13,6 +13,7 @@ import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT, DRAFT_TEXT } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
+import { gateOf } from '../src/gate-of.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -549,6 +550,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
       const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
       if (done) keepAll();
+      // A gate that passed with its tests skipped (a commit that is not the newest) is no pass and no fail: the commit is passed over, as a cancelled one is.
+      if (done && !bad && names.includes('gate') && PASSED_RUN.has(String(done.conclusion).toLowerCase()) && gateOf(await checkRunsAt(c.sha, '', opts)) === 'skipped') continue;
       if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     keepAll();
