@@ -257,7 +257,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // request's head or checks.
   const SHARED = { shared: true };
   const sharedJson = async path => JSON.parse((await call(['api', path], SHARED)) || 'null');
-  // A REST read by path. opts.fresh: join no read already in hand (the reads right before a merge).
+  // A REST read by path.
   const get = async (path, opts) => JSON.parse((await call(['api', path], opts)) || 'null');
   // Every page of a list of 100 a page; `key` names the list in the answer. A list too long to read whole is a fault, never cut short.
   const paged = async (path, key, opts) => {
@@ -391,21 +391,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   const mainName = async () => baseName ?? (facts.get(repo, 'info', FACT_DAY)?.value ?? await readInfo())?.default_branch;
   // The required checks of the base branch: the setting wins; with none, GitHub's rules of the branch name them (classic branch
-  // protection when the rules name none), and the answer is kept for a day. opts.fresh (right before a merge) always reads them. A read
+  // protection when the rules name none), and the answer is kept for a day. A read
   // that fails gives the last answer, or none, and is not kept. `requiredRead` throws on a fault; `requiredChecks` never does.
   const lastRules = branch => facts.get(repo, `rules:${branch ?? baseName ?? facts.get(repo, 'info')?.value.default_branch}`)?.value ?? [];
-  const requiredRead = async (onBranch, opts) => {
+  const requiredRead = async onBranch => {
     if (requiredCheck) return [requiredCheck];
     const branch = onBranch ?? await mainName();
     if (!branch) return [];
-    const had = opts?.fresh ? null : facts.get(repo, `rules:${branch}`, FACT_DAY);
+    const had = facts.get(repo, `rules:${branch}`, FACT_DAY);
     if (had) return had.value;
     const names = new Set();
-    for (const r of [(await get(`${api}/rules/branches/${encodeURIComponent(branch)}`, opts)) ?? []].flat())
+    for (const r of [(await get(`${api}/rules/branches/${encodeURIComponent(branch)}`)) ?? []].flat())
       if (r?.type === 'required_status_checks') for (const c of r.parameters?.required_status_checks ?? []) if (c?.context) names.add(c.context);
     if (!names.size) {
       try {
-        const p = await get(`${api}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`, opts);
+        const p = await get(`${api}/branches/${encodeURIComponent(branch)}/protection/required_status_checks`);
         for (const c of [...(p?.contexts ?? []), ...(p?.checks ?? []).map(x => x?.context)]) if (c) names.add(c);
       } catch (e) { if (!/HTTP 404|not protected|not enabled/i.test(String(e?.message ?? e))) throw e; }
     }
@@ -421,14 +421,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
-  const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
-    const out = [], read = runsByName(sha, names, opts);
+  const finishedAt = async (sha, names, { kept, keep, old }) => {
+    const out = [], read = runsByName(sha, names);
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null, empty: !!k.empty }); keep(name, k); continue; }
       const runs = await read(name), run = finishedOf(runs);
       out.push({ name, run, empty: !runs.length });
-      if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
       else if (!run && old && runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { none: Date.now() + NO_RESULT_MS, ...(!runs.length && { empty: true }) });
     }
@@ -440,26 +439,26 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   let clearedMain = null;
   // A passed result of a commit that is no longer the newest is kept in the database, and so is, for an hour, that an older commit has none
   // (the commits under the last one of a push). Always read: the newest commit, a commit whose check failed or still runs (a rerun ends it),
-  // the commit an event names (opts.live), and with opts.fresh (the read a merge is decided by) every commit.
-  const newestResult = async (branch, names, { live, ...opts } = {}) => {
-    const was = opts.fresh ? null : facts.get(repo, `results:${branch}`)?.value ?? {}, now = {};
-    const got20 = await get(`${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`, opts), list = Array.isArray(got20) ? got20 : [];
+  // the commit an event names (live).
+  const newestResult = async (branch, names, { live } = {}) => {
+    const was = facts.get(repo, `results:${branch}`)?.value ?? {}, now = {};
+    const got20 = await get(`${api}/commits?sha=${encodeURIComponent(branch)}&per_page=20`), list = Array.isArray(got20) ? got20 : [];
     const tip = list[0]?.sha;
     // A page with no run of the check at all (the repository does not run it there) is kept for its newest commit: nothing is asked
-    // again until main moves. An event that names a commit, and the read before a merge, read all the same.
+    // again until main moves. An event that names a commit reads all the same.
     const bare20 = `norun:${branch}`, asks = JSON.stringify(names);
-    if (was && !live && tip) { const had = facts.get(repo, bare20)?.value; if (had?.tip === tip && had.names === asks) return null; }
+    if (!live && tip) { const had = facts.get(repo, bare20)?.value; if (had?.tip === tip && had.names === asks) return null; }
     let empty = true;
     // Only the commits of this list stay kept, in its order, so a look that learned nothing writes nothing.
     const keepAll = () => {
       const next = Object.fromEntries(list.filter(c => now[c.sha]).map(c => [c.sha, now[c.sha]]));
-      if (was && JSON.stringify(was) !== JSON.stringify(next)) facts.set(repo, `results:${branch}`, next);
+      if (JSON.stringify(was) !== JSON.stringify(next)) facts.set(repo, `results:${branch}`, next);
     };
-    if (was) for (const c of list) if (was[c.sha]) now[c.sha] = was[c.sha];
+    for (const c of list) if (was[c.sha]) now[c.sha] = was[c.sha];
     for (const c of list.slice(0, 20)) {
       const made = Date.parse(c.commit?.committer?.date ?? ''), old = c.sha !== tip && Date.now() - made > NO_RESULT_MS;
       if (c.sha === tip || c.sha === live) delete now[c.sha]; // read again: what was kept of it no longer stands
-      const got = await finishedAt(c.sha, names, opts, was ? { kept: now[c.sha], keep: (name, what) => { now[c.sha] = { ...now[c.sha], [name]: what }; }, old } : {});
+      const got = await finishedAt(c.sha, names, { kept: now[c.sha], keep: (name, what) => { now[c.sha] = { ...now[c.sha], [name]: what }; }, old });
       empty &&= got.every(g => g.empty);
       const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
       const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
@@ -469,19 +468,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     keepAll();
-    if (was && tip) { if (empty) facts.set(repo, bare20, { tip, names: asks }); else facts.drop(repo, bare20); }
+    if (tip) { if (empty) facts.set(repo, bare20, { tip, names: asks }); else facts.drop(repo, bare20); }
     return null;
   };
   // The checks that count for a pull request: the required ones, less each failing check whose newest run on the base branch's
   // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
-  // green, and never holds the merge. The base is read only when a check fails.
-  const gated = async (rollup, base, all = false, opts) => {
-    // A merge counts every check, named as required or not: a red one beside the required ones holds it too.
-    const names = all ? [] : await requiredChecks(base);
+  // green. The base is read only when a check fails.
+  const gated = async (rollup, base) => {
+    const names = await requiredChecks(base);
     const checks = newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : (rollup ?? [])), { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
-    for (const r of await checkRunsAt(base, '', opts?.fresh ? opts : SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
+    for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
     return red.size ? Object.assign(checks.filter(c => !red.has(c.name ?? c.context)), { onMain: [...red] }) : checks;
   };
