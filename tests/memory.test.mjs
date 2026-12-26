@@ -158,3 +158,22 @@ test('a tool server counts with its agent, never as factory overhead', () => {
   assert.ok(!Object.keys(r.parts).some(k => k.startsWith('tool server')));
   assert.ok(r.agents >= (256000 + 20480 + 40960 + 10240) * 1024);
 });
+
+test('an agent under a launcher, a second agent and a codex agent count as agents, never as wrapper helpers', () => {
+  const ps = parsePs(`
+  10    1  1000 /usr/local/bin/node /x/bin/of.mjs serve
+  20   10 50000 /usr/local/bin/node /x/src/job-process.mjs --db /x/of.db --run C-1#1 --engine /x/engine.mjs
+  21   20  2000 /usr/bin/env OF_X=1 /opt/x/.local/bin/claude -p
+  22   21 200000 /opt/x/.local/bin/claude -p --output-format stream-json
+  23   22  3000 /bin/zsh -c npm test
+  24   20 150000 /opt/x/.local/bin/claude -p --model review
+  25   20 100000 /usr/local/bin/codex exec -
+  26   20   4000 gh pr view 1
+`);
+  const g = groupMemory(ps, { serve: 10 });
+  const j = g.jobs[0];
+  assert.equal(jobPart(j, 'agent (claude)'), 2000 + 200000 + 150000 + 100000);
+  assert.equal(jobPart(j, 'agent commands'), 3000);
+  assert.equal(jobPart(j, 'wrapper helpers'), 4000, 'only gh is a helper');
+  assert.equal(j.rss, 50000 + 2000 + 200000 + 150000 + 100000 + 3000 + 4000, 'each process counts once');
+});
