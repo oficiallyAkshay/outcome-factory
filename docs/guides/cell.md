@@ -7,8 +7,8 @@ One job receiver for every machine, kept in `cell/`. A Railway cell runs it from
 | File | What it is |
 | --- | --- |
 | `VERSION` | The cell's own number. It goes up when anything in `cell/` changes, and only then. |
-| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. |
-| `Dockerfile` | Tools only, without Pool Shark. No key, no private name. Public. |
+| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. `spillproof.major` and `macSpillproof` are the same for Spillproof. |
+| `Dockerfile` | Tools only, without Pool Shark and Spillproof. No key, no private name. Public. |
 | `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
 
 ## The version rule
@@ -30,6 +30,26 @@ Pool Shark releases several times a day, so the image does not hold it. Each Lin
 - When both fail, `/health` answers 503 with the reasons and the cell takes no job.
 - `/health` names the version as `poolshark`. The log names it with the seconds the install took: `Pool Shark <version> installed in <n> s`.
 - The copy is in `poolshark-release` under the state folder, which the cell user can write. A restart empties it and installs again.
+
+A Mac does not do this: it installs the pinned commit.
+
+## Spillproof at start
+
+Spillproof is the leak check that screens a push to a public repository. Each Linux cell clones it with git when it starts, at the same time as the Pool Shark install and before it opens its port.
+
+- It takes the tag of the latest published release, found by the same rules as Pool Shark's. The image names the repository in `CELL_SPILLPROOF_REPO`, from the build argument `SPILLPROOF_REPO`.
+- The check runs the push screen itself (`receiver/screen.mjs`) on a made-up repository. A clean change must pass. A made-up secret and a made-up word of a private hash list must each be reported as a finding. Nothing goes to GitHub.
+- When the clone or the check fails, the cell does the same with the release before it. When both fail, `/health` answers 503 with the reasons and the cell takes no job.
+- Each step has a time limit: 15 seconds for a page, 60 for the clone, 30 for each program of the check. The receiver waits at most 5 minutes for the answer.
+- `/health` names the version as `spillproof`. The log names it with the seconds it took: `Spillproof <version> cloned and checked in <n> s`.
+- A release must read the private list as salted hashes, because that is all a cell holds. Release 0.3.0 reads plain words only, so the check refuses it and the cell uses 0.2.0.
+
+A job cannot change the clone:
+
+- The container starts as root for one step (`receiver/start.sh`), which makes the clone in `/opt/spillproof`. That step gets no key. The receiver and every job run as the user `node`, which can only read it. The code of Spillproof never runs as root.
+- `SPILLPROOF_CLI` names the program. The same clone is at `~/.spillproof/scanner`, so the program is also `~/.spillproof/scanner/bin/spillproof.mjs`.
+- The home folder belongs to root and has the sticky bit. A job writes there as before, but it cannot replace `~/.spillproof`.
+- The hash list, the hook files and Spillproof's own state still belong to the user a job runs as. The hook stops an accident, not a job that skips hooks.
 
 A Mac does not do this: it installs the pinned commit.
 

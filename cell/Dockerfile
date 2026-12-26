@@ -1,8 +1,8 @@
 # The cell image: tools only. No key, no private name, nothing personal: this repository is public.
 # Built once by the cell-image workflow and published; every Railway cell starts from that one image. The versions are in
 # tools.json and the cell's own number is in VERSION: change either and the number goes up.
-# Pool Shark is not in the image: the receiver installs its latest release at each start (receiver/poolshark.mjs),
-# from the repository POOLSHARK_REPO names.
+# Pool Shark and Spillproof are not in the image: each start takes their latest release (receiver/poolshark.mjs, receiver/spillproof.mjs)
+# from the repositories POOLSHARK_REPO and SPILLPROOF_REPO name.
 FROM node:22-trixie-slim
 
 ARG CLAUDE_CODE_VERSION
@@ -10,7 +10,6 @@ ARG CLAUDE_SWAP_VERSION
 ARG PLAYWRIGHT_VERSION
 ARG POOLSHARK_REPO
 ARG SPILLPROOF_REPO
-ARG SPILLPROOF_COMMIT
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
 ARG RUSTUP_VERSION
@@ -36,13 +35,12 @@ RUN npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
 RUN printf '<h1>ok</h1>' > /tmp/probe.html \
 	&& chromium --no-sandbox --disable-gpu --screenshot=/tmp/probe.png --window-size=400,200 file:///tmp/probe.html \
 	&& test -s /tmp/probe.png && rm -f /tmp/probe.html /tmp/probe.png
-# Spillproof, the screen of a push to a public repository, at one commit. The private list is not here: it reaches a cell as hashes only.
-RUN git init -q /opt/spillproof \
-	&& git -C /opt/spillproof fetch -q --depth 1 https://github.com/${SPILLPROOF_REPO}.git "${SPILLPROOF_COMMIT}" \
-	&& git -C /opt/spillproof checkout -q --detach FETCH_HEAD \
-	&& test "$(git -C /opt/spillproof rev-parse HEAD)" = "${SPILLPROOF_COMMIT}" \
-	&& rm -rf /opt/spillproof/.git && chmod -R a+rX /opt/spillproof
-ENV SPILLPROOF_CLI=/opt/spillproof/bin/spillproof.mjs SPILLPROOF_HOME=/var/lib/poolshark/spillproof
+# Spillproof, the screen of a push to a public repository, is cloned at each start by a root step (receiver/spillproof.mjs), so a job
+# cannot change it. It is at <SPILLPROOF_CLI> and at ~/.spillproof/scanner. The home folder is root's with the sticky bit: the cell user
+# writes there and cannot replace what is root's. The private list is not here: it reaches a cell as hashes only.
+RUN mkdir /home/node/.spillproof && ln -s /opt/spillproof/current /home/node/.spillproof/scanner \
+	&& chown root:node /home/node && chmod 1775 /home/node
+ENV SPILLPROOF_CLI=/opt/spillproof/current/bin/spillproof.mjs SPILLPROOF_HOME=/var/lib/poolshark/spillproof
 # gitleaks, checked against its published sha256.
 RUN curl -fsSL -o /tmp/gitleaks.tar.gz "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" \
 	&& echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum -c - \
@@ -62,12 +60,14 @@ WORKDIR /app
 COPY cell/VERSION cell/tools.json ./cell/
 COPY cell/receiver ./cell/receiver
 RUN mkdir -p /scratch /var/lib/poolshark && chown node:node /scratch /var/lib/poolshark && ln -s /opt/rustup /home/node/.rustup
-ENV CELL_VERSION=${CELL_VERSION} CELL_POOLSHARK_REPO=${POOLSHARK_REPO} DISABLE_AUTOUPDATER=1 POOLSHARK_STATE_DIR=/var/lib/poolshark
+ENV CELL_VERSION=${CELL_VERSION} CELL_POOLSHARK_REPO=${POOLSHARK_REPO} CELL_SPILLPROOF_REPO=${SPILLPROOF_REPO} DISABLE_AUTOUPDATER=1 POOLSHARK_STATE_DIR=/var/lib/poolshark
 USER node
 RUN d="$(mktemp -d)" && cd "$d" && cargo init --lib --name probe -q && cargo generate-lockfile -q \
 	&& cargo test --locked -q && cargo clippy --locked -- -D warnings && cargo fmt --check \
 	&& cd / && rm -rf "$d" /scratch/cargo /scratch/cargo-target
+# The start needs root for that one step; start.sh gives it up before the receiver runs.
+USER root
 EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=15s --start-period=10s CMD node -e "fetch('http://127.0.0.1:8000/health').then(r=>process.exit(r.status===200?0:1),()=>process.exit(1))"
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["node", "cell/receiver/main.mjs"]
+CMD ["sh", "cell/receiver/start.sh"]
