@@ -17,7 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { markHere } from './here.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT, STAYS, REWRITE_WHY } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT, STAYS, REWRITE_WHY } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
@@ -119,7 +119,7 @@ export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, grant = [], repoName } = {}) {
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -142,6 +142,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // Remote slots (./remote.mjs): the settings. The repository's name on the other machine is the last part of its remote's address.
   // A config reload sets them again (setRemote): the next placement and the next step read the new ones.
   let far = remoteOf(cfg.remoteSlots);
+  // A call to a burst cell, or about a job sent to one, has its own command and token (./remote.mjs cellRunner).
+  const cellRun = cellRunner({ burst: cfg.burst, vaults: cfg.secretVaults ?? [], reader: secretReader, keychainRun });
+  const runnerOf = async cell => (cell ? cellRun(far) : { cmd: far.cmd, env: process.env, own: false });
   const farName = async dir => basename(String(await farGit(dir, 'remote', 'get-url', remote ?? 'origin')).trim()).replace(/\.git$/, '');
   const farRun = a => run('git', a, { timeout: policy.pushTimeout });
   const farGit = (dir, ...a) => farRun(['-C', dir, ...a]);
@@ -281,7 +284,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   function remoteStopped(db, { run, ticket, e, minutes, startedAt, branch, before, bare, cell }) {
     const limitAt = startedAt + minutes * 60_000;
     db.kv(`${STOPPED}${run}`, JSON.stringify({ job: e.jobId, ticket, branch, before, bare, cell, limitAt }));
-    if (!bare) db.kv(`${STOPHELD}${ticket}`, JSON.stringify({ job: e.jobId, until: limitAt + REMOTE_GRACE, branch, before }));
+    if (!bare) db.kv(`${STOPHELD}${ticket}`, JSON.stringify({ job: e.jobId, until: limitAt + REMOTE_GRACE, branch, before, ...(cell && { cell }) }));
     if (cell) db.kv(`${CELLSAVE}${cell}`, JSON.stringify({ until: limitAt + REMOTE_GRACE }));
     cancels.set(run, e.stopping);
     // The cancel answered that the job ended: its edits are saved, so the hold and the cell's wait are over.
@@ -294,7 +297,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   async function stopHold(db, ticketId) {
     const h = jsonOf(db, `${STOPHELD}${ticketId}`);
     if (!h) return null;
-    const state = far ? jobState(await jobAsk({ cmd: far.cmd, verb: 'status', id: h.job, cwd: far.homeDir ?? cwd })) : 'ended';
+    const state = far ? jobState(await runnerOf(h.cell).then(({ cmd, env }) => jobAsk({ cmd, env, verb: 'status', id: h.job, cwd: far.homeDir ?? cwd }))) : 'ended';
     if (state === 'running' || (state === null && db.now() < h.until)) {
       throw Object.assign(new Error(`the job ${h.job} of an earlier step that was stopped here may still run on the other machine, so the step waits for it (${state === 'running' ? 'it says it runs' : 'it gave no answer'}) and starts from the branch after it`), { kind: 'transient', remote: true, waitsFor: h.job, retryAt: db.now() + 30_000 });
     }
@@ -313,7 +316,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     let out;
     if (rec.bare) out = { ...base, whole: true, remote: { bare: true, notes: 'bare: no branch of its own, nothing to save' } };
     else try {
-      const ans = await (cancels.get(runId) ?? (far ? stopJob({ cmd: far.cmd, id: rec.job, cwd: far.homeDir ?? cwd, waitMs: far.stopWaitMs }) : { answered: false, state: null, saved: null }));
+      const ans = await (cancels.get(runId) ?? (far ? runnerOf(rec.cell).then(({ cmd, env }) => stopJob({ cmd, env, id: rec.job, cwd: far.homeDir ?? cwd, waitMs: far.stopWaitMs })) : { answered: false, state: null, saved: null }));
       const dir = wt && existsSync(wt.path(runId)) ? wt.path(runId) : null;
       let files = [], head = null, took = null, kept = false, fault = null;
       if (dir) {
@@ -360,7 +363,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
-      const text = await remoteCall({ cmd: far.cmd, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: far.steps, signal, onNote: onAct, secrets: away.secrets });
+      const to = await runnerOf(away.host);
+      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -404,7 +408,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
     repoList: () => (far ? jobRepos({ cmd: far.cmd, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
     // The job runner's `sheet` for the other Mac or, with a host, a cell (src/sheets.mjs): { code, out } or null.
-    sheetAsk: host => (far ? jobSheet({ cmd: far.cmd, host, cwd: far.homeDir ?? cwd }) : Promise.resolve(null)),
+    sheetAsk: host => (far ? runnerOf(host).then(({ cmd, env }) => jobSheet({ cmd, env, host, cwd: far.homeDir ?? cwd }), () => null) : Promise.resolve(null)),
     setRemote: r => { far = remoteOf(r); },
     setLimiter: l => { jobLimit = l; },
     // At an engine start: the temp folders of runs that are no longer open go (./run-tmp.mjs).
@@ -553,7 +557,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // After no answer: is the old job still there? Then the step waits for it and sends nothing. If it is not, the step goes
             // there again as a new request (the text names the try), in this run too.
-            if (lost?.job && await jobThere({ cmd: far.cmd, id: lost.job, cwd: dir ?? far.homeDir })) {
+            if (lost?.job && await runnerOf(lost.cell).then(({ cmd, env }) => jobThere({ cmd, env, id: lost.job, cwd: dir ?? far.homeDir }))) {
               throw Object.assign(new Error(`the job ${lost.job} sent earlier still runs on the other machine, so the step waits for it and sends no second job`), { kind: 'transient', remote: true, waitsFor: lost.job, retryAt: db.now() + 30_000 });
             }
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
@@ -620,7 +624,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // 2026-12-22: the engine's words alone filled them, and no card said what the job runner gave).
               if (e?.settled && !stopped) {
                 const n = (lost?.n ?? 0) + 1;
-                db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null }));
+                db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null, ...(away.host && { cell: true }) }));
                 e.retryAt = db.now();
                 const why = e.reason ?? e.message;
                 if (n >= NO_ANSWERS) {
