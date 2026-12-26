@@ -13,7 +13,7 @@ import { settleStrays } from '../src/strays.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands } from '../src/landing.mjs';
+import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState } from '../src/landing.mjs';
 import { landTo } from '../src/landing-step.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -331,4 +331,16 @@ test('a repository with its own base branch and remote gets both in the landing 
   assert.match(landTo(text, { base: 'develop', remote: 'upstream' }), /branch develop of the remote upstream[\s\S]*--base develop/);
   assert.equal(landTo(text, { base: 'main', remote: 'origin' }), text);
   assert.equal(landTo('Review this.', { base: 'develop' }), 'Review this.');
+});
+
+test('a branch whose tip is the head of a merged pull request an earlier run landed is not unlanded work, though a merge of it still looks like a change', async () => {
+  const w = world({ prs: { 7: PR({ state: 'merged', head: 'h1' }) } });
+  w.db.startRun({ id: 'r0', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.addEvent({ key: 'engine:merged:r0:7', source: 'engine', type: 'pr.merged', ticket: 'A-1', payload: { number: 7 } }, { handled: true });
+  w.tip = 'h1'; w.differs = true;
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'nothing');
+  w.tip = 'h2';
+  assert.equal((await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on, 'none', 'later work still needs a pull request');
 });
