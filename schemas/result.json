@@ -10,7 +10,7 @@
  "preview":{"type":"object","description":"A blocked answer: the commit of a site the owner must judge.","properties":{"commit":{"type":"string"}}},
  "page":{"type":"object","description":"A blocked answer: the page the owner must judge.","properties":{"path":{"type":"string"},"title":{"type":"string"}}},
  "repo":{"type":"string"},"notWanted":{"type":"string","description":"A step that ends moved with an open pull request says here why the work of that pull request is not wanted; the engine closes it with this reason instead of following it to its merge."},
- "needs":{"type":"string","enum":["engine"],"description":"A blocked answer from the other machine (remote slots): the step needs an app, sign-in or file only the engine machine has, so it runs there instead (adapters/agent/cli.mjs)."},
+ "needs":{"anyOf":[{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9:._-]*$","maxLength":100},{"type":"array","maxItems":50,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9:._-]*$","maxLength":100},"minItems":1}],"description":"A blocked answer: what the step needs and this machine lacks, by name. The engine runs the step at a place that has it (src/needs.mjs)."},
  "result":{"type":"string"},
  "branch":{"type":"string"},
  "choices":{"type":"array","items":{"anyOf":[{"type":"string"},{"type":"object","required":["label"],"properties":{"label":{"type":"string"},"description":{"type":"string"},"image":{"type":"string"},"images":{"type":"array","items":{"type":"object","required":["image"],"properties":{"label":{"type":"string"},"image":{"type":"string"},"shows":{"type":"string"}}}},"needsOwner":{"type":"boolean"},"visible":{"type":"boolean"},"shows":{"type":"string"}}}]}},

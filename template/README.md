@@ -204,6 +204,7 @@ says `kind: "gate"`.
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
+| `needs` | For `agent`: what the step needs of the machine it runs on, by name, such as `["signed-in-browser"]`. The run goes only where the settings give every name (`adapters.agent.remoteSlots.has`). |
 | `facts` | For `agent`: the board facts the step needs, read by the engine and put in the step's prompt, so a step on another machine goes on there: `status`, `alarms`, `cells`, `ticket:<id>`, `outcome:<id>`, `settings:<name>`. Read only and masked. A token, a secret or the whole settings file is refused. |
 
 ## A workflow
