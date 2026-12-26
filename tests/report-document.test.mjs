@@ -35,7 +35,7 @@ const stubRun = (seen, result, write = true) => async (cmd, args, { cwd, input }
   return `RESULT: ${JSON.stringify(result)}`;
 };
 
-const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'landed', kind: 'wait', until: 'github.pr.merged' }] };
 async function build(agentRun, { github, ticket = {}, githubFor = false } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A', source: 's', title: 'Research the install', job: 'build', intent: 'open', ...ticket });
@@ -45,7 +45,8 @@ async function build(agentRun, { github, ticket = {}, githubFor = false } = {}) 
   const adapters = { agent, tracker: local({ db }), github: { changed: async () => false, push: async a => { pushed.push(a); return 'pushed'; }, openPr: async () => { pushed.push('pr'); return 'x/pull/1'; }, ...github } };
   if (githubFor) adapters.githubFor = () => { throw new Error('ticket A has no known repo'); };
   const { code, waits } = builtins(adapters);
-  const result = await runJob(db, { run: 'A#1', runbook: BUILD, ticket: db.ticket('A'), adapters, code, waits });
+  let result;
+  do result = await runJob(db, { run: 'A#1', runbook: BUILD, ticket: db.ticket('A'), adapters, code, waits }); while (result.redo);
   return { db, dir, heard, result, pushed };
 }
 const blocked = (q, files) => { throw Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Read the report. What should happen with it?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['the report'], ...q, files } }); };
@@ -95,19 +96,22 @@ test('an agent that says noChange pushes nothing and opens no pull request, also
   const { result, pushed } = await build(done);
   assert.equal(result.state, 'done');
   assert.deepEqual(pushed, []);
-  const bare = await build(done, { github: { changed: async () => { throw new Error('no repo'); }, push: async () => { throw new Error('ticket A has no known repo'); } } });
+  const bare = await build(done, { github: { changed: async () => { throw new Error('no repo'); }, } });
   assert.equal(bare.result.state, 'failed', 'a read that fails is never taken as no change');
   const none = await build(done, { ticket: {}, github: { changed: async () => { throw new Error('never read'); } }, githubFor: true });
   assert.equal(none.result.state, 'done', 'a ticket with no repository has nothing to push');
   assert.equal(parseResult('RESULT: {"status":"done","result":"r","noChange":true}').noChange, true);
 });
 
-test('an agent that says noChange while its branch holds commits goes on to the push with the newest commit', async () => {
-  const { result, heard, pushed } = await build(() => ({ status: 'done', result: 'r', noChange: true }), { github: { changed: async () => true, tip: async () => 'abc1234def' } });
+test('an agent that says noChange while its branch holds commits is sent to land them', async () => {
+  let merged = false;
+  const github = { changed: async () => !merged, tip: async () => 'abc1234def', findPr: async () => null,
+    branchFacts: async () => ({ tip: null, prs: merged ? [{ number: 1, state: 'MERGED', head: 'abc1234def' }] : [] }),
+    pr: async () => ({ state: 'merged', head: 'abc1234def', branch: null, checks: { failing: [], pending: [], cancelled: [] } }) };
+  const { result, heard } = await build(({ n }) => { merged = n > 1; return { status: 'done', result: 'r', noChange: true }; }, { github });
   assert.equal(result.state, 'done');
-  assert.equal(heard.length, 1, 'the agent is not sent back');
-  assert.equal(pushed[0].commit ?? pushed[0], pushed[0].commit ?? pushed[0]);
-  assert.ok(pushed.length >= 1, 'the push and the pull request go out');
+  assert.equal(heard.length, 2, 'work with no pull request goes back to its agent');
+  assert.match(heard[1], /no pull request is open for it/);
 });
 
 test('an unfinished run never commits the report folder to its branch', async () => {

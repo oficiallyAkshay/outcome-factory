@@ -263,7 +263,7 @@ export function builtins(adapters, rules = {}) {
     // lacks: the run ends with no pull request. Anything else goes back to the agent that lands it, with the exact state (landingFault).
     // While the run waits here (a used-up Actions budget, or checks its agent was just sent back for) ctx.said names what for.
     'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ctx => {
-      const { db, run, ticket } = ctx, had = db.pr(run), s = await stateOf(ctx), n = s.pr ?? null, own = n !== null && n === had ? hub(ticket, run) : hub(ticket);
+      const { db, run, ticket } = ctx, had = db.pr(run), s = await stateOf(ctx), n = s.pr ?? null, own = n === null ? null : n === had ? hub(ticket, run) : hub(ticket); // a ticket with no repository has no hub
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
