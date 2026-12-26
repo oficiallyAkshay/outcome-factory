@@ -110,7 +110,7 @@ export function reachOf(far, repos, burst) {
 // The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
 // remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
 // CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
-// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+// cell version (2 or 5.2.0: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
 const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
 async function keychainToken({ service, account }, run) {
   // A failed read gives its command's words only, never its output.
@@ -126,7 +126,7 @@ export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
   return async (far, ref_ = null) => {
     set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
     const ref = set.railway?.cellToken;
-    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+(\.\d+\.\d+)?$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
     if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
     let token = ref && CELL_TOKENS.get(burst);
     if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));
