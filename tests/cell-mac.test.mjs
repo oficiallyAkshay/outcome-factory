@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { createMac, checkSettings, serve, serviceEnv } from '../cell/mac.mjs';
@@ -60,7 +61,7 @@ function world(t) {
 		return ok('');
 	};
 	w.probe = async () => !w.loaded ? null : w.bad.has(current()) ? 503 : 200;
-	w.mac = createMac({ root, source, home, run: w.run, probe: w.probe, alive: () => true, env: { PATH: '/usr/bin' }, uid: 501, pid: 999, node: '/opt/node/bin/node', arch: 'arm64', healthMs: 100, drainMs: 100, pollMs: 2, log: () => {} });
+	w.mac = createMac({ root, source, home, run: w.run, probe: w.probe, limits: async () => ({ slots: 1, callSlots: null }), alive: () => true, env: { PATH: '/usr/bin' }, uid: 501, pid: 999, node: '/opt/node/bin/node', arch: 'arm64', healthMs: 100, drainMs: 100, pollMs: 2, log: () => {} });
 	w.current = current;
 	return w;
 }
@@ -74,7 +75,7 @@ test('install copies a version, installs its own tools inside root and loads its
 	assert.match(plist, /<key>KeepAlive<\/key><true\/>/);
 	assert.match(plist, /<key>ExitTimeOut<\/key><integer>7500<\/integer>/);
 	const status = await w.mac.status();
-	assert.deepEqual(status, { version: out.version, healthy: true, idle: true, slots: 3, tools: { rust: '1.0.0', 'claude-code': '2.0.0', playwright: '1.0.0', gitleaks: '8.0.0', spillproof: 'bbb', poolshark: 'aaa' }, previous: null });
+	assert.deepEqual(status, { version: out.version, healthy: true, idle: true, slots: 3, callSlots: null, inUse: { slots: 1, callSlots: null }, tools: { rust: '1.0.0', 'claude-code': '2.0.0', playwright: '1.0.0', gitleaks: '8.0.0', spillproof: 'bbb', poolshark: 'aaa' }, previous: null });
 	// Whatever a tool step writes to is under root: its folders, npm's cache, the browsers.
 	for (const c of w.calls.filter(c => ['npm', 'curl', 'tar'].includes(c.cmd) || (c.cmd === 'git' && c.args[0] !== '--version'))) {
 		for (const a of c.args.filter(a => path.isAbsolute(a))) assert.ok(a.startsWith(w.root), a);
@@ -166,6 +167,35 @@ test('serve hands the secrets to the receiver only: none is written to disk or p
 	assert.ok(started.env.PATH.startsWith(path.join(w.root, 'state', 'bin')));
 	const seen = [...everything(w.base).filter(f => fs.existsSync(f) && fs.statSync(f).isFile()).map(f => fs.readFileSync(f, 'utf8')), JSON.stringify([started.args, w.calls.map(c => c.args)])].join('\n');
 	for (const secret of Object.values(SECRETS)) assert.ok(!seen.includes(secret));
+});
+
+test('status reads how many slots are in use from the running receiver, and says nothing for an older one', async t => {
+	const w = world(t);
+	await w.mac.install({}, w.config);
+	let body = { ok: true, slots: { limit: 1, inUse: 1 }, callSlots: { limit: 4, inUse: 3 } };
+	const server = http.createServer((req, res) => res.end(JSON.stringify(req.url === '/health' ? body : {})));
+	await new Promise(r => server.listen(0, '127.0.0.1', r));
+	t.after(() => server.close());
+	put(path.join(w.root, 'config.json'), JSON.stringify(checkSettings({ ...SETTINGS, port: server.address().port, callSlots: 4 })));
+	const mac = createMac({ root: w.root, source: w.source, home: w.home, run: w.run, probe: w.probe, alive: () => true, env: {}, uid: 501 });
+	assert.deepEqual((await mac.status()).inUse, { slots: 1, callSlots: 3 });
+	body = { ok: true };
+	assert.equal((await mac.status()).inUse, null);
+});
+
+test('callSlots reaches the receiver; slots may be 0 only beside it', async t => {
+	assert.equal('callSlots' in checkSettings({ ...SETTINGS, callSlots: null }), false);
+	assert.equal(checkSettings({ ...SETTINGS, slots: 0, callSlots: 4 }).slots, 0);
+	for (const bad of [{ slots: 0 }, { slots: 0, callSlots: 0 }, { callSlots: -1 }, { callSlots: 1.5 }, { callSlots: '4' }, { callSlots: 10_000 }]) assert.throws(() => checkSettings({ ...SETTINGS, ...bad }), /lots must be a whole number/);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	for (const [more, want] of [[{}, ['1', undefined, null]], [{ slots: 0, callSlots: 4 }, ['0', '4', 4]], [{ callSlots: 0 }, ['1', '0', 0]]]) {
+		const w = world(t);
+		put(w.config, JSON.stringify({ ...SETTINGS, ...more }));
+		await w.mac.install({}, w.config);
+		const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
+		const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home, CELL_CALL_SLOTS: '9' }, run, fetchImpl });
+		assert.deepEqual([env.CELL_SLOTS, env.CELL_CALL_SLOTS, (await w.mac.status()).callSlots], want);
+	}
 });
 
 test('repos is optional in the settings', async t => {

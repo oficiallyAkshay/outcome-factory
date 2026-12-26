@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { createService, keyNames, redact } from '../cell/receiver/index.mjs';
-import { poolConfig } from '../cell/receiver/main.mjs';
+import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
 import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
@@ -19,6 +19,7 @@ const prompt = fs.readFileSync(0, 'utf8').split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
 if (prompt === 'env') done(JSON.stringify(process.env));
+else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
 else if (prompt === 'stubborn') { process.on('SIGTERM', () => {}); fs.writeFileSync(process.env.TMPDIR + '/pid', String(process.pid)); setInterval(() => {}, 1000); }
 else if (prompt === 'steps') {
@@ -41,8 +42,8 @@ async function start(t, over = {}) {
 	};
 	let loads = 0;
 	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
-	const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
-	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
+	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
+	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
 	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: 7, poolshark: '0.10.6', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
@@ -60,11 +61,11 @@ test('health and version need no token; every other route does', async t => {
 	const s = await start(t);
 	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, protocol: 1 });
 	const health = await s.call('/health', undefined, { authorization: '' });
-	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, poolshark: '0.10.6' }]);
+	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, poolshark: '0.10.6', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
 	const no = await s.call('/repos', undefined, { authorization: 'Bearer wrong' });
 	assert.deepEqual([no.status, no.json.ok], [401, false]);
 	assert.deepEqual((await s.call('/repos')).json, { repos: ['app'] });
-	assert.deepEqual((await s.call('/room')).json, { room: true });
+	assert.deepEqual((await s.call('/room')).json, { room: true, slots: { limit: 2, inUse: 0 }, callSlots: null });
 	assert.equal((await s.call('/repos', undefined, { 'x-protocol-version': '2' })).status, 426);
 	assert.equal((await s.run('hi', {}, )).status, 202);
 	assert.equal((await s.call('/run', { kind: 'judgment', prompt: 'p', detach: true }, { 'x-cell-version': '99' })).status, 202);
@@ -267,6 +268,149 @@ test('at capacity a POST is held for a slot, then 429 with no wait; a drain answ
 	assert.ok(Number(no.headers.get('retry-after')) > 0);
 	await s.call(`/jobs/${id}/cancel`, {});
 	await drained;
+});
+
+// Waits until `want` is what /health says of the two limits: [jobs in use, calls in use].
+const using = async (s, want) => {
+	for (;;) {
+		const { slots, callSlots } = (await s.call('/health')).json;
+		if (slots.inUse === want[0] && (callSlots?.inUse ?? null) === want[1]) return { slots, callSlots };
+		await new Promise(r => setTimeout(r, 10));
+	}
+};
+const REPO = { repo: 'app', branch: 'work' };
+
+test('calls have slots of their own: a full kind never holds the other, and every status shows both', async t => {
+	const s = await start(t, { slots: 1, callSlots: 2, holdMs: 100 });
+	for (let i = 0; i < 2; i++) assert.equal((await s.run('sleep')).status, 202);
+	const full = await s.run('sleep');
+	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	const waiting = s.run('sleep');
+	assert.equal((await s.run('sleep', REPO)).status, 202, 'a job starts while a call waits');
+	assert.equal((await waiting).status, 429);
+	assert.deepEqual(await using(s, [1, 2]), { slots: { limit: 1, inUse: 1 }, callSlots: { limit: 2, inUse: 2 } });
+	assert.deepEqual((await s.call('/room')).json, { room: false, reason: 'at capacity', slots: { limit: 1, inUse: 1 }, callSlots: { limit: 2, inUse: 2 } });
+
+	const other = await start(t, { slots: 1, callSlots: 1, holdMs: 100 });
+	await other.run('sleep', REPO);
+	const job = other.run('sleep', REPO);
+	assert.equal((await other.run('sleep')).status, 202, 'a call starts while a job waits');
+	assert.equal((await job).status, 429);
+});
+
+test('waiting calls start in the order they came; one that hung up loses its place', async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 10_000 });
+	const first = (await s.run('sleep')).json.jobId;
+	const order = [], sent = [], gone = new AbortController();
+	const arrive = async work => { const before = s.service.waiting().callSlots; sent.push(work()); while (s.service.waiting().callSlots === before) await new Promise(r => setTimeout(r, 5)); };
+	const url = `http://127.0.0.1:${s.service.server.address().port}/run`;
+	await arrive(() => fetch(url, { method: 'POST', signal: gone.signal, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ kind: 'judgment', prompt: 'gone', jobId: 'aaaaaaaaaaaa' }) }).catch(() => order.push('gone')));
+	for (const n of ['one', 'two', 'three']) await arrive(() => s.run(n).then(r => { assert.equal(r.status, 202); order.push(n); }));
+	gone.abort();
+	while (s.service.waiting().callSlots !== 3) await new Promise(r => setTimeout(r, 5));
+	await s.call(`/jobs/${first}/cancel`, {});
+	await Promise.all(sent);
+	assert.deepEqual(order, ['gone', 'one', 'two', 'three']);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaaa')).status, 404);
+	await using(s, [0, 0]);
+});
+
+test('without callSlots a call takes a job slot; a limit of 0 is refused at once with its reason', async t => {
+	const shared = await start(t, { slots: 1, holdMs: 50 });
+	await shared.run('sleep');
+	assert.equal((await shared.run('sleep', REPO)).status, 429);
+	await using(shared, [1, null]);
+
+	const none = await start(t, { slots: 1, callSlots: 0 });
+	const no = await none.run('x');
+	assert.deepEqual([no.status, no.json.code, no.headers.get('retry-after')], [503, 'no-calls', null]);
+	assert.match(no.json.error, /takes no calls/);
+	assert.equal((await none.run('x', REPO)).status, 202);
+
+	const only = await start(t, { slots: 0, callSlots: 1 });
+	const job = await only.run('x', REPO);
+	assert.deepEqual([job.status, job.json.code], [503, 'calls-only']);
+	assert.equal((await only.end((await only.run('x')).json.jobId)).json.result, 'ok x');
+	assert.match((await only.call('/room')).json.reason, /takes only calls/);
+});
+
+test('a drain sends a waiting call away', async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 10_000 });
+	const id = (await s.run('sleep')).json.jobId, waits = s.run('sleep');
+	while (!s.service.waiting().callSlots) await new Promise(r => setTimeout(r, 5));
+	const drained = s.service.drain(), no = await waits;
+	assert.deepEqual([no.status, no.json.draining], [503, true]);
+	await s.call(`/jobs/${id}/cancel`, {});
+	await drained;
+});
+
+test('the limits are read from the variables', () => {
+	const of = (CELL_SLOTS, CELL_CALL_SLOTS) => slotLimits({ CELL_SLOTS, CELL_CALL_SLOTS });
+	assert.deepEqual([of(), of('3'), of('0'), of('3', ''), of('x')], [{ slots: 1 }, { slots: 3 }, { slots: 1 }, { slots: 3 }, { slots: 1 }]);
+	assert.deepEqual([of('3', '12'), of('3', '0'), of('0', '12'), of(undefined, '12')], [{ slots: 3, callSlots: 12 }, { slots: 3, callSlots: 0 }, { slots: 0, callSlots: 12 }, { slots: 1, callSlots: 12 }]);
+	for (const bad of ['-1', '1.5', 'many']) assert.throws(() => of('1', bad), /CELL_CALL_SLOTS must be a whole number/);
+});
+
+test('a call works in an empty folder of its own, gone after it, with no repository key and no shared build folder', async t => {
+	const s = await start(t, { callSlots: 2 });
+	const place = async (more = {}) => { const { jobId } = (await s.run('place', more)).json; return { jobId, ...JSON.parse((await s.end(jobId)).json.result) }; };
+	const [a, b] = await Promise.all([place(), place()]);
+	assert.notEqual(a.cwd, b.cwd);
+	for (const got of [a, b]) {
+		assert.equal(path.basename(got.cwd), got.jobId);
+		assert.deepEqual(got.files, []);
+		// Pool Shark is told the folder: without --cwd it uses one shared by every job.
+		assert.equal(fs.existsSync(got.args[got.args.indexOf('--cwd') + 1]), false);
+		assert.equal(path.basename(got.args[got.args.indexOf('--cwd') + 1]), got.jobId);
+		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], [undefined, undefined, '1']);
+	}
+	const { jobId } = (await s.run('sleep')).json;
+	const folder = path.join(s.config.scratch, 'jobs', jobId);
+	while (!fs.existsSync(folder)) await new Promise(r => setTimeout(r, 10));
+	await s.call(`/jobs/${jobId}/cancel`, {});
+	assert.deepEqual(fs.readdirSync(path.dirname(folder)), [], 'also after a stop');
+	assert.ok((await place(REPO)).env.CARGO_TARGET_DIR);
+	// What a restart cut off is removed at the next start.
+	fs.mkdirSync(folder, { recursive: true });
+	createService({ config: { ...s.config, stateDir: path.join(s.dir, 'again') }, token: TOKEN });
+	assert.equal(fs.existsSync(folder), false);
+});
+
+// The requests of Pool Shark's client (src/engine/remote.mjs) for a call: POST /run with these fields only, then GET ?steps=1 with no hold.
+test("a call in the words of Pool Shark's client: sent, read, refused by its status, stopped by its caller", async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 100 });
+	const send = (jobId, prompt) => s.call('/run', { protocol: 1, jobId, kind: 'mechanical', prompt, detach: true, model: 'claude-x', timeoutMin: 5 });
+	const read = async jobId => { for (;;) { const r = await s.call(`/jobs/${jobId}?steps=1`); if (r.status !== 202) return r; assert.ok(['queued', 'running'].includes(r.json.status)); await new Promise(r => setTimeout(r, 20)); } };
+	const sent = await send('aaaaaaaaaaa1', 'hello');
+	assert.deepEqual([sent.status, sent.json.jobId], [202, 'aaaaaaaaaaa1']);
+	const got = await read('aaaaaaaaaaa1');
+	assert.deepEqual([got.status, got.json.jobId, got.json.exitCode, got.json.result, got.json.account], [200, 'aaaaaaaaaaa1', 0, 'ok hello', 1]);
+	assert.equal((await send('aaaaaaaaaaa1', 'hello')).json.seen, true);
+	// The client stops without a word: the call runs on in its slot until `poolshark cancel <id>`.
+	await send('aaaaaaaaaaa2', 'sleep');
+	await using(s, [0, 1]);
+	assert.equal((await send('aaaaaaaaaaa3', 'hello')).status, 429);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaa2/cancel', undefined, {})).status, 404);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaa2/cancel', {})).json.state, 'cancelled');
+	assert.deepEqual([(await read('aaaaaaaaaaa2')).json.exitCode], [1]);
+	await using(s, [0, 0]);
+	// A caller that waits on the request itself stops the call by hanging up.
+	const ac = new AbortController();
+	const held = fetch(`http://127.0.0.1:${s.service.server.address().port}/run`, { method: 'POST', signal: ac.signal, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ kind: 'judgment', prompt: 'sleep' }) }).catch(() => 'stopped');
+	await using(s, [0, 1]);
+	ac.abort();
+	assert.equal(await held, 'stopped');
+	await using(s, [0, 0]);
+	for (const more of [{ permissionMode: 'plan' }, { address: 'acme/app' }, { repo: 'app' }, { branch: 'work' }, { kind: 'review' }, { timeoutMin: 121 }, { model: '_x' }]) assert.equal((await s.run('x', more)).status, 400, JSON.stringify(more));
+});
+
+test('an ended job is forgotten after 14 days', async t => {
+	const s = await start(t);
+	const stateDir = path.join(s.dir, 'again'), at = days => new Date(Date.now() - days * 86_400_000).toISOString();
+	fs.mkdirSync(path.join(stateDir, 'jobs'), { recursive: true });
+	for (const [id, days] of [['aaaaaaaaaaaa', 13], ['bbbbbbbbbbbb', 15]]) fs.writeFileSync(path.join(stateDir, 'jobs', `${id}.json`), JSON.stringify({ state: 'done', status: 200, body: {}, endedAt: at(days) }));
+	createService({ config: { ...s.config, stateDir }, token: TOKEN });
+	assert.deepEqual(fs.readdirSync(path.join(stateDir, 'jobs')), ['aaaaaaaaaaaa.json']);
 });
 
 test('the private list is asked for once, then stored', async t => {
