@@ -6,10 +6,11 @@
 //   (adapters.repos), a ticket label `needs:<name>`, and `needs` of a step's own blocked answer. Never from the words of a message.
 // remoteSlots.railwayOnly is read as the same data: each repository named needs `repo:<name>`, and only the cells have it.
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { kindNeeds } from './job-kinds.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
-const HAS = { here: ['signed-in-browser', 'board-data'], other: [], cells: [] };
+const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
 export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));

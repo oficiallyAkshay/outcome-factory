@@ -677,7 +677,7 @@ export function createController(db0, cfg) {
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
-    const marked = staysHere(db, r.id) || db.kv(`${BOUND}${r.id}`) !== null;
+    const marked = staysHere(db, r.id) || db.kv(`${BOUND}${r.id}`) !== null || !mayRun(db, db.ticket(r.ticket), adapters.agent?.remoteSlots ?? null, 'other');
     // Only a wait that cannot end is an alarm: with no local slot set (limit 0) nothing frees one. A wait behind busy slots is a queue
     // that ends when a run finishes, so it is logged above and shown on the board, never raised (it raised and cleared 11 times a day).
     if (limit === 0) {
@@ -1207,9 +1207,9 @@ export function createController(db0, cfg) {
       // A run whose job the other machine did not take has no place (adapters/agent/cli.mjs): it is placed again, there or in a
       // free local cell, and waits while neither has room.
       const who = db.ticket(r.ticket) ?? { id: r.ticket };
-      let again = back ?? (held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full }) : placedAgain(r, held, full));
+      let again = back ?? (held?.output?.remote && db.kv(`${PLACE}${r.id}`) === null && !staysHere(db, r.id) ? placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full }) : placedAgain(r, held, full));
       // Over the total, a run on no cell of its own asks for a Railway cell only; one placed on the other machine already counts in the total.
-      if (full && again === 'kept' && db.kv(`${PLACE}${r.id}`) === null) again = placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full });
+      if (full && again === 'kept' && db.kv(`${PLACE}${r.id}`) === null && !staysHere(db, r.id)) again = placeRun(db, who, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs: longestOf(r), held: farHeld, caps: caps(), full });
       if (again === 'kept' && !full) again = await placedAway(r, held);
       if (full && again !== 'burst') { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lack(r, who, longestOf(r)); continue; } // over the total: a Railway cell or wait
       if (!again) { if (burstOk(db, who, adapters.agent?.remoteSlots, longestOf(r))) wanted++; lack(r, who, longestOf(r)); continue; }

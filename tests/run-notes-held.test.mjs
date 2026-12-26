@@ -72,7 +72,7 @@ test('a run kept here only by the size of held notes is placed anew', async () =
   const { mkdtempSync: mk, writeFileSync: wf, mkdirSync: md } = await import('node:fs');
   const { worktrees } = await import('../adapters/agent/worktree.mjs');
   const { cliAgent } = await import('../adapters/agent/cli.mjs');
-  const { PLACE, STAYS } = await import('../adapters/agent/remote.mjs');
+  const { PLACE } = await import('../adapters/agent/remote.mjs');
   const root = mk(join(tmpdir(), 'of-lift-')), origin = join(root, 'origin.git'), repo = join(root, 'repo');
   sh(root, 'init', '-q', '--bare', '-b', 'main', origin); sh(root, 'clone', '-q', origin, repo);
   md(join(repo, '.proof'), { recursive: true }); wf(join(repo, '.proof/old.md'), 'an old note\n'); wf(join(repo, 'a.txt'), 'a\n');
@@ -83,9 +83,9 @@ test('a run kept here only by the size of held notes is placed anew', async () =
   const kept = join(root, 'kept'); md(join(kept, '.proof'), { recursive: true }); wf(join(kept, '.proof/old.md'), 'an old note\n');
   db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:T-1#0:1', body: { run: 'T-1#0', head: sh(repo, 'rev-parse', 'HEAD').trim(), files: [{ path: '.proof/old.md', where: 'kept' }], kept, commits: [] } });
   db.addEntry({ ticket: 'T-1', kind: 'note', key: 'stays-here:T-1#1:1', body: { text: 'This step runs on the engine machine: the saved notes are 792383 bytes (274359 compressed), over the 170339 a job there takes.' } });
-  db.kv(`${PLACE}T-1#1`, STAYS);
+  db.kv('stayswhy:T-1#1', 'it stays on this machine');
   const run = async (cmd, args, o) => (cmd !== 'git' ? 'RESULT: {"status":"done","result":"ran"}\n' : execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...args], { cwd: o?.cwd, encoding: 'utf8' }));
   const agent = cliAgent({ repo, worktrees: join(root, 'wt'), base: 'origin/main', run, git: run, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, home: root, remoteSlots: { cmd: [process.execPath, 'x'], slots: 1, repos: ['r'] } });
   await agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
-  assert.equal(db.kv(`${PLACE}T-1#1`), null);
+  assert.equal(db.kv('stayswhy:T-1#1'), null, 'the stay is lifted: the step is placed anew');
 });

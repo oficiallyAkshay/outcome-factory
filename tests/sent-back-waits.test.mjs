@@ -7,7 +7,7 @@ import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { landingFault } from '../src/landing.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['x'] }), total = 2; // 1 remote cell, 1 local cell
 const lanes = [{ id: 'm', catchAll: true, slots: total }];
@@ -51,7 +51,7 @@ async function sentBack() {
 
 test('a sent-back run with no slot shows as waiting, and its card names the machine, why, and what holds its slots', async () => {
   const w = await sentBack();
-  assert.equal(w.db.kv(`${PLACE}${w.run}`), STAYS);
+  assert.notEqual(w.db.kv(`${STAYWHY}${w.run}`), null);
   assert.equal(w.db.ticket('R-1').stage, 'waiting', 'the ticket waits, it does not run');
   const card = w.card('R-1');
   assert.match(card, /^waits for a free slot on this machine/);

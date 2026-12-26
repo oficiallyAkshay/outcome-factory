@@ -7,7 +7,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { cellView, placeRun, rewriteDue } from '../src/place.mjs';
 import { landingFault, LAND } from '../src/landing.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 3; // 2 remote cells, 1 local cell
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
@@ -108,13 +108,13 @@ test('a run that stays here after a refused push of a rewritten branch takes a l
   const run = 'R-1#1';
   assert.ok(w.db.startRun({ id: run, ticket: 'R-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
   // As the adapter leaves it (adapters/agent/cli.mjs): the place says it stays, and the step waits out a fault of the other machine.
-  w.db.kv(`${PLACE}${run}`, STAYS);
+  w.db.kv(`${STAYWHY}${run}`, 'it stays on this machine');
   w.db.setStep(run, 'build/make', 'waiting', { retryAt: w.db.now(), tries: 1, faults: 1, kind: 'transient', remote: true, error: 'the push of the other machine to the branch of/R-1 was refused: the job rewrote the branch', until: { kind: 'time', at: w.db.now() } });
   assert.ok(w.db.moveRun(run, ['running'], 'waiting'));
   await w.ctl.tick();
   assert.ok(await until(() => w.ran.length === 1), w.logs.join('\n'));
   assert.deepEqual(w.ran, ['R-1 here']);
-  assert.equal(w.db.kv(`${PLACE}${run}`), STAYS);
+  assert.notEqual(w.db.kv(`${STAYWHY}${run}`), null);
   assert.ok(w.logs.some(l => l.startsWith(`${run} resumes from waiting local`)), w.logs.join('\n'));
   await w.ctl.settle();
 });
