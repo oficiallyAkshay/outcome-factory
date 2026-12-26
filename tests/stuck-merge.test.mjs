@@ -18,7 +18,7 @@ const setup = (view, answer = 'merged', extra = {}) => {
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);
   const pr = { state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b', head: 'h', ...view };
-  const { waits } = builtins({ github: { armMerge: async () => {}, pr: async () => pr, checks: async () => ({}), ...extra, mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
+  const { waits } = builtins({ github: { slug: 'o/r', armMerge: async () => {}, pr: async () => pr, checks: async () => ({}), ...extra, mergeIfReady: async () => { if (answer === 'merged') merged++; return answer; } } });
   const look = arm => waits['github.pr.merged'].check ? waits['github.pr.merged'].check({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } }) : waits['github.pr.merged']({ db, run: 'r', ticket: db.ticket('T'), outputs: { arm } });
   return { db, look, later: m => { t += m * 60000; }, merged: () => merged };
 };
@@ -39,6 +39,7 @@ test('one the run never armed is not merged, and a merge held for an hour raises
   await s.look('armed');
   assert.equal(s.merged(), 0);
   assert.match(s.db.alarms('T')[0].text, /pull request 7 has not merged in 60 minutes: the host says blocked/);
+  assert.match(s.db.alarms('T')[0].text, /\(in [\w.-]+\/[\w.-]+\)$/, 'the alarm names the repository, so a check can find the pull request');
   const u = setup();
   await u.look(null);
   u.later(11);

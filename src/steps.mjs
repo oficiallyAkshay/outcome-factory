@@ -443,7 +443,7 @@ export function builtins(adapters, rules = {}) {
         return dueAt(what);
       };
       const past = (what, minutes) => { const had = db.alarmed(`held:${what}`).count; return db.now() >= deadline(what, minutes) && !!had; };
-      const hourAlarm = why => { if (past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) raiseMergeStuck(db, ticket.id, 'held', `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}`); };
+      const hourAlarm = why => { if (past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)) raiseMergeStuck(db, ticket.id, 'held', `pull request ${n} has not merged in ${MERGE_ALARM_MINUTES} minutes: ${String(why).slice(0, 300)}${hub(ticket, run).slug ? ` (in ${hub(ticket, run).slug})` : ''}`); };
       const soonest = ats => { const at = Math.min(...ats.filter(t => t > db.now())); return Number.isFinite(at) ? at - db.now() : undefined; };
       if (state !== 'open' || conflicting || (checks.failing.length && !checks.pending.length) || group?.landed) releaseTurn(db, run, ticket);
       // A held alarm describes a wait with nothing to fix. A closed, conflicting or failing pull request goes back to its build instead, so the alarm is out of date.
