@@ -9,7 +9,7 @@ import { basename, dirname, extname } from 'node:path';
 import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
 import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
@@ -244,7 +244,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
+      const told = a && prior.output.push ? pushAnswer(db, ticket.id, a.round) : null;
+      if (told) {
+        // A no needs the unpushed commits written again, which only this machine allows.
+        const no = !told.includes(LAND_MARK);
+        if (no) stayHere(db, run, REWRITE_WHY);
+        giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${a.round}`]); // these words stand for the plain answer
+        db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `push-answer:${ticket.id}:${a.round}`, body: { text: told, ...sessionOf(db, ticket.id, run, step.id), ...(no && { rewrites: true }) } });
+      } else if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
     }
     // A blocked step that joined another ticket's question (the same missing browser) takes that answer as its own instruction.
     const joined = prior?.state === 'waiting' && !prior.output?.failure ? prior.output?.joins : null;
@@ -384,6 +391,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved', notThrown: true }), rules.classes);
+          }
+          // The guard refused the push of a landing for a protected path: the owner is asked, and the agent starts again with his answer.
+          if (does.lands && (!threw || threw.waiting || threw.blocked || threw.failed)) {
+            const asked = await askPush(db, { run, sid, step, ticket, runbook, adapters, rules, hub, proof: (out ?? threw)?.proof });
+            if (asked) return asked;
           }
           if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
@@ -628,6 +640,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
   if (live?.fail) return failStep(db, run, live.step, new Error(live.fail), rules.classes);
   return live ?? { state: 'done', outputs };
+}
+
+// The question of a push that waits on the owner for a protected path (src/engine.mjs askProtected), as the waiting result of the step.
+// Null: nothing waits on him. The lines he refused and the branch still holds end the step; lines he had taken out go back once more.
+async function askPush(db, { run, sid, step, ticket, runbook, adapters, rules, hub, proof }) {
+  if (!hub?.askProtected || !rules.screen?.protected?.length || !(await adapters.agent.heldPush?.({ run, ticket }))) return null;
+  const later = landsLater(runbook, step);
+  try { await hub.askProtected({ ticket: ticket.id, branch: later?.branch ?? branchFor(ticket.id, adapters.agent.branchPrefix), base: later?.base, cwd: later?.cwd }); return null; }
+  catch (e) {
+    noteProof(db, ticket, `${run}:${step.id}`, proof); // his answer goes to this session
+    if (!e?.blocked) throw Object.assign(e, e?.faultCause === 'diff-unreadable' ? { kind: 'transient' } : e?.sendBack || kindOf(e) === 'transient' ? {} : { final: true });
+    const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...e.question }, adapters, rules);
+    db.setStep(run, sid, 'waiting', { asked: round, push: true, question: e.question.text, error: e.message, until: question(ticket.id, round) });
+    return { state: 'waiting', step: sid, asked: round };
+  }
 }
 
 // The pull request of this run when it is still open: { n, hub }, else null. A read that fails counts as not open.
@@ -997,6 +1024,12 @@ function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
   return { state: 'waiting', step: sid, look: l };
 }
 
+// A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
+const owesTest = (db, ticket, run) => {
+  const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
+  return all.some(x => x.body?.landing === 'test' && x.key.startsWith(`redo:${run}:`) && !given.has(x.key));
+};
+
 // The agent session of a step's last answer in this run, as an instruction's `session` field: the send-back resumes it.
 
 function sessionOf(db, ticket, run, step) {
@@ -1024,12 +1057,6 @@ export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
-// A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
-const owesTest = (db, ticket, run) => {
-  const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
-  return all.some(x => x.body?.landing === 'test' && x.key.startsWith(`redo:${run}:`) && !given.has(x.key));
-};
-
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };

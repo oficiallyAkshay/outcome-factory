@@ -205,6 +205,9 @@ export const generalize = (text, words = []) => words.reduce((t, w) => t.replace
 
 export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => (l.pushed ? [l.path, l.sign, l.text, 'pushed'] : [l.path, l.sign, l.text]))]))).digest('hex');
 
+// A stop that only the protected-path rule raised: the one stop of an agent's push that the owner may let through (src/questions.mjs).
+export const protectedOnly = stops => stops?.length > 0 && stops.every(s => s.rule === 'protected');
+
 export function screenState(screen = {}) {
   let words;
   try { words = screen.wordsFile ? `${privateWords(screen).length} private word patterns` : 'no private word list set, so private words are not screened'; }

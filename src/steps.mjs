@@ -262,8 +262,8 @@ export function builtins(adapters, rules = {}) {
   // for it first (src/end-checks.mjs faultTest); this reads the files the merge holds.
   const faultTested = async ({ db, ticket, outputs }, own, s, back) => {
     if (!isFaultFix(db, ticket.id)) return;
-    const files = await Promise.resolve(own.files?.(s.pr)).catch(() => null), bad = files && faultTestFault(Object.values(outputs).findLast(v => v?.faultTest || v?.status === 'done') ?? {}, files);
-    if (bad) throw Object.assign(back(s), { landing: 'test', message: `invalid result: ${bad}`, sendBack: `The change is merged, and your result is not taken: invalid result: ${bad} When the merged change holds that test, only send the whole RESULT line again with "faultTest". When it does not, add the test on this branch.\n${LAND({ branch: s.branch, fault: true })}` });
+    const files = await Promise.resolve(own.files?.(s.pr)).catch(() => null), bad = files && faultTestFault(testAnswer(Object.values(outputs)), files);
+    if (bad) throw Object.assign(back(s), { landing: 'test', message: `invalid result: ${bad}`, sendBack: `The change is merged, and your result is not taken: invalid result: ${bad} When the merged change holds that test, only send the whole RESULT line again with "faultTest". When it does not, add the test on this branch.\n${LAND({ branch: s.branch, fault: true, guarded: rules.screen?.protected })}` });
   };
   const waits = {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
@@ -276,7 +276,7 @@ export function builtins(adapters, rules = {}) {
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
       const back = (state, failure) => {
         landNow(db, run);
-        return landingFault(state, { failure, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), minutes: waitMinutes(adapters.agent) }) });
+        return landingFault(state, { failure, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {

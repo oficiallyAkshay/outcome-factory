@@ -6,6 +6,8 @@ export const landsLater = (runbook, step) => {
   const at = runbook?.steps?.findIndex(s => s.id === step?.id) ?? -1;
   return runbook?.steps?.slice(at + 1).find(s => s.run === 'github.push' || s.until === CHECK) ?? null;
 };
+// The mark of a push the guard refused only for a protected path, beside the guard's settings (src/agent-push.mjs).
+export const heldFile = settings => `${settings}.held`;
 export const LAND_MARK = 'Land the work yourself, in this turn';
 export const LAND_END = 'None of this is a question to the owner.';
 // The least time of a step that lands its work.
