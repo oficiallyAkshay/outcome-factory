@@ -706,33 +706,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return true;
     } catch { return false; }
   };
-  // Whether every commit on the pull request's head that the engine did not push (and the base does not hold) was made by the
-  // repository owner's own login, as GitHub names the author. The owner pushing to the branch is no stranger: that head is merged
-  // once its checks pass, and GitHub still refuses the merge if it moves after the read. A commit with no login, or any other
-  // login, is foreign and keeps the pull request refused.
-  const ENGINE_EMAIL = 'noreply@outcome-factory.invalid';
-  const ownerOnTop = async (ours, p, number) => {
-    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+  // Whether the pull request's head still holds the engine's own push: what is on top was added by someone who may write to the
+  // repository, whoever that is. A force push that dropped the engine's commit does not hold it.
+  const builtOn = async (ours, p) => {
     try {
-      const owner = String(repo ?? '').split('/')[0].toLowerCase();
-      if (!owner) return false;
-      const b = bare(p.baseRefName ?? baseName ?? 'HEAD', cfgRemote);
-      await git('fetch', '--quiet', cfgRemote, p.headRefOid, `+${b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`}:refs/remotes/${cfgRemote}/${b}`);
-      await git('merge-base', '--is-ancestor', ours, p.headRefOid);
-      const added = String(await git('rev-list', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean);
-      if (!added.length || added.length > 50) return false;
-      const by = new Map((await paged(`${api}/pulls/${number}/commits?per_page=100`) ?? []).map(c => [c.sha, String(c.author?.login ?? '').toLowerCase()]));
-      // A step on another machine commits as the engine's own identity, which GitHub names no login for (author and committer both).
-      // A merge of the base into the branch (GitHub's update, or a step's own) adds nothing the base does not hold.
-      const rows = String(await git('log', '--format=%H%x00%ae%x00%ce%x00%P', p.headRefOid, '--not', ours, `refs/remotes/${cfgRemote}/${b}`)).split('\n').filter(Boolean).map(l => l.split('\0'));
-      const mine = new Set();
-      for (const [sha, a, c, parents] of rows) {
-        const ps = parents.split(' ').filter(Boolean);
-        const clean = ps.length === 2 && await git('merge-base', '--is-ancestor', ps[1], `refs/remotes/${cfgRemote}/${b}`).then(() => true, () => false);
-        const baseMerge = clean && String(await git('merge-tree', '--write-tree', ps[0], ps[1]).catch(() => '')).trim().split('\n')[0] === String(await git('rev-parse', `${sha}^{tree}`)).trim();
-        if (baseMerge || (a === ENGINE_EMAIL && c === ENGINE_EMAIL)) mine.add(sha);
-      }
-      return added.every(sha => by.get(sha) === owner || (!by.get(sha) && mine.has(sha)));
+      await git('fetch', '--quiet', cfgRemote, p.headRefOid);
+      return await isAncestor(ours, p.headRefOid);
     } catch { return false; }
   };
   const openPulls = () => paged(`${api}/pulls?state=open&per_page=100`);
@@ -1105,8 +1084,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
-    // others: the numbers a message told of another check for, whose own reads are then made now.
-    async prStates(numbers = [], { others: toldOthers = [] } = {}) {
+    // others: the numbers a message told of another check for, whose own reads are then made now. runs: the same for the runs of a head.
+    async prStates(numbers = [], { others: toldOthers = [], runs: toldRuns = [] } = {}) {
       if (!numbers.length) return [];
       const open = await openPulls();
       const recent = (await get(`${api}/actions/runs?per_page=100`))?.workflow_runs ?? [];
@@ -1120,7 +1099,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) { known.delete(number); continue; }
         const head = p.head?.sha, base = p.base?.ref, tip = tips.get(base);
         let k = known.get(number);
-        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, told: null, misses: 0, others: [], otherFailed: false, otherAt: -Infinity });
+        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, told: null, misses: 0, others: [], otherFailed: false, otherAt: -Infinity, runsAt: -Infinity });
         if (tip && k.at !== tip) moved.push({ number, base, tip, head });
       }
       const here = moved.length > 0 && await checkout();
@@ -1131,9 +1110,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) return { number, signature: 'closed', main: at, closed: true, conflict: false, failed: false, clash: null };
         const k = known.get(number), head = k.head, want = changed.get(number);
         let runs = recent.filter(r => r.head_sha === head);
-        // The newest 100 runs of the repository can have left this head behind: then its own runs are asked (free while unchanged).
-        if (!runs.length || [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id)))
+        // The newest 100 runs of the repository can have left this head behind: then its own runs are asked. When all of them had ended, only
+        // a run started again can change them: they are asked again at most every 5 minutes, or when a message names the pull request.
+        const open = [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id));
+        if (open || (!runs.length && (!k.runs.size || Date.now() - k.runsAt >= OTHER_CHECKS_MS || toldRuns.includes(number)))) {
           runs = (await get(`${api}/actions/runs?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
+          k.runsAt = Date.now() + (k.runsAt === -Infinity ? (number % 10) * OTHER_SPREAD_MS : 0);
+        }
         for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, attempt: r.run_attempt ?? 1, started: Date.parse(r.run_started_at ?? '') || 0 });
         if (want) {
           const got = await againstMain(want, here, k.told === want.tip);
@@ -1505,8 +1488,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (states.some(x => x === 'failure' || x === 'error')) return 'failure';
       return states.length && states.every(x => x === 'success') ? 'success' : 'pending';
     },
-    // Merges only the head the engine pushed: never a fork's pull request, never a head that moved past the local
-    // branch tip, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
+    // Merges only a head that holds the engine's push: never a fork's pull request, never a branch whose engine commit is
+    // gone, and GitHub itself refuses the merge if the head moves after this read (--match-head-commit).
     // `at`: the head commit a group check read (src/merge-group.mjs); a pull request with another head is refused.
     async merge(number, { auto = false, method, repair = false, at } = {}) {
       method ??= (await allowed())[0];
@@ -1532,8 +1515,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // still on top (that fetch came after this pull request was opened, or its push back was lost) is no foreign commit: the branch
       // goes back to the engine's own tip, and the merge waits for the checks of that head.
       if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true, head: ours });
-      if (ours && p?.headRefOid && ours !== p.headRefOid && await ownerOnTop(ours, p, number)) ours = p.headRefOid;
-      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'})`, { kind: 'refused', faultCause: 'head-moved' });
+      // Any commit on top of the engine's push is taken, whoever made it; the checks below read that head.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await builtOn(ours, p)) ours = p.headRefOid;
+      if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'}) and does not hold it`, { kind: 'refused', faultCause: 'head-moved' });
       // Held until every check of the head has reported and passed, and every workflow GitHub started for it has finished. With no
       // branch protection GitHub merges at once on any merge call (gh's --auto included), and right after a push the head has no
       // check yet: an empty list is not green while the head holds a workflow that runs on pull requests, or a required check is

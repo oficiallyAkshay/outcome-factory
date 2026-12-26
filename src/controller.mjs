@@ -1121,7 +1121,9 @@ export function createController(db0, cfg) {
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
-      if (said?.text !== text) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
+      // The run count and a retry time in the words change with every tick: only a different fault raises it again.
+      const same = t => String(t ?? '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#');
+      if (!said || same(said.text) !== same(text)) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
     } else if (said) db.clearAlarm('engine:outage');
     // A tracker rate limit holds only the steps that wait on the tracker (owner, 2026-12-22): a ready build still starts, and its
     // tracker writes wait in the push. While a step waits on it, the tracker is asked once a minute with one small call; once it
@@ -1596,7 +1598,7 @@ export function createController(db0, cfg) {
   const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_AGAIN = 'mlook:again:', MERGE_DISAGREE = 'mlook:disagree:', MERGE_LOOK_MS = 30_000, TOLD_LOOK_MS = 5 * 60_000, SAFETY_MS = 60 * 60_000;
   const FLAGS = ['closed', 'conflict', 'failed', 'clash'];
   const lookedAt = new Map(), limitedUntil = new Map(), redAt = new Map();
-  const again = new Set(); // the repositories a message started the last look of: GitHub's list may be older than its message, so one more look follows
+  const again = new Map(); // repository -> the pull requests whose runs a message told of: the repositories a message started the last look of: GitHub's list may be older than its message, so one more look follows
   const asking = new Set(); // the repositories whose messages are asked for now (src/hook-health.mjs)
   // The part of a kept answer that GitHub tells by a message: open or closed, head, armed, the runs. A conflict is worked out here.
   const hostPart = kept => { try { const [sig] = JSON.parse(kept); try { return JSON.stringify(JSON.parse(sig).slice(0, 4)); } catch { return sig; } } catch { return kept; } };
@@ -1700,14 +1702,15 @@ export function createController(db0, cfg) {
         for (const head of [MERGE_SIG, MERGE_AGAIN]) for (const k of db.kvKeys(head)) if (!['running', 'waiting', 'interrupted'].includes(db.run(k.slice(head.length))?.state)) db.kvDelete(k);
         const name = `merge-look:${key}`, due = () => Math.max((lookedAt.get(key) ?? -Infinity) + gap(), limitedUntil.get(key) ?? -Infinity);
         if (db.now() >= due() && !chores.has(name)) {
-          const before = lookedAt.get(key), told = live && heard.told(key), second = again.delete(key), others = live ? heard.take(key) : [];
-          if (told) again.add(key);
+          const before = lookedAt.get(key), told = live && heard.told(key), second = again.get(key), others = live ? heard.take(key) : [], named = live ? heard.takeRuns(key) : [];
+          again.delete(key);
+          if (told) again.set(key, named);
           lookedAt.set(key, db.now());
           beside(name, async () => {
             const asked = runs.map(x => x.n);
-            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked, { others }))) ?? [], live && !told && !second && before !== undefined ? before : null); }
+            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked, { others, runs: [...named, ...(second ?? [])] }))) ?? [], live && !told && !second && before !== undefined ? before : null); }
             catch (e) {
-              if (told) heard.giveBack(key, others);
+              if (told) heard.giveBack(key, others, named);
               if (e?.retryAt > db.now()) limitedUntil.set(key, e.retryAt); // a spent limit: no wake, and no look before its reset
               log(`merge look of ${key || 'a repository'} not read: ${e.message ?? e}`);
             }
@@ -1778,7 +1781,7 @@ export function createController(db0, cfg) {
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
-  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
   const outageOf = (runs, now) => {
     const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
     if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;

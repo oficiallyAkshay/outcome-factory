@@ -32,7 +32,7 @@ test('the repositories come from the GitHub list: an unconfigured one is read, a
   const make = slug => { made.push(slug); return { slug, counterFacts: async () => facts[slug] }; };
   assert.deepEqual(await watchClonometer(db, hubs, { kernel: kernelOf(run), make }), ['o/Extra']);
   assert.deepEqual(made, ['o/Extra']);
-  assert.deepEqual(calls[1].slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
+  assert.deepEqual(calls.find(c => c[1] === 'repo').slice(0, 7), ['gh', 'repo', 'list', 'o', '--visibility', 'public', '--source']);
   assert.equal(db.alarmed(alarmKey('o/Extra')).count, 1);
   await watchClonometer(db, hubs, { kernel: kernelOf(run), make });
   assert.equal(db.alarms().length, 1, 'still one line');
@@ -101,4 +101,26 @@ test('counterFacts reads the workflows that run the counter, their last run and 
   assert.deepEqual(none.workflows, []);
   answers['repos/o/r'].private = true;
   assert.deepEqual(await github({ repo: 'o/r', kernel: { gh: args => run('gh', args) } }).counterFacts(), { visibility: 'private', fork: false, archived: false, workflows: [], readme: '' });
+});
+
+// The organizations the user owns are listed too; one the user is only a member of is not.
+const withOrgs = (lists, orgs) => ({
+  get: async path => ({ body: path === 'user' ? { login: 'o' } : orgs() }),
+  gh: async args => JSON.stringify((lists[args[2]] ?? []).map(nameWithOwner => ({ nameWithOwner }))),
+});
+
+test('a public repository of an organization the user owns is read, one of another organization is not', async () => {
+  const db = open(':memory:');
+  const kernel = withOrgs({ o: ['o/Mine'], own: ['own/Moved'], other: ['other/X'] }, () => [{ role: 'admin', organization: { login: 'own' } }, { role: 'member', organization: { login: 'other' } }]);
+  const make = slug => ({ slug, counterFacts: async () => pub({ workflows: [] }) });
+  assert.deepEqual(await watchClonometer(db, [], { kernel, make }), ['o/Mine', 'own/Moved']);
+});
+
+test('organizations that cannot be read leave their alarms, and the user\'s own repositories are still read', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: alarmKey('own/Moved'), text: 'own/Moved: old' });
+  const kernel = withOrgs({ o: ['o/Mine'] }, () => { throw new Error('403'); });
+  const make = slug => ({ slug, counterFacts: async () => pub({ workflows: [] }) });
+  assert.deepEqual(await watchClonometer(db, [], { kernel, make }), ['o/Mine']);
+  assert.equal(db.alarmed(alarmKey('own/Moved')).count, 1);
 });
