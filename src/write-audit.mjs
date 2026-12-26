@@ -5,6 +5,7 @@
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR } from './time.mjs';
+import { madeAway } from './pull-record.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -47,14 +48,17 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   let last; try { last = JSON.parse(db.kv(STATE)); } catch { /* none yet */ }
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
-  const record = { at: now, upto, people: 0, factory: 0, bypass: [], failed: [] };
+  const record = { at: now, upto, people: 0, factory: 0, away: 0, bypass: [], failed: [] };
   const passes = db.limitLogs({ since: since - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
   for (const hub of (hubs ?? []).filter(h => h?.recentWrites)) {
     let shown;
     try { shown = (await hub.recentWrites(since, { prefix })).filter(w => w.at > since && w.at <= upto); }
     catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); continue; }
     const out = compare(shown, passes);
-    record.people += out.people; record.factory += out.factory;
+    // A pull request an agent opened on another machine took no turn there; the engine recorded it when it found it. It is counted, not named.
+    const away = out.bypass.filter(w => w.type === 'pr' && madeAway(db, hub.slug, w.id));
+    out.bypass = out.bypass.filter(w => !away.includes(w));
+    record.people += out.people; record.factory += out.factory; record.away += away.length;
     record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
   }
   // A hub that could not be read leaves the window open: the next pass reads it again from the same time.

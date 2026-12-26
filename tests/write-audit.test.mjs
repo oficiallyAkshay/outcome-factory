@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
 import { auditWrites, compare, KEY, EVERY } from '../src/write-audit.mjs';
+import { recordPull } from '../src/pull-record.mjs';
 import { createController } from '../src/controller.mjs';
 
 const T0 = 1_000_000_000_000, MIN = 60_000;
@@ -78,4 +79,20 @@ test('a ready ticket starts while the hourly read of every repository still runs
   await ctl.settle();
   assert.deepEqual(started, ['T-1'], 'the ticket started before the read answered');
   answer.pop()(); await until(asked);
+});
+
+test('a pull request an agent opened on another machine is counted as made away and raises no alarm; one the engine never recorded still does', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  recordPull(f.db, { ticket: 'T-1', repo: 'acme/app', branch: 'of/b-away', number: 21, away: true });
+  recordPull(f.db, { ticket: 'T-2', repo: 'acme/app', branch: 'of/b-here', number: 22 });
+  const shown = [
+    { type: 'pr', id: 21, at: f.now() - 20 * MIN, mark: 'branch of/b-away' },
+    { type: 'pr', id: 22, at: f.now() - 20 * MIN, mark: 'branch of/b-here' },
+    { type: 'pr', id: 23, at: f.now() - 20 * MIN, mark: 'branch of/b-unknown' },
+  ];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.deepEqual(r.bypass.map(w => w.id), [22, 23], 'only a pull request recorded as made away is excused');
+  assert.equal(r.away, 1);
 });
