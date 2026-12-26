@@ -1,5 +1,5 @@
 <!-- The app's controls a walkthrough step may mark, as the app draws them (outcome-factory-web: web/card/view.js,
-     web/views/outcome.js, web/views/question.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js, web/views/attach.js, web/views/dictate.js, web/ctl/preview.js), each in the states a step
+     web/views/outcome.js, web/views/question.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js, web/views/attach.js, web/views/dictate.js, web/ctl/preview.js, web/views/home.js), each in the states a step
      can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
      nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
      draws it, in the same pull request. The actions a step's until may wait for, and their controls and parts, are in
@@ -37,3 +37,5 @@
 <div class="pvbar"><button type="button" class="btn sm" data-act="previewstart" data-id="OUT-2">Start preview</button></div>
 <div class="pvbar"><a class="btn sm" data-open-preview href="http://127.0.0.1:4100/" target="_blank" rel="noopener">Open preview</a></div>
 <button type="button" class="btn sm" data-act="previewstop" data-id="OUT-1">Stop</button>
+<!-- Home: the forecast bar of a work stream. A pause between two stretches of work is the .hx-gap part; it says what the pause waits for. -->
+<div class="hx-bar" role="img" aria-label="Forecast of the work stream"><span class="hx-run"></span><span class="hx-gap" title="Waits for the Audits work stream"></span><span class="hx-run"></span></div>
