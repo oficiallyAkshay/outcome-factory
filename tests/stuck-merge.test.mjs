@@ -211,6 +211,31 @@ test('a merge refused for its own checks is tried again shortly, later each time
   assert.deepEqual(delays, [0.5, 1, 2, 4, 8, 10, 10, 10, 10]);
 });
 
+test('a check that still runs after the hour is cancelled and started again, once for each head', async () => {
+  const restarts = [];
+  const s = setup({ checks: { failing: [], pending: ['gate'], running: ['test (1/5)'], cancelled: [] } }, 'the host says blocked', { restartStuck: async n => { restarts.push(n); } });
+  await s.look('armed');
+  assert.deepEqual(restarts, []);
+  s.later(61);
+  await s.look('armed');
+  s.later(5);
+  await s.look('armed');
+  assert.deepEqual(restarts, [7]);
+  assert.match(s.db.alarms('T')[0].text, /checks still pending: gate/);
+});
+
+test('a check that is pending itself, with no running list, is also cancelled and started again after the hour', async () => {
+  const restarts = [];
+  const s = setup({ checks: { failing: [], pending: ['gate'], cancelled: [] } }, 'the host says blocked', { restartStuck: async n => { restarts.push(n); } });
+  await s.look('armed');
+  assert.deepEqual(restarts, []);
+  s.later(61);
+  await s.look('armed');
+  s.later(5);
+  await s.look('armed');
+  assert.deepEqual(restarts, [7]);
+});
+
 test('looks at a pull request that stays behind on one head do not count as falling behind again and again', async () => {
   let head = 'h0', n = 0;
   const s = setup({ behind: true }, 'unused', { updateBranch: async () => { n++; } });
