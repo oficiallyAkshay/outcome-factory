@@ -6,6 +6,9 @@ outcome-factory slots check --counts
 outcome-factory slots check --sheets
 outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
+outcome-factory slots why [--json]
+outcome-factory slots check --old-marks
+outcome-factory slots check --unexplained
 ```
 
 The slot counts are three numbers: `total` (the machine total, the config key `slots`), `other-mac` (the slots on the other Mac, `adapters.agent.remoteSlots.slots`) and `railway` (the Railway cells, `adapters.agent.burst.cells`). The engine Mac count is `total` less `other-mac`. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row.
@@ -17,6 +20,8 @@ At the first start the engine seeds the table from what is in force (a board ove
 `slots check --counts` prints one number, 0 when all is well. It adds up the counts the engine uses that differ from their newest record, the records after the first-start seed whose source is not `app or API` or `command`, the records whose old value differs from the new value of the record before, and 1 when there is no record or the engine gives no counts.
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
+
+`slots why` prints one reason for each free slot and each waiting ticket, from the running engine (the same text as `GET /api/cells` and the card). `slots check --old-marks` prints one number: old marks and runs that stay by an old mark, tries of the last 24 hours whose needs or sheet differ from a second table, 1 when a ticket needs what a free-slot machine lacks and no refusal row of the last 24 hours says so, and 1 when no try was recorded in 24 hours. `slots check --unexplained` prints one number: free slots and waiting tickets with no reason or two, and tickets told to wait for a slot while a free slot may host them. Both print 0 when all is well.
 
 `slots holds` lists the tickets that may not go to every machine, with the reason of each, and lets some go only when you ask: see [holds](holds.md).
 

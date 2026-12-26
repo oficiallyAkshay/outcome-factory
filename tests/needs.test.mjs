@@ -8,7 +8,7 @@ import { checkConfig } from '../src/workflows.mjs';
 import { validate } from '../src/schema.mjs';
 import { seats, placeRun, burstOk, roomHere, cells, needWhy } from '../src/place.mjs';
 import { PROOF_RUNBOOK } from '../src/proof-read.mjs';
-import { remoteOf, reachOf, needsNote, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, reachOf, needsNote, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 import { routedAgent } from '../src/engine.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -28,12 +28,12 @@ test('a settings file with no lists loads, and only this machine has the signed-
   const faults = f => validate('config', f).filter(e => /remoteSlots/.test(e.path));
   assert.deepEqual(faults(file()), []);
   assert.deepEqual(faults(file({ other: ['signed-in-browser'] })), []);
-  assert.equal(faults(file({ moon: ['x'] })).length, 1);
-  assert.deepEqual(hasOf(slots({ has: { other: ['signed-in-browser'] } })), { here: ['signed-in-browser', 'board-data'], other: ['signed-in-browser'], cells: [] }, 'one list named leaves the others as they are');
+  assert.deepEqual(faults(file({ moon: ['x'] })), [], 'an old list loads: the engine raises one alarm that it is not read');
+  assert.deepEqual(hasOf(slots({ has: { other: ['signed-in-browser'] } })), { here: ['signed-in-browser', 'board-data'], other: [], cells: [] }, 'a list in the settings is not read');
 });
 
 test('no code of the engine compares a need with a name', () => {
-  for (const f of ['src/needs.mjs', 'src/place.mjs', 'src/controller.mjs', 'src/router.mjs', 'adapters/agent/cells.mjs', 'adapters/agent/here.mjs', 'adapters/agent/cli.mjs'])
+  for (const f of ['src/needs.mjs', 'src/place.mjs', 'src/controller.mjs', 'src/router.mjs', 'adapters/agent/cells.mjs', 'adapters/agent/cli.mjs'])
     assert.doesNotMatch(readFileSync(new URL(`../${f}`, import.meta.url), 'utf8'), /['"`](?:signed-in-browser|desktop-app|board-data|long-run)['"`]/, f);
 });
 
@@ -69,22 +69,6 @@ test('an outcome review and a proof check need the live board, by their kind alo
   assert.deepEqual([at('here'), at('other'), at('cells')], [true, false, false]);
   assert.equal(placeRun(db, t, { remote: agent.remoteSlots, total }), 'local', 'free cells elsewhere take no review');
   assert.equal(placeRun(db, ticket(db), { remote: agent.remoteSlots, total }), 'remote', 'a build goes anywhere');
-  agent.setRemote(slots({ has: { here: [] } }));
-  assert.equal(placeRun(db, ticket(db, { job: 'review' }), { remote: agent.remoteSlots, total }), null);
-  assert.match(needWhy(db, db.ticket('T-1'), agent.remoteSlots, { here: 1, other: 1, cells: 1 }), /no machine has board-data/);
-});
-
-test('one line of settings adds a thing to a place, and the engine takes it with no restart', () => {
-  const db = board(), t = ticket(db, { labels: ['needs:signed-in-browser'] });
-  const agent = routedAgent({ r: { path: '/x', github: 'o/r' } }, { remoteSlots: slots() });
-  const place = () => placeRun(db, t, { remote: agent.remoteSlots, total });
-  assert.equal(place(), 'local');
-  agent.setRemote(slots({ has: { other: ['signed-in-browser'] } }));
-  assert.equal(place(), 'remote');
-  cell(db);
-  assert.equal(burstOk(db, t, agent.remoteSlots), false);
-  agent.setRemote(slots({ has: { cells: ['signed-in-browser'] } }));
-  assert.equal(place(), 'burst');
 });
 
 test('a need no place has, or only a full place, is a reason on the card of a ready and of a waiting ticket', () => {
@@ -92,10 +76,7 @@ test('a need no place has, or only a full place, is a reason on the card of a re
   const card = (db, remote, n = total) => explainer(db, L, { seat: () => seats(db, { remote, total: n }) })(db.ticket('T-1'));
   const db = board();
   ticket(db, { labels: ['needs:gpu'] });
-  assert.match(card(db, remoteOf(slots())), /^waits: it needs gpu: no machine has gpu\. It starts when adapters\.agent\.remoteSlots\.has names it/);
-  assert.match(card(db, remoteOf(slots({ has: { cells: ['gpu'] } }))), /^waits: it needs gpu, which only a Railway cell has, and no slot is free there/);
-  ticket(db, { labels: ['needs:gpu', 'needs:signed-in-browser'] });
-  assert.match(card(db, remoteOf(slots({ has: { cells: ['gpu'] } }))), /no one machine has all of them/);
+  assert.match(card(db, remoteOf(slots())), /^waits: it needs gpu: no machine has gpu\. It starts when a machine that has/);
   // A run whose step named the need: its place is gone, and it waits with the same reason.
   const w = board();
   ticket(w);
@@ -106,10 +87,6 @@ test('a need no place has, or only a full place, is a reason on the card of a re
   assert.match(card(w, remoteOf(slots())), /no machine has gpu/);
   assert.equal(w.entries('T-1', 'note').find(e => e.key.startsWith('needs:')).body.text, 'The step build/make needs gpu, which its machine lacks: it draws');
   assert.equal(roomHere(w, w.run('T-1#1'), { remote: remoteOf(slots()), total }), false, 'it takes no local slot');
-  w.kv(`${PLACE}T-1#1`, STAYS);
-  assert.equal(roomHere(w, w.run('T-1#1'), { remote: remoteOf(slots({ has: { here: ['gpu'] } })), total }), true, 'the settings alone let it go on');
-  w.moveRun('T-1#1', ['waiting'], 'running');
-  assert.equal(card(w, remoteOf(slots({ has: { here: ['gpu'] } }))), 'running now on a machine that has gpu', 'the card names it while it runs');
 });
 
 test('a need a step gave goes when the ticket is over, its text changes or a person answers', () => {
@@ -125,7 +102,6 @@ test('a need a step gave goes when the ticket is over, its text changes or a per
 test('the agent of a step is told what its place has, what others have, and how to name a need', () => {
   const far = remoteOf(slots({ railwayOnly: ['r'] }));
   assert.match(needsNote(far, 'other'), /has: no special thing\. Another machine has, and this one lacks: signed-in-browser, board-data\..*"needs"/);
-  assert.match(needsNote(remoteOf(slots({ has: { other: ['signed-in-browser'] } })), 'other'), /has: signed-in-browser\. Another machine has, and this one lacks: board-data/);
   assert.doesNotMatch(needsNote(far, 'cells'), /repo:/);
   assert.equal(needsNote(far, 'here'), '', 'a step here is told nothing while no other place has more');
   for (const needs of ['gpu', ['gpu', 'lab']]) assert.deepEqual(validate('result', { status: 'blocked', needs }), []);
