@@ -1,4 +1,4 @@
-// A waiting merge has no timer that repeats: it starts only for a change of its own pull request, its turn, the end of a red main, a
+// A waiting merge has no timer that repeats: it starts only for a change of its own pull request, its turn, a
 // named deadline or one safety look an hour. 45 pull requests over 3 hours with 50 merges start only the runs that need it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -11,9 +11,9 @@ const turn = async c => { await c.tick(); await c.settle(); };
 const MIN = 60_000, COUNT = 45;
 
 // As the adapter's signature, it does not change because main moved.
-const sign = ({ behind: _, unknown: _u, clash: _c, ...p }) => (p.state === 'open' ? JSON.stringify(p) : 'closed');
+const sign = ({ behind: _, unknown: _u, ...p }) => (p.state === 'open' ? JSON.stringify(p) : 'closed');
 // What the adapter says next to each signature.
-const flags = p => ({ closed: p.state !== 'open', conflict: !!p.conflicting, failed: p.checks.failing.length > 0, clash: !!p.clash });
+const flags = p => ({ closed: p.state !== 'open', conflict: !!p.conflicting, failed: p.checks.failing.length > 0 });
 // A fake GitHub: each pull request's signature is what it is now. `behind` is every open pull request once main moves.
 function world({ count = COUNT, behind = false, more = {} } = {}) {
   let t = 1_000_000_000;
@@ -101,17 +101,17 @@ test('a spent limit wakes nothing and the look comes back at its reset, also aft
   assert.deepEqual([...new Set(woke(w))], [102]);
 });
 
-test('a wait on a red main starts when the red ends, and not before', async () => {
-  const w = world({ count: 3, behind: true });
-  w.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1 }));
-  await w.settle();
-  assert.deepEqual(w.updated, []);
-  woke(w);
-  for (let i = 0; i < 40; i++) { w.later(MIN / 2); await turn(w.c); }
-  assert.deepEqual(woke(w), []);
-  w.db.kv('mainred:o/r', JSON.stringify({ red: false }));
-  w.later(MIN / 2); await w.settle();
-  assert.deepEqual(w.updated, [101]);
+test('a wait an older engine stored for a red main, or for a file main changed too, starts at the first look', async () => {
+  for (const said of [{ on: 'main', why: 'main is red' }, { on: 'files' }, { on: 'merge', red: true }]) {
+    const w = world({ count: 2 });
+    w.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1 }));
+    await w.settle(); w.later(MIN); await w.settle();
+    woke(w);
+    const run = w.db.runsIn('waiting').find(r => w.db.pr(r.id) === 101), held = w.db.waitingStep(run.id);
+    w.db.setStep(run.id, held.step ?? 'merged', 'waiting', { ...held.output, said: { pr: 101, ...said } });
+    w.later(MIN / 2); await w.settle();
+    assert.deepEqual([...new Set(woke(w))], [101], JSON.stringify(said));
+  }
 });
 
 test('a green pull request a moved main leaves behind is brought up to date at once, one at a time', async () => {
@@ -181,15 +181,6 @@ test('a run that waits for the turn wakes when its own pull request closes, conf
   }
 });
 
-test('a new clash with main wakes an armed pull request on its checks at once', async () => {
-  const w = world({ count: 3 });
-  await w.settle(); w.later(MIN); await w.settle();
-  woke(w);
-  w.prs.get(102).clash = true;
-  w.later(MIN / 2); await w.settle();
-  assert.deepEqual([...new Set(woke(w))], [102]);
-});
-
 test('a mergeable state GitHub has not worked out yet is read again shortly, and brings nothing up to date', async () => {
   const w = world({ count: 2, behind: true });
   for (const p of w.prs.values()) Object.assign(p, { behind: false, unknown: true });
@@ -248,7 +239,7 @@ test('45 waiting pull requests, one merge a minute: the next one starts within a
   assert.ok(starts <= 200, `${starts} wake-ups for 30 merges`);
 });
 
-test('a main that turns red on a tip already looked at takes the armed merges off within 2 minutes, and nothing polls it when no merge waits', async () => {
+test('a main that turns red on a tip already looked at is seen within 2 minutes and holds no merge, and nothing polls it when no merge waits', async () => {
   let main = { sha: 'm0', tip: 'm0', conclusion: 'success' }, reads = 0;
   const off = [];
   const w = world({ count: 2, more: { requiredChecks: async () => ['gate'], mainRun: async () => { reads++; return main; }, runFailures: async () => ({ tests: [], log: '' }), disarmMerge: async n => { off.push(n); } } });
@@ -260,7 +251,8 @@ test('a main that turns red on a tip already looked at takes the armed merges of
   assert.deepEqual(off, []);
   main = { sha: 'm1', tip: 'm1', conclusion: 'failure' };
   await go(2);
-  assert.deepEqual(off.sort(), [101, 102]);
+  assert.equal(JSON.parse(w.db.kv('mainred:o/r')).red, true);
+  assert.deepEqual(off, []);
   for (const p of w.prs.values()) p.state = 'merged';
   await go(1); await w.settle();
   assert.equal(w.db.runsIn('waiting').length, 0);

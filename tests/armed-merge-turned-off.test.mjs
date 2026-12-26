@@ -132,7 +132,6 @@ test('the merged wait arming a pull request the host refuses as empty (pr-empty)
   const empty = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
   for (const [view, output] of [[{ checks: { failing: [], pending: [], cancelled: [] } }, MERGE_LATER], [{ armed: false }, 'armed']]) {
     const s = setup({ changed: 6, ...view }, async () => { throw empty; });
-    s.db.meta('clash:r', '1');
     const { done } = await s.look(output);
     assert.equal(done, true, String(output));
     assert.equal(s.calls.closed.length, 1);

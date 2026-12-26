@@ -427,18 +427,15 @@ test('only the one required check named in config decides', async () => {
   assert.equal((await run([gate('SUCCESS'), lint]).checks(3)).state, 'fail', 'no name: every check counts');
 });
 
-test('a merge is held while the required check is red on main', async () => {
+test('a merge waits for its own checks and never for a red main', async () => {
   const head = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false }];
   const main = conclusion => ['commits/m1/check-runs', { check_runs: [{ id: 2, status: 'COMPLETED', conclusion }, { id: 1, status: 'completed', conclusion: 'success' }] }];
   const passed = ['pr view', { ...head[1], statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] }];
   const waiting = gh([head, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
-  await assert.rejects(waiting.g.merge(3), e => e.notGreen && !e.mainRed);
+  await assert.rejects(waiting.g.merge(3), e => e.notGreen);
   assert.ok(!waiting.calls.some(c => c.includes('commits?sha=main') || c.includes('commits/m1')), 'a pull request that waits for its own checks never reads main');
   const red = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('failure')], { requiredCheck: 'gate' });
-  assert.equal(await red.g.armMerge(3), 'merge-when-green');
-  await assert.rejects(red.g.merge(3), e => e.mainRed && e.kind === 'transient' && /gate is red on main/.test(e.message));
-  assert.ok(!red.calls.some(c => c.includes('pr merge')), 'nothing merged or armed');
-  assert.ok(red.calls.includes('gh api repos/o/r/commits/m1/check-runs?check_name=gate&per_page=100'));
+  assert.equal(await red.g.armMerge(3), 'armed', 'a red main holds no pull request whose own checks passed');
   const green = gh([passed, ['commits?sha=main', [{ sha: 'm1' }]], main('success')], { requiredCheck: 'gate' });
   assert.equal(await green.g.armMerge(3), 'armed');
 });
@@ -1158,13 +1155,12 @@ test('a workflow its path filter leaves out holds no merge once the head own fir
   } finally { Date.now = real; }
 });
 
-test('with no required check named, a red test on the base branch holds every merge but the repair', async () => {
+test('with no required check named, a red test on the base branch holds no merge', async () => {
   const wf = [['ls-tree -r --name-only abc -- .github/workflows', '.github/workflows/release.yml\n'], ['show abc:', 'on:\n  push:\n']];
   const at = () => gh([
     ['headRefOid', { title: 't', state: 'OPEN', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: [{ __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' }] }],
     ['/commits/main/check-runs', { check_runs: [{ id: 9, name: 'test (ubuntu)', status: 'completed', conclusion: 'failure' }] }], ...wf]);
-  await assert.rejects(at().g.merge(3, { method: 'squash' }), e => e.mainRed && /red on main/.test(e.message));
-  assert.equal(await at().g.merge(3, { method: 'squash', repair: true }), 'merged');
+  assert.equal(await at().g.merge(3, { method: 'squash' }), 'merged');
 });
 
 // OSS-4707 replay (pull request 876): the required check is the aggregate `gate` alone. A description edit seconds after a push cut the
@@ -1177,25 +1173,6 @@ test('a failed aggregate beside cancelled jobs that are not required checks name
   const checks = (await g.pr(3)).checks;
   assert.deepEqual(checks.cancelled, ['https://x/runs/1']);
   assert.deepEqual(checks.failing, ['gate']);
-});
-
-// A red main merges nothing: a pull request that waits for main gets no update push (each one starts a macOS job), and the repair does.
-test('with main red, a waiting pull request that is behind gets no update push, and the repair gets one', async () => {
-  const seen = [];
-  const hub = fakeHub({ slug: 'o/r', pr: async () => view({ behind: true }), updateBranch: async n => seen.push(n) });
-  const w = builtins({ github: hub }).waits['github.pr.merged'];
-  const c = ctx();
-  c.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1000 }));
-  assert.equal(await w(c), false);
-  assert.deepEqual(seen, [], 'no update while main is red');
-  assert.match(c.said?.why ?? '', /main is red/);
-  const repair = ctx({ ticket: { id: 'T-2', title: 'Repair', roles: ['main-repair'] } });
-  repair.db.kv('mainred:o/r', JSON.stringify({ red: true, since: 1000 }));
-  assert.equal(await w(repair), false);
-  assert.deepEqual(seen, [9], 'the repair is brought up to date');
-  const green = ctx();
-  assert.equal(await w(green), false);
-  assert.deepEqual(seen, [9, 9], 'main not red: updated as before');
 });
 
 test('a required check with no entry at the head is named as missing, and a present one is not', async () => {

@@ -13,7 +13,7 @@ const lanes = [{ id: 'main', catchAll: true, slots: 20 }];
 async function board(count, { priority = {}, repo = () => 'r' } = {}) {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => (t += 1) }), prs = {}, rounds = [];
-  const hub = { slug: 'o/r', pr: async n => prs[n], checks: async () => ({}), prStates: async ns => ns.map(number => ({ number, closed: false, failed: false, clash: null, conflict: prs[number].conflicting, signature: JSON.stringify([prs[number].head, prs[number].conflicting, prs[number].state]) })) };
+  const hub = { slug: 'o/r', pr: async n => prs[n], checks: async () => ({}), prStates: async ns => ns.map(number => ({ number, closed: false, failed: false, conflict: prs[number].conflicting, signature: JSON.stringify([prs[number].head, prs[number].conflicting, prs[number].state]) })) };
   const { waits } = builtins({ github: hub });
   const numberOf = id => 100 + Number(id.split('-')[1]);
   const code = {
