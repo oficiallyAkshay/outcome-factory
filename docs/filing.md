@@ -241,10 +241,9 @@ receipt says the priority was not set. Sending the same plan again never resets 
 ## A repair of a red main you file by hand
 
 The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start
-and when a merge is refused because main is red, it reads the newest run of the required check on main once. With no open repair ticket
+and while a merge waits, it reads the newest run of the required check on main once. With no open repair ticket
 it then files one. When you file the repair yourself, give its plan ticket `"role": "main-repair"`: the red main record then names your
-ticket and files no second one, and its pull request merges while main is red. A ticket without the role is held like any other.
-`why` of a held merge says that main is red, since when, and the repair ticket.
+ticket and files no second one, and it goes first in the line of its repository. A red main holds no other pull request.
 
 The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
 <n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The failure is repaired: a newer commit of main passed the gate. <run link>.", or "The culprit run gave

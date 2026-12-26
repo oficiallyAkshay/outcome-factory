@@ -39,7 +39,6 @@ import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryT
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
-import { redWhy } from './main-red.mjs';
 import { laterAt } from './merge-turn.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
@@ -697,7 +696,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
     // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
     // checks again after a backoff that grows with each fault in a row.
-    // One exception: a merge refused for its own checks or a red main is a wait on those, never a timed retry.
+    // One exception: a merge refused for its own checks is a wait on those, never a timed retry.
     if (kindOf(e) === 'transient') {
       const held = check.wake?.includes('pr.merged') && await holdMerge(db, { run, sid, ticket, e, adapters });
       return held || (transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes));
@@ -1084,25 +1083,21 @@ function sessionOf(db, ticket, run, step) {
 
 // An outage (the network or the service is down) and a rate limit or a reset time the error names are no count: the step
 // keeps waiting, with the capped back-off, until it ends.
-const charged = e => !(isServerFault(e) || isRateFault(e) || e?.rateLimited || e?.retryAt || e?.mainRed || e?.notGreen); // a merge held for a red main or for its own checks is a wait, never a spent try
+const charged = e => !(isServerFault(e) || isRateFault(e) || e?.rateLimited || e?.retryAt || e?.notGreen); // a merge held for its own checks is a wait, never a spent try
 
 function transientLeft(prior, policy = {}, e) {
   return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
 }
 
-// A merge the adapter refused for its own checks (notGreen) or a red main (mainRed) waits like a merge wait: the engine's look wakes it
-// (src/controller.mjs mergeLookTick). Null when this is no such refusal, or the record of main holds no red to end: then it is retried.
+// A merge the adapter refused for its own checks (notGreen) waits like a merge wait: the engine's look wakes it
+// (src/controller.mjs mergeLookTick). Null when this is no such refusal.
 async function holdMerge(db, { run, sid, ticket, e, adapters }) {
-  const pr = (e?.notGreen || e?.mainRed) && db.pr(run);
+  const pr = e?.notGreen && db.pr(run);
   if (!pr) return null;
-  const hub = adapters.githubFor?.(ticket, run) ?? adapters.github;
-  if (e.mainRed) await adapters.lookMain?.(hub);
-  const red = e.mainRed ? redWhy(db, hub?.slug) : null;
-  if (e.mainRed && !red) return null;
   // A refusal for checks can pass with no change of the pull request (a run not started yet): tried again, later each time.
-  const at = (!red && laterAt(db, `notgreen:${run}:${e.head ?? pr}`)) || null;
+  const at = laterAt(db, `notgreen:${run}:${e.head ?? pr}`) || null;
   const wake = ['pr.merged', 'check.finished'];
-  db.setStep(run, sid, 'waiting', { wake, said: { pr, on: red ? 'main' : 'checks', why: red ?? String(e.message ?? e) }, until: event(wake, { at }) });
+  db.setStep(run, sid, 'waiting', { wake, said: { pr, on: 'checks', why: String(e.message ?? e) }, until: event(wake, { at }) });
   return { state: 'waiting', step: sid };
 }
 
@@ -1113,7 +1108,7 @@ export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(e?.mainRed && { mainRed: true }), ...(e?.notGreen && { notGreen: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(e?.notGreen && { notGreen: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
 }
 

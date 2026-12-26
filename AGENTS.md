@@ -12,8 +12,8 @@ Outcome Factory is a Node 22.13 engine with no dependencies. Goals come in as tr
 
 Before a pull request:
 
-1. Run only the tests your change reaches, not the whole suite: CI runs everything.
-2. `PR_BODY="<the pull request body>" npm run prepush` passes: the leak scan, the body's `Kind:` line and note, and the tests your change reaches, each with the message the gate gives. Install it as the pre-push hook once: `git config core.hooksPath scripts/hooks`.
-3. The `gate` check is green before merge.
+1. Run no test suite on your machine. You may run the one test file you are writing. CI runs everything.
+2. `PR_BODY="<the pull request body>" npm run prepush` passes: the leak scan, the body's `Kind:` line and note, and whether each changed code file parses. It takes seconds and runs no test. Install it as the pre-push hook once: `git config core.hooksPath scripts/hooks`.
+3. The `gate` check is green before merge. A pull request then merges at once: it is not tested again because main moved, and a red main does not hold it.
 
 Code lives in `src/`, `bin/` and `adapters/`. Tests are in `tests/`. The website is `site/`.
