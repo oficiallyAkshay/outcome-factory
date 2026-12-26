@@ -1,0 +1,1 @@
+A live check that could not be made yet, such as a reading that needs a process to run longer, is now asked again 30 minutes later on the same round. It no longer goes back to the build as a failed check, so three such looks no longer stop the ticket.

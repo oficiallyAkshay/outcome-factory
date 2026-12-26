@@ -93,6 +93,23 @@ test('three checks that did not pass stop the build for a person, and a new roun
   assert.equal(w.db.keyed('unknown:').length, 0, 'no timed retry as an unknown fault');
 });
 
+test('a check that could not be made yet is asked again later and never sent back to the build', async () => {
+  const young = { unread: true, reason: 'the serve process has run only 1 min, so a 5-minute reading is not possible now' };
+  const w = world({ checks: [young, young, { value: 1, saw: 'under 30 percent over 5 minutes' }] });
+  await w.pass(4);
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  assert.equal(w.db.entries('T', 'instruction').filter(e => e.key.startsWith('live-check:')).length, 0);
+  assert.equal(w.calls.check.length, 1, 'the next look waits');
+  w.clock.now += 31 * 60_000;
+  await w.pass(4);
+  assert.equal(w.calls.check.length, 2);
+  w.clock.now += 31 * 60_000;
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.ticket('T').stage, 'done');
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0, 'no fault record');
+});
+
 test('a cancelled ticket needs no check', async () => {
   const w = world();
   await w.pass();
