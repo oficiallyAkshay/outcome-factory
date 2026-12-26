@@ -197,3 +197,15 @@ test('a target left out of the settings gets a closing row and an alarm that sta
   assert.equal(settleRefused(db), 0);
   assert.equal(retriesCount(db), 0);
 });
+
+test('a good answer reads one row of the log, never the whole log of its call', async () => {
+  const db = open(':memory:');
+  for (let i = 0; i < 50; i++) db.outboundLog({ call: 'poll', target: `o/${i}`, signIn: 'login', event: 'good' });
+  let reads = 0;
+  const watched = new Proxy(db, { get: (t, k) => (k === 'outboundLogs' ? (...a) => (reads++, t.outboundLogs(...a)) : t[k]) });
+  await http(meta(watched, { fetch: answer(403) }), 'https://x.test/a');
+  await http(meta(watched, { fetch: answer(200) }), 'https://x.test/a');
+  assert.equal(reads, 0, 'the log is not read whole');
+  assert.equal(rows(db).at(-1).event, 'good', 'the refusal still ends with a good row');
+  assert.equal(db.outboundLast('poll', 'o/a'), 'good');
+});

@@ -1935,7 +1935,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
@@ -2057,6 +2057,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     outboundLog: ({ call, target, signIn = 'login', event, answer = null, why = null }) => { st('INSERT INTO outbound_log (call,target,signIn,event,answer,why,at) VALUES (?,?,?,?,?,?,?)').run(String(call), String(target), String(signIn), event, answer == null ? null : String(answer), why, now()); },
     // The record, oldest first: { id, call, target, signIn, event, answer, why, at }; from a time on, optionally of one call.
     outboundLogs: ({ since = 0, call } = {}) => st(`SELECT id, call, target, signIn, event, answer, why, at FROM outbound_log WHERE at>=? ${call ? 'AND call=?' : ''} ORDER BY id`).all(...(call ? [since, call] : [since])),
+    // The last refused or good row of one call and target: one indexed row, not the whole log of the call.
+    outboundLast: (call, target) => st("SELECT event FROM outbound_log WHERE call=? AND target=? AND event IN ('refused','good') ORDER BY id DESC LIMIT 1").get(call, String(target))?.event ?? null,
     // Rows older than the keep time go, except the last refusal of a call that no good answer or allowed retry has followed.
     outboundPrune: before => st(`DELETE FROM outbound_log WHERE at<? AND NOT (event='refused' AND id=(SELECT max(r.id) FROM outbound_log r WHERE r.call=outbound_log.call AND r.target=outbound_log.target AND r.event='refused')
       AND NOT EXISTS (SELECT 1 FROM outbound_log g WHERE g.call=outbound_log.call AND g.target=outbound_log.target AND g.event IN ('good','allowed') AND g.id>outbound_log.id))`).run(before).changes,
