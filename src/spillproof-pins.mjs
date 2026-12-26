@@ -2,7 +2,7 @@
 // older commit, one pull request moves the pin to the release's full commit (with "# <tag>" after it). A repository with no step
 // gets an alarm line instead, since the step goes into its existing required check by hand. The alarm, keyed
 // spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
-import { listPublic } from './clonometer-check.mjs';
+import { listOwned } from './clonometer-check.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
@@ -58,12 +58,12 @@ export async function pinOne(slug, rel, kernel) {
 // raising or clearing one alarm line each. A read that fails leaves that repository's alarm as it was. Returns { opened, behind }.
 export async function watchPins(db, { kernel, pin = pinOne } = {}) {
   const out = { opened: [], behind: [] };
-  let rel, slugs;
+  let rel, slugs, whole;
   try {
     rel = await latestRelease(kernel);
-    const login = String((await kernel.get('user', { timeout: 60_000 })).body?.login ?? '').trim();
-    if (!rel || !login) return out;
-    slugs = await listPublic(login, kernel);
+    const list = rel && await listOwned(kernel);
+    if (!list) return out;
+    ({ slugs, whole } = list);
   } catch { return out; }
   const seen = new Set();
   for (const slug of slugs) {
@@ -76,6 +76,6 @@ export async function watchPins(db, { kernel, pin = pinOne } = {}) {
     if (state === 'opened') out.opened.push(slug);
     db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}`}` });
   }
-  for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
+  if (whole) for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
   return out;
 }
