@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 // A burst (adapters.agent.burst): Railway cells beside the other machine, whenever a ticket waits for a slot. With a burst block
 // the burst is open from the engine's first tick until `endsAt`: a burst row and the kept event `burst-opened`. No run count opens
 // it, and a time with no cell does not close it: the cell provider starts a cell when a ticket waits and stops it when it is idle
@@ -37,6 +39,12 @@ export function burstOf(b, now = Date.now()) {
   const more = (f, d) => { const v = b[f] ?? d; if (typeof v !== 'number' || !(v > 0)) throw new Error(`${at(f)} must be a number above 0`); return v; };
   const s = { cells: whole('cells', 4), maxCells: whole('maxCells', 4), idleMinutes: more('idleMinutes', 20), maxDollarsPerHour: more('maxDollarsPerHour', 5), dollarsPerCellHour: more('dollarsPerCellHour', 0.11) };
   if (b.railway != null) s.railway = railwayOf(b.railway, at('railway'));
+  // cmd: the job command of every call to a cell (adapters/agent/remote.mjs). With cells from the image and none set, the client of
+  // this package (cell/client.mjs); else there is none, and a cell's calls go through remoteSlots.cmd.
+  if (b.cmd != null) {
+    if (!Array.isArray(b.cmd) || !b.cmd.length || !b.cmd.every(x => typeof x === 'string' && x)) throw new Error(`${at('cmd')} must be a list of the command and its arguments`);
+    s.cmd = [...b.cmd];
+  } else if (s.railway?.image) s.cmd = [process.execPath, fileURLToPath(new URL('../cell/client.mjs', import.meta.url))];
   if (s.cells > s.maxCells) throw new Error(`${at('cells')} (${s.cells}) is over ${at('maxCells')} (${s.maxCells})`);
   const ends = typeof (b.endsAt ?? ENDS_AT) === 'string' ? Date.parse(b.endsAt ?? ENDS_AT) : NaN;
   if (!Number.isFinite(ends)) throw new Error(`${at('endsAt')} must be an ISO time`);
@@ -53,9 +61,24 @@ function railwayOf(r, at) {
   for (const f of ['project', 'environment', 'service']) if (typeof r[f] !== 'string' || !r[f].trim()) throw new Error(`${at}.${f} must be the Railway id`);
   const t = r.token;
   if (!t || typeof t !== 'object' || !['vault', 'item', 'field'].every(k => typeof t[k] === 'string' && t[k].trim())) throw new Error(`${at}.token must name { vault, item, field } in the vault`);
+  const c = r.cellToken;
+  const named = (o, keys) => !!o && typeof o === 'object' && keys.every(k => typeof o[k] === 'string' && o[k].trim());
+  if (c != null && !(named(c, ['vault', 'item', 'field']) || named(c.keychain, ['service', 'account']))) throw new Error(`${at}.cellToken must name { vault, item, field } in the vault, or { keychain: { service, account } }`);
+  const w = r.was;
+  if (w != null && !(named(w, ['project', 'environment', 'service']) && w.project !== r.project)) throw new Error(`${at}.was must name { project, environment, service } of another Railway project`);
   const u = r.upload;
   if (u != null && (typeof u !== 'object' || typeof u.repo !== 'string' || !u.repo.trim() || !Array.isArray(u.paths) || !u.paths.length || !u.paths.every(p => typeof p === 'string' && p.trim()))) throw new Error(`${at}.upload must name { repo, paths } of the cell's code`);
-  return { project: r.project, environment: r.environment, service: r.service, token: { vault: t.vault, item: t.item, field: t.field }, ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
+  // image: { name, version? }: cells start from one published image (cell/ in this repository) instead of an upload. The version is
+  // the cell version the engine needs: given, else cell/VERSION of this engine. Only a change in cell/ moves it.
+  const im = r.image;
+  if (im != null) {
+    if (u != null) throw new Error(`${at} takes upload or image, not both`);
+    if (typeof im !== 'object' || typeof im.name !== 'string' || !im.name.trim()) throw new Error(`${at}.image must name { name } of the published image`);
+    if (im.version !== undefined && !(Number.isInteger(im.version) && im.version >= 1)) throw new Error(`${at}.image.version must be a whole number from 1`);
+  }
+  const imageVersion = im ? (im.version ?? Number(readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim())) : null;
+  return { project: r.project, environment: r.environment, service: r.service,
+    ...(im && { image: { name: im.name.trim(), version: imageVersion } }), token: { vault: t.vault, item: t.item, field: t.field }, ...(c && { cellToken: c.keychain ? { keychain: { service: c.keychain.service, account: c.keychain.account } } : { vault: c.vault, item: c.item, field: c.field } }), ...(w && { was: { project: w.project, environment: w.environment, service: w.service } }), ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
 }
 
 // The open burst ({ id, openedAt, cells, running, state }), or null.

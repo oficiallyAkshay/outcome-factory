@@ -6,7 +6,7 @@
   "license": "MIT",
   "engines": { "node": ">=22.13" },
   "bin": { "outcome-factory": "bin/of.mjs", "of": "bin/of.mjs" },
-  "files": ["bin/", "src/", "adapters/", "template/", "seed/", "schemas/", "scripts/pr-kind.mjs", "docs/design/app-actions.json", "docs/design/app-controls.html", "scripts/plain-note.mjs", "scripts/leak-scan.mjs", "release.json"],
+  "files": ["bin/", "src/", "adapters/", "cell/", "template/", "seed/", "schemas/", "scripts/pr-kind.mjs", "docs/design/app-actions.json", "docs/design/app-controls.html", "scripts/plain-note.mjs", "scripts/leak-scan.mjs", "release.json"],
   "publishConfig": { "access": "public" },
   "scripts": {
     "test": "node scripts/test.mjs",

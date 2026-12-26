@@ -36,6 +36,7 @@ export const ALARM_CLASSES = {
   'engine:load': WAIT,
   'disarmwait': WAIT,
   'restarted': WAIT,
+  'restuck': WAIT,
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
   'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:browser': FIX,

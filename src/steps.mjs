@@ -602,7 +602,7 @@ export function builtins(adapters, rules = {}) {
       }
       // No wait is endless or silent. A host can leave a green, armed pull request open for hours with no event to wake the
       // run: the engine then merges it itself. Whatever else holds a merge for an hour is said as an alarm on the ticket.
-      let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}` : 'the host does not merge it');
+      let why = offWhy ?? (checks.pending.length ? `checks still pending: ${checks.pending.join(', ')}${checks.running?.length ? ` (waiting for the running ${checks.running.join(', ')})` : ''}` : 'the host does not merge it');
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
       // Armed and green, the host merges in seconds and the engine's look sees it. The grace is the deadline for one that does not.
       const green = armed && !checks.pending.length && !checks.failing.length;
@@ -630,6 +630,11 @@ export function builtins(adapters, rules = {}) {
       // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
       if (repairFiled) clearHeldAlarm(db, ticket);
       if (!repairFiled) hourAlarm(why);
+      // A check that is still pending an hour on (running or never picked up by a runner) is stuck: its run is cancelled and started again, once for each head. The alarm stays until the merge.
+      if (!repairFiled && checks.pending.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
+        db.alarm({ key: `restuck:${run}:${head}`, until: db.now() + 86_400_000 });
+        try { await hub(ticket, run).restartStuck?.(n); } catch { /* the next look reads it again */ }
+      }
       // Green and refused for something that passes (a run not started yet, a race with another merge, a state not worked out): no
       // change of the pull request may say when, so it is tried again, later each time. The end of a red main wakes it by itself.
       const passAt = green && later && !ctx.said.red ? laterAt(db, `merge:${run}:${head}`) : 0;
@@ -1171,7 +1176,7 @@ async function filePicksHere({ db, adapters, rules, ticket, run, plans, pending,
   }
   // A review plan that names no `covers` stands for every pick, as a plan always has: nothing more is filed for them.
   const standsFor = plans.length > 0 && !plans.some(x => x.ok && usesCovers(x.plan)) ? filed[0]?.head ?? null : null;
-  // A pick is filed once (owner, 2026-12-25): a leaf keeps the repository and the whole text of the picks it covers; a leaf whose picks
+  // A pick is filed once (ruled 2026-12-25): a leaf keeps the repository and the whole text of the picks it covers; a leaf whose picks
   // a ticket already covers, and a pick a ticket already covers, file nothing more, whichever of the plan and the fallback came first.
   const served = coveredKeys(db), every = pending.flatMap(p => p.findings);
   const planned = plans.filter(x => x.picks).flatMap(x => planLeaves(wholePlan(x.plan, every))).filter(c => !(c.covers?.length && c.covers.every(k => served.has(String(k)))));
