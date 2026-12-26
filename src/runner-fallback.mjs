@@ -8,6 +8,8 @@
 // the pass. The writes take their turn through write() (src/github-write.mjs). Only a repository that can use a Railway runner (the
 // variable, or a workflow with the label) is read at each pass. Whether a workflow names the label is kept in the database for a day, or
 // until the engine sees another tip of main; that the login may write there for a day, and that it may not for an hour.
+// Where GitHub's messages come in (src/hook-health.mjs: the repository is live and has sent a job message) the queued runs are read
+// when a job or run a message told of reaches the limit, and otherwise once per backupMs. The first pass after a start reads.
 import { guarded, pruneRefused, forget, SKIPPED } from './refused-call.mjs';
 import { statusIn } from '../adapters/outbound.mjs';
 import { processKernel } from './github-process.mjs';
@@ -33,8 +35,22 @@ export function unreadRunnerCount(db, repos, now = Date.now()) {
   return unread + (db.alarmed('engine:ci-runner').count > 0 ? 1 : 0) + (slugsOf(repos).length ? 0 : 1);
 }
 
-export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(), limiter = null, now = () => Date.now(), log = () => {}, waitMs = WAIT_MS } = {}) {
+export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(), limiter = null, now = () => Date.now(), log = () => {}, waitMs = WAIT_MS, health = null, backupMs = 10 * 60_000 } = {}) {
   const vars = new Map(), facts = keptFacts(db, { now }); // vars: repo -> { at, yes }
+  const readAt = new Map(); // repo -> the start of the last read of its queued runs that answered
+  // Whether the queued runs are read at this pass. A job told of that is past the limit is read at each pass until a message says it
+  // started or ended, for backupMs at most: the message that says so may be lost.
+  function due(repo) {
+    if (!health?.live(repo) || !health.tellsJobs(repo)) return true;
+    let past = false;
+    const ci = health.ci(repo);
+    for (const [key, c] of ci) {
+      const age = now() - c.at;
+      if ((c.labels && !c.labels.includes(LABEL)) || age > waitMs + backupMs) ci.delete(key);
+      else if (age > waitMs) past = true;
+    }
+    return past || now() - (readAt.get(repo) ?? -Infinity) >= backupMs;
+  }
   const statusOf = e => e?.status ?? statusIn(e?.message);
   const json = async (path, opts) => (await kernel.get(path, opts)).body;
   // undefined for what is not there (404); any other fault is thrown.
@@ -82,13 +98,19 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
   // The jobs of one queued run that wait on the label past the limit.
   async function waiting(repo, run) {
     const { jobs = [] } = await json(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`);
-    return jobs.filter(j => j.status === 'queued' && (j.labels ?? []).includes(LABEL) && now() - Date.parse(j.created_at) > waitMs);
+    const queued = jobs.filter(j => j.status === 'queued' && (j.labels ?? []).includes(LABEL));
+    // A job seen waiting is read again at its limit, also when no message told of it.
+    for (const j of queued) health?.ci(repo).set(`job:${j.id}`, { at: Date.parse(j.created_at), labels: j.labels });
+    return queued.filter(j => now() - Date.parse(j.created_at) > waitMs);
   }
 
   async function repoPass(repo) {
+    const start = now();
     const { workflow_runs: runs = [] } = await json(`repos/${repo}/actions/runs?status=queued&per_page=50`);
     const stuck = [];
     for (const run of runs) if ((await waiting(repo, run)).length) stuck.push(run);
+    readAt.set(repo, start);
+    for (const [key, c] of health?.ci(repo) ?? []) if (key.startsWith('run:') && start - c.at > waitMs) health.ci(repo).delete(key); // a run is read for once
     if (!stuck.length) return 0;
     // The variable goes first: a rerun that still named the Railway runner would wait again.
     const had = await send(repo, 'DELETE', `repos/${repo}/actions/variables/${VARIABLE}`).then(() => true, e => { if (statusOf(e) === 404) return false; throw e; });
@@ -120,7 +142,7 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
       for (const slug of slugs) {
         // A repository whose read is refused is read once, then skipped while the settings, the engine start and the sign-in stay the same.
         try {
-          const n = await guarded(db, { name: 'runner-watch', target: slug, settings: repos(), named: true }, async () => ((await usesRunner(slug)) ? repoPass(slug) : 0));
+          const n = await guarded(db, { name: 'runner-watch', target: slug, settings: repos(), named: true }, async () => ((await usesRunner(slug)) && due(slug) ? repoPass(slug) : 0));
           if (n !== SKIPPED) moved += n;
         } catch (e) {
           if (e?.retryAt && isRateFault(e)) { log(`runner watch waits: ${e.message}`); break; } // a spent limit ends the pass

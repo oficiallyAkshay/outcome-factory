@@ -1910,10 +1910,12 @@ export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:$
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
 // The messages the engine asks GitHub for (src/webhooks.mjs). A check run is asked for other apps' checks: an Actions job shows in its run.
-export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'];
+// A workflow job is asked for the runner watch only (src/runner-fallback.mjs): it says which label a job waits on and when it starts.
+export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_job', 'workflow_run'];
 const PR_MOVES = new Set(['auto_merge_disabled', 'auto_merge_enabled', 'closed', 'converted_to_draft', 'edited', 'opened', 'ready_for_review', 'reopened', 'synchronize']);
 // What a message says of the merge waits of its repository (src/hook-health.mjs): look: something a wait reacts to changed; prs: the
-// pull requests it names (none: any may be meant); main: it is about the default branch; others: a check that is no Actions run.
+// pull requests it names (none: any may be meant); main: it is about the default branch; others: a check that is no Actions run. ci: a CI job or run that
+// may wait for a runner (done: it waits no more), for the runner watch.
 export function hookTold(kind, body) {
   const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
   if (!repo) return null;
@@ -1921,7 +1923,15 @@ export function hookTold(kind, body) {
   const quiet = { repo, look: false, prs: [], main: false, others: false };
   if (kind === 'pull_request') return PR_MOVES.has(body.action) ? say({ prs: [body.pull_request?.number ?? body.number].filter(Number.isInteger) }) : quiet;
   if (kind === 'push') return base && body.ref === `refs/heads/${base}` ? say({ main: true }) : quiet; // a pull request's own push comes as synchronize
-  if (kind === 'workflow_run') return ['completed', 'requested'].includes(body.action) ? say({ prs: nums(body.workflow_run?.pull_requests), main: !!base && body.workflow_run?.head_branch === base }) : quiet;
+  if (kind === 'workflow_run') {
+    const run = body.workflow_run, ci = run?.id && { key: `run:${run.id}`, done: body.action === 'completed' };
+    if (body.action === 'in_progress') return { ...quiet, ci };
+    return ['completed', 'requested'].includes(body.action) ? say({ prs: nums(run?.pull_requests), main: !!base && run?.head_branch === base, ci }) : quiet;
+  }
+  if (kind === 'workflow_job') {
+    const job = body.workflow_job;
+    return job?.id && ['queued', 'in_progress', 'completed'].includes(body.action) ? { ...quiet, ci: { key: `job:${job.id}`, done: body.action !== 'queued', at: Date.parse(job.created_at) || undefined, labels: job.labels ?? [] } } : quiet;
+  }
   if (kind === 'check_run') return body.action === 'completed' && body.check_run?.app?.slug !== 'github-actions' ? say({ prs: nums(body.check_run?.pull_requests), others: true }) : quiet;
   if (kind === 'status') return say({ others: true });
   return quiet;

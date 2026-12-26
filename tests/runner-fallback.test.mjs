@@ -2,6 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runnerFallback, LABEL } from '../src/runner-fallback.mjs';
 import { kernelOn } from './fake-gh.mjs';
+import { hookHealth } from '../src/hook-health.mjs';
+import { hookTold } from '../adapters/github.mjs';
 
 const MIN = 60_000;
 const fallback = (db, { fetch, lend, now, ...o }) => runnerFallback(db, { kernel: kernelOn(fetch, { lend, now }), now, ...o });
@@ -247,4 +249,113 @@ test('a repository GitHub cannot resolve holds the count at 0 once its one alarm
   kv.set(READ_KEY + 'o/a', String(now - 11 * MIN));
   assert.equal(unreadRunnerCount(d, repos, now), 1); // the others still count
   assert.equal(unreadRunnerCount(d, { gone: { github: 'o/gone' } }, now), 0); // all refused: not the empty-list 1
+});
+
+// An engine with GitHub's messages coming in: passes every 30 seconds, messages as hookTold reads them.
+const HOUR = 60 * MIN, repository = { full_name: 'o/a', default_branch: 'main' };
+function live({ jobs = [] } = {}) {
+  const t = { now: 100 * MIN }, calls = [], kv = new Map(), queue = { jobs };
+  const d = { alarm() {}, clearAlarm() {}, alarmed: () => ({ count: 0 }), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), now: () => t.now };
+  const fetch = async (url, { method }) => {
+    const path = url.replace('https://api.github.com/', '');
+    calls.push({ method, path, at: t.now });
+    const ok = body => new Response(JSON.stringify(body), { status: 200 });
+    if (path.includes('/actions/variables')) return ok({ total_count: 1, variables: [{ name: 'CI_RUNNER' }] });
+    if (path.includes('/actions/runs?')) return ok({ workflow_runs: queue.jobs.length ? [{ id: 7 }] : [] });
+    if (path.includes('/runs/7/jobs')) return ok({ jobs: queue.jobs });
+    if (method === 'POST' && path.endsWith('/rerun')) queue.jobs = [];
+    return ok({ status: 'completed' });
+  };
+  const e = { t, queue, kv, calls };
+  e.start = () => {
+    e.health = hookHealth(d);
+    e.fb = fallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch, now: () => t.now, health: e.health, backupMs: 10 * MIN });
+  };
+  e.run = async ms => { for (const end = t.now + ms; t.now < end; t.now += 30_000) await e.fb.pass(); };
+  e.send = (kind, action, more = {}) => e.health.heard(hookTold(kind, { repository, action, [kind]: { id: kind === 'workflow_job' ? 1 : 7, ...more } }));
+  e.job = (action, labels = [LABEL]) => e.send('workflow_job', action, { labels, created_at: new Date(t.now).toISOString() });
+  e.queued = () => ({ id: 1, status: 'queued', labels: [LABEL], created_at: new Date(t.now).toISOString() });
+  e.lists = () => calls.filter(c => c.path.includes('/actions/runs?')).length;
+  e.movedAt = () => calls.find(c => c.path.endsWith('/rerun'))?.at;
+  e.start();
+  return e;
+}
+
+test('a live, idle repository is read once per backup time, and its variable every 5 minutes', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(HOUR);
+  assert.equal(e.lists(), 6);
+  assert.equal(e.calls.filter(c => c.path.includes('/variables')).length, 12);
+  assert.ok(e.t.now - Number(e.kv.get('runner-read:o/a')) <= 5 * MIN + 30_000);
+});
+
+test('a queued job a message told of is read at its limit and moved', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(2 * MIN);
+  const at = e.t.now;
+  e.queue.jobs = [e.queued()];
+  e.send('workflow_run', 'requested');
+  e.job('queued');
+  await e.run(3 * MIN);
+  assert.equal(e.lists(), 1, 'no read while it may still find a runner');
+  await e.run(MIN);
+  assert.ok(e.movedAt() - at > 3 * MIN && e.movedAt() - at <= 4 * MIN);
+});
+
+test('a job that starts in time, and a job for another runner, cost no read', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(MIN);
+  e.job('queued');
+  await e.run(MIN);
+  e.job('in_progress');
+  e.job('queued', ['ubuntu-latest']);
+  await e.run(8 * MIN);
+  assert.equal(e.lists(), 1);
+});
+
+test('a lost job message: the run message gets the job moved in time', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(2 * MIN);
+  const at = e.t.now;
+  e.queue.jobs = [e.queued()];
+  e.send('workflow_run', 'requested');
+  await e.run(5 * MIN);
+  assert.ok(e.movedAt() - at <= 4 * MIN);
+});
+
+test('every message of a job lost: the backup read moves it', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(2 * MIN);
+  const at = e.t.now;
+  e.queue.jobs = [e.queued()];
+  await e.run(14 * MIN);
+  assert.ok(e.movedAt() - at <= 13 * MIN);
+});
+
+test('after a restart the first pass reads, and a job seen waiting is moved at its limit', async () => {
+  const e = live();
+  e.job('completed');
+  await e.run(MIN);
+  const at = e.t.now;
+  e.queue.jobs = [e.queued()];
+  e.job('queued');
+  e.t.now += MIN;
+  e.start(); // what the messages told is gone with the process
+  await e.run(4 * MIN);
+  assert.ok(e.movedAt() - at > 3 * MIN && e.movedAt() - at <= 4 * MIN);
+});
+
+test('a repository that is not live, or whose webhook sends no job message, is read at each pass', async () => {
+  const quiet = live();
+  await quiet.run(HOUR);
+  assert.equal(quiet.lists(), 120);
+  const old = live();
+  old.send('workflow_run', 'completed'); // a webhook made before job messages were asked for
+  await old.run(HOUR);
+  assert.equal(old.lists(), 120);
 });
