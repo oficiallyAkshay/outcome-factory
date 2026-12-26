@@ -325,3 +325,15 @@ test('save records a push the guard refuses for a key once as not whole and does
   assert.match(saved.files.find(f => f.where === 'failed').why, /1 key found/);
   assert.ok(saved.commits.length >= 1, 'the commit stays in the kept folder');
 });
+
+test('save records a refused push once when the error names the screen or the guard in its words only, with no fault cause set', async () => {
+  for (const [id, words, cause] of [['T-13', 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs', 'push-screen-refused'], ['T-14', 'git exited 1: push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)', 'push-key-refused']]) {
+    const { wt } = withRemote(async () => { throw new Error(words); });
+    const path = await wt.open(`${id}#1`, id);
+    writeFileSync(join(path, 'a.txt'), 'work\n');
+    const saved = await wt.save(`${id}#1`, id);
+    assert.equal(saved.record, true);
+    assert.equal(saved.refused, cause);
+    assert.equal(saved.whole, false);
+  }
+});
