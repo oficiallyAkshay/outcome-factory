@@ -1,6 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND, REWRITE_WHY } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -89,6 +89,23 @@ export function dropLeftoverStays(db, rewriteDue) {
     db.kvDelete(key); n++;
   }
   db.kv(LEFTOVER_STAYS, String(db.now()));
+  return n;
+}
+
+// Once at the update: a run kept here only because an old conflict text told its build to rebase (a rewrite of the branch) goes back to
+// its place rule. Its waiting instruction now reads as a merge of main (src/error-kind.mjs oldConflict), so rewriteDue no longer holds
+// it, but the stay mark it took stayed. A run whose ticket still has a real rewrite (a commit the outbound screen refused) stays.
+const OLD_CONFLICT_STAYS = 'fixed:old-conflict-stays';
+export function dropOldConflictStays(db, rewriteDue) {
+  if (db.kv(OLD_CONFLICT_STAYS) !== null) return 0;
+  let n = 0;
+  for (const key of db.kvKeys(PLACE)) {
+    if (db.kv(key) !== STAYS) continue;
+    const run = key.slice(PLACE.length), ticket = db.run(run)?.ticket;
+    if (!ticket || db.kv(`${HERE}${ticket}`) !== null || rewriteDue(db, ticket) || db.kv(`${STAYWHY}${run}`) !== REWRITE_WHY) continue;
+    db.kvDelete(key); n++;
+  }
+  db.kv(OLD_CONFLICT_STAYS, String(db.now()));
   return n;
 }
 
