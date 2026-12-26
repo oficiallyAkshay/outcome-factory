@@ -1,6 +1,7 @@
 // The job service of a cell: a client sends a job, this machine runs it with `poolshark run`, which picks the Claude account.
 //
-//   GET  /health   no auth: { ok, draining, cell, poolshark? }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
+//   GET  /health   no auth: { ok, draining, cell, poolshark?, slots, callSlots }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
+//                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
 //   GET  /version  no auth: { cell, protocol }
 //   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
@@ -10,7 +11,8 @@
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
 //                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
 //   POST /jobs/<id>/message                give its agent a message before its next tool call
-//   GET  /repos, /room, /sheet
+//   GET  /repos, /room (with slots and callSlots, as /health), /sheet
+// A job with no `repo` is a call: it works in an empty folder of its own. With config.callSlots set, calls have slots and a line of their own.
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
@@ -95,16 +97,16 @@ export function bodyError(body, repos) {
 	return null;
 }
 
-/** The `poolshark run` arguments of one job; the prompt goes on stdin. */
+/** The `poolshark run` arguments of one job in `dir`; the prompt goes on stdin. Without --cwd Pool Shark runs every job in one shared folder. */
 export function runArgs(body, dir) {
 	const args = ['run', '--kind', body.kind, '--json', '--caller', body.caller ?? 'service', '--timeout', String(body.timeoutMin ?? DEFAULT_TIMEOUT_MIN)];
 	if (body.model) args.push('--model', body.model);
-	if (dir) args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
+	args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
 	return args;
 }
 
 /**
- * config: { stateDir, scratch, slots, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one.
  */
@@ -119,32 +121,59 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	stateFolder(jobsDir);
 	fs.rmSync(runDir, { recursive: true, force: true });
 	stateFolder(runDir);
+	const callsDir = path.join(config.scratch, 'jobs');
+	fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
 	const fileOf = id => path.join(jobsDir, `${id}.json`);
 	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
 	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
 	const finishedAs = (status, body) => ({ state: 'done', status, body, endedAt: new Date(now()).toISOString() });
+	// The ended jobs, oldest first, so a prune reads no record: thousands of calls end in a day.
+	const ended = new Map(); // id -> when it ended
 	const prune = () => {
-		for (const name of fs.readdirSync(jobsDir)) {
-			const id = name.replace(/\.json$/, '');
-			if (live.has(id)) continue;
-			const rec = read(id);
-			if (rec?.state === 'done' && now() - Date.parse(rec.endedAt) > KEEP_MS) fs.rmSync(fileOf(id), { force: true });
+		for (const [id, at] of ended) {
+			if (now() - at <= KEEP_MS) break;
+			fs.rmSync(fileOf(id), { force: true });
+			ended.delete(id);
 		}
 	};
 	const live = new Map(); // id -> the running job
 	// A record a restart cut off is stored as failed: the job is never started again.
+	const found = [];
 	for (const name of fs.readdirSync(jobsDir)) {
 		const id = name.replace(/\.json$/, '');
 		const rec = JOB_ID_RE.test(id) ? read(id) : null;
+		if (JOB_ID_RE.test(id)) found.push([id, rec?.state === 'done' ? Date.parse(rec.endedAt) || 0 : now()]);
 		if (!JOB_ID_RE.test(id) || rec?.state === 'done') continue;
 		const reason = 'the job service restarted while this job ran; it was not started again';
 		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
+	for (const [id, at] of found.sort((a, b) => a[1] - b[1])) ended.set(id, at);
 	prune();
 
 	let draining = false, closed = false, onIdle = null;
-	const slotWaiters = new Set();
-	const wakeSlots = () => { for (const wake of [...slotWaiters]) wake(); };
+	// Each kind of job has its own slots and its own line, so neither waits for the other. With no callSlots there is one of both.
+	const jobSlots = { limit: config.slots, inUse: 0, line: [] };
+	const callSlots = config.callSlots === undefined ? null : { limit: config.callSlots, inUse: 0, line: [] };
+	const slotsOf = body => (callSlots && body.repo === undefined ? callSlots : jobSlots);
+	const shown = s => s && { limit: s.limit, inUse: s.inUse };
+	const limits = () => ({ slots: shown(jobSlots), callSlots: shown(callSlots) });
+	// Resolves with true once the slot is taken, in the order of arrival, or with false after holdMs, at a drain and when the caller hangs up.
+	const takeSlot = (slots, res) => new Promise(resolve => {
+		if (res.destroyed) return resolve(false);
+		if (slots.inUse < slots.limit) { slots.inUse++; return resolve(true); }
+		const leave = got => {
+			clearTimeout(timer);
+			res.off('close', gone);
+			if (slots.line.includes(leave)) slots.line.splice(slots.line.indexOf(leave), 1);
+			resolve(got);
+		};
+		const gone = () => leave(false);
+		const timer = setTimeout(gone, holdMs);
+		res.on('close', gone);
+		slots.line.push(leave);
+	});
+	// A freed slot goes straight to the first in the line.
+	const freeSlot = slots => { if (slots.line.length) slots.line[0](true); else slots.inUse--; };
 	// One event or the time limit, whichever comes first.
 	const wait = (set, ms) => new Promise(resolve => {
 		const done = () => { clearTimeout(timer); set.delete(done); resolve(); };
@@ -207,23 +236,24 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			job.secrets.push(...Object.values(given));
 			const missing = names.filter(n => !(n in given));
 			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
-			const cwd = work?.dir;
-			const scratch = path.join(config.scratch, 'jobs', id);
-			if (!cwd) stateFolder(scratch);
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_JOB_SETTINGS: settingsFile(job) };
+			// A call builds nothing in the folder the repositories' builds share, and reads no instruction file of the machine.
+			if (!work) { delete childEnv.CARGO_TARGET_DIR; childEnv.CLAUDE_CODE_DISABLE_CLAUDE_MDS = '1'; }
+			const cwd = work?.dir ?? path.join(callsDir, id);
 			job.state = 'running';
 			write(id, { state: 'running', address: job.address });
 			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
 			let r;
 			try {
+				if (!work) stateFolder(cwd);
 				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
-					env: childEnv, cwd: cwd ?? scratch, input: `${work?.brief ?? ''}${body.prompt}`, signal, killGraceMs,
+					env: childEnv, cwd, input: `${work?.brief ?? ''}${body.prompt}`, signal, killGraceMs,
 					timeoutMs: (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 + TIMEOUT_GRACE_MS,
 				});
 			} finally {
 				clearInterval(reading);
 				readSteps(job);
-				if (!cwd) fs.rmSync(scratch, { recursive: true, force: true });
+				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
 			answer = readOutput(id, r, job.secrets);
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
@@ -267,13 +297,14 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			if (messages.length) out.body.messages = messages;
 			if (body.steps) out.body.steps = job.steps;
 			write(job.id, finishedAs(out.status, out.body));
+			ended.set(job.id, now());
 			log(`job ${job.id} ended: exit ${out.body.exitCode ?? '-'} status ${out.status}`);
 			return out;
 		} finally {
 			live.delete(job.id);
 			fs.rmSync(job.dir, { recursive: true, force: true });
 			wake(job);
-			wakeSlots();
+			freeSlot(job.slots);
 			if (live.size === 0) onIdle?.();
 			prune();
 		}
@@ -309,6 +340,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
 		if (seen()) return send(seen());
 		if (draining) return send(drainingAnswer());
+		const slots = slotsOf(body);
+		// Not a 429: no wait helps, so the caller goes to its next machine at once.
+		if (slots.limit === 0) return send(slots === callSlots ? refuse(503, 'this machine takes no calls (jobs with no repository): its limit for them is 0', { code: 'no-calls' })
+			: refuse(503, 'this machine takes only calls (jobs with no repository)', { code: 'calls-only' }));
 		if (body.repo !== undefined && body.words !== undefined) {
 			const no = takeWords(body.words);
 			if (no) return send(no);
@@ -316,19 +351,18 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const unfit = await Promise.resolve().then(preflight).catch(e => [String(e?.message ?? e).slice(0, 100)]);
 		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
 		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
-		const until = now() + holdMs;
-		while (live.size >= config.slots && !draining && !res.destroyed && until > now() && live.size > 0) await wait(slotWaiters, until - now());
-		if (res.destroyed) return;
-		if (draining) return send(drainingAnswer());
-		if (live.size >= config.slots) return send(refuse(429, 'at capacity'));
-		if (seen()) return send(seen());
+		const got = !draining && await takeSlot(slots, res);
+		const not = res.destroyed ? () => {} : draining ? () => send(drainingAnswer()) : !got ? () => send(refuse(429, 'at capacity')) : seen() ? () => send(seen()) : null;
+		if (not) { if (got) freeSlot(slots); return not(); }
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
-		stateFolder(dir);
-		write(id, { state: 'queued', address: job.address });
+		const job = { id, slots, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		try {
+			stateFolder(dir);
+			write(id, { state: 'queued', address: job.address });
+		} catch (e) { freeSlot(slots); throw e; }
 		live.set(id, job);
 		if (body.detach) {
 			send({ status: 202, body: { jobId: id, status: 'queued' } });
@@ -408,7 +442,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(poolshark ? { poolshark } : {}), ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(poolshark ? { poolshark } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
@@ -420,8 +454,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			return send(body ? { status: 200, body } : refuse(404, 'not found'));
 		}
 		if (get && route === '/room') {
-			const why = draining ? 'the service is restarting' : live.size >= config.slots ? 'at capacity' : (await unhealthy()).join('; ');
-			return send({ status: 200, body: why ? { room: false, reason: why } : { room: true } });
+			// `room` is for a job with a repository; a caller of calls reads callSlots.
+			const why = draining ? 'the service is restarting' : jobSlots.limit === 0 ? 'this machine takes only calls' : jobSlots.inUse >= jobSlots.limit ? 'at capacity' : (await unhealthy()).join('; ');
+			return send({ status: 200, body: { room: !why, ...(why ? { reason: why } : {}), ...limits() } });
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
@@ -441,7 +476,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {
 		draining = true;
-		wakeSlots();
+		for (const slots of [jobSlots, callSlots]) for (const leave of [...slots?.line ?? []]) leave(false);
 		return live.size === 0 ? Promise.resolve() : new Promise(resolve => (onIdle = resolve));
 	};
 	const stopAll = () => { for (const job of live.values()) job.ac.abort(); };
@@ -451,5 +486,5 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		server.close(resolve);
 		server.closeIdleConnections();
 	});
-	return { server, drain, stopAll, close, jobs: live };
+	return { server, drain, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0 }) };
 }

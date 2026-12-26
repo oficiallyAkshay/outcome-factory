@@ -58,6 +58,36 @@ A job gives the address of its repository, `owner/name`. The receiver clones tha
 - When the token cannot read the repository, the refusal says so and names it. GitHub gives the same answer for a repository that does not exist. A network fault has other words: the repository could not be cloned, with git's reason.
 - With no list, the sheet has no `repos` field and `GET /repos` gives an empty list.
 
+## Calls
+
+A call is a job with no repository: the body has no `repo` and no `branch`.
+
+- `CELL_CALL_SLOTS` is how many calls run at once, counted apart from `CELL_SLOTS`. Not set: calls and jobs with a repository share `CELL_SLOTS`. A value that is not a whole number stops the start.
+- With 0 the machine takes no calls. It answers 503 at once with the code `no-calls`, so a caller with a list of machines goes to the next one.
+- With `CELL_SLOTS=0` and `CELL_CALL_SLOTS` above 0 the machine takes calls only. A job with a repository gets a 503 with the code `calls-only`. Without `CELL_CALL_SLOTS`, a `CELL_SLOTS` of 0 counts as 1.
+- When every slot is taken, a request waits up to 25 seconds. Then it gets a 429, and the caller asks again. Calls and jobs with a repository wait in two lines, each in the order of arrival. Neither line holds the other. A caller that asks again goes to the end of its line.
+- `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
+- A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
+
+### Calls from Pool Shark's client
+
+`poolshark run --kind <kind> -- "<prompt>"` with a `remote` setting sends a call. The prompt may be an argument, standard input or both.
+
+| Option | What happens to a call |
+| --- | --- |
+| `--model`, `--system`, `--timeout`, `--job-id`, `--json` | They work. `--system` goes in front of the prompt. |
+| `--cwd`, `--permission-mode`, `--allowed-tools`, `--add-dir`, `--disallowed-tools`, `--deny-settings`, `--env-allow` | The client does not send the call. It runs on the caller's own machine when that has a login with room, else the exit code is 3. |
+| `--provider codex` | The same: this receiver does not say that it runs Codex. |
+| `--provider openai`, `--credit-only` | Never sent: they use the keys of the caller's machine only. |
+| `--timeout` over 120, a kind other than `mechanical` or `judgment` | Refused. |
+| `--model` with an id that does not start with a letter or a digit, or is over 64 characters | The receiver refuses it with a 400, and the exit code is 1. |
+| `--max-tokens`, `--caller`, `--text-only`, `--batchable`, `--batch-timeout` | Taken, but the client does not send them. The answer has no token limit, and the call keeps its tools. |
+
+- The exit code is 0 for an answer, 1 for a failed call, 3 when no machine took it and 5 when the caller was stopped after the send.
+- In the `--json` answer, `model_run`, the token counts and the cost are `null`: the client does not read them from a receiver.
+- The client asks for the answer every 20 seconds, so a short call ends for its caller up to 20 seconds late.
+- A stop of the caller does not stop the call. It keeps its slot until it ends, or until `poolshark cancel <job-id>`.
+
 ## Logins from the key source
 
 `CELL_LOGIN_ITEMS` is an ordered list of names, split by commas, or by spaces when it has no comma. Each names an item of its own, also with `OP_ITEM` set. When it is set, the cell reads each Claude login from the key source at start and hands them to the account switcher in that order. Each name holds one login. `CELL_CLAUDE_TOKENS` and `CELL_ACCOUNT_EXPORT` are then not read. Remove `CELL_LOGIN_ITEMS` and restart the cell to go back to them.
@@ -72,7 +102,7 @@ A job gives the address of its repository, `owner/name`. The receiver clones tha
 
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
+`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
 
 ## The client
 
@@ -96,6 +126,7 @@ A job gives the address of its repository, `owner/name`. The receiver clones tha
 - `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
+- `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
 - `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start; without it a push to a public repository is refused.
 

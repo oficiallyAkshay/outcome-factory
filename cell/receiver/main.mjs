@@ -2,7 +2,7 @@
 // a Linux cell installs Pool Shark (./poolshark.mjs), then the service listens. A cell has no private name: the repositories, the token
 // and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
-//   CELL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO (the image sets it)
+//   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO (the image sets it)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -21,11 +21,22 @@ const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OA
 /** Pool Shark's settings: the pool of logins through cswap, or with none imported the machine's own login. */
 export const poolConfig = cswapPath => ({ ...(cswapPath ? { cswapPath } : { ownLogin: true }), secrets: { adapter: 'env' }, settingsChannelEnv: 'CELL_JOB_SETTINGS', updates: 'off', claims: { mode: 'off' } });
 
+/** The limits of the jobs that run at once. CELL_CALL_SLOTS is for jobs with no repository; not set, they share CELL_SLOTS, which is then 1 or more. */
+export function slotLimits(env) {
+	const calls = String(env.CELL_CALL_SLOTS ?? '').trim();
+	const slots = Math.max(1, Number(env.CELL_SLOTS) || 1);
+	if (!calls) return { slots };
+	if (!/^\d{1,4}$/.test(calls)) throw new Error('CELL_CALL_SLOTS must be a whole number, 0 or more');
+	return { slots: String(env.CELL_SLOTS ?? '').trim() === '0' ? 0 : slots, callSlots: Number(calls) };
+}
+
 const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d => path.join(d, name)).find(f => path.isAbsolute(f) && fs.existsSync(f));
 
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
 	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
+	let limits;
+	try { limits = slotLimits(env); } catch (e) { log(e.message); return 1; }
 	// machine: a Mac's own pool of logins, already in its account switcher; nothing is imported there.
 	const machine = env.CELL_LOGIN_POOL === 'machine';
 	const login = machine ? { ok: true, accounts: 0 } : await startLogins({ env, exec, log });
@@ -47,7 +58,7 @@ async function main(env = process.env) {
 	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
 
 	const config = {
-		stateDir, scratch, slots: Math.max(1, Number(env.CELL_SLOTS) || 1),
+		stateDir, scratch, ...limits,
 		keys: (env.CELL_KEYS ?? '').split(/[\s,]+/).filter(Boolean), repoKeys: JSON.parse(env.CELL_REPO_KEYS || '{}'),
 		service: { repos: repoList(env) },
 	};
