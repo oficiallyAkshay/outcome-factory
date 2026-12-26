@@ -718,13 +718,14 @@ export function createController(db0, cfg) {
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
-  function withdraw() {
+  async function withdraw() {
     // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
     // planState, L.seat): it stops no build that was started past it. The order is the plan at the Settings slots: heat stops a run
     // only on its own machine, below.
     const far = adapters.agent?.remoteSlots ?? null;
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
     const fresh = idealPlan(db, { ...cooled(inMode('live')), seat }), order = fresh.picks.map(p => p.ticket.id), keep = new Set(order);
+    await gap('withdraw-plan'); // the plan above is one read of the board; the parts below each read it again
     const checking = checkingRuns(db);
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
@@ -740,6 +741,7 @@ export function createController(db0, cfg) {
     {
       const running0 = new Set(db.runsIn('running', 'interrupted').map(r => r.ticket));
       const longest = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs), total = layoutOf(lanes, slots, pools).total;
+      await gap('withdraw-starts');
       const starts = new Set(schedule(db, { ...heated(layoutOf(lanes, slots, pools)), seat: seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }), extra: burstExtra() }).map(p => p.ticket.id));
       const mayFar = seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }).far;
       for (const p of fresh.picks) if (fresh.urgent.has(p.ticket.id) && !running0.has(p.ticket.id) && !starts.has(p.ticket.id)) needs.push({ far: mayFar(p.ticket) });
@@ -951,12 +953,13 @@ export function createController(db0, cfg) {
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
+    await gap('adopted');
     holdAdopted();
     await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
     await gap('heat');
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     await gap('withdraw');
-    withdraw();
+    await withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
     // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
@@ -1256,12 +1259,14 @@ export function createController(db0, cfg) {
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
+    await gap('clears');
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...SIDE_JOBS]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
+    await gap('plan');
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;

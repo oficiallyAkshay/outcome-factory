@@ -1,0 +1,49 @@
+# The cell
+
+One job receiver for every machine, kept in `cell/`. A Railway cell runs it from one published image. The kernel stays on the machine that holds the state and makes every decision; a cell only runs a job and reports.
+
+## What is in `cell/`
+
+| File | What it is |
+| --- | --- |
+| `VERSION` | The cell's own number. It goes up when anything in `cell/` changes, and only then. |
+| `tools.json` | The one list of tool versions: Node, Claude Code, Pool Shark (one commit), the headless browser, Rust, gitleaks, the least free disk. |
+| `Dockerfile` | Tools only. No key, no private name. Public. |
+| `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
+
+## The version rule
+
+- The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
+- The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
+- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `{ cell, protocol }`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
+- Going back is naming the old number in the setting.
+
+## Checks
+
+At start and before each ticket the receiver checks the tools and their versions, the Claude login, the keys and the free disk. A cell that fails answers 503 with the reasons and takes no job. It is replaced, never repaired.
+
+## Keys
+
+The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables.
+
+## Settings the engine gives a cell
+
+`CELL_TOKEN`, `CELL_REPOS` (a JSON object of repository name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (repository name to the key names only its jobs get), `CELL_SLOTS`, `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_CLAUDE_TOKENS`).
+
+## The client
+
+`cell/client.mjs` sends the engine's jobs to a cell. With `burst.railway.image` set the engine uses it for every call about a cell; `burst.cmd` names another command in its place, with the same shape (`run`, `status <id>`, `cancel <id>`, `sheet --host <address>`; the header of `adapters/agent/remote.mjs`). Calls to the other machine still go through `remoteSlots.cmd`.
+
+- The token is `burst.railway.cellToken`: `{ vault, item, field }` (the vault in `secretVaults`), or `{ keychain: { service, account } }` for the macOS login Keychain. The command gets it as `CELL_TOKEN`, never as an argument. It goes only to a `https://<name>.up.railway.app` address.
+- A job is sent once. After a lost answer or a dropped connection the client asks for it by its id.
+- It remembers the address of each job under `~/.outcome-factory/cell-jobs/`, so `cancel` needs the id alone.
+- The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
+- It takes no `--secret-env`: a step that carries repository secrets is not sent to a cell and runs on the engine machine.
+
+## On a Mac
+
+`node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Node, Rust, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
+
+- `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
+- `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
+- `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain.
