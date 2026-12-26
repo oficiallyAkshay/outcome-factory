@@ -129,10 +129,6 @@ export function alwaysTrue(t) {
 // A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
 const neverMissed = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
 
-// What a new proof must also say (the doors of a new outcome): the plain words its card shows after "Goal:". One sentence, or null.
-export const measureFault = proof => (isObj(proof) && !('measure' in proof)
-  ? 'measure: missing: give the plain words a person reads after "Goal:", naming the very thing each check counts' : null);
-
 function target(t, bad) {
   if (t === 'yes') return;
   if (!isObj(t)) return bad('target', 'not "yes" or { comparison, number, unit }');
