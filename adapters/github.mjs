@@ -492,6 +492,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     let whole;
     return async name => (names.length > 1 ? (await (whole ??= checkRunsAt(sha, '', opts))).filter(r => r.name === name) : checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts));
   };
+  // Whether the workflow run a check run belongs to ended cancelled. A read that fails says no: the check then counts as it reported.
+  const runCancelled = async r => {
+    const id = runIdOf(r.details_url);
+    if (!id) return false;
+    try { return String((await json('api', `${api}/actions/runs/${id}`))?.conclusion).toLowerCase() === 'cancelled'; } catch { return false; }
+  };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
   const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
@@ -499,7 +505,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null, empty: !!k.empty }); keep(name, k); continue; }
-      const runs = await read(name), run = finishedOf(runs);
+      const runs = await read(name);
+      // A red check of a workflow run that was cancelled as a whole (its jobs never got a runner, then the gate step ran and failed on
+      // the cancelled needs) is no result: the run is passed over like a cancelled one, and the next finished run decides.
+      let run = null;
+      for (let rest = runs; (run = finishedOf(rest)) && !PASSED_RUN.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
       out.push({ name, run, empty: !runs.length });
       if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
