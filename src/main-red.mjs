@@ -8,17 +8,16 @@
 //    its build starts, the ticket closes itself; when a rerun of the failed commit passes it closes too, unless its build has an open pull request.
 //  - The required checks are the repository's `requiredCheck` setting, else the ones GitHub names for the base branch (a day's answer, the
 //    hub's requiredChecks). Main is red when any failed and passes when all passed. A repository with none is named once in the status
-//    (offRepos): the hold and the repair are off for it.
+//    (offRepos): the repair is off for it.
 //  - A main that was red before the engine looked (a restart, or runs that ended before this code was live) is read once at start and
-//    when a merge is refused because main is red (lookMain): once for each change of main's tip the engine's look saw (noteMain), else
+//    while a merge waits (lookMain): once for each change of main's tip the engine's look saw (noteMain), else
 //    once in SAME_TIP_MS, and once in LOOK_GAP_MS while main is red, its tip has no finished result of its own or no tip is known (the engine
 //    looks by itself then while a merge waits: src/controller.mjs mergeLookTick); never once for each ticket. With no open repair ticket it files one at once.
 //    A ticket a person filed by hand with the role main-repair counts as that ticket: the record names it and no second one is filed.
 //  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
 //    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
 //    the first paragraph of the ticket's text, once; a newer failed commit's answer replaces it (hub.culpritAnswer, writeAnswer).
-//  - While main is red the engine takes the automatic merge off its own open pull requests, except the repair's (the hold on a new
-//    merge is adapters/github.mjs merge, which lets the repair through); the merge waits arm them again once main passes.
+//  - A red main holds no merge: a pull request whose own checks passed merges. The repair is the next pull request, first in line.
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
@@ -50,7 +49,7 @@ export async function watchRequired(db, hubs) {
   return off;
 }
 export const offRepos = db => { try { return JSON.parse(db.kv(OFF) ?? '[]'); } catch { return []; } };
-export const offLine = off => (off.length ? `merge hold and repair off (no required check on GitHub and no requiredCheck setting): ${off.join(', ')}` : null);
+export const offLine = off => (off.length ? `repair of a red main off (no required check on GitHub and no requiredCheck setting): ${off.join(', ')}` : null);
 
 const keyOf = slug => `mainred:${String(slug).toLowerCase()}`;
 const load = (db, slug) => {
@@ -123,7 +122,7 @@ export async function readMain(ctx, ev) {
   if (s.last === key) return;
   const second = !!s.rerun;
   const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
-  if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  if (!s.red) { s.red = true; s.since = now; }
   s.sha = res.sha;
   s.failId = res.id ?? null;
   s.last = key;
@@ -186,12 +185,12 @@ export async function lookMain(ctx) {
   if (!res) return null;
   if (tip && res.sha === tip && res.tip === tip) db.kv(key, `${now} ${tip} done`);
   if (PASSED.has(res.conclusion)) {
-    // The newest result passed and the mark is still red: the event that ends the hold was missed, so the look ends it as the event does.
+    // The newest result passed and the mark is still red: the event that ends it was missed, so the look ends it as the event does.
     if (s.red) { await clearRed(ctx, s, res); save(db, hub.slug, s); }
     return null;
   }
   if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
-  if (!s.red) { s.red = true; s.since = now; await ctx.disarm?.(hub.slug); }
+  if (!s.red) { s.red = true; s.since = now; }
   s.sha = res.sha;
   s.failId = res.id ?? null;
   if (!openRepair(db, s, ctx.repoKey)) {
@@ -201,14 +200,6 @@ export async function lookMain(ctx) {
   } else if (!(await clearIfNoRepeat(ctx, s).catch(() => false))) await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
   save(db, hub.slug, s);
   return s.ticket;
-}
-
-// Why a merge waits on a red main: since when, and the repair ticket. Null when main is not red.
-export function redWhy(db, slug) {
-  const s = load(db, slug);
-  if (!s.red) return null;
-  const t = s.ticket && db.ticket(s.ticket), open = t && !ended(t) ? t.id : null;
-  return `main is red${s.since ? ` since ${new Date(s.since).toISOString().slice(0, 16).replace('T', ' ')} UTC` : ''}, ${open ? `the repair ticket is ${open}` : 'there is no repair ticket yet'}`;
 }
 
 // After main passes: each open pull request of the engine whose failed tests are all among the ones main failed is brought up to date.
@@ -223,7 +214,7 @@ export async function bringUp(ctx, tests) {
   return done;
 }
 
-// The hold ends when a newer commit passes or when a rerun of the commit it is held on passes; the caller saves the record.
+// The mark ends when a newer commit passes or when a rerun of the commit it stands on passes; the caller saves the record.
 async function clearRed(ctx, s, res) {
   const rerunOfHeld = res.sha === s.sha;
   s.red = false;
@@ -273,8 +264,8 @@ async function fileRepairText(ctx, s, info) {
 }
 
 // ---- the culprit answer ----
-// The answer "did not repeat" for the commit main is held on ends the hold as a pass does: the commit is recorded as cleared (the hub then
-// reads its failed runs up to the one seen as passed), merges arm again, its failing tests count as flaky, the pull requests that failed only
+// The answer "did not repeat" for the commit the mark stands on ends it as a pass does: the commit is recorded as cleared (the hub then
+// reads its failed runs up to the one seen as passed), its failing tests count as flaky, the pull requests that failed only
 // on them are brought up, and the repair ticket closes with the link to the culprit run (a started build keeps it only with an open pull
 // request). An answer for another commit, or one read twice, changes nothing. A release still needs a passed gate. True when it cleared.
 async function clearIfNoRepeat(ctx, s) {

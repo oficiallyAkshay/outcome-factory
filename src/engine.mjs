@@ -120,7 +120,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -240,10 +240,27 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         try { diff = await g.diffChunks(a); }
         catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
+      const held = async list => {
+        // A protected line the base already holds (a '+' line it has, a '-' line it lacks) is the base's own text, replayed under another
+        // commit id: it is no stop of this branch. Only the protected rule is lightened; every other rule still reads every line.
+        const paths = [...new Set(list.flatMap(s => s.rule === 'protected' ? s.lines.filter(l => l.sign === '+' || l.sign === '-').map(l => l.path) : []))];
+        if (!paths.length || !g.baseLines) return list;
+        let base;
+        try { base = await g.baseLines({ ...a, paths }); } catch { return list; }
+        return list.map(s => {
+          if (s.rule !== 'protected') return s;
+          const lines = s.lines.filter(l => { const f = base[l.path]; return !(f && (l.sign === '+' ? f.has(l.text) : l.sign === '-' && !f.has(l.text))) && !(l.sign === '-' && f === null); });
+          if (lines.length === s.lines.length) return s;
+          const { whole, ...rest } = s;
+          return { ...rest, lines };
+        }).filter(s => s.lines.length);
+      };
+      const more = [];
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
-        for (const piece of diff) stops.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
-      } else stops.push(...await screenDiff(diff, opts));
+        for (const piece of diff) more.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
+      } else more.push(...await screenDiff(diff, opts));
+      stops.push(...await held(more));
     }
     return { a, stops };
   };

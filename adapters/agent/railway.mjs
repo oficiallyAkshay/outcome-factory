@@ -30,7 +30,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { guardedReader, mask } from '../../src/secrets.mjs';
 import { runTree } from '../exec.mjs';
-import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
+import { openBurst, closeBurst, stopBurst, cellMajor, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 import { sleep } from '../../src/time.mjs';
@@ -209,13 +209,14 @@ export function railwayApi({ api = API, project, environment, service, token, fe
   let set = null; // the image this process last gave the template
   // Image mode (burst.railway.image = { name, version }): every cell starts from ONE published image, built once, and no code is
   // uploaded. The "ref" of a cell is the cell version it runs (cell/VERSION in this repository), which the engine's settings name.
-  // A change outside cell/ never changes it, so a release of the engine alone makes no cell outdated. A cell takes runs while its
-  // version is the wanted one or the one before it (the receiver takes both); an older one takes none and is replaced once idle.
+  // A change outside cell/ never changes it, so a release of the engine alone makes no cell outdated. A cell takes runs while the
+  // first part of its version is the wanted one or the one before it (the engine speaks both); an older one takes none. Every cell
+  // whose version differs at all is replaced once idle.
   return {
     ...built,
     head: async () => String(image.version),
     changed: async (from, to) => !!from && !!to && from !== to,
-    takes: (cell, wanted) => !wanted || (!!cell && (Number(cell) === Number(wanted) || Number(cell) === Number(wanted) - 1)),
+    takes: (cell, wanted) => !wanted || (!!cell && [0, 1].includes(cellMajor(wanted) - cellMajor(cell))),
     // The template names the image and has no instance of its own; a copy takes its image, variables and limits and starts at once
     // (read live, 2026-12-25). So the template is moved to the wanted version first, once, and a copy needs no code and no second start.
     start: async (noted = () => {}, ref = String(image.version)) => {
@@ -231,7 +232,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
 // adapters.agent.secretVaults; reader: how a vault item is read (src/secrets.mjs opReader). paceMs: the least time between two ticks
 // that call Railway; the engine ticks about every two seconds, and one health read a cell each tick passed Railway's hourly limit
 // (src/engine.mjs sets it). A tick while Railway holds the calls (a 429) makes no call (cellTick), and the hold has one log line.
-export function railwayCells({ settings, vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, log = () => {} }) {
+export function railwayCells({ settings, finish = [], vaults = [], reader, fetch, run, wait, tries, now, paceMs = 0, log = () => {} }) {
   let held = null, last = -Infinity;
   const read = guardedReader([{ env: 'RAILWAY_TOKEN', ...settings.token }], vaults, reader);
   const token = async () => (held ??= await read(settings.token));
@@ -240,7 +241,7 @@ export function railwayCells({ settings, vaults = [], reader, fetch, run, wait, 
   const tick = async (db, burst) => {
     if (db.now() - last < paceMs) return;
     last = db.now();
-    return cellTick(db, burst, { api, say, upMs: (settings.upMinutes ?? 10) * 60_000 });
+    return cellTick(db, burst, { api, say, finish, upMs: (settings.upMinutes ?? 10) * 60_000 });
   };
   return { api, paceMs, tick, stopNow: (db, why) => stopNow(db, { api, say }, why) };
 }
@@ -352,9 +353,9 @@ export async function stopNow(db, { api, say = () => {} }, why = 'by hand') {
 }
 
 // One tick of the cells. While Railway limits the calls it does nothing; a 429 in the middle ends it there.
-export async function cellTick(db, burst, { api, say = () => {}, upMs = 10 * 60_000 }) {
+export async function cellTick(db, burst, { api, say = () => {}, finish = [], upMs = 10 * 60_000 }) {
   if (!burst) return;
-  if (!railwayHeld(db)) try { await cellPass(db, burst, { api: gated(db, api, say), say, upMs }); } catch (e) { if (!e.held) throw e; }
+  if (!railwayHeld(db)) try { await cellPass(db, burst, { api: gated(db, api, say), say, finish, upMs }); } catch (e) { if (!e.held) throw e; }
   starved(db, burst);
 }
 
@@ -378,7 +379,7 @@ function starved(db, burst) {
   db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MIN)} minutes for a Railway cell and none started: ${why}` });
 }
 
-async function cellPass(db, burst, { api, say, upMs }) {
+async function cellPass(db, burst, { api, say, finish, upMs }) {
   const b = openBurst(db), now = db.now();
   const runOn = runsOn(db);
   const all = () => burstCells(db);
@@ -452,7 +453,25 @@ async function cellPass(db, burst, { api, say, upMs }) {
   if (seen.length && seen.length >= Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)) && seen.every(x => x.behind && !x.older)) {
     (seen.find(x => x.c.older) ?? seen.find(x => !runOn.has(x.c.id)) ?? seen[0]).older = true;
   }
+  // The rest follow once a cell came up on the wanted version: a quarter of the cells at a time take no new run. A repository whose work
+  // must not be cut (adapters.agent.remoteSlots.railwayOnly: long paid attempts) keeps its cell to the end and is outside that quarter.
+  const uncut = c => {
+    const ticket = finish.length && runOn.has(c.id) ? db.run(runOn.get(c.id))?.ticket : null;
+    return !!ticket && finish.includes(db.ticket(ticket)?.repo);
+  };
+  if (target && target === img.good) {
+    const old = seen.filter(x => x.behind && !uncut(x.c)), closed = old.filter(x => x.older).length;
+    const next = old.filter(x => !x.older).sort((a, b) => !!b.c.older - !!a.c.older || runOn.has(a.c.id) - runOn.has(b.c.id));
+    for (const x of next.slice(0, Math.max(0, Math.max(1, Math.floor(seen.length / 4)) - closed))) x.older = true;
+  }
   for (const { c, older, behind } of seen) if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
+  // A new version does not wait for work to end: the run on a closed cell is withdrawn as a restart, which saves its
+  // edits and leaves its ticket ready. Closed first, so the ticket cannot land on the same version again (live, 2026-12-26: 5 of 12 did
+  // when their runs were stopped by hand). Only for published images: with an upload, any commit to those files is a new version.
+  if (api.takes) for (const { c, older, behind } of seen) {
+    const run = older && behind && runOn.has(c.id) && !uncut(c) ? db.run(runOn.get(c.id)) : null;
+    if (run && db.addEvent({ key: `cancel:${run.id}:cell`, source: 'cells', type: 'cancel', ticket: run.ticket, payload: { run: run.id, cause: 'restart' } })) say(`${run.id} starts again: its cell ${c.id} runs version ${c.ref}, and ${target} replaces it`);
+  }
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
@@ -478,7 +497,11 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
   const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
-  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  // The other cells follow only once a cell came up on the wanted version. With enough cells for the waiting work none was ever asked for,
+  // so every cell stayed on the old version (live, 2026-12-26: 12 cells for 30 minutes). So the first one starts without a waiting run.
+  const first = !!api.takes && !!target && target !== img.good && seen.some(x => x.behind) && !seen.some(x => x.c.ref === target);
+  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  const want = Math.max(asked, first ? 1 : 0);
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;
   for (let i = 0; i < Math.min(want, room) && now >= wait; i++) {

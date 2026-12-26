@@ -31,7 +31,6 @@ import { kindOf, noteGap, noteOf, stepsOf, mendSteps, OUTCOME } from '../scripts
 import { mendNote, mendTitle } from '../scripts/plain-note.mjs';
 import { seenLineFaults, settleSeen, SEEN_LINE_BACK } from './seen-review.mjs';
 import { ringOf } from './ring.mjs';
-import { isRepair, redWhy } from './main-red.mjs';
 import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, picksHolder, pendingPicks, pickNeedKey, pickFiled, preferencesFor, filingContext, accountedKeys, usesCovers, coveredKeys, wholePlan, filedKeys, planLeaves, mergeFindings, ancestorsOf, rootOf } from './filing.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordPull } from './pull-record.mjs';
@@ -119,16 +118,8 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
 }
 
 const REPORT_ROOM = 30_000; // characters of the children's reports a review reads, in all
-// A held-merge alarm raised before the repair ticket of a red main was filed: the wait is on the card now, so the alarm goes.
+// The held-merge alarm goes when the pull request goes back to its build.
 const clearHeldAlarm = (db, ticket) => clearMergeStuck(db, ticket.id, ['held']);
-// Whether main changed a file of the pull request since the main commit its checks ran on: { file, pr }, or { file: null } when the
-// files cannot be read (it then waits and looks again, and never merges unchecked), or null when no file is shared. A hub that cannot
-// compare says nothing.
-const clashOf = async (h, n) => {
-  if (!h.mainClash) return null;
-  try { return await h.mainClash(n); } catch (error) { return { file: null, pr: null, error }; }
-};
-const clashWhy = (c, n) => (c.file ? `main changed ${c.file}${c.pr ? ` in pull request ${c.pr}` : ''} after the checks of pull request ${n} ran, so they run again on the newest main` : `the files of pull request ${n} cannot be read against main, so it looks again`);
 const REARM_TRIES = 3, MERGE_GRACE_MINUTES = 10, MERGE_ALARM_MINUTES = 60;
 const EMPTY = Symbol('empty');
 const CANCEL_RERUNS = 3; // reruns of one cancelled run before its cancelled checks count as failed
@@ -317,13 +308,10 @@ export function builtins(adapters, rules = {}) {
       if (noPr(outputs)) return null;
       const n = pullOf(db, run);
       await ownerYes(db, run, ticket, outputs, n, adapters);
-      // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
-      // it up to date, arms it and merges it once its checks pass again (OSS-5217).
-      if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
       const onRace = head => laterAt(db, raceKey(run, head));
-      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket), onRace }));
+      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { onRace }));
     },
-    'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) })),
+    'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto })),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
     // its line (the outcome's Done-when line it serves, or null), its alarms (engine faults) when it has any; the outcome's own alarms come last, as an item of kind outcome.
     'outcome.children': reads(({ db, ticket }) => {
@@ -405,7 +393,7 @@ export function builtins(adapters, rules = {}) {
       // The host refuses to arm a pull request that changes no file (cause code pr-empty): it is closed and the run goes on as merged.
       const arm = async () => {
         if (pendingLater(db, race)) return MERGE_LATER;
-        try { return await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket), onRace: raced }); }
+        try { return await hub(ticket, run).armMerge(n, undefined, { onRace: raced }); }
         catch (e) { if (e?.faultCause === 'pr-empty') return EMPTY; throw e; }
       };
       const closeEmpty = async () => {
@@ -414,13 +402,10 @@ export function builtins(adapters, rules = {}) {
         if (branch) await hub(ticket, run).deleteBranch?.(branch);
         return true;
       };
-      // Green pull requests of the repository merge as a group after one check of all of them together (src/merge-group.mjs).
-      // Main changed one of its files since its checks ran: then it waits for the turn too, in a repository that does not ask for branches up to date.
-      let clash = null;
+      // In a repository that asks for branches up to date with main, green pull requests that are behind merge as a group after one
+      // check of all of them together (src/merge-group.mjs). In any other one a pull request whose checks passed merges at once.
       const settled = state === 'open' && !conflicting && !checks.pending.length && !checks.failing.length;
-      if (settled) clash = await clashOf(hub(ticket, run), n);
-      const mayStart = async () => { await adapters.lookMain?.(hub(ticket, run)); return !redWhy(db, hub(ticket, run).slug); };
-      const group = settled ? await groupTurn(db, hub(ticket), run, ticket, { behind, clash: !!clash?.file && !isRepair(ticket), ...(!behind && { mayStart }) }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
+      const group = settled ? await groupTurn(db, hub(ticket), run, ticket, { behind }) : db.meta(`landed:${run}`) ? { landed: db.meta(`landed:${run}`) } : null;
       if (group?.bad) throw Object.assign(new Error(`checks failed on pull request ${n} in the group check on pull request ${group.bad.check}: ${group.bad.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failedTests: [], failedLog: group.bad.log });
       // The named deadlines of a merge wait. No timer repeats: each is set once for a head, and one that passed is not set again
       // (the engine wakes the run for every other change: src/controller.mjs mergeLookTick).
@@ -507,40 +492,11 @@ export function builtins(adapters, rules = {}) {
         throw Object.assign(new Error(`checks failed on pull request ${n}: ${checks.failing.join(', ')}`), { checksFailed: true, kind: 'checks-failed', pr: n, head, failing: checks.failing, failedTests, failedLog });
       }
       // The run's own record says the merge is armed; GitHub's answer decides (OSS-4417: GitHub turned an armed merge off on a branch it
-      // could not rebase, and the run waited 7 hours on its record). A merge held on purpose (a pause, a main that is red) reads
+      // could not rebase, and the run waited 7 hours on its record). A merge held on purpose (a pause) reads
       // MERGE_LATER in the record, so it is never armed here: the arm above handles it. Done checks only; a run that still waits on them looks again.
       let offWhy = null, rearmAt = 0, later = false; // later: an arm answered MERGE_LATER, so it is tried again
-      // Main changed one of this pull request's files since its checks ran: GitHub's automatic merge is turned off (it would merge the
-      // moment the checks pass), and the branch is brought up to date below, in its turn. It is armed again once no shared file is left.
-      if (!settled && state === 'open') clash = await clashOf(hub(ticket, run), n);
-      if (clash && armedOn !== false) await hub(ticket, run).disarmMerge?.(n).catch(() => {});
-      if (clash) db.meta(`clash:${run}`, 1);
-      // Its group is checked: the automatic merge stays off (main may have moved so that no file is shared any more), or it would merge
-      // alone and leave the group. It is armed again below once it is in no group.
-      if (group?.on && !behind) {
-        if (!clash && armedOn !== false) { await hub(ticket, run).disarmMerge?.(n).catch(() => {}); db.meta(`clash:${run}`, 1); }
-        ctx.said = { pr: n, on: 'group', check: group.check, size: group.size };
-        ctx.soon = GROUP_LOOK_MS;
-        return false;
-      }
-      // A spent limit waits for its reset (the merge is off by now). Any other fault is tried again, later each time.
-      if (clash?.error && (clash.error.retryAt || clash.error.rateLimited)) throw clash.error;
-      if (clash && !clash.file) {
-        ctx.said = { pr: n, on: 'files', why: clashWhy(clash, n) };
-        const ats = [laterAt(db, `files:${run}:${head}`), deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)];
-        hourAlarm(ctx.said.why);
-        ctx.soon = soonest(ats);
-        return false;
-      }
-      if (!clash && armedOn === false && db.meta(`clash:${run}`)) {
-        db.meta(`clash:${run}`, null);
-        const armed = await arm();
-        if (armed === EMPTY) return closeEmpty();
-        ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), pendingLater(db, race) || (armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`))].filter(Boolean));
-        return false;
-      }
       const claimed = Object.values(outputs).includes('armed') && !Object.values(outputs).includes(MERGE_LATER);
-      if (claimed && !clash && armedOn === false && !checks.pending.length && !checks.failing.length) {
+      if (claimed && armedOn === false && !checks.pending.length && !checks.failing.length) {
         if (changed === 0) {
           // No file differs from main: the work is there already, so the pull request is closed and the run goes on as merged.
           await hub(ticket, run).closePr?.(n, 'Closed by the engine: this pull request changes no file against main, so its work is already on main.');
@@ -555,7 +511,7 @@ export function builtins(adapters, rules = {}) {
           try {
             const said = await arm();
             if (said === EMPTY) return closeEmpty();
-            if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs, main is red or the branch conflicts'; }
+            if (said === MERGE_LATER) { later = true; offWhy += ' and it cannot be armed yet: a check runs or the branch conflicts'; }
             else { db.alarm({ key }); offWhy += `, so it was armed again (${spent + 1} of ${REARM_TRIES})`; }
           } catch (e) {
             if (e.kind === 'transient' || e.noRebase) throw e; // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
@@ -568,7 +524,7 @@ export function builtins(adapters, rules = {}) {
       }
       // GitHub has not worked out yet whether the branch merges or is behind (it does so after a move of main): nothing is brought up
       // to date and nothing leaves the line on a guess. It is read again shortly.
-      if (unknown && !clash) {
+      if (unknown) {
         const was = db.waitingStep(run)?.output?.said;
         const why = 'GitHub has not worked out yet whether it can merge';
         // One that waits for the turn keeps its place; one that was handed the turn holds it, so the look does not start it again.
@@ -585,16 +541,10 @@ export function builtins(adapters, rules = {}) {
       // Falling behind is no fault of the run (other pull requests merged first, and each update starts the checks again):
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm
       // on the ticket, since each update gives the pull request a new head and the held alarm below never comes due.
-      if (behind || clash) {
+      if (behind) {
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
-        if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead, ...(clash && { why: clashWhy(clash, n) }) }; return false; }
-        // A red main merges nothing, so an update would start a macOS job for a pull request that cannot merge. It waits; the repair is no exception.
-        if (!isRepair(ticket)) {
-          await adapters.lookMain?.(hub(ticket, run));
-          const red = redWhy(db, hub(ticket, run).slug);
-          if (red) { if (/the repair ticket is /.test(red)) clearHeldAlarm(db, ticket); ctx.said = { pr: n, on: 'main', why: red }; return false; }
-        }
+        if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; return false; }
         // Only a new head is a new fall: a look that reads the same behind head again (GitHub lags after an update) is no new move of main.
         const seen = db.meta(`behind:head:${run}`);
         if (seen !== head) db.meta(`behind:head:${run}`, head);
@@ -608,7 +558,6 @@ export function builtins(adapters, rules = {}) {
         }
         await hub(ticket, run).updateBranch?.(n);
         ctx.said.on = 'checks'; // the update starts the checks again
-        if (clash) ctx.said.why = clashWhy(clash, n);
         return false;
       }
       if (Object.values(outputs).includes(MERGE_LATER)) {
@@ -623,7 +572,7 @@ export function builtins(adapters, rules = {}) {
       // Armed and green, the host merges in seconds and the engine's look sees it. The grace is the deadline for one that does not.
       const green = armed && !checks.pending.length && !checks.failing.length;
       if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES) && !pendingLater(db, race)) {
-        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); if (BASE_MOVED.test(said)) raced(); } }
+        try { const said = await hub(ticket, run).mergeIfReady?.(n); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); if (BASE_MOVED.test(said)) raced(); } }
         catch (e) { if (e.faultCause === 'pr-empty') return closeEmpty(); if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; if (BASE_MOVED.test(why)) raced(); } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
@@ -635,26 +584,16 @@ export function builtins(adapters, rules = {}) {
           try { if (await hub(ticket, run).startChecks?.(n)) why += ' (the pull request was closed and opened again to start them)'; } catch { /* the next look reads it again */ }
         }
       }
-      // A merge held by a red main says so: since when, and the repair ticket. The engine looks at main once when none is known (src/main-red.mjs).
-      // A red main with an open repair ticket is already on the board: the wait is said on the card, not as an alarm.
-      let repairFiled = false;
-      if ((later || Object.values(outputs).includes(MERGE_LATER)) && !isRepair(ticket)) {
-        await adapters.lookMain?.(hub(ticket, run));
-        const red = redWhy(db, hub(ticket, run).slug);
-        if (red) { why = red; repairFiled = /the repair ticket is /.test(red); ctx.said = { ...ctx.said, why: red, red: true }; } // red: the end of the red main wakes it
-      }
-      // An alarm raised before the repair ticket was filed stays up otherwise: the wait is on the card now, so the alarm goes.
-      if (repairFiled) clearHeldAlarm(db, ticket);
-      if (!repairFiled) hourAlarm(why);
+      hourAlarm(why);
       // A check that is still pending an hour on (running or never picked up by a runner) is stuck: its run is cancelled and started again, once for each head. The alarm stays until the merge.
-      if (!repairFiled && checks.pending.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
+      if (checks.pending.length && past(`hour:${run}:${head}`, MERGE_ALARM_MINUTES) && !db.alarmed(`restuck:${run}:${head}`).count) {
         db.alarm({ key: `restuck:${run}:${head}`, until: db.now() + 86_400_000 });
         try { await hub(ticket, run).restartStuck?.(n); } catch { /* the next look reads it again */ }
       }
       // Green and refused for something that passes (a run not started yet, a race with another merge, a state not worked out): no
-      // change of the pull request may say when, so it is tried again, later each time. The end of a red main wakes it by itself.
-      const passAt = green && later && !ctx.said.red ? laterAt(db, `merge:${run}:${head}`) : 0;
-      const named = [green && `green:${run}:${head}`, checks.missing?.length && `nostart:${run}:${head}`, !repairFiled && `hour:${run}:${head}`];
+      // change of the pull request may say when, so it is tried again, later each time.
+      const passAt = green && later ? laterAt(db, `merge:${run}:${head}`) : 0;
+      const named = [green && `green:${run}:${head}`, checks.missing?.length && `nostart:${run}:${head}`, `hour:${run}:${head}`];
       ctx.soon = soonest([rearmAt, passAt, pendingLater(db, race), ...named.filter(Boolean).map(dueAt)]);
       return false;
     }),

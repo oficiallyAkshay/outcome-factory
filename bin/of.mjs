@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
+import { cleanRepos } from '../src/git-cleanup.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
@@ -522,7 +523,7 @@ const commands = {
     // A stuck run (`stuck:<run>`) is one run's fault, open on most days: it does not hurry an update. Only a fault of the engine itself does.
     const urgentHold = () => { try { return b.db.alarms().some(a => /^engine:(outage|stalled|tick)/.test(a.key)); } catch { return false; } };
     const hold = rel => pace({ lastAt: Number(b.db.kv('update:last') ?? NaN) || null, urgent: !!rel.urgent || urgentHold(), minGapMs: (b.cfg.update?.minMinutes ?? MIN_GAP_MS / 60_000) * 60_000 });
-    const runUpdate = (o = {}) => (updating ??= work.track('update', () => update({ db: b.cfg.db, bin: managed ? commandDir() : null, ...o }))().finally(() => { updating = null; }));
+    const runUpdate = (more = {}) => (updating ??= work.track('update', () => update({ db: b.cfg.db, config: o.config, bin: managed ? commandDir() : null, ...more }))().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
@@ -562,6 +563,7 @@ const commands = {
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
+    const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
@@ -601,6 +603,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerJob) },
@@ -641,7 +644,7 @@ const commands = {
   },
   async update() {
     let db = null; try { db = loadConfig(o.config).db; } catch {} // with a config, the check opens a copy of its work database
-    const r = await update({ install: !o.check, db });
+    const r = await update({ install: !o.check, db, config: db ? o.config : null });
     console.log(r.state === 'current' ? `outcome-factory ${VERSION} is the latest` : r.state === 'available' ? `outcome-factory ${r.version} is available (this is ${VERSION})${o.check ? '' : '; this copy is not a global npm install, so update it with git or npm'}` :
       r.state === 'installed' ? `outcome-factory ${r.version} installed; a running engine restarts on it at its next check` : `update failed: ${r.error}`);
     process.exitCode = r.state === 'failed' ? 1 : 0;
@@ -665,6 +668,12 @@ const commands = {
       } finally { api.close(); }
     } catch (e) { console.error(`probe-db Error: ${e.message}`); }
     process.exit(code); // the API's timers keep the process alive
+  },
+  // The update check's read of the live settings file (src/update.mjs, probe): this code loads it, read only, and starts nothing. Only a
+  // schema fault is named (its paths and words hold no value); any other fault is said without its text, which may quote the file.
+  'probe-config'([path]) {
+    try { loadConfig(path); console.log('the settings load'); process.exit(0); }
+    catch (e) { console.error(`probe-config Error: ${e.errors ? e.message : 'the settings file could not be read'}`); process.exit(1); }
   },
   version() { console.log(VERSION); },
   // The stored files beside the database (src/blobs.mjs): how many rows still hold their bytes, and the three steps a person takes.
