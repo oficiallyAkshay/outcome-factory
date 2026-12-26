@@ -47,6 +47,18 @@ test('main is read over REST: a running or cancelled commit is passed over, the 
   assert.ok(calls.every(c => c.startsWith('ghs_lent: gh api -i ')), calls.join('\n'));
 });
 
+test('main: a failed gate of a workflow run that was cancelled as a whole is no result, the older commit decides', async () => {
+  const runs = { m2: [check(8, 'completed', 'failure')], m1: [check(5, 'completed', 'success')] };
+  const { g } = world(args => (/actions\/runs\/8$/.test(args[2]) ? { conclusion: 'cancelled' } : /commits\?sha=/.test(args[2]) ? [{ sha: 'm2' }, { sha: 'm1' }] : { check_runs: runs[/commits\/(\w+)\//.exec(args[2])[1]] }), { base: 'main' });
+  assert.deepEqual(await g.mainRun(), { sha: 'm1', base: 'main', tip: 'm2', conclusion: 'success', name: null, run: '5', id: 5, url: 'https://x/5' });
+});
+
+test('main: a failed gate of a run that did not end cancelled still decides', async () => {
+  const runs = { m2: [check(8, 'completed', 'failure')], m1: [check(5, 'completed', 'success')] };
+  const { g } = world(args => (/actions\/runs\/8$/.test(args[2]) ? { conclusion: 'failure' } : /commits\?sha=/.test(args[2]) ? [{ sha: 'm2' }, { sha: 'm1' }] : { check_runs: runs[/commits\/(\w+)\//.exec(args[2])[1]] }), { base: 'main' });
+  assert.equal((await g.mainRun()).conclusion, 'failure');
+});
+
 test('a seldom-changing read is asked again with its ETag: a 304 gives the kept answer, a change gives the new one, in any process', async t => {
   const keepDir = join(mkdtempSync(join(tmpdir(), 'of-kept-')), 'reads');
   t.after(() => rmSync(join(keepDir, '..'), { recursive: true, force: true }));

@@ -19,7 +19,7 @@ import { releaseOldLookHolds } from '../src/step-fails.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
-const RUNS = { result: 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6.', leftOut: [{ part: 'the job still runs, about 10 hours in all', state: 'running' }] };
+const RUNS = { result: 'Started the archive export on the job service and checked its first hour of output. Tests: export 6/6.', leftOut: [{ line: 1, part: 'the job still runs, about 10 hours in all', state: 'running' }] };
 const idle = async () => { for (let i = 0; i < 20; i++) await new Promise(ok => setTimeout(ok, 5)); };
 
 // One work stream with one slot. W-1 watches the long job; N-2, another build of the same outcome, comes once W-1 has started.
@@ -36,7 +36,7 @@ function world(answers) {
       if (ticket.id !== 'W-1') return 'built';
       s.told.push(instructions.join('\n'));
       const a = answers[Math.min(s.starts['W-1'] - 1, answers.length - 1)];
-      return typeof a === 'function' ? a() : { status: 'done', ...(typeof a === 'string' ? { result: a } : a) };
+      return typeof a === 'function' ? a() : { status: 'done', ...(typeof a === 'string' ? { result: a, met: [{ line: 1, evidence: 'read back' }] } : a) };
     } },
   };
   s.ctl = createController(db, { lanes: LANES, slots: 1, runbooks: { build: BUILD }, code: {}, adapters: s.adapters, policy: {} });
@@ -172,7 +172,7 @@ function filedOne(result) {
 }
 
 test('a ticket filed from a part left undone that ends with the same part open stays open and files nothing', async () => {
-  const s = filedOne(id => (id === 'C-3' ? { result: 'Checked the first half.', leftOut: [{ part: 'the export of the archive finishes and is checked', state: 'own' }] } : { result: 'Looked at the job.', leftOut: [{ part: 'the job still runs, about 10 hours in all', state: 'running' }] }));
+  const s = filedOne(id => (id === 'C-3' ? { result: 'Checked the first half.', leftOut: [{ line: 1, part: 'the export of the archive finishes and is checked', state: 'own' }] } : { result: 'Looked at the job.', leftOut: [{ line: 1, part: 'the job still runs, about 10 hours in all', state: 'running' }] }));
   for (const id of ['C-3', 'C-4']) {
     const res = await s.go(id);
     assert.equal(res.state, 'waiting', `${id} stays open`);
@@ -183,7 +183,7 @@ test('a ticket filed from a part left undone that ends with the same part open s
 });
 
 test('a part that is other work is stored for the review beside a part that still runs, and the ticket waits for the one that runs', async () => {
-  const s = world([{ result: 'Started the export.', leftOut: [{ part: 'the size report page for the archive', state: 'new', repo: 'desk' }, { part: 'the job still runs', state: 'running' }] }]), { db } = s;
+  const s = world([{ result: 'Started the export.', leftOut: [{ line: 1, part: 'the size report page for the archive', state: 'new', repo: 'desk' }, { line: 1, part: 'the job still runs', state: 'running' }] }]), { db } = s;
   await s.turn();
   assert.deepEqual(s.filed(), []);
   assert.deepEqual(missingOf(db, 'W-1').missing.map(m => m.part), ['the size report page for the archive']);
@@ -207,7 +207,7 @@ function shipping(answers, { commits = true, proof = false } = {}) {
     pr: async n => { const p = s.prs.find(x => x.n === n); p.merged = true; s.ahead = false; return { state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }; },
   };
   const adapters = { tracker: local({ db }), githubFor: () => hub,
-    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', ...(typeof a === 'string' ? { result: a } : a) }; } } };
+    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', ...(typeof a === 'string' ? { result: a, met: [{ line: 1, evidence: 'read back' }] } : a) }; } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'L-1#1', ticket: 'L-1', job: 'build' });
   s.go = () => runJob(db, { run: 'L-1#1', runbook: SHIPS, ticket: db.ticket('L-1'), code, waits, adapters });
@@ -244,7 +244,7 @@ test('a build with no commits that waits to look again waits as before and opens
 });
 
 test('a look after the merge that finds a fault opens a second change on the same ticket', async () => {
-  const fix = s => { s.ahead = true; return { status: 'done', result: 'The job ran the old path: fixed its start line. Tests: job 4/4.' }; };
+  const fix = s => { s.ahead = true; return { status: 'done', result: 'The job ran the old path: fixed its start line. Tests: job 4/4.', met: [{ line: 1, evidence: 'read back' }] }; };
   const s = shipping([lookWait(20, 'the job moves once this is merged'), fix]), { db } = s;
   await s.go();
   s.add(20 * 60_000 + 1);
@@ -268,7 +268,7 @@ test('a build with commits that names only "still runs" as left undone is merged
 });
 
 // Live, 2026-12-23: a result that said in its text that its own live step is not done closed at the merge and the work was lost. The part is now a leftOut entry of state own; the words decide nothing.
-const NOT_LOADED = { result: 'The new code is in. The live load of the nightly job on the new code (arm timer, load, check, confirm) is not done; a merge never loads a job.', leftOut: [{ part: 'the live load of the nightly job on the new code', state: 'own' }] };
+const NOT_LOADED = { result: 'The new code is in. The live load of the nightly job on the new code (arm timer, load, check, confirm) is not done; a merge never loads a job.', leftOut: [{ line: 1, part: 'the live load of the nightly job on the new code', state: 'own' }] };
 test('a part of state own is merged, then goes on to that part', async () => {
   const s = shipping([NOT_LOADED, NOT_LOADED, 'The nightly job now runs on the new code. Tests: job 3/3.']), { db } = s;
   db.upsertTicket({ id: 'L-1', source: 'local', body: '## Done when\n- The nightly job is loaded live on the new code, and the live load is checked', job: 'build', intent: 'open', repo: 'app' });
@@ -283,7 +283,7 @@ test('a part of state own is merged, then goes on to that part', async () => {
 });
 
 test('a result whose words say a part is not done closes when its list is empty', async () => {
-  const s = shipping([{ result: 'The new code is in. The report page of the other ticket is not done; it is filed as its own work.', leftOut: [] }]);
+  const s = shipping([{ result: 'The new code is in. The report page of the other ticket is not done; it is filed as its own work.', met: [{ line: 1, evidence: 'read back' }], leftOut: [] }]);
   assert.equal((await s.go()).state, 'done');
   assert.equal(s.starts, 1, 'no send-back');
 });
