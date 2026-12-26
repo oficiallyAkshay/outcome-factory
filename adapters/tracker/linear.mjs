@@ -1,5 +1,5 @@
 // The Linear tracker adapter: Linear holds what a ticket is, the engine holds what it does. It writes back only comments (each one marked) and, if
-// configured, state moves. It never reads a comment (owner, 2026-12-10): answers live in the engine. The interface every tracker adapter follows is in
+// configured, state moves. It never reads a comment: answers live in the engine. The interface every tracker adapter follows is in
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';

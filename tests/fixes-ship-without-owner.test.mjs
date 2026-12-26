@@ -1,5 +1,5 @@
 // Picked fixes ship without the owner and the watcher confirms the fault stopped on the new version. A watch's fix ticket merges
-// after the required checks with no second ask (owner, 2026-12-19), unless its own text asks him for a look.
+// after the required checks with no second ask, unless its own text asks him for a look.
 // A merged fix that no release holds starts a release at the next look, so it is in a release within 24 hours; one still in no
 // release 24 hours after its merge, or a fault still seen on the fixed version, comes back to the owner as one question that says
 // what failed. A fault not seen on the fixed version for the stop window is confirmed stopped.
@@ -16,7 +16,7 @@ import { github } from '../adapters/github.mjs';
 const HOUR = 3_600_000;
 const BODY = line => `Goal\n\n## Done when\n- ${line}`;
 const SHA = 'c0ffee1234';
-const look = (state, seen = true) => ({ status: 'done', result: 'watching', verdict: 'wait', fixOutcome: 'F',
+const look = (state, seen = true, ran = []) => ({ ran, status: 'done', result: 'watching', verdict: 'wait', fixOutcome: 'F',
   lines: [{ line: 1, result: 'wait', next: 240, value: 'faults', method: 'PostHog fault events' }],
   seen: seen ? [{ fingerprint: 'engine_fault:crash:src/engine.mjs#tick', measure: 3, title: 'Engine crash in tick', detail: 'crash', state }] : [] });
 
@@ -110,19 +110,29 @@ test('a fault seen on the fixed version after the stop window makes one question
   assert.equal(s.started.length, 0, 'a release holds it: none is started');
   s.later(80);
   await s.apply(look('1.5.0'));
-  const open = s.open();
-  assert.equal(open.length, 1, 'one question');
-  assert.match(s.db.openQuestion(open[0].id).body.body, new RegExp(`The fix ${s.fix} did not hold: .+ reverts it, with no merge question\\. It still shows on 1\\.5\\.0, a version that holds the fix\\.`));
+  // A placed finding that returns on a holding version: the fix is reverted and the same ticket goes back to its build, with no question.
+  assert.equal(s.open().length, 0, 'no question: the fix goes back to its build');
+  assert.equal(s.finding().state, 'fixing');
+  assert.equal(s.db.keyed(`faultback:${s.fix}:`).length, 1, 'the same ticket is sent back');
+  assert.ok(s.db.entries(s.db.ticket(s.fix).parent, 'made').some(e => e.key === `revert:${s.fix}:12`), 'the revert is filed once, keyed with the pull request number');
 
   const c = await install({ releaseOf: async sha => (sha === SHA ? '1.5.0' : null) });
   await c.merge();
   c.later(4);
   await c.apply(look('1.4.0'));
+  // the merge and the test the build named, as the watch of the fix writes them
+  c.db.addEntry({ ticket: c.fix, kind: 'note', key: `faultmerged:${c.fix}`, body: { text: 'm', read: { commit: SHA, files: ['tests/x.test.mjs'], foreign: false, at: c.db.now() } } });
+  c.db.addEntry({ ticket: c.fix, kind: 'note', key: `faulttest:${c.fix}`, body: { text: 't', read: { file: 'tests/x.test.mjs', name: 'the cause' } } });
   c.later(24);
   await c.apply(look(null, false));
   assert.equal(c.db.keyed('fixheld:').length, 0, 'inside the stop window nothing is confirmed');
   c.later(60);
   await c.apply(look('1.4.0'));
+  assert.equal(c.db.keyed('fixheld:').length, 0, 'no install ran the fix: quiet alone confirms nothing');
+  const ran = [{ event: 'engine_started', version: '1.5.0', at: c.db.now() }];
+  await c.apply(look('1.4.0', true, ran));
+  c.later(73);
+  await c.apply(look('1.4.0', true, ran));
   const held = c.db.keyed('fixheld:');
   assert.equal(held.length, 1);
   assert.match(held[0].body.text, /has not shown on 1\.5\.0 or later for 72 hours/);

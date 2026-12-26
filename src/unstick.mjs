@@ -1,4 +1,4 @@
-// Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
+// Bad ticket data never waits in silence. Two rules, plain code:
 // 1. A ticket with no repository takes one as src/child.mjs repoFrom says (its "Repository:" line, its parent, the tickets that serve
 //    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
 //    would start otherwise, the owner is asked which one, the repository its text names suggested first; his answer is written as

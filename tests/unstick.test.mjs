@@ -138,7 +138,7 @@ test('an outcome with work that waits on something other than a parked ticket as
   assert.equal(db.openQuestionIds().length, 0);
 });
 
-// A guessed repository is written to the tracker ticket as its repo: label (owner, 2026-12-10), and every way to find one is tried.
+// A guessed repository is written to the tracker ticket as its repo: label, and every way to find one is tried.
 const linearBoard = (...rows) => { const db = board(...rows); db.raw.prepare("UPDATE tickets SET source='linear'").run(); return db; };
 const labeller = (fail = 0) => { const set = []; return { set, tracker: { setRepo: async (id, repo) => { if (fail-- > 0) throw new Error('down'); set.push([id, repo]); } } }; };
 
@@ -177,7 +177,7 @@ test('the owner\'s answer to "which repository" is written as the label too', as
   assert.deepEqual(set, [['O-1', 'api']]);
 });
 
-// A cancelled blocker never holds work in silence (owner, 2026-12-10): two chains of outcomes sat behind blockers cancelled in the tracker.
+// A cancelled blocker never holds work in silence: two chains of outcomes sat behind blockers cancelled in the tracker.
 const chain = () => board(['O', null, { job: 'review', repo: 'web' }], ['O-1', 'O', { repo: 'web' }], ['O-2', 'O', { repo: 'web', blockers: ['O-1'] }]);
 const fail = (db, id) => {
   db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'oss', ttl: 60_000, owner: 't' });

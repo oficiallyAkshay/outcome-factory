@@ -34,6 +34,7 @@ import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT,
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 import { sleep } from '../../src/time.mjs';
+import { OPEN_RUN } from '../../src/stage.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
@@ -47,7 +48,7 @@ const FAILS = 'burst:railway:fails'; // { n, reason, nextAt }: the starts that f
 const FAILING = 'burst:railway:failing'; // the alarm of 3 failed starts in a row
 const LEAK = 'burst:leak:'; // the alarm key of a cell Railway did not confirm gone
 const STARVED = 'burst:starved', WAITED = 'burst:waited', FAIL = 'burst:railway:fail'; // the alarm of a ticket that waits with no cell; since when; the last start's fault
-const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these keeps its place on a cell (src/place.mjs)
+// A run in an open state keeps its place on a cell (src/place.mjs).
 const UP = new Set(['SUCCESS']);
 const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']);
 
@@ -455,7 +456,7 @@ async function cellPass(db, burst, { api, say, upMs }) {
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
-  const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
+  const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && OPEN_RUN.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
   // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
   // the limit, and it counts against the limit on cells.
   const held = id => backgroundOn(db, id).length > 0;

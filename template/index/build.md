@@ -38,23 +38,23 @@ When the work belongs in another repository than the one you run in (the ticket 
 
 When you must ask the owner, end with `RESULT: {"status":"blocked","result":"<the title: one whole short question>","body":"<at most 6 short lines, 90 words: what happened, then what each answer changes; simple, direct, factual; no hashes>","choices":[{"label":"...","description":"<impact of this choice>"}],"suggestion":"...","evidence":["..."],"commands":["<one exact command>","<the next command>"]}`. The title in `result` is one whole question of at most 120 characters, on one line, never cut; the detail goes in `body`, in short lines in plain words: what you ask, why, and what each answer changes. A title that is too long or is no question is sent back to you once; after that the engine splits it at a sentence. The page wraps the body, so never shorten a line. A step the owner must run on his own machine goes in `commands`, one list entry for each command, written exactly as he pastes it, never joined with `&&`, never in the question text: the engine keeps it as written and shows it copyable. Each choice label is the owner's own reply, in his voice, as if he said it ("I will run the command", "Leave the tags", "Yes, go on"); never an instruction that reads as if he tells you what to do ("Run the commands yourself"). Give a suggestion and its evidence, or the question is refused. A question that asks which changes to merge says `merge` in it ("Which of these fixes do you want merged?"), and no other question does: the engine takes that pick of pictured changes as his yes and does not ask again. When he decides on several things (faults, findings, changes), each thing is its own choice, with `"multi":true`, its impact in `description` and its picture in `image` (the file name of a picture in `attachments`) when it can be seen. A choice that shows several screens or states lists them in `"images":[{"label":"<short name>","image":"<path>"}]`, in order: one file for each screen or state, never a contact sheet or a stitched strip. Never one choice for all of them ("Fix all 8") and never a choice that makes him type which ("the numbers I name"): the engine refuses such a question, and a choice with no `description`. The body opens with one plain sentence on what broke and why it matters to him, then says what each choice does, in his words. The text holds no file path, function name or board jargon: those go in `evidence`. Never ask to move work to a system that is being retired; close such a ticket as moot instead.
 
-## A restart loses nothing (owner, 2026-12-19)
+## A restart loses nothing
 
 A run can be stopped at any moment (a hot Mac, an update) and started again in the same worktree.
 - Read `.proof/progress.md` first and do only what it shows as open.
 - A check with many parts (pages, states, sizes) lists them there, each marked done with its result or picture file, or open. Mark each when it is done.
 - Commit your work after each step and after every few checks. Keep the check harness in `.proof/` of the worktree, never in a temporary folder: git ignores that folder, so the harness stays out of every commit.
 
-## Outage trials run on a copy (owner, 2026-12-22)
+## Outage trials run on a copy
 
 - A trial of an outage runs on a copy, never on the live engine: a second engine with its own database, port and settings; the live engine refuses a build session's change of the cell limits, the lane slots, the machine total or the job runner setting.
 
-## Made-up names, and no proof in commits (owner, 2026-12-21)
+## Made-up names, and no proof in commits
 
 - Use made-up names in code, tests, commit messages and notes: never a real person's name, email, path or machine.
 - Never commit `.proof/` or `.report/`. Git ignores both in a run's worktree; never add them by force.
 
-## Nothing appears on the owner's screen (owner, 2026-12-19)
+## Nothing appears on the owner's screen
 
 A Mac or simulator app you launch for a check runs offscreen: activation policy accessory or prohibited, never activated, its window off every display, pictures taken from the view itself, keys and clicks sent inside the app's own process. No `screencapture`, no System Events, no system-wide input. A check that cannot run this way is named in the result, not run on screen.
 
