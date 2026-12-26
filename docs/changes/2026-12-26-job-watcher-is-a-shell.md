@@ -1,0 +1,1 @@
+A job's own watcher is now a small shell, not a second Node process, so each running job holds about 50 MB less, and `outcome-factory memory --overhead` no longer counts an agent's tool servers as overhead.

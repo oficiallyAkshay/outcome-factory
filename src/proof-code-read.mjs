@@ -72,18 +72,43 @@ for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')} '${managed
 done
 exec "$real" "$@"
 `;
+// The command runs from the home folder, so `node tests/x.mjs` or `node bin/of.mjs` cannot find its script there and node ends with a module-not-found
+// error. The shim looks for a relative script that is missing in the current folder in the engine's folders, and runs the first it finds.
+export const NODE_SHIM = (node, roots) => `#!/bin/sh
+seen=0; skip=0
+for a in "$@"; do shift
+  if [ $seen = 0 ]; then
+    if [ $skip = 1 ]; then skip=0
+    else case "$a" in
+      -e|-p|--eval|--print|-i|--interactive) seen=1 ;;
+      -r|--require|--import|--loader|--experimental-loader) skip=1 ;;
+      -*) ;;
+      /*|~*) seen=1 ;;
+      *) seen=1
+         if [ ! -e "$a" ]; then
+           for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
+             if [ -e "$d/$a" ]; then a="$d/$a"; break; fi
+           done
+         fi ;;
+    esac; fi
+  fi
+  set -- "$@" "$a"
+done
+exec '${node.replace(/'/g, `'\\''`)}' "$@"
+`;
 let shims, shimKey;
 // `checkouts`: the configured repository folders (adapters.repos.<name>.path), tried after the engine's own folders: the engine's
 // repositories need not sit under the managed folder.
 export function ownCommandDir(checkouts = []) {
   const key = JSON.stringify(checkouts);
-  if (shims && key === shimKey && [...NAMES, 'tar', 'git'].every(n => existsSync(join(shims, n)))) return shims;
+  if (shims && key === shimKey && [...NAMES, 'tar', 'git', 'node'].every(n => existsSync(join(shims, n)))) return shims;
   shimKey = key;
   shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
   for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
   // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
   writeFileSync(join(shims, 'tar'), TAR_SHIM, { mode: 0o755 });
+  writeFileSync(join(shims, 'node'), NODE_SHIM(process.execPath, [...engineCheckouts(), ...checkouts]), { mode: 0o755 });
   writeFileSync(join(shims, 'git'), GIT_SHIM([...engineCheckouts(), ...checkouts]), { mode: 0o755 });
   return shims;
 }
