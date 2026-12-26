@@ -29,9 +29,9 @@ export function dropHolds(db, over) {
 }
 
 // The open tickets with a need or an old hold (GET /api/cells pinned), by the name of the need, or `old:<kind>` for an old hold:
-// each with what it lacks, its step and the time. keptHere counts them.
+// each with what it lacks, its repository (`repo`: a field of its own, never the thing it lacks), its step and the time. keptHere counts them.
 export function pinnedHere(db) {
-  const by = {}, add = (k, x) => (by[k] ??= []).push(x);
+  const by = {}, add = (k, { ticket, ...x }) => (by[k] ??= []).push({ ticket, repo: db.ticket(ticket)?.repo ?? null, ...x });
   for (const key of db.kvKeys(NEED)) {
     const id = key.slice(NEED.length), row = needRow(db, id);
     for (const n of row?.needs ?? []) add(n, { ticket: id, lacks: n, step: row.step ?? null, since: row.at });

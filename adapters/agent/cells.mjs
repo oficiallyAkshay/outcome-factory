@@ -187,6 +187,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   // and stops once idle (older, behind), and the ticket is placed again (live, 2026-12-23: two tickets kept for one old cell).
   const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
   if (refused && !listed) {
+    noteRefusal(db, runId, String(e.refused));
     if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
     return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, ...(hereOk && { retryAt: db.now() }) });
   }
@@ -205,6 +206,18 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
   } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+}
+
+// Refusals before any job started, by their words (the branch, the numbers and the ids in them aside): REFUSALS_ALARM tickets refused
+// alike within REFUSALS_MS are one fault of the job sender, so they raise one alarm, never one for each ticket. It ends with the first
+// job taken once no such row of refusals is left (farWorked).
+const REFUSALS = 'refusals', REFUSALS_ALARM = 3, REFUSALS_MS = 30 * 60_000;
+const refusalsOf = db => { let all = []; try { all = JSON.parse(db.kv(REFUSALS) ?? '[]'); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
+const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
+function noteRefusal(db, runId, text) {
+  const words = text.replace(/\S*[\d/]\S*/g, '#').slice(0, 300), all = [...refusalsOf(db), { ticket: db.run(runId)?.ticket ?? runId, words, at: db.now() }].slice(-200);
+  db.kv(REFUSALS, JSON.stringify(all));
+  if (alike(all, words) >= REFUSALS_ALARM && !db.alarmed('engine:job-refused').count) fault(db, 'job-refused', `the job sender refused the jobs of ${REFUSALS_ALARM} or more tickets with the same words, so they run on this machine: ${text.slice(0, 600)}`);
 }
 
 // A hold of the production host keeps its reason line (GET /api/cells remoteDownReason). OUT keeps when the first hold with no
@@ -254,4 +267,4 @@ export function farFailed(db, runId, e, downSec, branch = null) {
 }
 
 // A job there that answered ends the row of failures.
-export const farWorked = (db, runId) => { if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
+export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.some(x => alike(all, x.words) >= REFUSALS_ALARM)) { healed(db, 'job-refused'); if (!all.length) db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
