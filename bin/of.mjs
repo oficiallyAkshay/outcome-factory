@@ -26,6 +26,7 @@ import { schedule, noLineStatus } from '../src/router.mjs';
 import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
+import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { opReader } from '../src/secrets.mjs';
@@ -560,6 +561,8 @@ const commands = {
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
+    // The same hourly job: a public repository whose Spillproof step pins an older release gets a pin pull request (src/spillproof-pins.mjs).
+    const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
@@ -596,7 +599,7 @@ const commands = {
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
-      clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerOne) },
+      clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerJob) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
