@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
+import { cleanRepos } from '../src/git-cleanup.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
@@ -16,6 +17,11 @@ import { githubWait } from '../src/limit-wait.mjs';
 import { githubRefused } from '../src/limit-refused.mjs';
 import { sweepCodePictures } from '../src/pictures.mjs';
 import { checkSheets } from '../src/sheets.mjs';
+import { checkUnnamed } from '../src/tries.mjs';
+import { burstCells } from '../adapters/agent/cells.mjs';
+import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
+import { checkOldMarks } from '../src/old-marks.mjs';
+import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
@@ -44,7 +50,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
+import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickFailed, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -93,6 +99,7 @@ import { repeats } from '../src/stops.mjs';
 import { noCauseCount, canceledCount } from '../src/stops-count.mjs';
 import { typedCount, unchangedCount, unreadRepeatsCount } from '../src/proof-reads.mjs';
 import { untypedCount, unknownCount } from '../src/fault-untyped.mjs';
+import { closedEarlyList } from '../src/fault-watch.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
@@ -100,15 +107,16 @@ import * as phone from '../src/phone.mjs';
 import { createAlerts } from '../src/push.mjs';
 import { messagesCount } from '../src/owner-alerts.mjs';
 import { sleep } from '../src/time.mjs';
+import { CLOSED_STAGE } from '../src/stage.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 // A value flag with no value before the next flag or at the end of the command (`stops --hours --repeats`, `stops --repeats --hours`, `releases check --repo --culprits`) takes its default, as without it: parseArgs refuses it as ambiguous.
-const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least']);
+const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since', '--dir', '--github', '--stream', '--use', '--slots', '--port', '--https', '--schema', '--mark', '--every', '--param', '--github-limit', '--least', '--release']);
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
-  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 // Every command that finds a config exports it, so a proof command run from the home folder (src/proof-code-read.mjs) reads this engine's config whichever command started the read.
 if (existsSync(resolve(o.config))) process.env.OF_CONFIG ??= resolve(o.config);
@@ -138,7 +146,7 @@ async function bootOne(cfg, check) {
   const problems = checkConfig(cfg, { code, waits });
   if (problems.length) throw new Error(`runbooks refused:\n${problems.join('\n')}`);
   const proc = { db: cfg.db, engine: join(root, 'src/engine.mjs'), config: pinConfig(o.config, cfg.text).path };
-  const ctl = createController(db, { between: true, repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
+  const ctl = createController(db, { between: true, repoMap: repos, selfTest: selfTestSetting(cfg), lanes: cfg.lanes, slots: cfg.slots, sideJobs: cfg.sideJobs, pools: cfg.pools, paused: cfg.paused, minFreeGb: cfg.minFreeGb, workDir: resolve(cfg.adapters?.agent?.worktrees ?? join(dirname(cfg.db), 'worktrees.noindex')), runbooks: cfg.runbooks, code, waits, adapters, rules, policy: cfg.policy, process: proc,
     onGate: () => b?.gate?.(), // the pause or a guard reason changed: the API tells its stream
     guard: () => platform.busy(b.cfg.guard), // read on use: a reload changes the limits
     heatFile: () => (b.cfg.guard?.verdict === undefined ? verdictFiles() : b.cfg.guard.verdict), // the heat verdict; null turns the heat cap off
@@ -148,7 +156,7 @@ async function bootOne(cfg, check) {
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; with the tracker's set, its pull is a slow fallback
-  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the merge look and the poll
+  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the look at main and the poll
   const machine = createMeters({ config: cfg.meters, guard: cfg.guard, base: dirname(resolve(o.config)) }); // one meter reader for the API and the controller
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks?.linear, repos, setRepos, lend, kernel, machine };
   restartNeeded(db, []); // a start applies every key
@@ -273,7 +281,7 @@ async function startFront({ on, db, token, web, port }) {
   } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | faults --reports | proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink|growth] | update [--check] | version';
+const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>] | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early | proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink|growth] | update [--check] | version';
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -450,7 +458,7 @@ const commands = {
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
-    const api = createApi(b.db, { token, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const api = createApi(b.db, { token, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: hookOpts, limits: b.cfg.apiLimits,
@@ -473,7 +481,7 @@ const commands = {
     });
     process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); });
     process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); });
-    const one = serial(e => { console.error(e.message); fault(b.db, 'tick', e); }); // one tick at a time; a tick that throws leaves its reason as an alarm
+    const one = serial(e => { console.error(e.message); tickFailed(b.db, e); }); // one tick at a time; ticks that keep throwing leave their reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     attachOutbound(b.db); // the timed calls log each refused answer to this database (src/outbound.mjs)
     const work = tracker(); // the periodic chains below: a stop or a restart waits for them (bounded) before the database closes
@@ -520,7 +528,7 @@ const commands = {
     // A stuck run (`stuck:<run>`) is one run's fault, open on most days: it does not hurry an update. Only a fault of the engine itself does.
     const urgentHold = () => { try { return b.db.alarms().some(a => /^engine:(outage|stalled|tick)/.test(a.key)); } catch { return false; } };
     const hold = rel => pace({ lastAt: Number(b.db.kv('update:last') ?? NaN) || null, urgent: !!rel.urgent || urgentHold(), minGapMs: (b.cfg.update?.minMinutes ?? MIN_GAP_MS / 60_000) * 60_000 });
-    const runUpdate = (o = {}) => (updating ??= work.track('update', () => update({ db: b.cfg.db, bin: managed ? commandDir() : null, ...o }))().finally(() => { updating = null; }));
+    const runUpdate = (more = {}) => (updating ??= work.track('update', () => update({ db: b.cfg.db, config: o.config, bin: managed ? commandDir() : null, ...more }))().finally(() => { updating = null; }));
     // The app's "install now": runs even when auto is off. The answer goes out before the restart.
     const updateNow = async () => {
       const r = await runUpdate();
@@ -560,11 +568,13 @@ const commands = {
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
+    const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
-    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
+    let clonometerUnread = 0; // reads the last pass could not make; the next pass comes after 15 minutes, not an hour
+    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(async () => { clonometerUnread = 1; /* a pass that throws counts as unread, so it is read again after 15 minutes */ clonometerUnread = (await watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) })).unread?.length ?? 0; });
     // The same hourly job: a public repository whose Spillproof step pins an older release gets a pin pull request (src/spillproof-pins.mjs).
-    const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
+    const clonometerJob = async () => { await clonometerOne(); await watchPins(b.db, { kernel: b.kernel, limiter: writeLimiter(b.db) }).catch(e => console.error(`spillproof pins: ${e.message}`)); return clonometerUnread === 0; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
@@ -599,9 +609,10 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
-      clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerJob) },
+      clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
@@ -635,11 +646,11 @@ const commands = {
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.agent?.setRemote?.(next.adapters?.agent?.remoteSlots); b.adapters.agent?.setModels?.(next.adapters?.agent); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
-      prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
+      prunePins(o.config, [b.proc.config]); b.adapters.agent?.setRunbooks?.(cfg.runbooks); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
     let db = null; try { db = loadConfig(o.config).db; } catch {} // with a config, the check opens a copy of its work database
-    const r = await update({ install: !o.check, db });
+    const r = await update({ install: !o.check, db, config: db ? o.config : null });
     console.log(r.state === 'current' ? `outcome-factory ${VERSION} is the latest` : r.state === 'available' ? `outcome-factory ${r.version} is available (this is ${VERSION})${o.check ? '' : '; this copy is not a global npm install, so update it with git or npm'}` :
       r.state === 'installed' ? `outcome-factory ${r.version} installed; a running engine restarts on it at its next check` : `update failed: ${r.error}`);
     process.exitCode = r.state === 'failed' ? 1 : 0;
@@ -663,6 +674,12 @@ const commands = {
       } finally { api.close(); }
     } catch (e) { console.error(`probe-db Error: ${e.message}`); }
     process.exit(code); // the API's timers keep the process alive
+  },
+  // The update check's read of the live settings file (src/update.mjs, probe): this code loads it, read only, and starts nothing. Only a
+  // schema fault is named (its paths and words hold no value); any other fault is said without its text, which may quote the file.
+  'probe-config'([path]) {
+    try { loadConfig(path); console.log('the settings load'); process.exit(0); }
+    catch (e) { console.error(`probe-config Error: ${e.errors ? e.message : 'the settings file could not be read'}`); process.exit(1); }
   },
   version() { console.log(VERSION); },
   // The stored files beside the database (src/blobs.mjs): how many rows still hold their bytes, and the three steps a person takes.
@@ -713,7 +730,7 @@ const commands = {
       return;
     }
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
-    const L = layoutOf(cfg.lanes, cfg.slots, cfg.pools);
+    const L = { ...layoutOf(cfg.lanes, cfg.slots, cfg.pools), side: cfg.sideJobs };
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
@@ -838,7 +855,7 @@ const commands = {
     try {
       const t = db.ticket(id);
       if (!t) { console.error(`no ticket ${id}`); process.exit(1); }
-      if (!o.preview && !['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
+      if (!o.preview && !CLOSED_STAGE.includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
       db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id, ...(o.preview && { payload: { preview: true } }) });
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);
@@ -998,9 +1015,10 @@ const commands = {
   },
   // The count of untyped fault records, fix tickets and events (src/fault-untyped.mjs): read only, one number.
   async faults() {
+    if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsNow(db)); } finally { db.close(); } return; }
-    if (!(o.untyped || o.unknown) || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped|--unknown | faults --reports');
+    if (!(o.untyped || o.unknown) || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
   },
@@ -1047,8 +1065,29 @@ const commands = {
       catch (e) { console.error(e.message); process.exitCode = 1; } finally { db.close(); }
       return;
     }
+    if (sub === 'holds' && process.argv.some(a => /^--release(=|$)/.test(a))) { // docs/reference/holds.md
+      const why = commandRefused() ?? (o.release?.trim() ? null : 'usage: slots holds --release "<text of the reason>"');
+      if (why) { console.error(why); process.exit(1); }
+      const path = loadConfig(o.config).db, rows = slotHolds(path), db = open(path);
+      try {
+        const got = releaseHolds(db, rows, o.release, join(dirname(resolve(path)), `released-holds-${new Date().toISOString().replace(/[:.]/g, '-')}.json`));
+        console.log(o.json ? JSON.stringify({ released: got.released.length, file: got.file }) : `${got.released.length} of ${rows.length} holds released${got.file ? `; the rows are saved in ${got.file}` : ''}`);
+      } finally { db.close(); }
+      return;
+    }
+    if (sub === 'holds') { const rows = slotHolds(loadConfig(o.config).db); return console.log(o.json ? JSON.stringify(rows) : slotHoldsText(rows)); } // read only
     if (sub === 'check' && o.sheets) { const db = open(loadConfig(o.config).db); try { console.log(checkSheets(db)); } finally { db.close(); } return; } // src/sheets.mjs
-    if (sub !== 'check' || !o.counts) return console.log('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets');
+    if (sub === 'why' || (sub === 'check' && o.unexplained)) { // src/slot-reasons.mjs: both read the running engine, the one place that knows the free slots
+      const engine = await running();
+      if (!engine) { console.error('the engine is not running: the free slots are known only to it'); process.exit(1); }
+      const r = await fetch(`${engine.url}/api/cells${sub === 'why' ? '' : '/unexplained'}`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} });
+      if (!r.ok) { console.error(`the engine answered ${r.status}`); process.exit(1); }
+      const got = await r.json();
+      return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
+    }
+    if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
+    if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
+    if (sub !== 'check' || !o.counts) return console.log('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --unnamed | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>]');
     let used = null;
     try { const engine = await running(); if (engine) { const r = await fetch(`${engine.url}/api/config/slots`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} }); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
     const db = open(loadConfig(o.config).db);

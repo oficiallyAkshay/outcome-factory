@@ -28,19 +28,19 @@ export const POSTHOG_RUNBOOK = { id: JOB, description: 'Look at PostHog on a tim
     { id: 'group', label: 'Grouping the new reports by root problem', kind: 'agent', index: GROUP_INDEX, when: 'watch.fresh', retries: 1 },
     { id: 'apply', label: 'Keeping the findings', kind: 'code', run: 'outcome.apply' }] };
 
-const HOUR = 3_600_000, DAY = 24 * HOUR;
+import { HOUR, DAY } from './time.mjs';
 const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 
 // ---- The queries (HogQL). One row per event; all grouping is done here, so recorded answers test it whole. -----------------
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
-  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version
+  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
   properties.timings_24h.run_median_ms AS run_median_ms,
-  properties.timings_24h.runs_measured AS runs, properties.delivery.done_24h AS done_24h, properties.app_version AS app_version
+  properties.timings_24h.runs_measured AS runs, properties.delivery.done_24h AS done_24h, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY
   AND event IN ('onboarding_step', 'onboarding_finished', 'daily_usage', 'app_opened', 'engine_started')
 ORDER BY timestamp LIMIT 50000`,
@@ -53,7 +53,19 @@ const timeOf = s => { const t = Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(String(s)
 const dayOf = t => new Date(t).toISOString().slice(0, 10);
 const vparts = v => String(v).split('.').map(Number);
 const newer = (a, b) => { if (!b) return a; if (!a) return b; const x = vparts(a), y = vparts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) if ((x[i] ?? 0) !== (y[i] ?? 0)) return (x[i] ?? 0) > (y[i] ?? 0) ? a : b; return a; };
-const versionOf = r => (r.event === 'engine_fault' ? r.mac_version : r.app_version) || null;
+// The version of a row in the numbering of the engine's releases for an engine event (engine_version, else the old mac_version of its fault
+// rows), and the app's own for an app event.
+const versionOf = r => ((r.event === 'engine_fault' || r.event === 'engine_started') ? (r.engine_version || (r.event === 'engine_fault' ? r.mac_version : r.app_version)) : r.app_version) || null;
+// The installs that ran something: the first non-test row of each event and version, { event, version, at }.
+export function ranOf(usageRows) {
+  const first = new Map();
+  for (const r of rowsOf(usageRows)) {
+    if (r.test || (r.event !== 'app_opened' && r.event !== 'engine_started') || !versionOf(r)) continue;
+    const k = `${r.event}|${versionOf(r)}`;
+    if (!first.has(k)) first.set(k, { event: r.event, version: versionOf(r), at: r.t });
+  }
+  return [...first.values()];
+}
 const rowsOf = list => list.map(r => ({ ...r, test: isTest(r.is_test), t: timeOf(r.at) })).sort((a, b) => a.t - b.t);
 
 // A report's cause place, or null when it has none: no function, or a place that only detects, times or catches.
@@ -303,5 +315,5 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days`;
   return { status: 'done', verdict: 'wait', result: `Looked at PostHog: ${value}.`, ...(w.fixOutcome ? { fixOutcome: w.fixOutcome } : {}),
     lines: lines.map(l => ({ line: l.line, result: 'wait', next: w.lookMinutes, value, method: `PostHog engine_fault, app_fault and usage events of the last ${days} days, grouped by the triage plan; test events add no impact` })),
-    seen, ...groupContext(db, ticket.id, seen) };
+    seen, ran: ranOf(usage), ...groupContext(db, ticket.id, seen) };
 }

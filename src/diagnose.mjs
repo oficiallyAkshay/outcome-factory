@@ -24,20 +24,11 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
-import { NO_REBASE_TEXT, ARCHIVED_TEXT } from './error-kind.mjs';
+import { ARCHIVED_TEXT } from './error-kind.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { handledSince, recordHandled } from './step-fails.mjs';
 
-// A branch the host cannot bring up to date, or a pull request that still conflicts after its resolve rounds (src/runner.mjs CONFLICT_ROUNDS).
-// A push the adapter refused because the branch was cut from other history than the remote's default branch (adapters/github.mjs push).
-const NOT_ON_MAIN = /^push of \S+ refused: it does not build on \S+/;
-const UPDATE_CONFLICT = /cannot update (?:the )?(?:pr|pull request) branch due to conflicts|^merge conflict on pull request \d+/i;
 const SENT_BACK = /^([a-z][\w-]*):(.+)$/;
-// The key of the one send-back a run gets for a branch GitHub cannot rebase, whichever merge step (arm or wait) met the refusal.
-export const noRebaseKey = run => `diagnosed:${run}:no-rebase`;
-// The prefix of a merge commit the engine made on a run's branch while it settled a conflict (src/runner.mjs). Such a merge commit
-// is no fault of the build: a branch GitHub cannot rebase after it gets a send-back of its own, keyed by that merge.
-export const settledMergeKey = run => `settled-merge:${run}:`;
 const CHECKS_FAILED = /^checks failed on pull request \d+/i;
 const WORDS_KEPT_ERROR = `outbound screen refused: ${WORDS_KEPT}`;
 
@@ -56,7 +47,7 @@ function record(db, ticket, run, sid) {
   given.forEach((x, i) => {
     const m = SENT_BACK.exec(x.key ?? '');
     if (!m || ['g', 'answer', 'changed', 'retry'].includes(m[1])) return;
-    if (m[1] === 'redo' && m[2].startsWith(`${run}:`)) redos.push({ at: i, text: String(x.body?.text ?? '') });
+    if (m[1] === 'redo' && m[2].startsWith(`${run}:`)) redos.push({ at: i, text: String(x.body?.text ?? ''), landing: x.body?.landing });
     else if (m[2] === at || m[2].startsWith(`${at}:`)) once.push({ at: i, kind: m[1], text: String(x.body?.text ?? ''), exact: m[2] === at });
   });
   return { once, redos };
@@ -88,7 +79,10 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   if (shape) {
     const { once, redos } = record(db, ticket, run, sid);
     const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
-    if (redo) {
+    // A redo that was given its own send-back of this kind (its key carries `:redo<n>`, src/end-checks.mjs) did not find it used up: its fault is another one.
+    const again = redo && once.some(x => x.kind === first.kind && !x.exact && x.at > redo.at);
+    // An answer with no RESULT line, or one that is not JSON, is the agent's own wrong shape: no send-back of the run was used up by it.
+    if (redo && !again && !isShapeFault(text)) {
       const step = sid.split('/').at(-1);
       const screens = db.runInputs(run).filter(i => i.step === step && i.role === 'screens').length;
       return { where: 'engine', kind: `once-only:${first.kind}`, cause: `The ${first.kind} send-back is given once in a run. It was used in an earlier round of this run, and then a redo ran the build again ("${redo.text.slice(0, 120)}"). The same fault in the redo found the send-back used up, so the run stopped${screens ? `, though the build gave its screenshots ${screens} time${screens > 1 ? 's' : ''} earlier in this run` : ''}.` };
@@ -96,25 +90,14 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
   }
   if (text.includes(SEEN_ERROR)) return { where: 'engine', kind: 'no-pictures', cause: `The build changes something the owner sees and gave no pictures after ${SEEN_TRIES} send-backs, the last a fresh try that only takes them: ${text.slice(0, 300)}. The runbook or the picture check does not get the build to its pictures.` };
   if (ARCHIVED_TEXT.test(text)) return { where: 'archived', kind: 'archived', cause: `${ARCHIVED_REASON} on GitHub, so it is read only: ${text.slice(0, 300)}` };
-  if (/^invalid result: \$\.leftOut/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
+  if (/^invalid result: \$\.(leftOut|faultTest)/.test(text)) return { where: 'engine', kind: 'result-field', cause: `The build's RESULT line left out a field the engine decides from, or gave it the wrong type, after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the build to give its leftOut list in the shape (part, state, repo).` };
   if (isShapeFault(text)) return { where: 'engine', kind: 'result-shape', cause: `The agent's RESULT line had the wrong shape after every resend: ${text.slice(0, 300)}. The runbook or the result check does not get the agent to a valid line.` };
   if (kind === 'checks-failed' || CHECKS_FAILED.test(text)) {
-    const rounds = record(db, ticket, run, sid).redos.filter(r => r.text.startsWith("The pull request's checks failed")).length;
+    const rounds = record(db, ticket, run, sid).redos.filter(r => r.landing === 'red').length;
     const why = rounds ? `still failed after ${rounds} fix round${rounds === 1 ? '' : 's'} of the build, each sent with the failing log` : 'failed, and the runbook sends this step back to no build step for a fix round';
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
-  if (NO_REBASE_TEXT.test(text)) {
-    const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
-    const sent = Math.max(db.entrySeq(noRebaseKey(run)), ...db.keyed(`${noRebaseKey(run)}:engine:`).map(x => db.entrySeq(x.key)));
-    if (!sent) return { where: 'rebase', kind: 'no-rebase', cause: refused };
-    const ours = db.keyed(settledMergeKey(run)).find(x => db.entrySeq(x.key) > sent);
-    return ours
-      ? { where: 'rebase', kind: 'no-rebase', owner: `${noRebaseKey(run)}:engine:${ours.key.slice(settledMergeKey(run).length)}`, cause: `${refused}. The merge commit ${String(ours.body?.commit ?? '').slice(0, 12)} is the engine's own: it merged main into the branch after the build's send-back` }
-      : { where: 'engine', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }; // a second refusal is the engine's: a fix ticket, never a question
-  }
-  if (NOT_ON_MAIN.test(text)) return { where: 'rebase', kind: 'not-on-main', cause: `The branch does not build on the newest main, so nothing was pushed: ${text.slice(0, 300)}` };
-  if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
   return null;
 }
 

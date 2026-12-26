@@ -13,7 +13,7 @@ const world = ({ roles = ['owner-review'], files = ['web/cards.html', 'src/engin
   db.upsertTicket({ id: 'T', source: 's', title: 'Are these good references to learn from?', intent: 'open', roles });
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);
-  const { code } = builtins({ tracker: local({ db }), github: { armMerge: async () => 'armed', files: async () => files } });
+  const { code } = builtins({ tracker: local({ db }), github: { files: async () => files } });
   const arm = outputs => code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('T'), outputs });
   return { db, arm };
 };
@@ -30,14 +30,14 @@ test('a replay of a ticket whose pictured question he approved twice asks no mer
   const { db, arm } = world();
   approve(db);
   assert.deepEqual(approvedLook(db, 'T')?.pictures, ['refs.png']);
-  assert.equal(await arm(made), 'armed');
+  assert.equal(await arm(made), null);
   assert.equal(db.openQuestion('T'), null);
   assert.equal(db.entries('T', 'note').filter(e => e.key === 'look-approved:T:7').length, 1);
 });
 
 test('a ticket with the owner-review role and no picture merges with a note and no question', async () => {
   const { db, arm } = world();
-  assert.equal(await arm({ make: { result: 'Code and tests changed.' } }), 'armed');
+  assert.equal(await arm({ make: { result: 'Code and tests changed.' } }), null);
   assert.equal(db.openQuestion('T'), null);
   assert.match(db.entries('T', 'note').find(e => e.key === 'no-look:T:7').body.text, /names no picture of a new look/);
 });

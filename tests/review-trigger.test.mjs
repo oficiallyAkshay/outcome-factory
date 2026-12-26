@@ -176,7 +176,7 @@ test('an audit that stopped at the outbound screen after its findings is taken b
   assert.equal(res.state, 'done', res.error);
   assert.equal(db.step('A#1', 'build/pr').output, 'no-change');
   await settle(db, adapters, {}, 'G');
-  // The pick is a ticket under the conductor, on the line it serves (owner, 2026-12-12), never a fixing outcome.
+  // The pick is a ticket under the conductor, on the line it serves, never a fixing outcome.
   assert.deepEqual(db.children('G').filter(t => db.entries(t.id, 'covers').length).map(t => bare(t.title)), ['A first']);
   assert.equal(db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? '')).length, 0);
 });

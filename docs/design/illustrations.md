@@ -69,6 +69,7 @@ Each kept note after the benchmark has its own picture, drawn to the same rules.
 | 0.31 Add a note to a card | [Card note](illustrations/card-note.svg) | Pane skeleton | An outcome card with its short note under it in amber |
 | App: Frame cards on the graph | [Frames](illustrations/frames.svg) | Pane skeleton | A named frame round three cards, its name in amber |
 | App: Undo changes on the graph | [Undo](illustrations/undo.svg) | Pane skeleton | A frame back on the graph with its cards, and the Cmd and Z keys |
+| App: See a proof's next check | `.github/notes/proof-next-check.svg` | Pane skeleton | The proof card of a Done when line: its check-ins, and Next check with its time in amber |
 
 Cut instead of drawn: the 0.17 live impact note repeats the done report note (merged into it), and the 0.23 1Password note and the 0.24 work stream slots note are felt only by a developer (the app has no control for them).
 

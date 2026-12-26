@@ -1,0 +1,1 @@
+Every agent step now keeps the counts of the instruction text it was sent, also a step whose index file the engine does not ship. Before, such a step kept no record, so `outcome-factory instructions check` counted it as a fault and the count could never reach 0.

@@ -1,4 +1,4 @@
-// The one writer of a Done-when line's proof (owner, 2026-12-20): the planner's goal, a filing plan and a review that adds a proof all
+// The one writer of a Done-when line's proof: the planner's goal, a filing plan and a review that adds a proof all
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';

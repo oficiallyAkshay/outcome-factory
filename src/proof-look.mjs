@@ -1,4 +1,4 @@
-// What a proof line's readers share (owner, 2026-12-20): the lock and the record of a line's last proof check. The proof check run
+// What a proof line's readers share: the lock and the record of a line's last proof check. The proof check run
 // (src/proof-read.mjs) is the only reader of a proof; this file keeps, per line (kv), the record of its last check and the method
 // note of its last good check-in.
 import { lockOf, locksReads } from './proof-typed.mjs';
@@ -21,7 +21,7 @@ function readUnder(db, outcome, line) {
   return Object.freeze(out.map(t => Object.freeze({ ...t, line })));
 }
 
-// The one place that decides what open build tickets do to a line's proof (owner, 2026-12-24): { locked, waitsFor, open, holding }.
+// The one place that decides what open build tickets do to a line's proof: { locked, waitsFor, open, holding }.
 //   open, waitsFor: the build tickets under the line that are open (src/proof-typed.mjs lockOf); they hold the line's close.
 //   locked: whether the proof may not be READ meanwhile (src/proof-typed.mjs locksReads): only a judged-text proof that runs more than
 //   once a day, because each read pays for an agent. Every source code reads is never locked.

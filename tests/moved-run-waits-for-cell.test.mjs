@@ -59,9 +59,8 @@ test('a run that was never placed away takes no mark and does not wait', () => {
   assert.equal(movedHere(db, 'n1#1'), false);
 });
 
-test('each kind of move waits: a job that cannot go to the other machine throws a try-free wait, the Mac send-back marks the run', async () => {
+test('each kind of move waits: a job that cannot go to the other machine throws a try-free wait', async () => {
   const { stayLocal } = await import('../adapters/agent/cells.mjs');
-  const { END_CHECKS, walkEndChecks } = await import('../src/end-checks.mjs');
   const db = open(':memory:', { now: clock() });
   const w = rig(db);
   // A job that cannot go to the other machine (a pack that cannot be given there, kept notes, a branch that cannot be pushed).
@@ -70,13 +69,4 @@ test('each kind of move waits: a job that cannot go to the other machine throws 
   assert.ok(wait.kind === 'transient' && wait.lacks === true && wait.retryAt <= db.now());
   assert.equal(movedHere(db, a), true, 'the move holds the mark until a local cell is given');
   assert.equal(stayLocal(db, 'never-placed', 'x'), null, 'a run with no place away goes on');
-  // The Mac send-back from a Linux cell: sending the instruction moves the run here, with the mark.
-  const b = w.placed('k2');
-  db.kv(`${PLACE}${b}`, 'burst:c1');
-  const sent = [];
-  const c = { db, run: b, at: 'a', ticket: db.ticket('k2'), seen: { lacks: ['images'], gave: false, ask: { files: ['App.swift'] } }, refuse: key => { sent.push(key); return true; } };
-  const res = await walkEndChecks(c, END_CHECKS.filter(f => f.name === 'seenMac'));
-  assert.equal(res.again, true);
-  assert.deepEqual(sent, ['seen-mac:a']);
-  assert.equal(movedHere(db, b), true, 'the Mac send-back marks the run: it waits for a local cell');
 });

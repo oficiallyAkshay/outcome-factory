@@ -7,8 +7,11 @@ import { ticketOf } from '../adapters/github.mjs';
 const byNumber = (repo, n) => `pull:${repo}#${n}`;
 const byBranch = (repo, b) => `pullbranch:${repo}:${b}`;
 
-export function recordPull(db, { ticket, repo, branch, number }) {
+// away: the run's agent ran on another machine, where its own `gh pr create` took no turn from the engine's limiter (the audit of
+// src/write-audit.mjs reads this mark, so it counts that pull request as made away, not as a write that skipped the limiter).
+export function recordPull(db, { ticket, repo, branch, number, away = false }) {
   if (!ticket || !repo || !Number.isFinite(Number(number))) return;
+  if (away) db.kv(`pullaway:${repo}#${Number(number)}`, '1');
   const rec = JSON.stringify({ ticket, repo, branch: branch ?? null, number: Number(number) });
   db.kv(byNumber(repo, Number(number)), rec);
   if (branch) db.kv(byBranch(repo, branch), rec);
@@ -34,3 +37,6 @@ export function ticketOfPull(db, prefix = 'of/') {
 export function alarmUnmatched(db, { repo, number, branch }) {
   db.alarm({ key: `pull-unmatched:${repo}#${number}`, text: `pull request ${number} of ${repo} is on the engine branch ${branch} but matches no ticket: no record holds it and its branch names none.` });
 }
+
+// Whether the pull request was opened by an agent that ran on another machine.
+export const madeAway = (db, repo, number) => !!db?.kv?.(`pullaway:${repo}#${Number(number)}`);

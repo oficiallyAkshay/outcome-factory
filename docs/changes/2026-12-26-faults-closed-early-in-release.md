@@ -1,0 +1,1 @@
+`outcome-factory faults --closed-early` prints the count of fault fixes that closed wrongly, and this change cuts the engine release that carries it, so the installed command and `outcome-factory help` list it.

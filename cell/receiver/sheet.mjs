@@ -1,13 +1,14 @@
 // What this cell can host, in the fields the engine reads (its checkSheet). cell/ is copied alone into the image, so nothing here
 // comes from the engine's source.
-import { REMOTE_MAX_TIMEOUT_MINUTES } from './lib.mjs';
+import { REMOTE_MAX_TIMEOUT_MINUTES, repoList } from './lib.mjs';
 
 export function sheet({ config, env = process.env, platform = process.platform } = {}) {
 	// CELL_SHEET: what this machine has beside that, set by its owner (a Mac with a signed-in browser or the vault).
 	const own = JSON.parse(env.CELL_SHEET || '{}');
+	const repos = Object.keys(config?.service?.repos ?? repoList(env)).sort();
 	return {
 		os: platform === 'darwin' ? 'mac' : 'linux',
-		repos: Object.keys(config?.service?.repos ?? JSON.parse(env.CELL_REPOS || '{}')).sort(),
+		...(repos.length ? { repos } : {}), // no list: it takes any address its GitHub token can read
 		minutes: REMOTE_MAX_TIMEOUT_MINUTES,
 		browser: Boolean(env.CHROME), // a signed-in browser, not the headless one of the image
 		board: false,

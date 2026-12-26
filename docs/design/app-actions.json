@@ -26,6 +26,7 @@
     { "name": "read the next check on a proof card that shows", "control": ".oc-row[data-line]", "shows": ".lc-nx" },
     { "name": "click the mic in the answer box or the new-goal box, so it listens", "control": ".qmic", "shows": ".qmic.on" },
     { "name": "open the work stream menu on the graph", "control": ".wsdd > summary", "shows": ".wsdd[open]" },
+    { "name": "press Open page on a question, so its page opens in the browser", "control": "[data-open-page]" },
     { "name": "start a preview of the site from a question", "control": "[data-act=\"previewstart\"]", "shows": "[data-did~=\"preview-start\"]" }
   ]
 }

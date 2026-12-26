@@ -104,19 +104,19 @@ test('a paused work stream with slots still reads its proofs', async () => {
   assert.equal(w.db.checkIns('G', 2)[0].value, 0);
 });
 
-test('a full work stream keeps the check in its queue, and it starts when a slot frees', async () => {
-  const w = world({ ids: ['G', 'H'], slots: 1, hold: true, answer: read({ 1: 5, 2: 0 }) });
+test('a check past the limit of side jobs waits, and it starts when one ends; the slots of its stream do not matter', async () => {
+  const w = world({ ids: ['G', 'H', 'I'], slots: 1, hold: true, answer: read({ 1: 5, 2: 0 }) });
   await w.pass();
   w.clock.now = T0 + HOUR;
   await w.pass(2);
-  assert.equal(checks(w.db, 'G').length + checks(w.db, 'H').length, 1, 'one slot: one check runs');
+  assert.equal(['G', 'H', 'I'].flatMap(id => checks(w.db, id)).length, 2, 'one slot, and two checks run: one less than sideJobs');
   const queued = dueProofs(w.db).find(d => !d.run);
-  assert.ok(queued, 'the other check waits, not skipped');
+  assert.ok(queued, 'the third check waits, not skipped');
   assert.equal(w.db.checkIns(queued.outcome, 1).length, 0, 'no skipped check-in');
   const release = async () => { while (!w.waiting.length) await new Promise(ok => setTimeout(ok, 1)); w.waiting.splice(0).forEach(ok => ok()); await w.c.settle(); };
   await release();
   await w.c.tick();
-  assert.equal(checks(w.db, queued.outcome).length, 1, 'the queued check starts in the freed slot');
+  assert.equal(checks(w.db, queued.outcome).length, 1, 'the queued check starts in the freed place');
   await release();
   assert.equal(w.db.checkIns(queued.outcome, 1)[0].value, 5);
 });

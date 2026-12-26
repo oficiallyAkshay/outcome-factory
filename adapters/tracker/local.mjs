@@ -12,12 +12,12 @@ export function nextId(db, prefix, taken = () => false) {
   return `${prefix}-${n}`;
 }
 
-function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', repo = null, noRepo = false, teamFrom = null, roles = [], stream = null }) {
+function childTicket(db, { title, body = null, parent, blockers = [], job = 'build', kind = 'work', repo = null, noRepo = false, teamFrom = null, roles = [], stream = null, priority = 0 }) {
   const p = parent ? db.ticket(parent) : null;
   const labels = [...(stream && kind !== 'gate' ? [`stream:${stream}`] : []), ...roles.map(r => `role:${r}`)];
   return { id: nextId(db, parent ?? teamFrom ?? 'T'), source: 'local', title, body: body ?? null, parent: parent ?? null, blockers,
     job: kind === 'gate' ? null : job, kind, outcome: p?.parent && doneWhenDetail(p.body).length ? parent : p?.outcome ?? parent ?? null, // a child of a nested outcome head belongs to that head, whose lines it serves
-    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(labels.length ? { labels } : {}), ...(roles.length ? { roles } : {}) };
+    repo: noRepo ? null : repo ?? p?.repo ?? null, ...(labels.length ? { labels } : {}), ...(roles.length ? { roles } : {}), ...(priority ? { priority } : {}) };
 }
 
 export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 'build' }) {
@@ -27,7 +27,7 @@ export function local({ db, gateTitles = [], parentJob = 'review', defaultJob = 
     // The same board over another handle: a job builds its adapters on its fenced handle (db.forRun), so a board write
     // from a run that was taken over is refused like every other write of that job.
     forDb: h => local({ db: h, gateTitles, parentJob, defaultJob }),
-    name: 'local', stage: 'stable', maintainer: 'Outcome Factory maintainers', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
+    name: 'local', setsPriority: true, stage: 'stable', maintainer: 'Outcome Factory maintainers', parentJob, defaultJob, // the config's job names; the controller, the review filing step and the goal command read them
     async pull() { return []; },
     async comment(id, text) { db.addEntry({ ticket: id, kind: 'finding', body: { text, by: 'engine' } }); },
     async create(t) {

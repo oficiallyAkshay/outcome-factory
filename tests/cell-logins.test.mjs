@@ -140,9 +140,9 @@ test('a repository key with commas reaches the job unchanged, and a login never 
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-logins-'));
 	const secrets = [], logs = [];
 	const program = "const fs = require('fs'); fs.writeFileSync(process.env.TMPDIR + '/seen', process.env.BENCH_LOGINS); process.stdout.write(JSON.stringify({ result: 'the login is value-login-a' }))";
-	const checkouts = { names: () => ['app'], prepare: async () => ({ dir, env: {}, finish: async () => ({ pushRefused: 'no', patch: '+value-login-a' }) }) };
+	const checkouts = { prepare: async () => ({ dir, env: {}, finish: async () => ({ pushRefused: 'no', patch: '+value-login-a' }) }) };
 	const service = createService({
-		config: { stateDir: path.join(dir, 'state'), scratch: dir, slots: 1, repoKeys: { app: ['BENCH_LOGINS'] } }, token: 'service-token', checkouts, keys: keyProvider(env), secrets,
+		config: { stateDir: path.join(dir, 'state'), scratch: dir, slots: 1, repoKeys: { app: ['BENCH_LOGINS'] }, service: { repos: { app: 'acme/app' } } }, token: 'service-token', checkouts, keys: keyProvider(env), secrets,
 		env: { PATH: process.env.PATH, TMPDIR: dir }, command: [process.execPath, '-e', program, '--'], health: async () => { throw new Error('value-login-a'); }, preflight: async () => [], log: l => logs.push(l),
 	});
 	secrets.push('value-login-a'); // read after the service was made, as with a late key server

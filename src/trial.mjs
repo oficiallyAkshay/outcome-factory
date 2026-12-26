@@ -12,7 +12,8 @@ import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
 export const CHANGES = ['jobs', 'watcher', 'changes', 'reader'];
-export const DAY_MS = 24 * 3600 * 1000;
+import { DAY } from './time.mjs';
+export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.

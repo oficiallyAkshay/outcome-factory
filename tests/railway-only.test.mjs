@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { seats, roomHere, roomFar, burstOk } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
-import { markHere } from '../adapters/agent/here.mjs';
+import { needsOf } from '../src/needs.mjs';
 import { CELL } from '../src/burst.mjs';
 import { refuseRepoKeys } from '../src/config.mjs';
 import { engineSheet, composed, fromRunner } from '../src/sheets.mjs';
@@ -21,7 +21,7 @@ test('a new pick of a Railway-only repository waits for a cell though the other 
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
   assert.equal(seats(db, { remote, total })(t), null);
   assert.equal(seats(db, { remote, total }).only(t), false);
-  assert.equal(seats(db, { remote, total }).railwayOnly(t), true);
+  assert.match(seats(db, { remote, total }).why(t), /^needs repo:bench, which only a Railway cell has, and no slot is free there/);
   cell(db);
   assert.equal(seats(db, { remote, total })(t), 'burst');
 });
@@ -29,14 +29,14 @@ test('a new pick of a Railway-only repository waits for a cell though the other 
 test('a repository that is not named is placed as before', () => {
   const db = open(':memory:'), t = ticket(db, 'P1', 'plain');
   assert.equal(seats(db, { remote, total })(t), 'remote');
-  assert.equal(seats(db, { remote, total }).railwayOnly(t), false);
+  assert.deepEqual(needsOf(db, t, remote), []);
   const own = ticket(db, 'O1', 'other');
   assert.equal(seats(db, { remote, total })(own), 'local');
 });
 
 test('a mark that keeps a ticket here, or a refused cell job, never sends a Railway-only ticket to a machine', () => {
   const db = open(':memory:'), t = ticket(db, 'B1', 'bench');
-  markHere(db, 'B1', 'its job runner refused the step (x)', 'runner');
+  db.kv('here:B1', 'its job runner refused the step (x)');
   db.kv('nocell:B1', 'the cell refused the job');
   cell(db);
   assert.equal(burstOk(db, t, remote), true);

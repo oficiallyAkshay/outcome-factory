@@ -1,13 +1,13 @@
 // `outcome-factory stops --hours <n> --repeats`: one number for how often a ticket started again with nothing changed
 // (src/restart-gate.mjs). The goal is 0. Each part is computed again from the stored runs, entries and tickets.
 import { partsOf, ownerInputAfter } from './inputs.mjs';
-import { ENDED_RUN } from './stage.mjs';
+import { ENDED_RUN, CLOSED_STAGE } from './stage.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
 import { HOUR } from './time.mjs';
+import { OWN_CLOCK, SIDE_JOBS } from './job-kinds.mjs';
 
-export const SIDE = ['filing', 'report', 'posthog-watch', 'proof-check']; // the jobs on their own clocks (src/router.mjs SIDE_JOBS): never judged or counted
 
-const judged = r => !SIDE.includes(r.job);
+const judged = r => !OWN_CLOCK.has(r.job); // a job on its own clock is never judged or counted
 const startedIn = (db, since) => db.runs().filter(r => r.started >= since && judged(r));
 
 // The run of the same job that ended before this run started.
@@ -28,13 +28,13 @@ export function bearsOut(db, r) {
   if (rule === 'f') return ownerInputAfter(db, r.ticket, p.ended ?? 0);
   if (rule === 'b') {
     const named = stop?.on ?? [];
-    return named.length > 0 && named.every(id => { const e = db.entries(id, 'stage').filter(x => ['done', 'stopped'].includes(x.body?.stage)).at(-1); return !!e && e.at > p.ended && e.at <= r.started; });
+    return named.length > 0 && named.every(id => { const e = db.entries(id, 'stage').filter(x => CLOSED_STAGE.includes(x.body?.stage)).at(-1); return !!e && e.at > p.ended && e.at <= r.started; });
   }
   if (rule === 'c') {
     if (p.end_reason !== 'withdrawn') return true;
     if (p.withdrawn_by === 'waits' || p.withdrawn_by === 'fix') return false;
     if (p.withdrawn_by === 'order' && stop) {
-      const tk = db.ticket(r.ticket) ?? {}, held = db.runs().filter(x => x.id !== r.id && x.lane === r.lane && judged(x) && x.started <= r.started && (x.ended == null || x.ended > r.started)).length;
+      const tk = db.ticket(r.ticket) ?? {}, held = db.runs().filter(x => x.id !== r.id && x.lane === r.lane && !SIDE_JOBS.has(x.job) && x.started <= r.started && (x.ended == null || x.ended > r.started)).length;
       // A holder ended, a person's order moved the ticket, or a slot was free when it started (the count rose).
       return (stop.on ?? []).some(id => !OPEN_RUN.includes(db.run(id)?.state)) || stop.rank !== (tk.rank ?? 0) || stop.priority !== (tk.priority ?? 0) || held < (stop.slots ?? 0);
     }

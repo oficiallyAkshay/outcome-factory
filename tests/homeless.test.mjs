@@ -1,4 +1,4 @@
-// A ticket nothing would ever run is named in one alarm once its grace passes (owner, 2026-12-19).
+// A ticket nothing would ever run is named in one alarm once its grace passes.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';

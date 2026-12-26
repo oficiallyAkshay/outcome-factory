@@ -182,16 +182,6 @@ export function refusalLines(stops = [], { tip, upstream } = {}) {
   return out;
 }
 
-// The commits of a stop whose only hits are a private word in a commit's author or committer: { <commit id>: Set of 'author' and
-// 'committer' }. Null when anything else stops too (a message, a file, the branch name, another rule): then the change itself must
-// change, which is the build's work. The engine clears these alone, with every file as it is (src/engine.mjs screened, push).
-export function identityHits(stops = []) {
-  const lines = stops.flatMap(s => s.lines.map(l => ({ ...l, rule: s.rule })));
-  if (!lines.length || !lines.every(l => l.rule === 'private-words' && l.commit && ['(commit author)', '(commit committer)'].includes(l.path))) return null;
-  const out = {};
-  for (const l of lines) (out[l.commit] ??= new Set()).add(FIELD[l.path]);
-  return out;
-}
 // Is a hit in a commit the branch already holds? A push sends every commit, so only a rewrite of the branch (an amend, a squash)
 // clears it, and that needs a force push: the build that does it runs on the engine machine (src/runner.mjs redo, rewrites).
 export const inCommit = (stops = []) => stops.some(s => s.lines.some(l => l.commit));
@@ -203,7 +193,10 @@ export const found = (words, s) => [...new Set(words.flatMap(w => { const g = ne
 export const GENERIC = 'a private repository';
 export const generalize = (text, words = []) => words.reduce((t, w) => t.replace(new RegExp(w.source, w.flags.includes('g') ? w.flags : `${w.flags}g`), GENERIC), String(text ?? ''));
 
-export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => [l.path, l.sign, l.text])]))).digest('hex');
+export const approvalKey = stops => createHash('sha256').update(JSON.stringify(stops.map(s => [s.rule, s.lines.map(l => (l.pushed ? [l.path, l.sign, l.text, 'pushed'] : [l.path, l.sign, l.text]))]))).digest('hex');
+
+// A stop that only the protected-path rule raised: the one stop of an agent's push that the owner may let through (src/questions.mjs).
+export const protectedOnly = stops => stops?.length > 0 && stops.every(s => s.rule === 'protected');
 
 export function screenState(screen = {}) {
   let words;

@@ -13,6 +13,13 @@ export const STEP_MAX = 200;
 export const STEPS_MAX = 1000;
 export const BUILT_IN_KINDS = Object.freeze(['mechanical', 'judgment']);
 
+// The address of a GitHub repository, owner/name. GitHub reads it without regard to case, so two are compared in lower case.
+const ADDRESS_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+export const validAddress = a => typeof a === 'string' && ADDRESS_RE.test(a) && !/\/\.{1,2}$|\.git$/i.test(a);
+export const sameAddress = (a, b) => validAddress(a) && validAddress(b) && a.toLowerCase() === b.toLowerCase();
+/** CELL_REPOS, { short name: owner/name }. It is optional: with none, a job must give its address. */
+export const repoList = env => JSON.parse(String(env.CELL_REPOS ?? '').trim() || '{}') ?? {};
+
 let count = 0;
 export function stateFolder(dir) {
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -60,4 +67,38 @@ export function exec(cmd, args, { env = process.env, input, timeoutMs = 60_000, 
 		child.stdin.end(input ?? '');
 		if (signal?.aborted) stop(); else signal?.addEventListener('abort', stop, { once: true });
 	});
+}
+
+// The processes a job left behind: those whose environment holds `mark` (NAME=value, its value is of one job only), all they started,
+// and the rest of their process groups. A program put in the background leaves the job's own group and loses its parent, so neither
+// finds it. macOS hides the environment of its own programs (a shell, tee); the group brings those in. Reads environments, prints none.
+export async function leftBy(mark, { env = process.env, run = exec, platform = process.platform } = {}) {
+	const mac = platform === 'darwin';
+	const r = await run('ps', mac ? ['-A', '-E', '-ww', '-o', 'pid=,ppid=,pgid=,command='] : ['-A', '-o', 'pid=,ppid=,pgid='], { env, timeoutMs: 15_000 });
+	const all = r.stdout.split('\n').map(l => /^\s*(\d+)\s+(\d+)\s+(\d+)(.*)$/.exec(l)).filter(Boolean).map(m => ({ pid: +m[1], ppid: +m[2], group: +m[3], text: m[4] }));
+	const holds = p => {
+		if (mac) return `${p.text} `.includes(` ${mark} `);
+		try { return fs.readFileSync(`/proc/${p.pid}/environ`, 'utf8').split('\0').includes(mark); } catch { return false; }
+	};
+	const own = all.find(p => p.pid === process.pid)?.group;
+	const found = new Set(all.filter(p => p.pid !== process.pid && holds(p)).map(p => p.pid));
+	for (let size = -1; size !== found.size;) {
+		size = found.size;
+		const groups = new Set(all.filter(p => found.has(p.pid) && p.group !== own && p.group > 1).map(p => p.group));
+		for (const p of all) if (p.pid !== process.pid && (found.has(p.ppid) || groups.has(p.group))) found.add(p.pid);
+	}
+	return [...found];
+}
+
+// Ends them: SIGTERM, then SIGKILL after the grace. Gives how many there were.
+export async function endLeft(mark, { graceMs = 2000, ...options } = {}) {
+	const first = await leftBy(mark, options);
+	const send = (pids, sig) => { for (const pid of pids) try { process.kill(pid, sig); } catch { /* gone */ } };
+	send(first, 'SIGTERM');
+	for (let round = 0, left = first; left.length && round < 3; round++) {
+		await new Promise(r => setTimeout(r, graceMs));
+		left = await leftBy(mark, options);
+		send(left, 'SIGKILL');
+	}
+	return first.length;
 }

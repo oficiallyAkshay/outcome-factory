@@ -1,10 +1,11 @@
 // A free remote slot is kept only for a waiting run that may take it (src/controller.mjs `lacking`): runs kept for this machine hold
 // none. Live, 2026-12-23: nine waiting runs that run only here kept both slots of the other machine empty from every new build.
+import { recordNeed } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, HERE, PLACE } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 
@@ -25,14 +26,14 @@ function rig(db, guard, said = []) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 }, remote: true });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    if (here) db.kv(`${HERE}${id}`, 'its step needs the Mac screen');
+    if (here) recordNeed(db, id, ['signed-in-browser'], { why: 'its step needs the Mac screen' });
     return `${id}#1`;
   };
   const holder = (id, where) => {
     db.upsertTicket(T(id));
-    db.kv(`${HERE}${id}`, 'a step needs the Mac screen');
+    recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
-    if (where === 'remote') { db.kv(`${PLACE}${id}#1`, 'remote'); db.kv(`${HERE}${id}`, null); }
+    if (where === 'remote') { db.kv(`${PLACE}${id}#1`, 'remote'); db.kvDelete(`need:${id}`); }
     return `${id}#1`;
   };
   return { ctl, waiting, holder };
@@ -64,7 +65,7 @@ function burstRig(said = [], cellUp = true) {
   const holder = (id, where) => {
     db.upsertTicket(T(id, { parent: 'H', outcome: 'H', intent: 'open', blockers: [] }));
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'side', ttl: 60_000, runbook: build }));
-    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); else db.kv(`${HERE}${id}`, 'a step needs the Mac screen');
+    if (where === 'remote') db.kv(`${PLACE}${id}#1`, 'remote'); else recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' });
     return `${id}#1`;
   };
   return { db, ctl, ends, holder };

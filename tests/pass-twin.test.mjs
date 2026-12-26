@@ -27,8 +27,9 @@ const FAULTS = {
   },
 };
 
+const SEED = { 'a late question': 4 }; // the changes of seed 1 make the engine ask nothing
 for (const [name, wrap] of Object.entries(FAULTS)) test(`the harness finds ${name}`, { timeout: TIMEOUT }, async () => {
-  const { diff } = await twin({ seed: 1, changes: 300, left: EVERY, right: { wrap: wrap() } });
+  const { diff } = await twin({ seed: SEED[name] ?? 1, changes: 300, left: EVERY, right: { wrap: wrap() } });
   assert.notEqual(diff, null, `${name} was not found`);
   console.log(`twin, ${name}: found at change ${diff.change} (${diff.name}) in ${diff.what}`);
 });

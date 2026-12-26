@@ -1,0 +1,1 @@
+A command source of a proof keeps the indent of a script line that starts with a GNU tar option on a Mac. Before, the engine took the blanks before that option with it, so the line could lose its place in the script and the proof could not be read.

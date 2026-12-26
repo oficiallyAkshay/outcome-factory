@@ -5,12 +5,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, redact } from '../cell/receiver/index.mjs';
-import { poolConfig } from '../cell/receiver/main.mjs';
-import { exec } from '../cell/receiver/lib.mjs';
+import { createService, keyNames, redact } from '../cell/receiver/index.mjs';
+import { poolConfig, slotLimits } from '../cell/receiver/main.mjs';
+import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
+import { sheet } from '../cell/receiver/sheet.mjs';
 
 const TOKEN = 'service-token-for-tests';
-const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_KEYS: 'x' };
+const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value', CELL_KEYS: 'x' };
 // Plays `poolshark run`: what the prompt says it does; the hook runs as Claude Code would run it.
 const FAKE = `
 const fs = require('fs'), { spawnSync, spawn } = require('child_process');
@@ -18,8 +19,17 @@ const prompt = fs.readFileSync(0, 'utf8').split('\\n').pop();
 const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JOB_SETTINGS)); return spawnSync('sh', ['-c', s.hooks[event.hook_event_name][0].hooks[0].command], { input: JSON.stringify(event), encoding: 'utf8' }).stdout; };
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
 if (prompt === 'env') done(JSON.stringify(process.env));
+else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
+else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
 else if (prompt === 'stubborn') { process.on('SIGTERM', () => {}); fs.writeFileSync(process.env.TMPDIR + '/pid', String(process.pid)); setInterval(() => {}, 1000); }
+else if (prompt.startsWith('leave ')) {
+	// As an agent's shell does it: a group of its own, a child in it, and a parent that ends.
+	const code = "process.on('SIGTERM', () => {}); const c = require('child_process').spawn('sleep', ['300'], { stdio: 'ignore' }); require('fs').writeFileSync(process.argv[1], process.pid + ' ' + c.pid); setInterval(() => {}, 1000);";
+	const file = process.env.TMPDIR + '/' + prompt.slice(6);
+	spawn(process.execPath, ['-e', code, file], { detached: true, stdio: 'ignore' }).unref();
+	const wait = setInterval(() => { if (fs.existsSync(file)) { clearInterval(wait); if (prompt === 'leave b') setInterval(() => {}, 1000); else done('left'); } }, 20);
+}
 else if (prompt === 'steps') {
 	const transcript = process.env.TMPDIR + '/transcript';
 	fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Looking\\nnow' }] } }) + '\\n');
@@ -36,14 +46,13 @@ async function start(t, over = {}) {
 	const work = path.join(dir, 'work');
 	fs.mkdirSync(work);
 	const checkouts = {
-		names: () => ['app'],
-		prepare: async ({ repo }) => ({ dir: work, env: { FROM_CHECKOUT: repo }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
+		prepare: async ({ address }) => over.refuse ?? ({ dir: work, env: { FROM_CHECKOUT: address }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
 	};
 	let loads = 0;
 	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
-	const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
-	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: { app: ['APP_KEY'] } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: 7, poolshark: '0.10.6', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
+	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
+	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -58,13 +67,13 @@ async function start(t, over = {}) {
 
 test('health and version need no token; every other route does', async t => {
 	const s = await start(t);
-	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, protocol: 1 });
+	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, version: '7.2.1', protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true });
 	const health = await s.call('/health', undefined, { authorization: '' });
-	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, poolshark: '0.10.6' }]);
+	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, version: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
 	const no = await s.call('/repos', undefined, { authorization: 'Bearer wrong' });
 	assert.deepEqual([no.status, no.json.ok], [401, false]);
 	assert.deepEqual((await s.call('/repos')).json, { repos: ['app'] });
-	assert.deepEqual((await s.call('/room')).json, { room: true });
+	assert.deepEqual((await s.call('/room')).json, { room: true, slots: { limit: 2, inUse: 0 }, callSlots: null });
 	assert.equal((await s.call('/repos', undefined, { 'x-protocol-version': '2' })).status, 426);
 	assert.equal((await s.run('hi', {}, )).status, 202);
 	assert.equal((await s.call('/run', { kind: 'judgment', prompt: 'p', detach: true }, { 'x-cell-version': '99' })).status, 202);
@@ -97,10 +106,86 @@ test('a job gets only the allowed environment, the checkout additions and its ke
 	assert.equal(plain.APP_KEY, undefined);
 	for (const name of Object.keys(SECRETS)) assert.equal(plain[name], undefined, name);
 	const repo = await env({ repo: 'app', branch: 'work' });
-	assert.equal(repo.FROM_CHECKOUT, 'app');
+	assert.equal(repo.FROM_CHECKOUT, 'acme/app');
 	assert.ok(repo.APP_KEY);
 	assert.equal(s.loads(), 2);
 	assert.equal(s.finished.at(-1).stopped, false);
+});
+
+test('the address of a job is cloned, listed or not; a bad one is a 400; with no list the address is needed', async t => {
+	const s = await start(t);
+	const from = async more => JSON.parse((await s.end((await s.run('env', { repo: 'app', branch: 'work', ...more })).json.jobId)).json.result).FROM_CHECKOUT;
+	assert.equal(await from({ address: 'rival/app' }), 'rival/app');
+	assert.equal(await from({ repo: 'new', address: 'acme/.github' }), 'acme/.github');
+	for (const address of ['', null, 7, ['acme/app'], 'app', 'acme/', '/app', 'acme/.', 'acme/..', 'acme/app.git', 'acme/.git', '-acme/app', 'ac.me/app', 'acme/a b', 'acme/a;id', 'acme/$(id)', 'acme/app\n', 'acme/app/x', 'https://github.com/acme/app', `${'a'.repeat(40)}/app`, `acme/${'a'.repeat(101)}`]) {
+		const no = await s.run('x', { repo: 'app', branch: 'work', address });
+		assert.deepEqual([no.status, no.json.code], [400, 'bad-address'], JSON.stringify(address));
+	}
+	assert.equal(validAddress(`${'a'.repeat(39)}/${'a'.repeat(100)}`), true);
+	assert.equal((await s.run('x', { address: 'acme/app' })).status, 400);
+	assert.equal((await s.run('x', { address: 'acme/app', repo: 'a b', branch: 'work' })).status, 400);
+
+	const any = await start(t, { repos: {} });
+	assert.deepEqual((await any.call('/repos')).json, { repos: [] });
+	assert.equal((await any.run('x', { repo: 'app', branch: 'work', address: 'acme/app' })).status, 202);
+	const no = await any.run('x', { repo: 'app', branch: 'work' });
+	assert.deepEqual([no.status, no.json.code], [400, 'repo-not-listed']);
+	assert.match(no.json.error, /repo must be one of \(none\).*must give the address/);
+	const wrong = await start(t, { repos: { app: 'app' } });
+	assert.match((await wrong.run('x', { repo: 'app', branch: 'work' })).json.error, /does not give app as owner\/name/);
+});
+
+test("one repository's keys go by the address that is cloned, never by the short name a job sends", async t => {
+	const repos = { app: 'acme/app', tool: 'acme/tool' };
+	const names = (repoKeys, address, list = repos) => keyNames({ keys: ['ALL'], repoKeys, service: { repos: list } }, address).slice(1);
+	const both = { app: ['SHORT'], 'Acme/App': ['FULL'] };
+	assert.deepEqual(names(both, 'acme/app'), ['SHORT', 'FULL']);
+	assert.deepEqual(names(both, 'ACME/aPP'), ['SHORT', 'FULL']);
+	for (const address of ['rival/app', 'acme/tool', 'acme/app2', 'acme/ap', 'app', 'app/app', 'acme/app/', undefined, null, '', '__proto__', 'constructor']) assert.deepEqual(names(both, address), [], String(address));
+	// A short name the list does not map, maps elsewhere or maps to no address gives nothing.
+	for (const list of [{}, null, { app: 'rival/app' }, { app: 'app' }, { app: undefined }]) assert.deepEqual(names({ app: ['SHORT'] }, 'acme/app', list), []);
+	assert.deepEqual(names({ constructor: ['A'], toString: ['B'] }, 'acme/app'), []);
+	// An entry with a slash is an address, also when the list has the same text as a short name.
+	assert.deepEqual(names({ 'rival/app': ['R'] }, 'acme/app', { 'rival/app': 'acme/app' }), []);
+	assert.deepEqual(names({ 'acme/app': ['CELL_TOKEN', 'OP_CONNECT_TOKEN'] }, 'acme/app'), []);
+
+	const s = await start(t, { repoKeys: { app: ['SHORT_KEY'], 'acme/app': ['FULL_KEY'] } });
+	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['SHORT_KEY', 'FULL_KEY'].filter(k => k in e); };
+	assert.deepEqual(await got({ repo: 'app' }), ['SHORT_KEY', 'FULL_KEY']);
+	assert.deepEqual(await got({ repo: 'other-name', address: 'Acme/App' }), ['SHORT_KEY', 'FULL_KEY']);
+	assert.deepEqual(await got({ repo: 'app', address: 'rival/app' }), []);
+	assert.deepEqual(await got({ repo: 'acme/app', address: 'rival/app' }), []);
+});
+
+test('a job keeps the address it began with: sent again, waited on, cancelled and after a restart', async t => {
+	const s = await start(t);
+	const jobId = 'aaaabbbbcccc', first = { repo: 'app', branch: 'work', address: 'rival/app', jobId };
+	assert.equal((await s.run('sleep', first)).status, 202);
+	while (JSON.parse(fs.readFileSync(path.join(s.config.stateDir, 'jobs', `${jobId}.json`), 'utf8')).state !== 'running') await new Promise(r => setTimeout(r, 20));
+	assert.equal((await s.run('sleep', { ...first, address: 'acme/app' })).json.seen, true);
+	assert.equal((await s.call(`/jobs/${jobId}`)).json.address, 'rival/app');
+	// A receiver that starts on the same records with another list.
+	const stateDir = path.join(s.dir, 'again');
+	fs.cpSync(path.join(s.config.stateDir, 'jobs'), path.join(stateDir, 'jobs'), { recursive: true });
+	createService({ config: { ...s.config, stateDir, service: { repos: { app: 'acme/new' } } }, token: TOKEN });
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${jobId}.json`), 'utf8')).body.address, 'rival/app');
+	await s.call(`/jobs/${jobId}/cancel`, {});
+	const end = await s.end(jobId);
+	assert.deepEqual([end.json.state, end.json.address], ['cancelled', 'rival/app']);
+});
+
+test('a refused checkout is the answer of the job, with its code', async t => {
+	const s = await start(t, { refuse: { code: 'repo-not-readable', error: 'cannot read acme/app' } });
+	const { jobId } = (await s.run('x', { repo: 'app', branch: 'work' })).json, got = await s.end(jobId);
+	assert.deepEqual([got.status, got.json], [422, { jobId, error: 'cannot read acme/app', code: 'repo-not-readable', address: 'acme/app' }]);
+});
+
+test('the list is optional, and a sheet without one names no repositories', () => {
+	for (const CELL_REPOS of [undefined, '', ' ', '{}', 'null']) {
+		assert.deepEqual(repoList({ CELL_REPOS }), {});
+		assert.equal('repos' in sheet({ env: { CELL_REPOS } }), false);
+	}
+	assert.deepEqual(sheet({ env: { CELL_REPOS: '{"b":"acme/b","a":"acme/a"}' } }).repos, ['a', 'b']);
 });
 
 test('steps arrive on a held poll, redacted and short; a message reaches the running agent', async t => {
@@ -132,6 +217,70 @@ test('a stop kills a job that ignores SIGTERM, saves its work and says cancelled
 	assert.equal((await s.call(`/jobs/${id}/cancel`, {})).json.state, 'already-done');
 });
 
+const COMMIT = 'c'.repeat(40);
+const cancelled = async (s, over = {}) => {
+	const id = (await s.run('sleep', { repo: 'app', branch: 'work', ...over })).json.jobId;
+	while ((await s.call(`/jobs/${id}`)).json.status !== 'running') await new Promise(r => setTimeout(r, 10));
+	return { id, ask: (query = '') => s.call(`/jobs/${id}/cancel${query}`, {}) };
+};
+
+test('what a job left in the background ends with the job, and the work of another job goes on', async t => {
+	const s = await start(t);
+	const pids = n => fs.readFileSync(path.join(s.dir, n), 'utf8').split(' ').map(Number);
+	const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	const send = async prompt => { const r = await s.run(prompt, { repo: 'app', address: 'acme/app', branch: 'work' }); assert.equal(r.status, 202, JSON.stringify(r.json)); return r.json.jobId; };
+	const other = await send('leave b');
+	while (!fs.existsSync(path.join(s.dir, 'b')) || pids('b').length < 2) await new Promise(r => setTimeout(r, 20));
+	const r = await s.end(await send('leave a'));
+	assert.deepEqual([r.json.exitCode, r.json.result], [0, 'left']);
+	assert.deepEqual(pids('a').map(alive), [false, false], 'its background program and the child of that are gone');
+	assert.deepEqual(pids('b').map(alive), [true, true], 'the other job still has its own');
+	await s.call(`/jobs/${other}/cancel`, {});
+	await s.end(other);
+	assert.deepEqual(pids('b').map(alive), [false, false]);
+});
+
+test('a cancel waits until the work is saved; two at once, a later one and the status give the same words, also after a restart', async t => {
+	let ended = false;
+	const s = await start(t, { finish: async () => { await new Promise(r => setTimeout(r, 200)); ended = true; return { saved: COMMIT, note: 'pushed' }; } });
+	const { id, ask } = await cancelled(s);
+	const both = await Promise.all([ask().then(r => (assert.equal(ended, true), r)), ask()]);
+	for (const r of both) assert.deepEqual([r.status, r.json], [200, { jobId: id, state: 'cancelled', saved: COMMIT }]);
+	assert.equal(s.finished.length, 1, 'saved once');
+	assert.deepEqual((await ask()).json, { jobId: id, state: 'already-done', saved: COMMIT });
+	assert.equal((await s.call(`/jobs/${id}`)).json.saved, COMMIT);
+	// The same store read by a receiver that starts again.
+	const again = createService({ config: s.config, token: TOKEN });
+	await new Promise(r => again.server.listen(0, '127.0.0.1', r));
+	t.after(() => again.close());
+	const r = await fetch(`http://127.0.0.1:${again.server.address().port}/jobs/${id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+	assert.deepEqual(await r.json(), { jobId: id, state: 'already-done', saved: COMMIT });
+});
+
+test('a cancel says nothing to save, or why the work was not saved, and never both', async t => {
+	const none = await cancelled(await start(t, { finish: () => ({ saved: null, nothing: true }) }));
+	assert.deepEqual((await none.ask()).json, { jobId: none.id, state: 'cancelled', saved: null, nothing: true });
+	const no = await cancelled(await start(t, { finish: () => ({ saved: null, unsaved: 'the push was refused with gh-value', pushRefused: 'refused' }) }));
+	assert.deepEqual((await no.ask()).json, { jobId: no.id, state: 'cancelled', saved: null, unsaved: 'the push was refused with [redacted]' });
+	const threw = await cancelled(await start(t, { finish: () => { throw new Error('disk gone'); } }));
+	const said = (await threw.ask()).json;
+	assert.deepEqual([said.saved, said.nothing], [null, undefined]);
+	assert.match(said.unsaved, /could not be saved: disk gone/);
+	const bare = await cancelled(await start(t), { repo: undefined, branch: undefined });
+	assert.equal((await bare.ask()).json.nothing, true);
+});
+
+test('a cancel over its limit answers as before, with no word of a save; the status has it once the job ended', async t => {
+	let free;
+	const s = await start(t, { holdMs: 100, finish: () => new Promise(r => { free = () => r({ saved: COMMIT }); }) });
+	const { id, ask } = await cancelled(s);
+	assert.deepEqual((await ask()).json, { jobId: id, state: 'cancelled' });
+	assert.deepEqual((await ask('?hold=0')).json, { jobId: id, state: 'cancelled' });
+	while (!free) await new Promise(r => setTimeout(r, 10));
+	free();
+	assert.equal((await s.end(id)).json.saved, COMMIT);
+});
+
 test('at capacity a POST is held for a slot, then 429 with no wait; a drain answers 503 with one', async t => {
 	const s = await start(t, { slots: 1, holdMs: 150 });
 	const id = (await s.run('sleep')).json.jobId;
@@ -143,6 +292,213 @@ test('at capacity a POST is held for a slot, then 429 with no wait; a drain answ
 	assert.ok(Number(no.headers.get('retry-after')) > 0);
 	await s.call(`/jobs/${id}/cancel`, {});
 	await drained;
+});
+
+// Waits until `want` is what /health says of the two limits: [jobs in use, calls in use].
+const using = async (s, want) => {
+	for (;;) {
+		const { slots, callSlots } = (await s.call('/health')).json;
+		if (slots.inUse === want[0] && (callSlots?.inUse ?? null) === want[1]) return { slots, callSlots };
+		await new Promise(r => setTimeout(r, 10));
+	}
+};
+const REPO = { repo: 'app', branch: 'work' };
+
+test('calls have slots of their own: a full kind never holds the other, and every status shows both', async t => {
+	const s = await start(t, { slots: 1, callSlots: 2, holdMs: 100 });
+	for (let i = 0; i < 2; i++) assert.equal((await s.run('sleep')).status, 202);
+	const full = await s.run('sleep');
+	assert.deepEqual([full.status, full.headers.get('retry-after'), full.json.error], [429, null, 'at capacity']);
+	const waiting = s.run('sleep');
+	assert.equal((await s.run('sleep', REPO)).status, 202, 'a job starts while a call waits');
+	assert.equal((await waiting).status, 429);
+	assert.deepEqual(await using(s, [1, 2]), { slots: { limit: 1, inUse: 1 }, callSlots: { limit: 2, inUse: 2 } });
+	assert.deepEqual((await s.call('/room')).json, { room: false, reason: 'at capacity', slots: { limit: 1, inUse: 1 }, callSlots: { limit: 2, inUse: 2 } });
+
+	const other = await start(t, { slots: 1, callSlots: 1, holdMs: 100 });
+	await other.run('sleep', REPO);
+	const job = other.run('sleep', REPO);
+	assert.equal((await other.run('sleep')).status, 202, 'a call starts while a job waits');
+	assert.equal((await job).status, 429);
+});
+
+test('waiting calls start in the order they came; one that hung up loses its place', async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 10_000 });
+	const first = (await s.run('sleep')).json.jobId;
+	const order = [], sent = [], gone = new AbortController();
+	const arrive = async work => { const before = s.service.waiting().callSlots; sent.push(work()); while (s.service.waiting().callSlots === before) await new Promise(r => setTimeout(r, 5)); };
+	const url = `http://127.0.0.1:${s.service.server.address().port}/run`;
+	await arrive(() => fetch(url, { method: 'POST', signal: gone.signal, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ kind: 'judgment', prompt: 'gone', jobId: 'aaaaaaaaaaaa' }) }).catch(() => order.push('gone')));
+	for (const n of ['one', 'two', 'three']) await arrive(() => s.run(n).then(r => { assert.equal(r.status, 202); order.push(n); }));
+	gone.abort();
+	while (s.service.waiting().callSlots !== 3) await new Promise(r => setTimeout(r, 5));
+	await s.call(`/jobs/${first}/cancel`, {});
+	await Promise.all(sent);
+	assert.deepEqual(order, ['gone', 'one', 'two', 'three']);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaaa')).status, 404);
+	await using(s, [0, 0]);
+});
+
+test('without callSlots a call takes a job slot; a limit of 0 is refused at once with its reason', async t => {
+	const shared = await start(t, { slots: 1, holdMs: 50 });
+	await shared.run('sleep');
+	assert.equal((await shared.run('sleep', REPO)).status, 429);
+	await using(shared, [1, null]);
+
+	const none = await start(t, { slots: 1, callSlots: 0 });
+	const no = await none.run('x');
+	assert.deepEqual([no.status, no.json.code, no.headers.get('retry-after')], [503, 'no-calls', null]);
+	assert.match(no.json.error, /takes no calls/);
+	assert.equal((await none.run('x', REPO)).status, 202);
+
+	const only = await start(t, { slots: 0, callSlots: 1 });
+	const job = await only.run('x', REPO);
+	assert.deepEqual([job.status, job.json.code], [503, 'calls-only']);
+	assert.equal((await only.end((await only.run('x')).json.jobId)).json.result, 'ok x');
+	assert.match((await only.call('/room')).json.reason, /takes only calls/);
+});
+
+test('a drain sends a waiting call away', async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 10_000 });
+	const id = (await s.run('sleep')).json.jobId, waits = s.run('sleep');
+	while (!s.service.waiting().callSlots) await new Promise(r => setTimeout(r, 5));
+	const drained = s.service.drain(), no = await waits;
+	assert.deepEqual([no.status, no.json.draining], [503, true]);
+	await s.call(`/jobs/${id}/cancel`, {});
+	await drained;
+});
+
+test('the limits are read from the variables', () => {
+	const of = (CELL_SLOTS, CELL_CALL_SLOTS) => slotLimits({ CELL_SLOTS, CELL_CALL_SLOTS });
+	assert.deepEqual([of(), of('3'), of('0'), of('3', ''), of('x')], [{ slots: 1 }, { slots: 3 }, { slots: 1 }, { slots: 3 }, { slots: 1 }]);
+	assert.deepEqual([of('3', '12'), of('3', '0'), of('0', '12'), of(undefined, '12')], [{ slots: 3, callSlots: 12 }, { slots: 3, callSlots: 0 }, { slots: 0, callSlots: 12 }, { slots: 1, callSlots: 12 }]);
+	for (const bad of ['-1', '1.5', 'many']) assert.throws(() => of('1', bad), /CELL_CALL_SLOTS must be a whole number/);
+});
+
+test('a call works in an empty folder of its own, gone after it, with no repository key and no shared build folder', async t => {
+	const s = await start(t, { callSlots: 2 });
+	const place = async (more = {}) => { const { jobId } = (await s.run('place', more)).json; return { jobId, ...JSON.parse((await s.end(jobId)).json.result) }; };
+	const [a, b] = await Promise.all([place(), place()]);
+	assert.notEqual(a.cwd, b.cwd);
+	for (const got of [a, b]) {
+		assert.equal(path.basename(got.cwd), got.jobId);
+		assert.deepEqual(got.files, []);
+		// Pool Shark is told the folder: without --cwd it uses one shared by every job.
+		assert.equal(fs.existsSync(got.args[got.args.indexOf('--cwd') + 1]), false);
+		assert.equal(path.basename(got.args[got.args.indexOf('--cwd') + 1]), got.jobId);
+		assert.deepEqual([got.env.APP_KEY, got.env.CARGO_TARGET_DIR, got.env.CLAUDE_CODE_DISABLE_CLAUDE_MDS], [undefined, undefined, '1']);
+	}
+	const { jobId } = (await s.run('sleep')).json;
+	const folder = path.join(s.config.scratch, 'jobs', jobId);
+	while (!fs.existsSync(folder)) await new Promise(r => setTimeout(r, 10));
+	await s.call(`/jobs/${jobId}/cancel`, {});
+	assert.deepEqual(fs.readdirSync(path.dirname(folder)), [], 'also after a stop');
+	assert.ok((await place(REPO)).env.CARGO_TARGET_DIR);
+	// What a restart cut off is removed at the next start.
+	fs.mkdirSync(folder, { recursive: true });
+	createService({ config: { ...s.config, stateDir: path.join(s.dir, 'again') }, token: TOKEN });
+	assert.equal(fs.existsSync(folder), false);
+});
+
+// The requests of Pool Shark's client (src/engine/remote.mjs) for a call: POST /run with these fields only, then GET ?steps=1 with no hold.
+test("a call in the words of Pool Shark's client: sent, read, refused by its status, stopped by its caller", async t => {
+	const s = await start(t, { slots: 1, callSlots: 1, holdMs: 100 });
+	const send = (jobId, prompt) => s.call('/run', { protocol: 1, jobId, kind: 'mechanical', prompt, detach: true, model: 'claude-x', timeoutMin: 5 });
+	const read = async jobId => { for (;;) { const r = await s.call(`/jobs/${jobId}?steps=1`); if (r.status !== 202) return r; assert.ok(['queued', 'running'].includes(r.json.status)); await new Promise(r => setTimeout(r, 20)); } };
+	const sent = await send('aaaaaaaaaaa1', 'hello');
+	assert.deepEqual([sent.status, sent.json.jobId], [202, 'aaaaaaaaaaa1']);
+	const got = await read('aaaaaaaaaaa1');
+	assert.deepEqual([got.status, got.json.jobId, got.json.exitCode, got.json.result, got.json.account], [200, 'aaaaaaaaaaa1', 0, 'ok hello', 1]);
+	assert.equal((await send('aaaaaaaaaaa1', 'hello')).json.seen, true);
+	// The client stops without a word: the call runs on in its slot until `poolshark cancel <id>`.
+	await send('aaaaaaaaaaa2', 'sleep');
+	await using(s, [0, 1]);
+	assert.equal((await send('aaaaaaaaaaa3', 'hello')).status, 429);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaa2/cancel', undefined, {})).status, 404);
+	assert.equal((await s.call('/jobs/aaaaaaaaaaa2/cancel', {})).json.state, 'cancelled');
+	assert.deepEqual([(await read('aaaaaaaaaaa2')).json.exitCode], [1]);
+	await using(s, [0, 0]);
+	// A caller that waits on the request itself stops the call by hanging up.
+	const ac = new AbortController();
+	const held = fetch(`http://127.0.0.1:${s.service.server.address().port}/run`, { method: 'POST', signal: ac.signal, headers: { authorization: `Bearer ${TOKEN}` }, body: JSON.stringify({ kind: 'judgment', prompt: 'sleep' }) }).catch(() => 'stopped');
+	await using(s, [0, 1]);
+	ac.abort();
+	assert.equal(await held, 'stopped');
+	await using(s, [0, 0]);
+	for (const more of [{ permissionMode: 'plan' }, { address: 'acme/app' }, { repo: 'app' }, { branch: 'work' }, { kind: 'review' }, { timeoutMin: 121 }, { model: '_x' }]) assert.equal((await s.run('x', more)).status, 400, JSON.stringify(more));
+});
+
+test('maxTokens and textOnly of a call reach Pool Shark; a malformed one is refused; a job with a repository is run as before', async t => {
+	const s = await start(t);
+	const args = async more => { const { jobId } = (await s.run('place', more)).json; return JSON.parse((await s.end(jobId)).json.result).args; };
+	const base = ['run', '--kind', 'judgment', '--json', '--caller', 'service', '--timeout', '15'];
+	assert.deepEqual((await args()).slice(0, -1), [...base, '--cwd']);
+	assert.deepEqual((await args({ maxTokens: 900 })).slice(0, -1), [...base, '--max-tokens', '900', '--cwd']);
+	// Pool Shark refuses --text-only with --cwd.
+	assert.deepEqual(await args({ textOnly: true, maxTokens: 900 }), [...base, '--max-tokens', '900', '--text-only']);
+	assert.deepEqual((await args({ ...REPO, textOnly: true, maxTokens: 900 })).slice(0, -1), [...base, '--cwd']);
+	for (const maxTokens of [0, -1, 1.5, '900', null, true, [], 1e300]) assert.match((await s.run('x', { maxTokens })).json.error, /maxTokens must be/, JSON.stringify(maxTokens));
+	for (const textOnly of [false, 'true', 1, null, {}]) {
+		const no = await s.run('x', { textOnly });
+		assert.deepEqual([no.status, no.json.error], [400, 'textOnly must be true when it is given'], JSON.stringify(textOnly));
+	}
+});
+
+test('the answer of a call holds the model, token counts and cost that were printed, and no others', async t => {
+	const s = await start(t);
+	const of = async more => { const { jobId, ...got } = (await s.end((await s.run('spent', more)).json.jobId)).json; return got; };
+	const plain = { lane: null, account: null, exitCode: 0, result: 'r', model: 'claude-x' };
+	assert.deepEqual(await of(), { ...plain, usage: { input_tokens: 12, output_tokens: 0 }, cost: 0.25 });
+	assert.deepEqual(await of(REPO), { ...plain, address: 'acme/app' });
+});
+
+test('a state read with waitMs ends with the job, not at a step, and answers at the end of its time', async t => {
+	const s = await start(t, { slots: 1 });
+	const steps = (await s.run('steps', { steps: true })).json.jobId;
+	while (!(await s.call(`/jobs/${steps}?steps=0`)).json.steps.length) await new Promise(r => setTimeout(r, 20));
+	const over = await s.call(`/jobs/${steps}?steps=0&waitMs=100`);
+	assert.deepEqual([over.status, over.json.status, over.json.held], [202, 'running', true]);
+	assert.ok(over.json.steps.length, 'the steps so far come with it');
+	const from = Date.now(), waits = s.call(`/jobs/${steps}?steps=0&waitMs=20000`);
+	while (!s.service.waiting().ends) await new Promise(r => setTimeout(r, 5));
+	await s.call(`/jobs/${steps}/message`, { text: 'end now' });
+	const got = await waits;
+	assert.deepEqual([got.status, got.json.exitCode], [200, 0]);
+	assert.match(got.json.result, /end now/);
+	assert.ok(Date.now() - from < 15_000, 'answered at the end of the job');
+	assert.equal((await s.call(`/jobs/${steps}?waitMs=20000`)).status, 200, 'a job that has ended is answered at once');
+	assert.equal((await s.call('/jobs/0123456789ab?waitMs=20000')).status, 404);
+});
+
+test('many waiting reads hold no slot, end together at a stop, and one that hung up is let go', async t => {
+	const s = await start(t, { slots: 1, callSlots: 2 });
+	const id = (await s.run('sleep')).json.jobId;
+	await using(s, [0, 1]);
+	const ends = async n => { while (s.service.waiting().ends !== n) await new Promise(r => setTimeout(r, 5)); };
+	// In groups: a Mac refuses more than 128 connections that arrive in one instant.
+	const reads = [];
+	while (reads.length < 200) { for (let i = 0; i < 50; i++) reads.push(s.call(`/jobs/${id}?waitMs=20000`)); await ends(reads.length); }
+	const url = `http://127.0.0.1:${s.service.server.address().port}/jobs/${id}?waitMs=20000`;
+	const gone = new AbortController();
+	const left = fetch(url, { signal: gone.signal, headers: { authorization: `Bearer ${TOKEN}` } }).catch(() => 'gone');
+	await ends(201);
+	gone.abort();
+	assert.equal(await left, 'gone');
+	await ends(200);
+	await using(s, [0, 1]);
+	assert.equal((await s.end((await s.run('hello')).json.jobId)).json.result, 'ok hello');
+	assert.equal((await s.call(`/jobs/${id}/cancel`, {})).json.state, 'cancelled');
+	for (const r of await Promise.all(reads)) assert.deepEqual([r.status, r.json.state], [200, 'cancelled']);
+	await using(s, [0, 0]);
+});
+
+test('an ended job is forgotten after 14 days', async t => {
+	const s = await start(t);
+	const stateDir = path.join(s.dir, 'again'), at = days => new Date(Date.now() - days * 86_400_000).toISOString();
+	fs.mkdirSync(path.join(stateDir, 'jobs'), { recursive: true });
+	for (const [id, days] of [['aaaaaaaaaaaa', 13], ['bbbbbbbbbbbb', 15]]) fs.writeFileSync(path.join(stateDir, 'jobs', `${id}.json`), JSON.stringify({ state: 'done', status: 200, body: {}, endedAt: at(days) }));
+	createService({ config: { ...s.config, stateDir }, token: TOKEN });
+	assert.deepEqual(fs.readdirSync(path.join(stateDir, 'jobs')), ['aaaaaaaaaaaa.json']);
 });
 
 test('the private list is asked for once, then stored', async t => {
@@ -165,6 +521,7 @@ test('a job a restart cut off is stored as failed and not run again', async t =>
 	const rec = JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', 'abcdefabcdef.json'), 'utf8'));
 	assert.deepEqual([rec.state, rec.body.exitCode], ['done', 1]);
 	assert.match(rec.body.reason, /restarted/);
+	assert.deepEqual([rec.body.saved, rec.body.nothing], [null, undefined], 'no save is claimed');
 });
 
 test('output is capped; key shapes are masked; the pool settings name one login source', async () => {

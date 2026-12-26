@@ -8,7 +8,7 @@ import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './fil
 import { childRefusal } from './board-facts.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 
-// The repository a ticket with none of its own takes (owner, 2026-12-10): a "Repository: <name>" line in its text, else its parent's,
+// The repository a ticket with none of its own takes: a "Repository: <name>" line in its text, else its parent's,
 // else the one shared by the tickets that serve its Done-when line, else the one shared by the tickets beside it. Only a name in
 // repos counts (null: any). None, or two that disagree: null.
 export function repoFrom(t, parent, beside, repos = null) {
