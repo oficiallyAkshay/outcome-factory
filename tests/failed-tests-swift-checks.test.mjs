@@ -29,3 +29,21 @@ test('a failed check of the mac job is named by its words, not by the word "line
 test('a FAIL line that names a path still names that path', () => {
   assert.deepEqual(failedTestsIn('FAIL tests/a.test.mjs'), [{ name: 'tests/a.test.mjs', file: 'tests/a.test.mjs' }]);
 });
+
+// The run record of a pull request whose test job ended with node's "failing tests:" block, where "test at <file>:L:C" sits on the line
+// before the failed test, long after the test's own first "✖" line.
+const NODE_LOG = [
+  '== test (24)',
+  '✖ with the reader of file names turned off, the table has a missed cell (3.586485ms)',
+  ...Array(30).fill('✔ another test (1ms)'),
+  'ℹ tests 466',
+  'ℹ fail 1',
+  '✖ failing tests:',
+  'test at test/planted-matrix.test.mjs:56:3',
+  '✖ with the reader of file names turned off, the table has a missed cell (3.586485ms)',
+  '  AssertionError [ERR_ASSERTION]: the line to turn off is in the source',
+].join('\n');
+
+test('a failed test is named with the file that node prints on the line before it', () => {
+  assert.deepEqual(failedTestsIn(NODE_LOG), [{ name: 'with the reader of file names turned off, the table has a missed cell', file: 'test/planted-matrix.test.mjs' }]);
+});
