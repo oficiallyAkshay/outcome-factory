@@ -1191,11 +1191,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
       const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
-      const running = absent.length > 0 && summarizeChecks(p.statusCheckRollup ?? []).pending.length > 0;
+      const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
+        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid,
         // Whether the host still holds an armed merge, and how many files differ from the base: undefined when the host did not say.
         ...('autoMergeRequest' in p && { armed: !!p.autoMergeRequest }), ...(Number.isInteger(p.changedFiles) && { changed: p.changedFiles }) };
     },
@@ -1421,6 +1421,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const { failing } = summarizeChecks(rollup);
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await rerunRun(id);
+    },
+    // A check that still runs an hour after the merge was held (a lost runner): its run is cancelled and started again, once for each head.
+    async restartStuck(number) {
+      const { pending } = summarizeChecks(await rollupOf(number));
+      const ids = new Set((await rollupOf(number) ?? []).filter(c => pending.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
+      for (const id of ids) {
+        await put('run.cancel', `cancel:${id}`, () => gh('run', 'cancel', id));
+        try { await put('run.restart', `restart:${id}`, () => gh('run', 'rerun', id)); } catch (e) { if (!ALREADY_RUNNING.test(String(e?.message ?? e))) throw e; }
+      }
+      return ids.size;
     },
     async ciUsage(number) {
       const head = (await prView(number, 'headRefOid'))?.headRefOid;
