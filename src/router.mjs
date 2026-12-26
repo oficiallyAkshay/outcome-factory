@@ -443,7 +443,7 @@ export function agentDone(db, r) {
 // A side job (its ticket's job) asks only for room under the limit of side jobs.
 // L.seat and L.holds give the free places and the place the waiting run holds (planState).
 export function fits(db, L, ticket, { alone = false } = {}) {
-  return planState(db, L, { resuming: new Set([ticket]), alone }).picks.some(p => p.ticket.id === ticket);
+  return planState(db, L, { resuming: new Set([ticket]), alone, lean: true }).picks.some(p => p.ticket.id === ticket);
 }
 
 // The runs that hold a slot: running, except a run that only re-checks a wait. The planner, the withdraw check and the
@@ -550,7 +550,7 @@ export const PLACE_ENTRIES = ['entries:question', 'entries:answer', 'entries#set
 const PLAN_TABLES = ['tickets', 'outcomes', 'lines', 'runs', 'steps', ...PLACE_ENTRIES, 'question_views', 'reports'];
 const HOLD_TABLES = [...PLAN_TABLES, 'intake']; // the marks of a run's place and wait (kv) are read by a hold, not by the shared parts
 const planMemos = new WeakMap();
-export const planBuilds = { n: 0, scanned: 0 }; // n: shared bases built; scanned: tickets the ready lists of all asks went over
+export const planBuilds = { n: 0, scanned: 0, ordered: 0 }; // n: shared bases built; scanned: tickets the ready lists of all asks went over; ordered: tickets the ready lists put in order
 const planMemo = (db, key, build, tables = PLAN_TABLES) => {
   if (!db.viewMemo) return build();
   const stamp = db.viewMemo(`planStamp:${tables.length}`, tables, () => ({}));
@@ -620,7 +620,7 @@ function baseOf(db, L, fresh, inc) {
 // The shared base is built once for each change of the board (planMemo), so the plans of ten waiting runs read the tickets and their
 // holds once. A run that goes on counts as Urgent through its open run (busy) in every plan; a ticket with no open run that would lift
 // Urgent only as a run that goes on gets a base of its own.
-function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set() } = {}) {
+function planState(db, L, { fresh = false, resuming = new Set(), alone = false, held = new Set(), lean = false } = {}) {
   let base;
   if (fresh) base = planMemo(db, `fresh:${JSON.stringify([L.lanes, L.pools])}`, () => baseOf(db, L, true, new Set()));
   else {
@@ -655,13 +655,18 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
   // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
   const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
-  planBuilds.scanned += pool.length;
-  const ready = pool.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
   let room = shared ? L.total + (L.spare ?? 0) - Object.values(off.size ? usage(db, L, B, running.filter(r => !off.has(r.ticket))) : used).reduce((n, x) => n + x, 0) : Infinity;
   let extra = shared ? L.extra ?? 0 : 0;
+  // lean (an ask for one run's slot reads picks only): a ticket that no pick can take is left out before the sort. A non-side ticket picks only
+  // in a lane with a free slot (used < cap) and, with the total full and no burst cell left, only on a burst cell (off). Slots in use only grow
+  // and room and extra only fall in the loops, so a ticket they would skip now they skip then too; the side jobs stay.
+  const mayPick = !lean ? () => true : t => { const at = B.route(t); return SIDE_JOBS.has(t.job) || (used[at] < cap[at] && (room > 0 || extra > 0 || off.has(t.id))); };
+  planBuilds.scanned += pool.length;
+  const ready = pool.filter(t => mayPick(t) && (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  planBuilds.ordered += ready.length;
   const picks = [], taken = new Set(), passed = new Map(), refused = new Map();
   // A ticket whose job is a side job (an outcome's review) takes no slot of its lane or of the total and no place of a machine: it is
   // picked in the same order while the limit of side jobs has room. A lane or pool with no slot still starts nothing.

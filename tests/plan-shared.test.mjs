@@ -79,3 +79,17 @@ test('an ask for one waiting run goes over the tickets that can start, not every
   const scanned = planBuilds.scanned - before;
   assert.ok(scanned <= ids.length * 50, `${scanned} tickets went over in 40 asks`);
 });
+
+test('an ask for a run in a full lane puts no ready ticket in order, and one with a free slot still picks it', () => {
+  const db = open(':memory:', { now: clock() });
+  const L = { key: 'repo', lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 2 }], pools: [], total: 2 };
+  for (let i = 0; i < 500; i++) db.upsertTicket({ id: `t-${i}`, source: 'test', job: 'build', repo: 'x', outcome: 'o1' });
+  const start = id => { db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x', outcome: 'o1' }); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
+  start('busy-1'); start('busy-2');
+  const r = start('w-0'); assert.ok(db.moveRun(r, ['running'], 'waiting'));
+  const before = planBuilds.ordered;
+  assert.equal(fits(db, L, 'w-0'), false, 'both slots are in use');
+  assert.equal(planBuilds.ordered - before, 0, 'the 500 ready tickets were not put in order');
+  const L2 = { ...L, lanes: [{ ...L.lanes[0], slots: 3 }], total: 3 };
+  assert.equal(fits(db, L2, 'w-0'), true, 'a free slot still goes to the waiting run');
+});
