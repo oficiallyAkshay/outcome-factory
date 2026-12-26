@@ -16,7 +16,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     let r = repos.get(key);
     if (!r) {
       const kept = Number(db.kv(HEARD_KEY + key) ?? NaN), lost = db.alarmed(ALARM_KEY + key).count > 0;
-      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, suspect: null, look: false, main: false, others: new Set(), wants: new Set(), ci: new Map(), named: new Set(), jobs: db.kv(JOBS_KEY + key) != null });
+      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, suspect: null, look: false, main: false, others: new Set(), runs: new Set(), wants: new Set(), ci: new Map(), named: new Set(), jobs: db.kv(JOBS_KEY + key) != null });
     }
     return r;
   }
@@ -49,7 +49,8 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
       const was = r.look;
       r.look = true;
       if (told.main) r.main = true;
-      if (told.others) for (const n of mine.length ? mine : r.wants) r.others.add(n);
+      // A message about main names no pull request because it means none.
+      if (told.others || mine.length || !told.main) for (const n of mine.length ? mine : r.wants) (told.others ? r.others : r.runs).add(n);
       if (!was) db.wakeSoon?.();
     },
     // The CI jobs and runs that may wait for a runner, as `job:<id>` or `run:<id>` -> { at, labels } (src/runner-fallback.mjs).
@@ -69,9 +70,11 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     toldMain: repo => of(repo).main,
     // The look takes what was told; one that failed gives it back.
     take(repo) { const r = of(repo), out = [...r.others]; r.look = false; r.others.clear(); return out; },
+    // The pull requests a message about a run may mean: their runs are read again even when all had ended.
+    takeRuns(repo) { const r = of(repo), out = [...r.runs]; r.runs.clear(); return out; },
     takeMain(repo) { of(repo).main = false; },
     giveBackMain(repo) { of(repo).main = true; },
-    giveBack(repo, others = []) { const r = of(repo); r.look = true; for (const n of others) r.others.add(n); },
+    giveBack(repo, others = [], runs = []) { const r = of(repo); r.look = true; for (const n of others) r.others.add(n); for (const n of runs) r.runs.add(n); },
     // A backup read found a change. since: the time from which a message would have told of it.
     suspect(repo, what, since) {
       const r = of(repo);
