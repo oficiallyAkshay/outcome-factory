@@ -10,9 +10,10 @@ import { isGate, faultFree } from './board-facts.mjs';
 import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
-import { HERE, NOCELL, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
+import { PLACE, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
-import { isAway, cellGone } from '../adapters/agent/cells.mjs';
+import { isAway, cellGone, staysHere } from '../adapters/agent/cells.mjs';
+import { lackWhy, OTHER, RAILWAY } from './may-host.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
@@ -746,10 +747,10 @@ function slotWhy(db, r, t, need, full) {
   if (SIDE_JOBS.has(r.job)) return full;
   if (need) return `waits: it ${need}`;
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway';
-  const stays = db.kv(`${PLACE}${r.id}`) === STAYS, here = db.kv(`${HERE}${t.id}`);
-  // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A stay with no
-  // reason on record (made before reasons were kept) shows the mark of its ticket, else that it stays.
-  const why = rewriteDue(db, t.id) ? REWRITE_WHY : stays ? db.kv(`${STAYWHY}${r.id}`) ?? (here ? `the other machine could not run its step: ${here}` : 'it stays on this machine') : here ? `the other machine could not run its step: ${here}` : null;
+  // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A lack of the
+  // other machine that an earlier try found (src/may-host.mjs lackWhy) says why the ticket is kept here too.
+  const lack = lackWhy(db, t, OTHER);
+  const why = rewriteDue(db, t.id) ? REWRITE_WHY : staysHere(db, r.id) ? db.kv(`${STAYWHY}${r.id}`) : lack ? `the other machine could not run its step: ${lack}` : null;
   const place = slotPlace(db, r);
   if (!why || isAway(db, r.id)) return `waits for a free slot to go on${place}`;
   const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
@@ -843,14 +844,14 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     }
     if (t.stage === 'running') {
       // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
-      // card says why, not only that it runs (adapters/agent/remote.mjs HERE).
-      const here = db.kv(`${HERE}${t.id}`);
+      // card says why, not only that it runs (src/may-host.mjs lackWhy).
+      const here = lackWhy(db, t, OTHER);
       const row = needRow(db, t.id); // a step named what it needs, and the run went to a machine that has it (src/needs.mjs)
       return here ? `running now on this machine: ${here}` : row ? `running now on a machine that has ${row.needs.join(', ')}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
     if (t.stage === 'waiting') return waitWhy(db, t, () => seat?.()?.why?.(t), () => sideFull(db, L));
-    const noCell = x => { const w = db.kv(`${NOCELL}${x.id}`); return w ? `; no Railway cell: ${w}` : ''; };
+    const noCell = x => { const w = lackWhy(db, x, RAILWAY); return w ? `; no Railway cell: ${w}` : ''; };
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
     if (hold?.code !== 'signed' && untiedNow(state().B, t)) return state().B.unplaced(t) ? UNPLACED_WHY : NO_LANE_WHY;

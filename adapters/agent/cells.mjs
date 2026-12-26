@@ -1,12 +1,14 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, FAILS, FAILS_IN_ROW, STAYWHY, BOUND } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
-// Is the run placed on the other machine or a burst cell now? A run that stays here (STAYS) is not.
-export const isAway = (db, id) => { const at = placeOf(db, id); return at !== null && at !== STAYS; };
+// Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
+export const isAway = (db, id) => placeOf(db, id) !== null;
+// Does the run stay on this machine for the rest of its steps? Its reason is kept (stayHere).
+export const staysHere = (db, id) => db.kv(`${STAYWHY}${id}`) !== null;
 
 // The run leaves the other machine or its burst cell: it holds no place there, and its end is no end on a burst cell (src/burst.mjs).
 export function leaveFar(db, runId) {
@@ -29,8 +31,7 @@ export function stayHere(db, runId, why = null, { bound = false } = {}) {
   if (!isAway(db, runId)) return false;
   if (bound) db.kv(`${BOUND}${runId}`, '1');
   leaveFar(db, runId);
-  db.kv(`${PLACE}${runId}`, STAYS);
-  if (why) db.kv(`${STAYWHY}${runId}`, String(why).slice(0, 500));
+  db.kv(`${STAYWHY}${runId}`, String(why ?? db.kv(`${STAYWHY}${runId}`) ?? 'it stays on this machine').slice(0, 500));
   db.kv(`${MOVED}${runId}`, db.now());
   return true;
 }
@@ -57,40 +58,6 @@ export function pushCheckFaults(text) {
   return lines.slice(Math.max(from, 0)).join('\n').slice(0, 1200);
 }
 export const PUSHFAULTS = 'pushfaults:'; // pushfaults:<ticket id> = the faults the push check gave; the next try's brief holds them
-
-// Once at the update: a run kept here because a push check's refusal was read as a rewritten branch goes back to its place rule.
-const WRONG_STAYS = 'fixed:pushcheck-stays';
-export function dropWrongStays(db) {
-  if (db.kv(WRONG_STAYS) !== null) return 0;
-  let n = 0;
-  for (const a of db.alarms()) {
-    if (!a.ticket || !/the job rewrote the branch/.test(a.text) || nonFastForward(a.text.split('The next try runs on this machine.')[1])) continue;
-    for (const r of db.runsOf(a.ticket)) if (db.kv(`${PLACE}${r.id}`) === STAYS) { db.kvDelete(`${PLACE}${r.id}`); n++; }
-  }
-  db.kv(WRONG_STAYS, String(db.now()));
-  return n;
-}
-
-// Once at the update: a run kept here only because a left-over file (a picture, a cache) or long notes could not go to the other
-// machine goes back to its place rule. The notes of its stay hold only those reasons; any other stay (a rewritten branch, a screen
-// stop, a limit) has its own note or mark and stays.
-const LEFTOVER_STAYS = 'fixed:leftover-stays-2';
-const LEFTOVER = /is kept outside the commit and is no note|saved note .* cannot be read here|is not text, so it cannot go to the other machine|saved notes are \d+ bytes( \(\d+ compressed\))?, over the/;
-// rewriteDue: src/rewrite-due.mjs, passed in because an adapter imports only leaves.
-export function dropLeftoverStays(db, rewriteDue) {
-  if (db.kv(LEFTOVER_STAYS) !== null) return 0;
-  let n = 0;
-  for (const key of db.kvKeys(PLACE)) {
-    if (db.kv(key) !== STAYS) continue;
-    const run = key.slice(PLACE.length), ticket = db.run(run)?.ticket;
-    if (!ticket || db.kv(`${HERE}${ticket}`) !== null || rewriteDue(db, ticket)) continue;
-    const notes = db.entries(ticket, 'note').filter(e => String(e.key).startsWith(`stays-here:${run}:`));
-    if (!notes.length || !notes.every(e => LEFTOVER.test(String(e.body?.text ?? '')))) continue;
-    db.kvDelete(key); n++;
-  }
-  db.kv(LEFTOVER_STAYS, String(db.now()));
-  return n;
-}
 
 // The counts in the slot count table (src/slot-counts.mjs), else the settings: remoteSlots.slots and burst.cells. Read on
 // every placement, so a change applies with no restart; a lower limit starts nothing new and lets running work finish.

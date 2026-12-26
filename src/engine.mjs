@@ -39,8 +39,7 @@ import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from 
 import { rescanOnce } from './intake.mjs';
 import { remoteDoor } from './remote-door.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { dropWrongStays, dropLeftoverStays } from '../adapters/agent/cells.mjs';
-import { rewriteDue } from './rewrite-due.mjs';
+import { dropOldMarks } from './old-marks.mjs';
 import { remoteOf, reachOf } from '../adapters/agent/remote.mjs';
 import { burstOf } from './burst.mjs';
 import { jobNeedsOf } from './needs.mjs';
@@ -58,8 +57,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const co = cfg.companions ?? {};
   // Every lesson writer is held to the screen's word list, read at each check.
   db?.setLessonRules?.({ privateWords: () => privateWords(cfg.screen) });
-  if (db?.raw) dropWrongStays(db); // once: a run kept here for a push check's refusal, read as a rewritten branch, goes back to its place rule
-  if (db?.raw) dropLeftoverStays(db, rewriteDue); // once: a run kept here only for a left-over file or long notes goes back to its place rule
+  if (db?.raw) { const has = !!cfg.adapters?.agent?.remoteSlots?.has; if (has) db.alarm({ key: 'config:has-not-read', text: 'adapters.agent.remoteSlots.has is in the settings file and is not read: the engine reads what each machine has from its sheet. Take it out of the file.' }); else db.clearAlarm?.('config:has-not-read'); }
+  if (db?.raw) dropOldMarks(db); // the stored run-here and no-Railway marks go: src/may-host.mjs decides from the sheets and the tries
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) { markSince(db); markStatusSince(db); } // when the stop causes were first stored: `stops --no-cause` reads only from then

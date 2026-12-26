@@ -1,18 +1,18 @@
 // Where a job may run. A job declares what it needs, a place declares what it has, and there is one rule: a job may run where `has`
 // covers `needs`. A name is only text here: no code knows one. Pure data in, except the need a step gave in its own answer (NEED).
-//   has: adapters.agent.remoteSlots.has { here, other, cells }, one list for each place; the defaults are in schemas/config.json.
+//   has: what each place has by name. The engine machine has the signed-in browser and the board data; the other machine has nothing by name;
+//   a cell has only the repositories railwayOnly names. The sheet of each machine (src/sheets.mjs) says the rest. No setting writes a list.
 //   needs: only from a declared field: `needs` of a kind of job (src/job-kinds.json), of a runbook step or of a repository
 //   (adapters.repos), a ticket label `needs:<name>`, and `needs` of a step's own blocked answer. Never from the words of a message.
 // remoteSlots.railwayOnly is read as the same data: each repository named needs `repo:<name>`, and only the cells have it.
 import { createHash } from 'node:crypto';
-import { SCHEMAS } from './schema.mjs';
 import { kindNeeds } from './job-kinds.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
-const LISTS = SCHEMAS.config.properties.adapters.properties.agent.properties.remoteSlots.properties.has.properties;
+const HAS = { here: ['signed-in-browser', 'board-data'], other: [], cells: [] };
 const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
-export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...(r.has?.[p] ?? LISTS[p].default), ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
+export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
 // The needs of each repository, by its key: its own setting and railwayOnly.
 export const repoNeedsOf = (r = {}, repos = {}) => {
   const out = Object.fromEntries((r.railwayOnly ?? []).map(k => [k, only([k])]));
