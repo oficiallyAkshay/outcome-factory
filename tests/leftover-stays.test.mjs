@@ -7,8 +7,8 @@ import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { landingFault } from '../src/landing.mjs';
-import { remoteOf, PLACE, STAYS, STAYWHY } from '../adapters/agent/remote.mjs';
-import { dropLeftoverStays } from '../adapters/agent/cells.mjs';
+import { remoteOf, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
+import { dropLeftoverStays, dropOldConflictStays } from '../adapters/agent/cells.mjs';
 import { rewriteDue } from '../src/rewrite-due.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['x'] }), total = 2;
@@ -75,4 +75,18 @@ test('once at the update, a run tied only for a left-over file or long notes is 
   db.kv(`${PLACE}A-1#1`, STAYS);
   assert.equal(dropLeftoverStays(db, rewriteDue), 0, 'it runs once');
   assert.equal(db.kv(`${PLACE}A-1#1`), STAYS);
+});
+
+test('once at the update, a run kept here for an old rebase text of a conflict is freed, and a run with a real rewrite stays', () => {
+  const db = world();
+  for (const id of ['A-1', 'B-1', 'C-1']) { db.kv(`${PLACE}${id}#1`, STAYS); db.kv(`${STAYWHY}${id}#1`, REWRITE_WHY); }
+  const old = { text: 'Fetch origin, rebase this branch on origin/main', rewrites: true, conflict: true };
+  db.addEntry({ ticket: 'A-1', kind: 'instruction', key: 'redo:A-1#1:merged:1', body: old });
+  db.addEntry({ ticket: 'B-1', kind: 'instruction', key: 'redo:B-1#1:merged:1', body: { text: 'Squash to one commit', rewrites: true } });
+  assert.equal(dropOldConflictStays(db, rewriteDue), 2, 'A-1 (old conflict text) and C-1 (no instruction left) are freed');
+  assert.equal(db.kv(`${PLACE}A-1#1`), null);
+  assert.equal(db.kv(`${PLACE}C-1#1`), null);
+  assert.equal(db.kv(`${PLACE}B-1#1`), STAYS);
+  db.kv(`${PLACE}A-1#1`, STAYS);
+  assert.equal(dropOldConflictStays(db, rewriteDue), 0, 'it runs once');
 });
