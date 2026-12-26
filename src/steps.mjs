@@ -570,6 +570,9 @@ export function builtins(adapters, rules = {}) {
       // no rebuild cures it, so it never fails the step. Past limits.transientTries updates in a run it is said as an alarm
       // on the ticket, since each update gives the pull request a new head and the held alarm below never comes due.
       if (behind) {
+        // Checks still run on this head: an update would start them again and, with main moving every few minutes, they would never end.
+        // They finish first; a green one that is behind then merges in a group (src/merge-group.mjs) or is brought up to date.
+        if (checks.pending.length) { ctx.said.on = 'checks'; ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)]); hourAlarm(`checks still pending: ${checks.pending.join(', ')}`); return false; }
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; return false; }

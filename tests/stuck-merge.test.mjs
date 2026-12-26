@@ -196,3 +196,12 @@ test('looks at a pull request that stays behind on one head do not count as fall
   for (let i = 0; i < 10; i++) { head = `h${i}`; await s2.look('armed'); s2.later(1); }
   assert.equal(s2.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 1, 'ten new heads are ten falls');
 });
+
+test('a pull request that is behind while its checks still run is not updated, so the update does not start them again', async () => {
+  let head = 'h0', n = 0;
+  const pr = { state: 'open', conflicting: false, behind: true, checks: { failing: [], pending: ['gate'], cancelled: [] }, branch: 'b' };
+  const s = setup({}, 'unused', { pr: async () => ({ ...pr, head }), updateBranch: async () => { n++; } });
+  for (let i = 0; i < 10; i++) { head = `h${i}`; await s.look('armed'); s.later(1); }
+  assert.equal(n, 0, 'no update while the checks run');
+  assert.equal(s.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 0);
+});
