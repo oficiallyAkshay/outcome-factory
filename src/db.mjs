@@ -23,7 +23,7 @@ import { readAfter, checkAfter } from './after.mjs';
 import { proofChanges, sourceText } from './proof-typed.mjs';
 import { untilFault } from './until.mjs';
 import { thingOf } from './thing.mjs';
-import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS } from './alarm-classes.mjs';
+import { familyOf, classOf, causeOf, WAIT_DEFAULT_MS, OLD_MERGE_ALARM } from './alarm-classes.mjs';
 import { MIRROR_FAILED } from './engine-alarm.mjs';
 import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
@@ -1629,6 +1629,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // A repeat with the same cause and text changes count, last and until only, and sends no change.
     alarm({ key, ticket = null, text = '', until = null, cause = null, error = null, refused = null, class: explicit = null }) {
       text = String(text);
+      if (text && OLD_MERGE_ALARM.test(key)) return 0; // a retired merge alarm: no writer, an older engine process included, stores one
       if (!text) {
         return st(`INSERT INTO alarms (key,ticket,text,count,first,last,until) VALUES (?,?,?,1,?,?,?) ON CONFLICT(key) DO UPDATE
           SET text=excluded.text, count=CASE WHEN alarms.count=0 THEN 1 ELSE alarms.count+1 END, last=excluded.last, until=excluded.until RETURNING count`)

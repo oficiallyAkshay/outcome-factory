@@ -169,7 +169,7 @@ test('status and doctor list every live alarm, a tracker one once (tracker healt
     const cfg = join(dir, 'outcome-factory.json');
     const db = open(join(dir, 'work.db'));
     db.alarm({ key: 'event:e1', text: 'event note failed 5 times and was dropped' });
-    db.alarm({ key: 'disarm:r1:a', text: 'gave up disarming the merge' });
+    db.alarm({ key: 'unserved:r1', text: 'gave up disarming the merge' });
     db.alarm({ key: 'tracker:pull', text: 'the tracker pull failed 5 times in a row' });
     db.close();
     const listed = engineFaults(join(dir, 'work.db'));
