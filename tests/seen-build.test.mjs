@@ -14,7 +14,6 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
-import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 import { seenChange, seenAsk, seenFiles, hasMock } from '../src/seen-build.mjs';

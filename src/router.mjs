@@ -15,6 +15,7 @@ import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
+import { needRow } from './needs.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 
 export { signOf };
@@ -815,7 +816,8 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
       // A ticket the other machine could not run (a repository its job service does not hold, a step past its limit) runs here: the
       // card says why, not only that it runs (adapters/agent/remote.mjs HERE).
       const here = db.kv(`${HERE}${t.id}`);
-      return here ? `running now on this machine: ${here}` : 'running now';
+      const row = needRow(db, t.id); // a step named what it needs, and the run went to a machine that has it (src/needs.mjs)
+      return here ? `running now on this machine: ${here}` : row ? `running now on a machine that has ${row.needs.join(', ')}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
     if (t.stage === 'waiting') return waitWhy(db, t, () => seat?.()?.why?.(t), () => sideFull(db, L));

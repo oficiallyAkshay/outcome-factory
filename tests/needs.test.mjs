@@ -104,9 +104,12 @@ test('a need no place has, or only a full place, is a reason on the card of a re
   w.setStep('T-1#1', 'build/make', 'waiting', { kind: 'transient', remote: true, error: 'the step needs gpu', until: { kind: 'time', at: w.now() } });
   w.moveRun('T-1#1', ['running'], 'waiting');
   assert.match(card(w, remoteOf(slots())), /no machine has gpu/);
+  assert.equal(w.entries('T-1', 'note').find(e => e.key.startsWith('needs:')).body.text, 'The step build/make needs gpu, which its machine lacks: it draws');
   assert.equal(roomHere(w, w.run('T-1#1'), { remote: remoteOf(slots()), total }), false, 'it takes no local slot');
   w.kv(`${PLACE}T-1#1`, STAYS);
   assert.equal(roomHere(w, w.run('T-1#1'), { remote: remoteOf(slots({ has: { here: ['gpu'] } })), total }), true, 'the settings alone let it go on');
+  w.moveRun('T-1#1', ['waiting'], 'running');
+  assert.equal(card(w, remoteOf(slots({ has: { here: ['gpu'] } }))), 'running now on a machine that has gpu', 'the card names it while it runs');
 });
 
 test('a need a step gave goes when the ticket is over, its text changes or a person answers', () => {

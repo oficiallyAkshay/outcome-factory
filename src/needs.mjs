@@ -39,6 +39,8 @@ export function needRow(db, id) { try { return JSON.parse(db.kv(`${NEED}${id}`) 
 export function recordNeed(db, id, names, { why = '', step = null } = {}) {
   const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
   db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));
+  // The ticket says it too, once for each list of names, also after another machine took the run.
+  db.addEntry({ ticket: id, kind: 'note', key: `needs:${id}:${needs.join(',')}`, body: { text: `${step ? `The step ${step}` : 'A step'} needs ${names.join(', ')}, which its machine lacks${why ? `: ${String(why).slice(0, 500)}` : ''}` } });
 }
 export function dropNeeds(db, over) {
   for (const key of db.kvKeys(NEED)) {
