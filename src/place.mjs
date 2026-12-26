@@ -33,7 +33,14 @@ function dropMarks(db) {
 // A run that stays here (STAYS: a step of it rewrites its branch) holds a local cell.
 // A run that went on into work (goOn) holds its cell from that moment: its step stays marked waiting until its job starts, and
 // until then it reads as a run that only re-checks a wait (src/router.mjs checkingRuns), which holds none.
+// The answer is kept while the tables it reads stand still: a pass asks it many times and each ask scanned every place row
+// (live, 2026-12-26: cells, seats and dropMarks held a fifth of the engine's time). Each caller gets its own lists.
+const CELLS_FROM = ['tickets', 'runs', 'steps', 'intake', 'entries:answer'];
 export function cells(db) {
+  const kept = db.viewMemo ? db.viewMemo('cells', CELLS_FROM, () => readCells(db)) : readCells(db);
+  return Object.fromEntries(Object.entries(kept).map(([kind, runs]) => [kind, [...runs]]));
+}
+function readCells(db) {
   const counted = workingRuns(db), self = new Set(counted.map(r => r.id)), going = [];
   for (const key of db.kvKeys(GOES)) {
     const r = db.run(key.slice(GOES.length));
