@@ -22,7 +22,8 @@ const screen = join(base, 'screen.mjs');
 writeFileSync(screen, "export const screen = async ({ env }) => env.SPILLPROOF_LIST === 'blocked' ? { code: 1, why: 'screened out' } : { code: 0 };\n");
 
 const calls = [];
-const spy = (cmd, args, o) => (calls.push(args), exec(cmd, args, o));
+let failCommit = false;
+const spy = (cmd, args, o) => (calls.push(args), failCommit && args.includes('commit') ? Promise.resolve({ code: 1, stdout: '', stderr: 'no room' }) : exec(cmd, args, o));
 const checkouts = createCheckouts({ root: join(base, 'root'), env, exec: spy, stateDir: join(base, 'state'), screen, urlFor: () => origin });
 let n = 0;
 const prepare = async (o = {}) => checkouts.prepare({ jobId: (++n).toString(16).padStart(12, '0'), address: 'acme/app', branch: 'work', ...o });
@@ -124,6 +125,7 @@ test("a stopped job's edits reach its branch, and the second job reuses the clon
 	writeFileSync(join(job.dir, 'left.txt'), 'left\n');
 	const done = await job.finish({ stopped: true });
 	assert.equal(done.pushRefused, undefined, done.note);
+	assert.equal(done.saved, tip('work'));
 	assert.equal(git(origin, 'log', '-1', '--format=%s', 'work'), WIP_SUBJECT);
 	assert.equal(calls.filter(a => a.includes('clone')).length, 1);
 });
@@ -132,7 +134,8 @@ test('commits are replayed on a branch that moved while the job ran', async () =
 	const job = await prepare();
 	commit(job.dir, 'mine.txt');
 	git(seed, 'fetch', '-q', 'origin'); git(seed, 'reset', '-q', '--hard', 'origin/work'); commit(seed, 'theirs.txt'); git(seed, 'push', '-q', 'origin', 'HEAD:work');
-	assert.equal((await job.finish({})).pushRefused, undefined);
+	const done = await job.finish({});
+	assert.deepEqual([done.pushRefused, done.saved], [undefined, tip('work')], 'the id after the replay');
 	assert.match(git(origin, 'ls-tree', '--name-only', 'work'), /mine\.txt[\s\S]*theirs\.txt/);
 });
 
@@ -143,6 +146,8 @@ test("the screen refuses with no patch; the repository's own check refuses with 
 	const no = await screened.finish({});
 	assert.match(no.pushRefused, /screened out/);
 	assert.equal(no.patch, undefined);
+	assert.deepEqual([no.saved, no.nothing], [null, undefined]);
+	assert.match(no.unsaved, /screened out/);
 	const job = await prepare();
 	mkdirSync(join(job.dir, 'worker'));
 	writeFileSync(join(job.dir, 'worker', 'prepush.mjs'), "console.log('prepush: 1 fault(s)'); process.exit(1);\n");
@@ -151,6 +156,29 @@ test("the screen refuses with no patch; the repository's own check refuses with 
 	assert.match(done.pushRefused, /repository's own pre-push check/);
 	assert.match(done.patch, /Subject: \[PATCH\] check/);
 	assert.equal(tip('work'), before);
+});
+
+test('a save is said only for work origin holds; edits that cannot be committed give the reason', async () => {
+	const { saved, nothing } = await (await prepare()).finish({ stopped: true });
+	assert.deepEqual([saved, nothing], [null, true]);
+	const pushed = await prepare();
+	commit(pushed.dir, 'pushed.txt');
+	assert.equal(push(pushed, 'origin', 'HEAD:work').status, 0);
+	assert.equal((await pushed.finish({ stopped: true })).nothing, true, 'the job pushed all of it');
+	const before = tip('work');
+	const broken = await prepare();
+	writeFileSync(join(broken.dir, 'left.txt'), 'left again\n');
+	failCommit = true;
+	const no = await broken.finish({ stopped: true });
+	failCommit = false;
+	assert.deepEqual([no.saved, no.nothing], [null, undefined]);
+	assert.match(no.unsaved, /could not be committed: no room/);
+	assert.equal(tip('work'), before);
+	const own = await prepare();
+	writeFileSync(join(own.dir, 'junk.txt'), 'junk\n');
+	const ended = await own.finish({});
+	assert.deepEqual([ended.saved, ended.nothing, ended.note], [null, undefined, undefined]);
+	assert.match(ended.unsaved, /ended by itself and left edits/);
 });
 
 test('sweep removes what a dead process left', async () => {

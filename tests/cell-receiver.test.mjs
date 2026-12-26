@@ -208,6 +208,54 @@ test('a stop kills a job that ignores SIGTERM, saves its work and says cancelled
 	assert.equal((await s.call(`/jobs/${id}/cancel`, {})).json.state, 'already-done');
 });
 
+const COMMIT = 'c'.repeat(40);
+const cancelled = async (s, over = {}) => {
+	const id = (await s.run('sleep', { repo: 'app', branch: 'work', ...over })).json.jobId;
+	while ((await s.call(`/jobs/${id}`)).json.status !== 'running') await new Promise(r => setTimeout(r, 10));
+	return { id, ask: (query = '') => s.call(`/jobs/${id}/cancel${query}`, {}) };
+};
+
+test('a cancel waits until the work is saved; two at once, a later one and the status give the same words, also after a restart', async t => {
+	let ended = false;
+	const s = await start(t, { finish: async () => { await new Promise(r => setTimeout(r, 200)); ended = true; return { saved: COMMIT, note: 'pushed' }; } });
+	const { id, ask } = await cancelled(s);
+	const both = await Promise.all([ask().then(r => (assert.equal(ended, true), r)), ask()]);
+	for (const r of both) assert.deepEqual([r.status, r.json], [200, { jobId: id, state: 'cancelled', saved: COMMIT }]);
+	assert.equal(s.finished.length, 1, 'saved once');
+	assert.deepEqual((await ask()).json, { jobId: id, state: 'already-done', saved: COMMIT });
+	assert.equal((await s.call(`/jobs/${id}`)).json.saved, COMMIT);
+	// The same store read by a receiver that starts again.
+	const again = createService({ config: s.config, token: TOKEN });
+	await new Promise(r => again.server.listen(0, '127.0.0.1', r));
+	t.after(() => again.close());
+	const r = await fetch(`http://127.0.0.1:${again.server.address().port}/jobs/${id}/cancel`, { method: 'POST', headers: { authorization: `Bearer ${TOKEN}` } });
+	assert.deepEqual(await r.json(), { jobId: id, state: 'already-done', saved: COMMIT });
+});
+
+test('a cancel says nothing to save, or why the work was not saved, and never both', async t => {
+	const none = await cancelled(await start(t, { finish: () => ({ saved: null, nothing: true }) }));
+	assert.deepEqual((await none.ask()).json, { jobId: none.id, state: 'cancelled', saved: null, nothing: true });
+	const no = await cancelled(await start(t, { finish: () => ({ saved: null, unsaved: 'the push was refused with gh-value', pushRefused: 'refused' }) }));
+	assert.deepEqual((await no.ask()).json, { jobId: no.id, state: 'cancelled', saved: null, unsaved: 'the push was refused with [redacted]' });
+	const threw = await cancelled(await start(t, { finish: () => { throw new Error('disk gone'); } }));
+	const said = (await threw.ask()).json;
+	assert.deepEqual([said.saved, said.nothing], [null, undefined]);
+	assert.match(said.unsaved, /could not be saved: disk gone/);
+	const bare = await cancelled(await start(t), { repo: undefined, branch: undefined });
+	assert.equal((await bare.ask()).json.nothing, true);
+});
+
+test('a cancel over its limit answers as before, with no word of a save; the status has it once the job ended', async t => {
+	let free;
+	const s = await start(t, { holdMs: 100, finish: () => new Promise(r => { free = () => r({ saved: COMMIT }); }) });
+	const { id, ask } = await cancelled(s);
+	assert.deepEqual((await ask()).json, { jobId: id, state: 'cancelled' });
+	assert.deepEqual((await ask('?hold=0')).json, { jobId: id, state: 'cancelled' });
+	while (!free) await new Promise(r => setTimeout(r, 10));
+	free();
+	assert.equal((await s.end(id)).json.saved, COMMIT);
+});
+
 test('at capacity a POST is held for a slot, then 429 with no wait; a drain answers 503 with one', async t => {
 	const s = await start(t, { slots: 1, holdMs: 150 });
 	const id = (await s.run('sleep')).json.jobId;
@@ -241,6 +289,7 @@ test('a job a restart cut off is stored as failed and not run again', async t =>
 	const rec = JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', 'abcdefabcdef.json'), 'utf8'));
 	assert.deepEqual([rec.state, rec.body.exitCode], ['done', 1]);
 	assert.match(rec.body.reason, /restarted/);
+	assert.deepEqual([rec.body.saved, rec.body.nothing], [null, undefined], 'no save is claimed');
 });
 
 test('output is capped; key shapes are masked; the pool settings name one login source', async () => {
