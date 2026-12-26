@@ -175,7 +175,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         return { state: 'failed', step: sid, error: failure.error, kind: failure.kind ?? 'fatal', class: failure.class ?? 'other', dropped: true }; // the stop record keeps the failure
       }
       // An answer on another ticket reaches this ticket's agent as its own instruction.
-      if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
+      if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words, db, said.where.ticket) } });
       // "Try again" on a step that sends work back to an agent step (onConflict, onFail) starts a new agent round with the failure and his
       // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds.
       const back = step.onConflict ?? step.onFail;
@@ -253,13 +253,13 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         if (no) stayHere(db, run, REWRITE_WHY);
         giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${a.round}`]); // these words stand for the plain answer
         db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `push-answer:${ticket.id}:${a.round}`, body: { text: told, ...sessionOf(db, ticket.id, run, step.id), ...(no && { rewrites: true }) } });
-      } else if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
+      } else if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text, db, ticket.id) } });
     }
     // A blocked step that joined another ticket's question (the same missing browser) takes that answer as its own instruction.
     const joined = prior?.state === 'waiting' && !prior.output?.failure ? prior.output?.joins : null;
     if (joined) {
       const a = db.entries(joined.ticket, 'answer').find(x => x.round === joined.round);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${joined.ticket}:${joined.round}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text) } });
+      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${joined.ticket}:${joined.round}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text, db, joined.ticket) } });
     }
     // A step that waited for a self-updating tool's release (src/release-wait.mjs) is told what the updater pass read, and asks no second wait.
     const released = prior?.state === 'waiting' && prior.output?.release?.read !== undefined ? prior.output.release : null;
