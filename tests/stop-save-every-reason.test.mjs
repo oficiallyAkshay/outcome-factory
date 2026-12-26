@@ -32,3 +32,43 @@ for (const reason of ['step-limit', 'engine-shutdown', 'engine-killed', 'interru
     assert.equal(unsavedStops(db), 0);
   });
 }
+
+const setup = (state, save) => {
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  db.upsertTicket({ id: 'A-1', source: 'test', job: 'build', intent: 'open', repo: 'x' });
+  db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'build' });
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], slots: 1, runbooks, code: {}, adapters: { agent: { finish: async () => null, save } } });
+  return { db, ctl, run: 'A-1#1', state };
+};
+const whole = (db, run) => db.entries('A-1', 'saved').filter(e => e.body.run === run && e.body.whole === true);
+
+test('a run cut by a step limit that never saved keeps its changed files and gets a whole save after the stop', async () => {
+  const fresh = { head: 'def', files: [{ path: 'src/x.mjs', where: 'commit' }], leftOut: [], kept: null, commits: ['def'], whole: true };
+  const { db, ctl, run } = setup('waiting', async () => fresh);
+  db.cutRun(run, 'step-limit');
+  db.moveRun(run, ['running'], 'waiting');
+  assert.equal(unsavedStops(db), 1);
+  await ctl.tick();
+  await ctl.settle();
+  const after = whole(db, run);
+  assert.equal(after.length, 1);
+  assert.deepEqual(after[0].body.files, fresh.files);
+  assert.equal(after[0].body.head, 'def');
+  assert.equal(unsavedStops(db), 0);
+});
+
+test('a parked run killed by the engine gets a whole save after the stop with its files unchanged', async () => {
+  const { db, ctl, run } = setup('waiting', async () => null);
+  db.addEntry({ ticket: 'A-1', kind: 'saved', key: `saved:${run}:1`, body: { run, cause: 'moot-wait', ...same } });
+  db.kv(`savedSig:${run}`, JSON.stringify([same.head, same.files, same.leftOut, null, true]));
+  db.cutRun(run, 'engine-killed');
+  db.moveRun(run, ['running'], 'waiting');
+  await ctl.tick();
+  await ctl.settle();
+  const cut = db.entries('A-1', 'stopped').find(e => e.body.run === run);
+  const after = whole(db, run).filter(e => e.at >= cut.at);
+  assert.equal(after.length, 1);
+  assert.deepEqual([after[0].body.head, after[0].body.files], [same.head, same.files]);
+  assert.equal(unsavedStops(db), 0);
+});
