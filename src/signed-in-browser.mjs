@@ -4,6 +4,7 @@
 // The probe never trusts the port alone: it asks the Chrome behind the port which process it is, reads that process's
 // --user-data-dir, and refuses unless the folder is exactly the configured one (another Chrome on that port is another person's).
 import { execFile as execFileCb, spawn } from 'node:child_process';
+import { connect } from 'node:net';
 import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs';
 import { promisify } from 'node:util';
 import { homedir } from 'node:os';
@@ -177,6 +178,84 @@ export function reapBrowser(browser, { force = false, idle = idleMs, home = home
   try { kill(r.pid, 'SIGTERM'); } catch {}
   rmSync(file, { force: true });
   return true;
+}
+
+// --- Tabs that jobs leave open -----------------------------------------------------------------------------------------
+// A job that leaves a page of its local app open keeps that page running, and costs CPU for as long as the browser lives.
+export const staleTabMs = 60 * 60_000;
+const LOCAL = { localhost: ['127.0.0.1', '::1'], '127.0.0.1': ['127.0.0.1'], '[::1]': ['::1'] };
+const connectError = (host, port) => new Promise(done => {
+  const s = connect({ host, port });
+  const end = code => { s.destroy(); done(code); };
+  s.setTimeout(2000, () => end('ETIMEDOUT'));
+  s.once('connect', () => end(null));
+  s.once('error', e => end(e.code));
+});
+// True only when nothing listens: every address of the name turns the connection down (or this machine does not have it).
+export async function portRefused(hosts, port, attempt = connectError) {
+  const codes = await Promise.all(hosts.map(h => attempt(h, port)));
+  return codes.includes('ECONNREFUSED') && codes.every(c => c === 'ECONNREFUSED' || c === 'EADDRNOTAVAIL');
+}
+const localPage = url => {
+  try {
+    const u = new URL(url);
+    const hosts = /^https?:$/.test(u.protocol) && Object.hasOwn(LOCAL, u.hostname) ? LOCAL[u.hostname] : null;
+    return hosts && { hosts, port: Number(u.port || (u.protocol === 'https:' ? 443 : 80)) };
+  } catch { return null; }
+};
+
+// One look at the open tabs of the browser the engine started; `state` carries what earlier looks saw. A local page is closed when its
+// port refused two looks in a row, or when its address and title have not changed for `maxAge` (the engine cannot tell which running
+// job uses which tab). Remote pages, the browser's own pages and the last page stay. Returns the addresses closed.
+export async function closeStaleTabs(browser, state = new Map(), deps = {}) {
+  const { fetchImpl = fetch, refused = portRefused, command = cdpCommand, home = homedir(), now = Date.now, maxAge = staleTabMs, timeoutMs = 5000 } = deps;
+  const r = browser?.app && browser.profileDir && Number.isInteger(browser.port) ? readRecord(recordFile(browser, home)) : null;
+  if (!r || !alive(r.pid)) { state.clear(); return []; }
+  const base = `http://127.0.0.1:${browser.port}`;
+  const get = async path => {
+    const res = await fetchImpl(`${base}${path}`, { signal: AbortSignal.timeout(timeoutMs) });
+    if (!res.ok) throw new Error(`${path} answered ${res.status}`);
+    return res;
+  };
+  const pages = (await (await get('/json/list')).json()).filter(t => t?.type === 'page');
+  for (const id of state.keys()) if (!pages.some(t => t.id === id)) state.delete(id);
+  const stale = [];
+  for (const t of pages) {
+    const at = localPage(t.url);
+    if (!at) { state.delete(t.id); continue; }
+    const was = state.get(t.id), same = was?.url === t.url && was.title === t.title;
+    const dead = await refused(at.hosts, at.port);
+    const seen = { url: t.url, title: t.title, since: same ? was.since : now(), dead: dead ? (was?.url === t.url ? was.dead : 0) + 1 : 0 };
+    state.set(t.id, seen);
+    if (seen.dead >= 2 || now() - seen.since >= maxAge) stale.push(t);
+  }
+  if (!stale.length) return [];
+  // The record alone is not proof: the Chrome on the port must be the very process the engine started, on the signed-in folder.
+  let pid;
+  const check = await checkBrowser(browser, { ...deps, fetchImpl, home, timeoutMs, command: async (...a) => { const info = await command(...a); pid = info?.processInfo?.find(p => p.type === 'browser')?.id; return info; } });
+  if (!check.ok || pid !== r.pid) return [];
+  const closed = [], failed = [];
+  let left = pages.length;
+  for (const t of stale) {
+    if (left <= 1) break;
+    try { await get(`/json/close/${encodeURIComponent(t.id)}`); left--; closed.push(t.url); state.delete(t.id); }
+    catch (e) { failed.push(e.message); }
+  }
+  if (failed.length) throw new Error(`${failed.length} tab(s) did not close: ${failed[0]}`);
+  return closed;
+}
+
+// The timer's form of it: it never rejects, never runs two looks at once, and keeps what it saw between them.
+export function tabCloser(browserNow, { log = m => console.error(m), ...deps } = {}) {
+  const state = new Map();
+  let busy = false;
+  return async () => {
+    if (busy) return;
+    busy = true;
+    try { await closeStaleTabs(browserNow(), state, deps); }
+    catch (e) { log(`browser tabs: ${e.message}`); }
+    finally { busy = false; }
+  };
 }
 
 // A step that came back from a Linux cell saying it lacks a Mac (to build or open the Mac app): the other Mac may still have it.
