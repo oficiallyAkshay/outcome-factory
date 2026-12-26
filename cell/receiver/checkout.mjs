@@ -20,7 +20,7 @@ export const PATCH_MAX = 256 * 1024;
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
 const tail = text => String(text ?? '').replace(/\/\/[^/\s@]+@/g, '//').split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' ').slice(-400);
 
-export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, urlFor = address => `https://github.com/${address}.git`, timeoutMs = 600_000 }) {
+export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, screenSettings = '', urlFor = address => `https://github.com/${address}.git`, timeoutMs = 600_000 }) {
 	// Not `clones`, where an older cell kept its clones by short name.
 	const clones = path.join(root, 'clones-by-address');
 	const trees = path.join(root, 'worktrees');
@@ -177,7 +177,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			const start = await out(dir, ['rev-parse', 'HEAD']);
 			stateFolder(hooks);
 			stateFolder(hookDir);
-			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? ''].map(quote).join(' ');
+			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings].map(quote).join(' ');
 			fs.writeFileSync(path.join(hookDir, 'pre-push'), `#!/bin/sh\nexec ${args} "$@"\n`, { mode: 0o700 });
 			const wiring = { ...hookEnv(hookDir), ...(env.CARGO_TARGET_DIR ? { CARGO_TARGET_DIR: path.join(env.CARGO_TARGET_DIR, key) } : {}) };
 			step('the checkout is ready');

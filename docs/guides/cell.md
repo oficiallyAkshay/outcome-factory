@@ -83,20 +83,38 @@ A Mac does not do this: it installs the pinned commit.
 Spillproof is the leak check that screens a push to a public repository. Each Linux cell clones it with git when it starts, at the same time as the Pool Shark install and before it opens its port.
 
 - It takes the tag of the latest published release, found by the same rules as Pool Shark's. The image names the repository in `CELL_SPILLPROOF_REPO`, from the build argument `SPILLPROOF_REPO`.
-- The check runs the push screen itself (`receiver/screen.mjs`) on a made-up repository. A clean change must pass. A made-up secret and a made-up word of a private hash list must each be reported as a finding. Nothing goes to GitHub.
-- When the clone or the check fails, the cell does the same with the release before it. When both fail, `/health` answers 503 with the reasons and the cell takes no job.
+- The check runs the push screen itself (`receiver/screen.mjs`) on a made-up repository. A clean change must pass. A made-up secret and a made-up word of a made-up private list must each be reported as a finding. Nothing goes to GitHub.
+- When the clone or the check fails, the cell does the same with the release before it, up to 6 releases of the same major version. The log then says which version is used and why each newer one failed. When all fail, `/health` answers 503 with the reasons and the cell takes no job.
 - Each step has a time limit: 15 seconds for a page, 60 for the clone, 30 for each program of the check. The receiver waits at most 5 minutes for the answer.
 - `/health` names the version as `spillproof`. The log names it with the seconds it took: `Spillproof <version> cloned and checked in <n> s`.
-- A release must read the private list as salted hashes, because that is all a cell holds. Release 0.3.0 reads plain words only, so the check refuses it and the cell uses 0.2.0.
+
+The private list reaches Spillproof in one of two ways. The cell finds out which one a release takes by what it does in the check, not by its number, and the push screen then uses that way.
+
+- **A list command**, `CELL_SPILLPROOF_LIST_COMMAND`, for release 0.3.0 and later. It prints the list, one entry on each line. Spillproof runs it at each check and keeps the words in memory, so no word is in a variable, in the image, on disk or in a log. It normally reads one file of a private repository with the cell's own GitHub token:
+
+  ```sh
+  gh api -H 'Accept: application/vnd.github.raw' repos/<owner>/<repository>/contents/<file>
+  ```
+
+- **A hash list**, `CELL_SPILLPROOF_HASHES`, for release 0.2.0. Set both during a change: the cell takes the command when it can.
+
+What the cell does with them:
+
+- At start it runs the real command once, with a second try, and logs only how many entries it gives. The command gets the GitHub token and a few plain variables, but no other key of the cell.
+- When the command does not answer, the cell uses the hash list and a release that reads one. With no hash list it takes no job, and `/health` says that the command does not answer. No reason and no log line shows the command, because it names a private repository.
+- For a release that takes the command, the check also makes sure that it refuses a push when the command fails or prints nothing.
+- At each push to a public or unknown repository the screen runs the command first, with a limit of 20 seconds. A command that is missing, fails, is slow or prints no entry refuses the push with that reason.
+- With neither setting, a push to a public repository is refused.
 
 A job cannot change the clone:
 
-- The container starts as root for one step (`receiver/start.sh`), which makes the clone in `/opt/spillproof`. That step gets no key. The receiver and every job run as the user `node`, which can only read it. The code of Spillproof never runs as root.
-- `SPILLPROOF_CLI` names the program. The same clone is at `~/.spillproof/scanner`, so the program is also `~/.spillproof/scanner/bin/spillproof.mjs`.
+- The container starts as root for one step (`receiver/start.sh`), which makes the clone in `/opt/spillproof`. That step gets the GitHub token on its input, for one run of the list command as the user `node`, and no other key. The code of Spillproof gets no key there. The receiver and every job run as the user `node`, which can only read it. The code of Spillproof never runs as root.
+- The same step writes `/opt/spillproof/result.json`: which program the screen runs, its `PATH` and home folder, and the list command. The screen reads them from that file only. A job's variables, and a settings file of Spillproof that a job writes, change none of them.
+- `SPILLPROOF_CLI` names the program for a job that runs it itself. The same clone is at `~/.spillproof/scanner`, so the program is also `~/.spillproof/scanner/bin/spillproof.mjs`.
 - The home folder belongs to root and has the sticky bit. A job writes there as before, but it cannot replace `~/.spillproof`.
-- The hash list, the hook files and Spillproof's own state still belong to the user a job runs as. The hook stops an accident, not a job that skips hooks.
+- The hash list, the hook files and Spillproof's own state still belong to the user a job runs as. A job can also read the list command and run it, because it has the same GitHub token. The hook stops an accident, not a job that skips hooks.
 
-A Mac does not do this: it installs the pinned commit.
+A Mac does not do this: it installs the pinned commit. With a `listCommand` it runs the same check on that copy at each start, to find out which way it takes. What the start settled is then in the state folder, which a job on the Mac can write.
 
 ## Checks
 
@@ -181,7 +199,7 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
+`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
 
 ## The client
 
@@ -209,7 +227,7 @@ A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"]
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
-- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start; without it a push to a public repository is refused.
+- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
 
 ## The key server for Railway cells
 

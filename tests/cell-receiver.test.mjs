@@ -11,7 +11,7 @@ import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
 import { sheet } from '../cell/receiver/sheet.mjs';
 
 const TOKEN = 'service-token-for-tests';
-const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_KEYS: 'x' };
+const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_SPILLPROOF_LIST_COMMAND: 'list-command-value', CELL_KEYS: 'x' };
 // Plays `poolshark run`: what the prompt says it does; the hook runs as Claude Code would run it.
 const FAKE = `
 const fs = require('fs'), { spawnSync, spawn } = require('child_process');

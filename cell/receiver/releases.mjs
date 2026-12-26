@@ -1,5 +1,5 @@
 // What the programs a Linux cell takes at its start share (poolshark.mjs, spillproof.mjs): the latest published release of one major
-// version, else the one before it. Many cells start at once from shared addresses, so nothing here calls api.github.com: only the
+// version, else an older one. Many cells start at once from shared addresses, so nothing here calls api.github.com: only the
 // release pages and the feed.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -55,11 +55,11 @@ async function* published({ get, repo, major, name, log }) {
 }
 
 /**
- * Empties `root`, then gives the newest release to `install({ version, dir, get })`, and the one before it when that throws. Resolves
- * with what install returned or, when two releases failed or none was found, with { failed: [reason] }. repo: owner/name on GitHub.
- * setting: the variable that names it. did: what the log says was done.
+ * Empties `root`, then gives the newest release to `install({ version, dir, get })`, and the one before it when that throws, up to
+ * `tries` releases. Resolves with what install returned or, when they all failed or none was found, with { failed: [reason] }.
+ * repo: owner/name on GitHub. setting: the variable that names it. did: what the log says was done.
  */
-export async function installRelease({ name, setting, did, root, repo, major, install, fetchImpl = fetch, log = () => {}, now = Date.now, pauseMs = 1000 }) {
+export async function installRelease({ name, setting, did, root, repo, major, install, tries = 2, fetchImpl = fetch, log = () => {}, now = Date.now, pauseMs = 1000 }) {
 	const started = now();
 	const took = () => `${((now() - started) / 1000).toFixed(1)} s`;
 	const get = downloader({ fetchImpl, pauseMs });
@@ -72,6 +72,7 @@ export async function installRelease({ name, setting, did, root, repo, major, in
 			const dir = path.join(root, version);
 			try {
 				const done = await install({ version, dir, get });
+				if (failed.length) log(`${name} ${version} is used and not the newest release, which failed: ${failed.join('; ')}`);
 				log(`${name} ${version} ${did} in ${took()}`);
 				return done;
 			} catch (e) {
@@ -79,7 +80,7 @@ export async function installRelease({ name, setting, did, root, repo, major, in
 				failed.push(`${version}: ${e.message}`);
 				log(`${name} ${failed.at(-1)}`);
 			}
-			if (failed.length === 2) break;
+			if (failed.length === tries) break;
 		}
 		if (!failed.length) failed.push(`no published release of major version ${major} was found`);
 	} catch (e) { failed.push(e.message); }

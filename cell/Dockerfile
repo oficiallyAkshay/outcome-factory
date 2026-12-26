@@ -37,7 +37,7 @@ RUN printf '<h1>ok</h1>' > /tmp/probe.html \
 	&& test -s /tmp/probe.png && rm -f /tmp/probe.html /tmp/probe.png
 # Spillproof, the screen of a push to a public repository, is cloned at each start by a root step (receiver/spillproof.mjs), so a job
 # cannot change it. It is at <SPILLPROOF_CLI> and at ~/.spillproof/scanner. The home folder is root's with the sticky bit: the cell user
-# writes there and cannot replace what is root's. The private list is not here: it reaches a cell as hashes only.
+# writes there and cannot replace what is root's. The private list is not here: a cell gets a command that reads it, or its hashes.
 RUN mkdir /home/node/.spillproof && ln -s /opt/spillproof/current /home/node/.spillproof/scanner \
 	&& chown root:node /home/node && chmod 1775 /home/node
 ENV SPILLPROOF_CLI=/opt/spillproof/current/bin/spillproof.mjs SPILLPROOF_HOME=/var/lib/poolshark/spillproof

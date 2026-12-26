@@ -1,7 +1,7 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
 // a Linux cell installs Pool Shark (./poolshark.mjs) and waits for its clone of Spillproof (./spillproof.mjs), then the service listens.
 // A cell has no private name: the repositories, the token and the keys' names are all variables.
-//   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
+//   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -14,7 +14,7 @@ import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFa
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { installPoolshark } from './poolshark.mjs';
-import { spillproofResult } from './spillproof.mjs';
+import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
 import { exec, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
@@ -48,18 +48,22 @@ async function main(env = process.env) {
 	env.POOLSHARK_STATE_DIR = stateDir;
 	env.POOLSHARK_CONFIG = path.join(stateDir, 'cell-poolshark.json');
 	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(machine || login.accounts ? onPath('cswap', env) : null))}\n`);
-	// The private list arrives as salted hashes only, goes to a file and leaves the environment.
-	writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list'));
+	// The private list arrives as a command that prints it, or as salted hashes, which go to a file. Both leave the environment.
+	const hashes = writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list')), command = env.CELL_SPILLPROOF_LIST_COMMAND?.trim();
 	delete env.CELL_SPILLPROOF_HASHES;
+	delete env.CELL_SPILLPROOF_LIST_COMMAND;
 
 	const tools = toolList();
 	// A Mac has its pinned copies already (mac-tools.mjs). npm and the check get a job's environment without the GitHub token. The clone
 	// of Spillproof runs beside this process (start.sh); here the receiver only waits for its answer.
 	const { GH_TOKEN, ...installEnv } = jobEnv(env);
-	const [poolshark, spillproof] = machine ? [{}, {}] : await Promise.all([
+	const [poolshark, spillproof] = machine ? [{}, await settleInstalled({ cli: env.SPILLPROOF_CLI, command, hashes, env: jobEnv(env), log })] : await Promise.all([
 		installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log }),
 		spillproofResult({ repo: env.CELL_SPILLPROOF_REPO }),
 	]);
+	// On a Linux cell the file is root's, so no job can change it.
+	const screenSettings = machine ? path.join(stateDir, 'spillproof', 'screen.json') : path.join(ROOT, 'result.json');
+	if (machine) writeState(screenSettings, JSON.stringify(spillproof));
 	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
 
 	const config = {
@@ -68,7 +72,7 @@ async function main(env = process.env) {
 		service: { repos: repoList(env) },
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
-	const checkouts = createCheckouts({ root: scratch, stateDir, exec, env: jobEnv(env) });
+	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, env: jobEnv(env) });
 	await checkouts.sweep();
 
 	const provider = keyProvider(env);

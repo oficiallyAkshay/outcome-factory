@@ -4,7 +4,7 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList
+//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand
 //   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
 //   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -20,7 +20,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList', 'listCommand'];
 const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -280,7 +280,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	const lost = want.filter(n => !got[n]);
 	if (lost.length) throw new Error(`the key store has no ${lost.join(', ')}`);
 
-	// The private word list, as salted hashes: without it a push to a public repository is refused.
+	// The private word list, as salted hashes, for a Spillproof that takes no listCommand. With neither a push to a public repository is refused.
 	const hashes = c.hashList ? fs.readFileSync(homePath(c.hashList, env), 'utf8') : '';
 
 	const tools = toolPaths(root, JSON.parse(fs.readFileSync(path.join(version, 'tools.json'), 'utf8')));
@@ -304,6 +304,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...(tools.spillproof ? { SPILLPROOF_CLI: tools.spillproof, SPILLPROOF_HOME: path.join(p.state, 'spillproof') } : {}),
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),
 		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
+		...(c.listCommand ? { CELL_SPILLPROOF_LIST_COMMAND: c.listCommand } : {}),
 		CELL_LOGIN_POOL: 'machine', // the login is the machine's own account pool
 		GIT_CONFIG_COUNT: String(git.length), ...Object.fromEntries(git.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])),
 	};
