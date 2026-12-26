@@ -30,7 +30,7 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 
 test('the four codes are listed and the list names each as an engine fault', () => {
   for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, c !== 'saved-commit-missing', c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'push-screen-refused']);
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -212,6 +212,20 @@ test('a push the guard refuses for a key, as the run record holds it, ends as pu
   const { db, engine } = board(() => { throw git; });
   await executeRun(db, 'S-1#1', engine);
   assert.equal(faults(db)[0]?.body.code, 'push-key-refused');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
+});
+
+test('a note check that cannot read the engine\'s own action list ends as engine-file-missing with no owner question', async () => {
+  const { asks } = await import('../scripts/pr-kind.mjs');
+  const gone = join(mkdtempSync(join(tmpdir(), 'of-')), 'docs', 'design', 'app-actions.json'); // as in the run record: ENOENT on open of the installed file
+  const err = await import('node:fs').then(fs => { try { fs.readFileSync(gone, 'utf8'); } catch (e) { return e; } });
+  assert.equal(err.code, 'ENOENT');
+  const thrown = (() => { try { asks('Open a card', undefined); } catch (e) { return e; } })();
+  assert.equal(thrown, undefined, 'the repository holds the file, so the real reader works');
+  const { db, engine } = board(() => { throw Object.assign(err, { faultCause: 'engine-file-missing' }); });
+  await executeRun(db, 'S-1#1', engine);
+  assert.equal(faults(db)[0]?.body.code, 'engine-file-missing');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
   assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
 });
