@@ -21,6 +21,8 @@ export { isOpenOutcome };
 // outcome waits on it) or waits (it waits on the new outcome). The fix outcome (config filing.alarms.under) takes only keep: it never
 // takes an outcome link.
 export const FATES = ['keep', 'blocks', 'waits'];
+// A plan ticket's optional priority, as the number the tracker takes (Linear's own: 1 is Urgent).
+export const PRIORITIES = { urgent: 1, high: 2, medium: 3, low: 4 };
 // A plan whose `outcome.parent` is a work ticket (its job is a build, and it sits under an outcome) is filed under that ticket's
 // outcome: an outcome under a build changes the build into an outcome in the tracker (2026-12-23). Returns that outcome's id, or null.
 export function roundOf(db, id, parentJob = 'review') {
@@ -47,7 +49,7 @@ export function planKey(plan) {
 // body, repo, line, blockers }) in plan order. into: the open outcome the tickets go under, with no new outcome and no fates.
 // The fields a plan knows, at each level: a field outside them is a fault that names it (checkPlan), never dropped in silence.
 const KNOWN = { plan: ['key', 'into', 'outcome', 'tickets', 'fates', 'allowOff'], outcome: ['title', 'goal', 'lines', 'proofs', 'reasons', 'stream', 'parent', 'sections'],
-  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'line', 'blockers'], fate: ['outcome', 'fate', 'why'] };
+  ticket: ['key', 'title', 'body', 'done', 'repo', 'role', 'priority', 'line', 'blockers'], fate: ['outcome', 'fate', 'why'] };
 const RESERVED = ['done when', 'other outcomes'];
 const unknownIn = (x, known, where) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).filter(k => !known.includes(k)).map(k => `${where}${k}`) : []);
 export function unknownFields(plan) {
@@ -61,7 +63,7 @@ export function shapePlan(plan) {
   const tickets = (Array.isArray(plan?.tickets) ? plan.tickets : []).map((t, i) => {
     const done = (Array.isArray(t?.done) ? t.done : []).map(text).filter(Boolean);
     return { key: text(t?.key) || `t${i + 1}`, title: text(t?.title), body: done.length ? `${text(t?.body)}\n\n${doneSection(done)}`.trim() : text(t?.body),
-      repo: text(t?.repo) || null, role: text(t?.role) || null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
+      repo: text(t?.repo) || null, role: text(t?.role) || null, priority: t?.priority ?? null, line: Number.isInteger(t?.line) ? t.line : null, blockers: (Array.isArray(t?.blockers) ? t.blockers : []).map(text).filter(Boolean) };
   });
   const repos = [...new Set(tickets.map(t => t.repo).filter(Boolean))];
   const proofs = Array.isArray(o.proofs) ? o.proofs : o.proofs === undefined ? [] : o.proofs; // not a list: named by the check
@@ -161,6 +163,7 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
     keys.add(t.key);
     if (!t.title) fault(planId(t.key), 'plan', 'has no title');
     if (t.role && t.role !== REPAIR_ROLE) fault(planId(t.key), 'plan', `has the role "${t.role}": a plan ticket may take only the role ${REPAIR_ROLE}`);
+    if (t.priority !== null && !Object.hasOwn(PRIORITIES, t.priority)) fault(planId(t.key), 'plan', `has the priority ${JSON.stringify(t.priority)}: give one of ${Object.keys(PRIORITIES).join(', ')}`);
     for (const b of t.blockers) {
       const known = db.ticket(b);
       if (!keys.has(b) && !p.tickets.some(x => x.key === b) && !holdsAsBlocker(known))
@@ -226,7 +229,8 @@ function receipt(key, p, got, error = null, db = null) {
   const team = got.outcome ? teamOf(db?.ticket(got.outcome) ?? { id: got.outcome }) : null;
   const rows = [
     { row: 'outcome', title: p.title, id: got.outcome, done: !!got.outcome, ...(team ? { team } : {}) },
-    ...p.tickets.map(t => ({ row: 'ticket', key: t.key, title: t.title, line: t.line, repo: t.repo, id: id(t.key), done: !!id(t.key), waitsOn: waitsOn(t) })),
+    ...p.tickets.map(t => ({ row: 'ticket', key: t.key, title: t.title, line: t.line, repo: t.repo, id: id(t.key), done: !!id(t.key), waitsOn: waitsOn(t),
+      ...(t.priority ? { priority: t.priority, prioritySet: got.priority.get(t.key) === true } : {}) })),
     ...p.fates.map(f => ({ row: 'fate', outcome: f.outcome, fate: f.fate, done: got.fates.has(f.outcome), ...(f.defaulted ? { defaulted: true } : {}) })),
   ];
   const first = p.tickets[0];
@@ -241,7 +245,7 @@ function receipt(key, p, got, error = null, db = null) {
 export async function fileFiling(db, adapters, plan, ctx = {}) {
   const tracker = adapters.tracker;
   const c = checkPlan(db, plan, { ...ctx, parentJob: ctx.parentJob ?? tracker?.parentJob ?? 'review', defaultJob: tracker?.defaultJob ?? 'build' });
-  const got = { outcome: null, tickets: new Map(), fates: new Set() };
+  const got = { outcome: null, tickets: new Map(), fates: new Set(), priority: new Map() };
   if (!c.ok) return { status: 'refused', faults: c.faults, notes: c.notes, receipt: receipt(c.key, c.shaped, got) };
   const p = c.shaped, K = `filing:${c.key}`;
   try {
@@ -256,7 +260,10 @@ export async function fileFiling(db, adapters, plan, ctx = {}) {
     if (!p.into) writeReasons(db, got.outcome, p.reasons, p.lines);
     for (const t of c.order) {
       const blockers = t.blockers.map(b => got.tickets.get(b) ?? b);
-      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
+      // The priority goes in the one write that makes the ticket; a tracker with none of its own files it without (the receipt says so).
+      const set = !!t.priority && tracker?.setsPriority === true;
+      got.tickets.set(t.key, await fileChild(db, adapters, got.outcome, { key: `${K}:${t.key}`, title: t.title, body: t.body, repo: t.repo, ...(t.role ? { roles: [t.role] } : {}), ...(set ? { priority: PRIORITIES[t.priority] } : {}), line: t.line, blockers, job: tracker?.defaultJob ?? 'build', session: true }));
+      if (set) got.priority.set(t.key, true);
     }
     for (const f of p.fates) {
       if (f.fate === 'waits' && !db.ticket(f.outcome)?.blockers?.includes(got.outcome)) await tracker.block(got.outcome, f.outcome);
@@ -276,7 +283,7 @@ export function receiptText({ faults = [], notes = [], receipt: r }) {
   for (const row of r.rows) {
     const mark = row.done ? 'done' : 'not done';
     if (row.row === 'outcome') out.push(`${mark}  outcome ${row.id ?? '-'}${row.team ? `  team ${row.team}` : ''}  ${row.title}`);
-    else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}`);
+    else if (row.row === 'ticket') out.push(`${mark}  ticket ${row.id ?? '-'}  line ${row.line ?? '-'}  ${row.repo ?? '-'}  ${row.title}${row.waitsOn.length ? `  (waits on ${row.waitsOn.join(', ')})` : ''}${row.priority ? (row.prioritySet ? `  priority ${row.priority}` : `  priority ${row.priority} not set: the tracker has no priority`) : ''}`);
     else out.push(`${mark}  fate ${row.outcome} ${row.fate}${row.defaulted ? ' (by default: the plan names no fate)' : ''}`);
   }
   for (const x of r.reasons ?? []) out.push(`reason  line ${x.line}  ${x.title}  filed with a reason, no proof: ${x.reason}`);

@@ -269,6 +269,30 @@ test('one look fetches every pull head in one git fetch and reads the other chec
   assert.equal(fetches.length, 1, 'nothing new to fetch');
 });
 
+test('a pull request whose runs all ended and left the newest list is asked again after 5 minutes or when a message names it', async t => {
+  const w = world(t), head = w.pull(7, { 'b.txt': 'mine' });
+  let at = Date.parse('2026-01-01T00:00:00Z'), run = { id: 1, path: 'gate.yml', head_sha: head, status: 'in_progress', conclusion: null };
+  t.mock.method(Date, 'now', () => at);
+  const { g, asked } = hub(w.work, path => (/pulls\?state=open/.test(path) ? [{ number: 7, ...pr(head) }] : /runs\?head_sha/.test(path) ? { workflow_runs: [run] }
+    : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {}));
+  const look = async more => { at += 30_000; const n = asked.length, [p] = await g.prStates([7], more); return [asked.slice(n).filter(p => /runs\?head_sha/.test(p)).length, p.signature]; };
+  assert.equal((await look())[0], 1);
+  assert.equal((await look())[0], 1, 'one that still runs is asked at each look');
+  run = { ...run, status: 'completed', conclusion: 'failure' };
+  const [n, red] = await look();
+  assert.equal(n, 1);
+  assert.deepEqual(await look(), [0, red]);
+  run = { ...run, status: 'in_progress', conclusion: null, run_attempt: 2 }; // started again
+  const [told, again] = await look({ runs: [7] });
+  assert.equal(told, 1);
+  assert.notEqual(again, red);
+  run = { ...run, status: 'completed', conclusion: 'success' };
+  assert.equal((await look())[0], 1);
+  assert.equal((await look())[0], 0);
+  at += 5 * 60_000;
+  assert.equal((await look())[0], 1);
+});
+
 // Every read of one look at pull requests 7 and 8; more(path) answers first.
 const lookApi = (open, more = () => undefined) => path => more(path) ?? (/pulls\?state=open/.test(path) ? open : /pulls\/\d+$/.test(path) ? { ...open[0], mergeable: true }
   : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {});

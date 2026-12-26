@@ -45,19 +45,19 @@ import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHold
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN, churned } from './stage.mjs';
+import { intentOfStage, OPEN_RUN, ENDED_RUN, churned } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isPrPace, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
 import { oldWaitCheck } from './old-waits.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
-import { selfTest, selfTestDue } from './stops-unsaved.mjs';
+import { selfTest, selfTestDue, unsavedCuts } from './stops-unsaved.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -78,6 +78,7 @@ const OUTAGE_WINDOW_MS = 5 * 60_000; // the same fault on two tickets within thi
 import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, handRepairs, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
+import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
 import { sleep } from './time.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
@@ -491,7 +492,33 @@ export function createController(db0, cfg) {
     catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e)) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
+  // Every stop of a run that is not live gets a whole save after it, whatever path wrote the stop (a step limit, a pause, a fix, a person,
+  // a restart, a shutdown or a kill): a stop with no whole save after it is found here, once a minute, and saved again. When the work is
+  // gone or unchanged, the run's last whole save stands in, so the record names the same head, files and leftOut (src/stops-unsaved.mjs).
+  let stopsSavedAt = -Infinity;
+  async function saveAfterStops(max = 8) {
+    if (!adapters.agent?.save || db.now() < stopsSavedAt + 60_000) return;
+    stopsSavedAt = db.now();
+    const latest = new Map();
+    for (const c of unsavedCuts(db)) latest.set(c.body.run, c);
+    let n = 0;
+    for (const [id, c] of latest) {
+      const r = db.run(id);
+      if (!r || live.has(id) || n >= max) continue;
+      const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
+      if (!prior) continue; // a run that never saved is the sweep's and the stop's own save
+      n++;
+      try {
+        const ended = ENDED_RUN.includes(r.state);
+        let fresh = ended ? null : await bound(adapters.agent.save({ run: id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }));
+        if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true };
+        recordSaved(r, fresh, c.body.reason);
+      } catch (e) { log(`${id} save after its stop failed: ${e.message ?? e}`); }
+    }
+  }
+
   async function sweep() {
+    await saveAfterStops();
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
@@ -1094,7 +1121,9 @@ export function createController(db0, cfg) {
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
-      if (said?.text !== text) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
+      // The run count and a retry time in the words change with every tick: only a different fault raises it again.
+      const same = t => String(t ?? '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#');
+      if (!said || same(said.text) !== same(text)) db.alarm({ key: 'engine:outage', text, cause: 'held-by-fault' });
     } else if (said) db.clearAlarm('engine:outage');
     // A tracker rate limit holds only the steps that wait on the tracker (owner, 2026-12-22): a ready build still starts, and its
     // tracker writes wait in the push. While a step waits on it, the tracker is asked once a minute with one small call; once it
@@ -1156,6 +1185,7 @@ export function createController(db0, cfg) {
     // lifts leaves a cell to a run only when that run is lifted too; else each left the cell to the other and it stayed empty (live, 2026-12-24).
     const urgentTicket = id => db.ticket(id)?.priority === 1 || hereAhead.urgent.has(id);
     const urgentRun = r => (urgentTicket(r.ticket) ? 1 : 0);
+    if (!restarted) spreadRestart();
     mergeLookTick();
     // Work that goes back into a slot comes first. The looks follow in line: the holder of the merge turn or a repair of a red main, then an
     // urgent ticket, then the wait that began first.
@@ -1173,7 +1203,7 @@ export function createController(db0, cfg) {
       // A merge that waits for a red main or for its own checks (marked mainRed / notGreen by the merge step) holds its own run only.
       if (held?.output?.kind === 'transient' && !held.output.remote) {
         if (!held.output.auth && !held.output.credit && isRepoFault(held.output.error)) heldRepos.add(db.ticket(r.ticket)?.repo ?? '');
-        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output)) faultRuns.push({ ticket: r.ticket, at: held.at ?? db.now(), output: held.output });
+        else if (!held.output.mainRed && !held.output.notGreen && !onTracker(held.output) && !onGithub(held.output) && !onPool(held.output) && !isPrPace({ message: String(held.output.error ?? '') })) faultRuns.push({ ticket: r.ticket, at: held.at ?? db.now(), output: held.output });
       }
       overRuns.delete(r.id);
       if (!ended(r, held)) continue;
@@ -1206,6 +1236,7 @@ export function createController(db0, cfg) {
       if (again === 'burst') takeCell(db, r.id);
       db.kvDelete(`${SLOT_WAIT}${r.id}`); db.kvDelete(`${FAR_HELD}${r.id}`);
       saidResume(r, 'waiting');
+      if (restartAt.delete(r.id)) db.kvDelete(`${RESTART}${r.id}`);
       db.kvDelete(`${MERGE_WAKE}${r.id}`); // the last answer stays: a change made while this run reads is seen by the next look
       launch(r.id, look); started++;
     }
@@ -1220,7 +1251,7 @@ export function createController(db0, cfg) {
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
     clearEndedMergeAlarms(db); // a merge-stuck alarm goes when its ticket ends, whatever way it ended
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
-    for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!['waiting', 'running', 'interrupted', 'cancelling'].includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
+    for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!OPEN_RUN.includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.
     const load = guard ? await bound(Promise.resolve().then(guard)).catch(e => { log(`load guard not read, taken as not busy: ${e.message ?? e}`); return null; }) : null;
     if (load?.busy) log(`busy, no new slots: ${load.reason}`);
@@ -1515,11 +1546,31 @@ export function createController(db0, cfg) {
     return false;
   }
 
+  // The held retries, the steps a new version runs again and the merge waits that are already over when this engine starts would all
+  // go on in its first minute, each asking GitHub. More than a few go on spread over SPREAD_MS, each at its own share
+  // (src/spread.mjs); any other wait goes as before (LOOKS_AT_ONCE). Kept in the database, so an engine that starts again soon does
+  // not push a run back once more. An event or an answer still wakes at once.
+  const RESTART = 'restart-spread:', restartAt = new Map(); // run -> { at: its step's time, from }
+  let restarted = false;
+  function spreadRestart() {
+    restarted = true;
+    const over = db.runsIn('waiting').map(r => ({ r, held: db.waitingStep(r.id) })).filter(x => x.held && (x.held.output?.kind === 'transient' || x.held.output?.rerun != null || mergeHold(x.held)) && db.now() >= waitAt(x.held, x.r.id) && !urgentByTree(db, db.ticket(x.r.ticket) ?? { id: x.r.ticket }));
+    for (const k of db.kvKeys(RESTART)) if (!over.some(x => x.r.id === k.slice(RESTART.length))) db.kvDelete(k);
+    if (over.length <= LOOKS_AT_ONCE) return;
+    for (const { r, held } of over) {
+      let had = null; try { had = JSON.parse(db.kv(`${RESTART}${r.id}`) ?? 'null'); } catch { /* given anew */ }
+      const set = had?.at === held.at && had.from > db.now() - SPREAD_MS ? had : { at: held.at, from: spreadAt(db.now(), r.id) };
+      restartAt.set(r.id, set);
+      db.kv(`${RESTART}${r.id}`, JSON.stringify(set));
+    }
+  }
   // When a held step's wait ends by time (ms), read only from its `until` (src/until.mjs): Infinity when only a question, a ticket or
   // an event ends it. An event wait is checked again after `recheck` unless it says no recheck (a release wait ends at the updater pass).
-  function waitAt(held) {
+  function waitAt(held, run) {
     const u = held?.output?.until;
     if (!held) return db.now();
+    const spread = restartAt.get(run);
+    if (spread && spread.at === held.at) return Math.max(spread.from, waitAt(held));
     return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, mergeLooked(held) ? held.at + SAFETY_MS : u.recheck !== false ? held.at + recheck : Infinity) : Infinity;
   }
   // A merge wait is looked at by the engine itself (mergeLookTick): no timer of it repeats, and it starts no job process until what it
@@ -1544,9 +1595,13 @@ export function createController(db0, cfg) {
   const mergeHold = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged') && !held.output.kind
     && MERGE_ON.includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr);
   const mergeLooked = held => mergeHold(held) && !!(adapters.githubFor || adapters.github?.prStates);
-  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_DISAGREE = 'mlook:disagree:', MERGE_LOOK_MS = 30_000, SAFETY_MS = 60 * 60_000;
+  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_AGAIN = 'mlook:again:', MERGE_DISAGREE = 'mlook:disagree:', MERGE_LOOK_MS = 30_000, TOLD_LOOK_MS = 5 * 60_000, SAFETY_MS = 60 * 60_000;
   const FLAGS = ['closed', 'conflict', 'failed', 'clash'];
   const lookedAt = new Map(), limitedUntil = new Map(), redAt = new Map();
+  const again = new Map(); // repository -> the pull requests whose runs a message told of: the repositories a message started the last look of: GitHub's list may be older than its message, so one more look follows
+  const asking = new Set(); // the repositories whose messages are asked for now (src/hook-health.mjs)
+  // The part of a kept answer that GitHub tells by a message: open or closed, head, armed, the runs. A conflict is worked out here.
+  const hostPart = kept => { try { const [sig] = JSON.parse(kept); try { return JSON.stringify(JSON.parse(sig).slice(0, 4)); } catch { return sig; } } catch { return kept; } };
   let lookNext = null; // when the next look of a repository falls due (nextDue)
   const wakeMerge = id => { if (db.kv(`${MERGE_WAKE}${id}`) === null) db.kv(`${MERGE_WAKE}${id}`, '1'); };
   // The runs in a merge wait, by repository: the key is the hub's slug.
@@ -1579,23 +1634,27 @@ export function createController(db0, cfg) {
   }
   // What one repository's read says, against the last answers: a run whose own pull request changed is marked to start. A first answer
   // counts as a change, as the run's own read may be older. One that waits for the turn starts only for a state that sends it away.
-  function applyLook(key, asked, list) {
+  // unheard: no message told of a change since this time (the look before), so a change found now had none.
+  function applyLook(key, asked, list, unheard = null) {
     const group = mergeWaits().get(key);
     if (!group) return;
     const got = new Map(list.map(p => [p.number, p])), closed = new Set();
-    let disagree = 0; // waiting runs whose wait says checks while the read says failed, and no change woke them
+    let disagree = 0, silent = null; // waiting runs whose wait says checks while the read says failed, and no change woke them
     for (const { id, n, on, at } of group.runs) {
       if (!asked.has(n)) continue; // it began to wait while this read ran: the next one reads it
       const p = got.get(n);
       if (!p) continue; // it could not be read: no change
       const sig = p.signature ?? 'unread', flags = FLAGS.filter(f => p[f] || (f === 'closed' && sig === 'closed'));
       if (flags.includes('closed')) closed.add(id);
-      const now = JSON.stringify([sig, flags]);
+      const now = JSON.stringify([sig, flags]), was = db.kv(`${MERGE_SIG}${id}`);
+      if (was !== null && hostPart(was) !== hostPart(now)) silent ??= `a change of pull request #${n}`;
       if (db.kv(`${MERGE_SIG}${id}`) === now) { if (flags.includes('failed') && on === 'checks') {
         // The stored wait says checks, the read says failed, and the change is already marked seen: a reaction that did not store its
-        // new state. The run is woken again (not within a look of its own last change, which the checks may still be catching up with).
+        // new state. The run is woken again (not within a look of its own last change, which the checks may still be catching up with),
+        // once for each answer: a check that failed while another still runs reads so for as long as that one runs, and the run that
+        // read it and waits on had a job started about every minute.
         disagree++;
-        if (db.now() - at > 2 * MERGE_LOOK_MS) wakeMerge(id);
+        if (db.now() - at > 2 * MERGE_LOOK_MS && db.kv(`${MERGE_AGAIN}${id}`) !== now) db.tx(() => { wakeMerge(id); db.kv(`${MERGE_AGAIN}${id}`, now); });
       }
       continue;
     }
@@ -1605,7 +1664,10 @@ export function createController(db0, cfg) {
     if (db.kv(`${MERGE_DISAGREE}${group.hub.slug}`) !== String(disagree)) db.kv(`${MERGE_DISAGREE}${group.hub.slug}`, String(disagree));
     // A moved main changes no pull request's signature, yet may leave a green one behind: the holder of the turn reads, else one green one.
     // The one that just merged or closed is woken by its own change and brings nothing up to date: another is picked.
-    if (!noteMain(db, group.hub.slug, list.find(p => p.main)?.main)) return;
+    const moved = noteMain(db, group.hub.slug, list.find(p => p.main)?.main);
+    if (moved) silent ??= 'a new commit on main';
+    if (silent && unheard !== null) adapters.heard?.suspect(key, silent, unheard);
+    if (!moved) return;
     const may = mayStart();
     for (const xs of Map.groupBy(group.runs, x => x.ticket.repo ?? '').values()) {
       const open = xs.filter(x => !closed.has(x.id) && may(x.id)), holder = turnHolder(db, xs[0].ticket);
@@ -1613,23 +1675,42 @@ export function createController(db0, cfg) {
       if (one) wakeMerge(one.id);
     }
   }
+  // A look at main takes what was told of it, and gives it back when it read nothing.
+  function lookRed(key, hub) {
+    const heard = adapters.heard, told = heard?.toldMain(key);
+    heard?.takeMain(key);
+    beside(`merge-red:${key}`, async () => { try { await lookMain(mainCtx(hub, {})); } catch (e) { if (told) heard.giveBackMain(key); log(`main of ${hub?.slug}: ${e.message ?? e}`); } });
+  }
   // One read for each repository of all its waiting pull requests, beside the tick, then what the database alone says (the turn, the
   // red main). Only a run it marks starts. A look that finds nothing writes nothing and sends nothing.
   function mergeLookTick() {
     lookNext = null;
     const soon = at => { lookNext = Math.min(lookNext ?? Infinity, at); };
     let may;
-    for (const [key, { hub, runs }] of mergeWaits()) {
+    // With GitHub's messages coming in (src/hook-health.mjs), a message starts the look and the timed one is a slow backup. Two looks are
+    // never closer than MERGE_LOOK_MS, so many messages cost no more than the timer did.
+    const heard = adapters.heard, groups = mergeWaits();
+    for (const key of asking) if (!groups.has(key)) { heard?.wants(key, []); asking.delete(key); }
+    for (const [key, { hub, runs }] of groups) {
+      if (heard && key) { heard.wants(key, runs.map(x => x.n)); asking.add(key); }
+      const live = !!key && !!heard?.live(key), mainGap = live && !heard.toldMain(key) ? TOLD_LOOK_MS : 0;
       if (hub?.prStates) {
+        // A run with no answer yet is looked at soon: what was told of its pull request before it began to wait was heard by nobody.
+        const fresh = live && runs.some(x => db.kv(`${MERGE_SIG}${x.id}`) === null);
+        const gap = () => (live && !fresh && !again.has(key) && !heard.told(key) ? TOLD_LOOK_MS : MERGE_LOOK_MS);
         // The kept answers of runs that ended go.
-        for (const k of db.kvKeys(MERGE_SIG)) if (!['running', 'waiting', 'interrupted'].includes(db.run(k.slice(MERGE_SIG.length))?.state)) db.kvDelete(k);
-        const name = `merge-look:${key}`, due = () => Math.max((lookedAt.get(key) ?? -Infinity) + MERGE_LOOK_MS, limitedUntil.get(key) ?? -Infinity);
+        for (const head of [MERGE_SIG, MERGE_AGAIN]) for (const k of db.kvKeys(head)) if (!['running', 'waiting', 'interrupted'].includes(db.run(k.slice(head.length))?.state)) db.kvDelete(k);
+        const name = `merge-look:${key}`, due = () => Math.max((lookedAt.get(key) ?? -Infinity) + gap(), limitedUntil.get(key) ?? -Infinity);
         if (db.now() >= due() && !chores.has(name)) {
+          const before = lookedAt.get(key), told = live && heard.told(key), second = again.get(key), others = live ? heard.take(key) : [], named = live ? heard.takeRuns(key) : [];
+          again.delete(key);
+          if (told) again.set(key, named);
           lookedAt.set(key, db.now());
           beside(name, async () => {
             const asked = runs.map(x => x.n);
-            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked))) ?? []); }
+            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked, { others, runs: [...named, ...(second ?? [])] }))) ?? [], live && !told && !second && before !== undefined ? before : null); }
             catch (e) {
+              if (told) heard.giveBack(key, others, named);
               if (e?.retryAt > db.now()) limitedUntil.set(key, e.retryAt); // a spent limit: no wake, and no look before its reset
               log(`merge look of ${key || 'a repository'} not read: ${e.message ?? e}`);
             }
@@ -1641,12 +1722,12 @@ export function createController(db0, cfg) {
       const held = runs.filter(x => x.red), red = held.length > 0 && !!redWhy(db, hub?.slug);
       if (!red) for (const x of held) wakeMerge(x.id);
       if (red) {
-        if (db.now() >= (redAt.get(key) ?? -Infinity) + MERGE_LOOK_MS) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
-        soon(redAt.get(key) + MERGE_LOOK_MS);
+        if (db.now() >= (redAt.get(key) ?? -Infinity) + Math.max(mainGap, MERGE_LOOK_MS)) { redAt.set(key, db.now()); lookRed(key, hub); }
+        soon(redAt.get(key) + Math.max(mainGap, MERGE_LOOK_MS));
       } else if (hub?.mainRun && !offRepos(db).includes(String(hub.slug))) {
         // Main may turn red with no event to say so: its tip is looked at again until its own checks have ended, while a merge is armed or waits.
-        const due = () => Math.max(nextMainLook(db, hub.slug), (redAt.get(key) ?? -Infinity) + LOOK_GAP_MS);
-        if (db.now() >= due()) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
+        const due = () => Math.max(nextMainLook(db, hub.slug), (redAt.get(key) ?? -Infinity) + Math.max(mainGap, LOOK_GAP_MS));
+        if (db.now() >= due()) { redAt.set(key, db.now()); lookRed(key, hub); }
         soon(due());
       }
       for (const xs of Map.groupBy(runs, x => x.ticket.repo ?? '').values()) {
@@ -1664,7 +1745,7 @@ export function createController(db0, cfg) {
   // and waited again (live, 2026-12-20). An event wait ends at one of its events on the ticket, or at an answer since it began. A merge
   // wait also ends at a merge of another ticket of its repository (live, 2026-12-22: a pull request left in conflict by it slept).
   function ended(r, held) {
-    if (!held || db.now() >= waitAt(held)) return true;
+    if (!held || db.now() >= waitAt(held, r.id)) return true;
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     const u = held.output?.until;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
@@ -1700,7 +1781,7 @@ export function createController(db0, cfg) {
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
-  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
   const outageOf = (runs, now) => {
     const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
     if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;
@@ -1805,7 +1886,7 @@ export function createController(db0, cfg) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
       if ((mayAnswers.has(r.id) ? mayAnswers.get(r.id) : mayGo(r, held)) !== true) continue;
-      if (Number.isFinite(waitAt(held))) at.push(waitAt(held));
+      if (Number.isFinite(waitAt(held, r.id))) at.push(waitAt(held, r.id));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
   }

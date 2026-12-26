@@ -1,17 +1,17 @@
 // `outcome-factory stops --hours <n> --repeats`: one number for how often a ticket started again with nothing changed
 // (src/restart-gate.mjs). The goal is 0. Each part is computed again from the stored runs, entries and tickets.
 import { partsOf, ownerInputAfter } from './inputs.mjs';
+import { ENDED_RUN } from './stage.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
 import { HOUR } from './time.mjs';
 
-const ENDED = ['done', 'failed', 'cancelled', 'superseded'];
 export const SIDE = ['filing', 'report', 'posthog-watch', 'proof-check']; // the jobs on their own clocks (src/router.mjs SIDE_JOBS): never judged or counted
 
 const judged = r => !SIDE.includes(r.job);
 const startedIn = (db, since) => db.runs().filter(r => r.started >= since && judged(r));
 
 // The run of the same job that ended before this run started.
-const before = (db, r) => db.runsOf(r.ticket).filter(x => x.job === r.job && x.id !== r.id && x.started < r.started && ENDED.includes(x.state)).at(-1) ?? null;
+const before = (db, r) => db.runsOf(r.ticket).filter(x => x.job === r.job && x.id !== r.id && x.started < r.started && ENDED_RUN.includes(x.state)).at(-1) ?? null;
 const everBefore = (db, r) => db.runsOf(r.ticket).some(x => x.job === r.job && x.id !== r.id && x.started < r.started);
 
 // Part 1: runs started in the window that name no rule that allowed them.

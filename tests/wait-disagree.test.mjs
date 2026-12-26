@@ -39,6 +39,10 @@ test('a failed read against a wait that says checks wakes the run with no change
   assert.equal(s.db.kv('mlook:disagree:o/r'), '1');
   assert.ok(s.reads.length > 0, 'the run was woken and read its pull request again');
   assert.equal(s.why(), 'a check of pull request 7 failed: the engine reacts at its next look');
+  // The same answer again wakes nothing more: the run read it and waits on (another check of the head still runs).
+  const woken = s.reads.length;
+  for (let i = 0; i < 6; i++) { s.later(90_000); await s.look(); }
+  assert.equal(s.reads.length, woken, 'the run was not started about every minute');
   s.state.failed = false; s.state.signature = 'three';
   s.later(60_000);
   await s.look();

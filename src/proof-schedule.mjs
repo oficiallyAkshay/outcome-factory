@@ -20,6 +20,7 @@
 //   - A check whose run ended with no count (it crashed or was stopped) read nothing: its proofs are due again at once, RETRIES times
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
+import { ENDED_RUN } from './stage.mjs';
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { dayGate } from './proof-print.mjs';
 import { backoffAt, ownReads } from './proof-unread.mjs';
@@ -41,7 +42,7 @@ export const MAX_GAP = 6 * 3_600_000;
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
-const ENDED = new Set(['done', 'failed', 'cancelled', 'superseded']);
+const ENDED = new Set(ENDED_RUN);
 
 // A stored event as a typed event name, or null. A ticket read from the tracker as closed is a ticket done.
 export function typedEvent(ev) {

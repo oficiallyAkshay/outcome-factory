@@ -8,7 +8,7 @@ import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
 import { proofFaults, faultText, judgedTargetFault } from './proof-typed.mjs';
-import { holdsNoWork } from './stage.mjs';
+import { holdsNoWork, CLOSED_TICKET } from './stage.mjs';
 import { DAY } from './time.mjs';
 
 // waived and dropped: the owner's earlier answer settles the line with no check (ownerAnswerFaults); the line is stored met with `settled`.
@@ -231,7 +231,7 @@ export function nameFixOutcome(db, watcher, outcome) {
 // Every outcome some watch named as its fix outcome: one read, so the planner checks fixHold only for those.
 export const fixOutcomes = db => new Set(db.keyed(FIX_OF).map(e => e.body.outcome));
 export const fixOutcomeOf = (db, watcher) => db.entries(watcher, 'watchfix').filter(e => e.key.startsWith(FIX_OF)).at(-1)?.body.outcome ?? null;
-const live = t => !!t && !['closed', 'cancelled'].includes(t.intent) && !['done', 'stopped'].includes(t.stage);
+const live = t => !!t && !CLOSED_TICKET.includes(t.intent) && !['done', 'stopped'].includes(t.stage);
 // A watcher watches while it is open and a line of it is at wait.
 const watching = (db, id) => live(db.ticket(id)) && db.lines(id).some(l => l.state === 'wait');
 

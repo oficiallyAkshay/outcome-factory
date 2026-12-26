@@ -1,0 +1,57 @@
+name: cell-image
+# Builds the Railway cell image once and publishes it. Every cell starts from that one image: nothing builds on Railway.
+# It runs only when cell/ changes. The tag is the cell's own number (cell/VERSION). A number is published once and never
+# overwritten (a branch publishes a test tag, dev-<commit>, never a number): a change to cell/ with the same number fails, so the number must go up. Going back is naming the old number.
+on:
+  push: { branches: [main, 'cell/**', claude/cell-receiver], paths: ['cell/**', '.github/workflows/cell-image.yml'] }
+  workflow_dispatch:
+concurrency: { group: 'cell-image-${{ github.ref }}', cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}" }
+permissions:
+  contents: read
+  packages: write
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Read the versions
+        id: v
+        run: |
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/outcome-factory-cell" >> "$GITHUB_ENV"
+          echo "cell=$(tr -d '[:space:]' < cell/VERSION)" >> "$GITHUB_OUTPUT"
+          j() { node -e "const t=require('./cell/tools.json');console.log($1)"; }
+          {
+            echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"; echo "spill=$(j 't.spillproof.commit')"
+            echo "gl=$(j 't.gitleaks.version')"; echo "gls=$(j 't.gitleaks.sha256')"; echo "ru=$(j 't.rustup.version')"; echo "rus=$(j 't.rustup.sha256')"; echo "rust=$(j 't.rust')"
+          } >> "$GITHUB_OUTPUT"
+      - uses: docker/login-action@v3
+        with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
+      - name: The number must be new when cell/ changed
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          if docker manifest inspect "$IMAGE:${{ steps.v.outputs.cell }}" >/dev/null 2>&1; then
+            echo "cell/VERSION ${{ steps.v.outputs.cell }} is already published: raise the number" >&2; exit 1
+          fi
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: cell/Dockerfile
+          push: true
+          tags: ${{ env.IMAGE }}:${{ github.ref == 'refs/heads/main' && steps.v.outputs.cell || format('dev-{0}', github.sha) }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            CELL_VERSION=${{ steps.v.outputs.cell }}
+            CLAUDE_CODE_VERSION=${{ steps.v.outputs.claude }}
+            CLAUDE_SWAP_VERSION=${{ steps.v.outputs.swap }}
+            PLAYWRIGHT_VERSION=${{ steps.v.outputs.playwright }}
+            POOLSHARK_REPO=${{ github.repository_owner }}/poolshark
+            SPILLPROOF_REPO=${{ github.repository_owner }}/spillproof
+            SPILLPROOF_COMMIT=${{ steps.v.outputs.spill }}
+            GITLEAKS_VERSION=${{ steps.v.outputs.gl }}
+            GITLEAKS_SHA256=${{ steps.v.outputs.gls }}
+            RUSTUP_VERSION=${{ steps.v.outputs.ru }}
+            RUSTUP_SHA256=${{ steps.v.outputs.rus }}
+            RUST_VERSION=${{ steps.v.outputs.rust }}

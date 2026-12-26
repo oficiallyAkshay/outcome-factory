@@ -243,6 +243,11 @@ test('a step that points at the Open preview link is a control the app reports',
   assert.deepEqual(seen[1440].missing, []);
 });
 
+test('the controls page lists the Home pause bar, so a Home step can mark it', () => {
+  const controls = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8');
+  assert.match(controls, /class="hx-gap"/);
+});
+
 test('a step can mark the proof card\'s next-check part', { skip }, async () => {
   assert.deepEqual(await of('Next check note'), []);
 });
