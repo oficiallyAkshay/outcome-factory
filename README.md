@@ -69,6 +69,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 - 📝 **Plans with versions.** A plan reaches you only after three clean reviews. Each version (v1, v2) is named in its approval question and carried to the tickets built from it.
 - 🔄 **Live Linear sync.** Link changes arrive within 10 seconds and everything else within 15 minutes. Linear's default statuses work with no settings, and each status the engine writes is read back so the tracker wins.
 - 🔁 **It picks up where it stopped.** A finished step never runs again, through sleep, crashes, restarts and spent accounts. A failed run asks you "Try again" or "Drop it".
+- 🐳 **Runs in Docker.** Tickets can run in Docker containers on Railway, as many at once as you set, while the engine and its state stay on your machine ([setup](docs/guides/cell.md#turn-it-on)).
 - 🧰 **Bring your own tools.** Your tracker, your code host, your coding agents, your chat, on your machine.
 - 📖 **Small enough to read.** A small engine with no dependencies.
 
