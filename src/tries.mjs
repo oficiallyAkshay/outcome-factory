@@ -52,8 +52,9 @@ export function lackedTry(db, { run, step, ticket, machine, needs, reach, why })
 //   + tries of an ended or dead run with no `ended`
 //   + runs that hold a slot their row does not name (a place or goes row left in the intake table, or a slot no kind names)
 //   + 1 when no agent step was sent in that time.
+// The window starts at the first try the engine ever wrote: a step sent before that moment had no try to write, and no later work can name it.
 export function checkUnnamed(db, { cells = [], now = db.now() } = {}) {
-  const since = now - 24 * HOUR_MS, tries = db.triesSince(since), kept = new Set(db.sheetRows().map(r => `${r.machine}\n${r.hash}`));
+  const since = Math.max(now - 24 * HOUR_MS, db.firstTry() ?? 0), tries = db.triesSince(since), kept = new Set(db.sheetRows().map(r => `${r.machine}\n${r.hash}`));
   const known = new Set([ENGINE, OTHER, ...cells.map(c => cellName(c.id))]);
   const sent = db.sentSteps(since);
   let n = 0;
