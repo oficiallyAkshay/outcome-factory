@@ -103,6 +103,9 @@ function readAt(lines, at, end) {
   // A question given as one text is that question's text: OSS-4214 was stopped by "$.question: expected object, got string" after every resend.
   if (typeof kept.question === 'string') kept.question = kept.question.trim() ? { text: kept.question } : undefined;
   if (kept.question === undefined) delete kept.question;
+  // A walkthrough given as plain texts is a list of steps with a text and no control: a build was stopped by "$.steps[0]: expected object, got string"
+  // after every resend. The note check then names the missing control in its own words.
+  if (Array.isArray(kept.steps)) kept.steps = kept.steps.map(s => typeof s === 'string' && s.trim() ? { text: s } : s);
   assertValid('result', kept);
   return { ...kept, result: kept.result ?? '' };
 }

@@ -326,12 +326,24 @@ test('the node shim finds a relative script of an engine folder when the command
   for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
   writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
   writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
-  const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
+  const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
   assert.equal(run('node tools/n.mjs'), '42');
   assert.equal(run('node --no-warnings tools/n.mjs'), '42');
   assert.equal(run('node -e "console.log(7)"'), '7');
   writeFileSync(join(home, 'own.mjs'), 'console.log(1)');
   assert.equal(run('node own.mjs'), '1');
+  writeFileSync(join(repo, 'tools', 'a.test.mjs'), "import t from 'node:test'; t('a', () => {});");
+  writeFileSync(join(repo, 'tools', 'b.test.mjs'), "import t from 'node:test'; t('b', () => {});");
+  assert.match(run('node --test --test-name-pattern a tools/a.test.mjs tools/b.test.mjs 2>&1'), /checkout\/tools\/b\.test\.mjs/);
+  assert.match(run('node --test tools/a.test.mjs tools/b.test.mjs 2>&1'), /pass 2\b/);
+});
+
+test('an unread reason names the module node could not find, which the cut error text loses', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const err = "Error: Cannot find module '/x/none.mjs'\n" + 'at y\n'.repeat(5);
+  const ctx = defaultContext({ machine: 'm', shell: async () => { throw Object.assign(new Error('/bin/sh exited 1: es/cjs/loader'), { err }); } });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'node none.mjs', select: 'number' } }, ctx);
+  assert.match(r.reason, /Cannot find module '\/x\/none\.mjs'/);
 });
 
 test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {

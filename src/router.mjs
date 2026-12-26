@@ -348,13 +348,15 @@ function placeAll(db, L, all) {
   const byId = new Map(all.map(t => [t.id, t]));
   // Unplaced: work tied to no outcome never starts. Its holding outcome is titled "Unplaced work", it sits in the catch-all
   // lane, or it has no outcome at all (no parent, no children, not itself an outcome head: a loose ticket). A run already going finishes.
+  const hasChild = new Set(); // the ids some ticket names as its parent or outcome: read once, not by a scan of the board for each loose ticket
+  for (const x of all) { if (x.parent) hasChild.add(x.parent); if (x.outcome) hasChild.add(x.outcome); }
   const unplaced = t => {
     const k = outcomeKey(t), head = byId.get(k);
     if (UNPLACED_TITLE.test(head?.title ?? '')) return true;
     // A board with only a catch-all lane places nothing, so there the lane and the loose ticket are not unplaced.
     if (!L.lanes.some(l => !l.catchAll)) return false;
     if (catchAll && place.get(k)?.lane === catchAll) return true;
-    return k === t.id && !t.outcome && !t.parent && t.job !== 'review' && !all.some(x => x.parent === t.id || x.outcome === t.id);
+    return k === t.id && !t.outcome && !t.parent && t.job !== 'review' && !hasChild.has(t.id);
   };
   const route = t => {
     if (poolOfJob.has(t.job)) return poolOfJob.get(t.job);
