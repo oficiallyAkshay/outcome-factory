@@ -5,14 +5,14 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { runJob } from '../src/runner.mjs';
+import { runJob, executeRun } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { ask, answer, giveInstructions } from '../src/questions.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND_MARK, HOLD_MARK, LAND, mergesOf } from '../src/landing.mjs';
+import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands } from '../src/landing.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
 // The end of the build runbook as boards stored it while the engine pushed and merged.
@@ -237,4 +237,79 @@ test('an open pull request of a ticket that ended brings it back when it is of t
 test('a session that goes on is told to go on, not that its answer was refused', () => {
   assert.doesNotMatch(sendBackPrompt([LAND({ branch: 'b' })]), /Do not redo any work/);
   assert.match(sendBackPrompt(['leftOut is missing']), /Do not redo any work/);
+});
+
+test('a read of the landing that faults before a step holds that step until the time the fault names', async () => {
+  let reads = 0, down = true;
+  const w = world({ turns: [(_, x) => { const ok = x.hub.findPr; x.hub.findPr = async b => { if (!down) return ok(b); reads++; throw Object.assign(new Error('gh: API rate limit exceeded (HTTP 403)'), { kind: 'transient', rateLimited: true, retryAt: x.now() + 3_600_000 }); }; merges()(_, x); }] }), { db } = w;
+  db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  const go = () => executeRun(db, 'r1', { runbooks: { build: SHIPPED }, ...w.steps, adapters: w.adapters, rules: {} });
+  const r = await go(), held = db.waitingStep('r1');
+  assert.equal(r.state, 'waiting');
+  assert.equal(held?.id, 'build/check');
+  assert.ok(held.output.retryAt >= w.now() + 3_600_000, 'not due before the reset');
+  assert.equal(held.output.until.kind, 'time');
+  assert.equal(reads, 1);
+  down = false; w.later(4_000_000); db.moveRun('r1', ['waiting'], 'running');
+  assert.equal((await go()).state, 'done');
+  assert.equal(w.calls.length, 1);
+});
+
+test('a read before a step that fails for good fails that step, and a step that waits on an answer keeps its question', async () => {
+  const w = world({ turns: [(_, x) => { x.hub.findPr = async () => { throw Object.assign(new Error('no such repository'), { kind: 'fatal' }); }; }] });
+  const r = await w.job(SHIPPED);
+  assert.deepEqual([r.state, r.step], ['failed', 'build/check']);
+  const v = world({ prs: { 7: PR() } }), { db } = v;
+  db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  for (const s of SHIPPED.steps.slice(0, 6)) db.setStep('r1', `build/${s.id}`, 'done', 'x');
+  db.setStep('r1', 'build/land', 'waiting', { asked: 1, question: 'q', until: { kind: 'question', ticket: 'A-1', round: 1 } });
+  v.hub.findPr = async () => { throw Object.assign(new Error('HTTP 502'), { kind: 'transient' }); };
+  assert.ok((await v.job(SHIPPED)).retryAt);
+  assert.equal(db.step('r1', 'build/land').output.asked, 1);
+});
+
+const faultFix = w => w.db.addEntry({ ticket: 'A-1', kind: 'made', key: 'diagnose:zz', body: { id: 'A-1' } });
+test('a fault fix with no test goes back to its session when its step ends, and not through the merge', async () => {
+  const w = world({ turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
+  faultFix(w);
+  await w.job(SHIPPED);
+  assert.deepEqual(w.calls.slice(0, 3).map(c => c.step.id), ['make', 'make', 'land']);
+  assert.equal(w.calls[1].resume, 's1');
+  assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
+  assert.equal(w.db.step('r1', 'build/landed').state, 'done', 'the test the build named stands for the landing step');
+});
+
+test('a merged fault fix whose test the merge does not hold reaches an agent again', async () => {
+  const bad = { faultTest: { file: 'src/b.mjs', name: 'adds' } };
+  const w = world({ turns: [(a, x) => { merges()(a, x); return bad; }, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } })] });
+  w.hub.changedFiles = async () => { throw new Error('unread'); };
+  faultFix(w);
+  await w.job(SHIPPED);
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land']);
+  assert.match(w.calls[1].instructions.join('\n'), /src\/b\.mjs is not a file this change holds/);
+  assert.equal(w.db.step('r1', 'build/landed').state, 'done');
+});
+
+test('when the build ended while its checks ran, the landing step gives the result of the build', async () => {
+  const land = SHIPPED.steps.find(s => s.id === 'land');
+  assert.equal(onlyLands(land, { make: { status: 'done', leftOut: [] } }), true);
+  assert.equal(onlyLands(land, { make: { status: 'done', landing: true } }), false);
+  // A picture of the build on the branch is refused at the end of a build: so it is at the end of this step too.
+  const w = world({ turns: [waiting, merges()] });
+  w.hub.addedFiles = async () => ['screenshots/a.png'];
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /picture files/);
+});
+
+test('a build that changed nothing still waits for his look while an earlier pull request is open', async () => {
+  const turn = () => ({ noChange: true, attachments: ['a.png'] });
+  const w = world({ differs: false, ticket: { roles: ['owner-review'] }, prs: { 7: PR() }, turns: [turn] });
+  const r = await w.job(SHIPPED);
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.equal(w.db.openQuestion('A-1')?.body.text, 'This change is for your look. Merge it?');
+  assert.equal(w.prs[7].state, 'open');
+  const none = world({ differs: false, ticket: { roles: ['owner-review'] }, turns: [turn] });
+  assert.equal((await none.job(SHIPPED)).state, 'done');
+  assert.equal(none.db.openQuestion('A-1'), null);
 });

@@ -567,7 +567,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
       // findings list is an audit's, whatever its runbook: it changes nothing.
-      const writes = !runbook?.steps || (!onlyLands(step) && !!landsLater(runbook, step));
+      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !!landsLater(runbook, step));
       const builds = r => writes && !Array.isArray(r.findings);
       // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
       const isBuild = !!runbook?.steps && writes;

@@ -209,7 +209,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.when) {
       const go = code[step.when];
       if (!go) throw new Error(`no code step: ${step.when}`);
-      if (!(await go(ctx))) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+      let due;
+      try { due = await go(ctx); }
+      catch (e) {
+        // A read that faults is held on this step like any fault of it; what a waiting step already waits for stays beside the new time.
+        if (isLocalFault(e)) throw e;
+        if (kindOf(e) !== 'transient' || !transientLeft(prior, policy, e)) return failStep(db, run, sid, e, rules.classes);
+        const r = holdTransient(db, { run, sid, prior, e, policy });
+        if (prior?.state === 'waiting') db.setStep(run, sid, 'waiting', { ...prior.output, ...db.step(run, sid).output });
+        return r;
+      }
+      if (!due && !owesTest(db, ticket.id, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     }
     if (step.kind === 'wait') {
       const r = await waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy });
@@ -318,7 +328,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.startedStep(run, sid, why);
       why = 'send-back';
       try {
-        let out, live = null, since = null;
+        let out, live = null, since = null, landing = null;
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
@@ -349,7 +359,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
           // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
-          const landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix), minutes: waitMinutes(adapters.agent, step) });
+          landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix), minutes: waitMinutes(adapters.agent, step) });
           const does = landing?.startsWith(LAND_MARK) ? { ...step, lands: true } : step;
           const ownMs = adapters.agent.limitMs?.(does);
           const agentLimit = Number.isFinite(ownMs) ? ownMs : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
@@ -388,7 +398,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
-        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, live, since, heldKey, refuse, dirOf, held, askPicks, lookLater, mergesFirst, lookAfter, capOutput };
+        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, outputs, landing, live, since, heldKey, refuse, dirOf, held, askPicks, lookLater, mergesFirst, lookAfter, capOutput };
         const walked = await walkEndChecks(c);
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
@@ -1014,6 +1024,12 @@ export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const was = prior?.state === 'waiting' ? prior.output ?? {} : {};
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
+// A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
+const owesTest = (db, ticket, run) => {
+  const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
+  return all.some(x => x.body?.landing === 'test' && x.key.startsWith(`redo:${run}:`) && !given.has(x.key));
+};
+
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
   db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
