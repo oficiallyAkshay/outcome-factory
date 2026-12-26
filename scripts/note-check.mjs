@@ -20,7 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { delimiter, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, PICTURE } from './pr-kind.mjs';
+import { kindOf, noteOf, stepsOf, noStepsPlace, asks, PICTURE } from './pr-kind.mjs';
 import { chromePath } from './chrome.mjs';
 
 export const WIDTHS = [1440, 1000, 700];
@@ -39,12 +39,7 @@ export function benchmarks() {
 export function appActions() {
   return JSON.parse(read('docs/design/app-actions.json'));
 }
-// True when a step's text asks the user to do something: one of the asks anywhere in it, as a whole word or phrase in any
-// case ("Hover a card and pick S", "then Tap Send", "Turn on"), or a key combination (Cmd+Z, Cmd-drag, ⌘Z).
-export const asks = (text, { asks: words, keys } = appActions()) => {
-  const t = String(text ?? '');
-  return words.some(w => new RegExp(`(?<![\\p{L}])${w.split(/\s+/).join('\\s+')}(?![\\p{L}])`, 'iu').test(t)) || new RegExp(keys, 'iu').test(t);
-};
+export { asks };
 
 // A picture's faults that its bytes show: not an svg at all (a raster or a recording under an .svg name), or an svg that
 // holds a raster, a recording or a script.
@@ -260,7 +255,7 @@ export async function check(notes, opts = {}) {
     if (!n.title) say(n, 'the note has no title');
     if (!n.sentence) say(n, 'the note has no sentence');
     if (!n.svg) say(n, 'the note has no picture');
-    if (!n.steps?.length) say(n, 'the note has no walkthrough steps');
+    if (!n.steps?.length && !n.noSteps) say(n, 'the note has no walkthrough steps');
     for (const f of n.svg ? sourceFaults(n.svg) : []) say(n, f);
     for (const s of n.steps ?? []) if (!s.until && asks(s.text, acts))
       say(n, `the step "${s.text}" asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json`);
@@ -298,7 +293,7 @@ export async function noteFromBody(body, headDir) {
       if (p.startsWith(root + sep) && existsSync(p)) svg = readFileSync(realpathSync(p)).toString('utf8');
     }
   }
-  return { title: n.title, sentence: n.note, svg, steps: n.steps ? stepsOf(n.steps) ?? [] : [] };
+  return { title: n.title, sentence: n.note, svg, ...(noStepsPlace(n.steps) && { noSteps: true }), steps: n.steps ? stepsOf(n.steps) ?? [] : [] };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

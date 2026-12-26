@@ -11,6 +11,7 @@ import { PROOF_JOB, PROOF_RUNBOOK } from './proof-read.mjs';
 import { answer } from './questions.mjs';
 import { LOOSEN } from './proof-why.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
+import { sleep } from './time.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
@@ -52,7 +53,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
   const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
   const later = async ms => { clock.now += ms; await pass(); };
-  const release = async () => { while (!waiting.length) await new Promise(ok => setTimeout(ok, 1)); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
+  const release = async () => { while (!waiting.length) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
   const reads = () => calls.filter(a => a.step.id === 'read');
   const whys = () => calls.filter(a => a.step.id === 'why');
   const filedWork = (id = 'G') => db.children(id).filter(t => t.job === 'build' && !/-s\d+$/.test(t.id));

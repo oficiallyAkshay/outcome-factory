@@ -1,0 +1,118 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createServer, request } from 'node:http';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { createFront } from '../src/front.mjs';
+import { trialGuard, CHANGES, READERS } from '../src/trial.mjs';
+
+const TOKEN = 'front-test-token';
+const listen = (srv, where) => new Promise(ok => { srv.listen(...where, ok); });
+// A call with a chosen Host (fetch will not send one).
+const call = (port, path, { method = 'GET', headers = {}, body } = {}) => new Promise((ok, no) => {
+  const req = request({ host: '127.0.0.1', port, path, method, headers }, res => {
+    const parts = []; res.on('data', c => parts.push(c)); res.on('end', () => ok({ status: res.statusCode, headers: res.headers, body: Buffer.concat(parts).toString() }));
+  });
+  req.on('error', no); req.end(body);
+});
+const auth = { authorization: `Bearer ${TOKEN}` };
+
+async function rig({ stall = false } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-front-')), socket = join(dir, 'engine.sock'), file = join(dir, 'board.db');
+  const db = open(file);
+  const api = createApi(db, { token: TOKEN });
+  let hold = null; // the engine's thread held: a request waits until it is let go
+  const wrapped = createServer((req, res) => { if (hold) hold.then(() => api.emit('request', req, res)); else api.emit('request', req, res); });
+  await listen(wrapped, [socket]);
+  const front = createFront({ socket, token: TOKEN, db: file, everyMs: 20, minGapMs: 0, log: () => {} });
+  await listen(front, [0, '127.0.0.1']);
+  front.start();
+  const port = front.address().port;
+  return { db, port, front, hold: () => { let go; hold = new Promise(r => { go = r; }); return () => { hold = null; go(); }; },
+    async stop() { front.close(); wrapped.close(); api.close(); front.closeAllConnections?.(); wrapped.closeAllConnections?.(); db.close(); rmSync(dir, { recursive: true, force: true }); } };
+}
+
+test('a request with no token is refused at the front and never reaches the engine', async () => {
+  const r = await rig();
+  try {
+    assert.equal((await call(r.port, '/api/tickets')).status, 401);
+    assert.equal((await call(r.port, '/api/tickets', { method: 'POST', body: '{}' })).status, 401);
+    assert.equal((await call(r.port, '/api/tickets', { headers: { authorization: 'Bearer wrong' } })).status, 401); // judged by the engine behind
+    assert.equal((await call(r.port, '/api/tickets', { headers: auth })).status, 200);
+  } finally { await r.stop(); }
+});
+
+test('a request for another Host is passed on and the engine refuses it, and a foreign origin cannot write', async () => {
+  const r = await rig();
+  try {
+    const odd = await call(r.port, '/api/tickets', { headers: { ...auth, host: 'rebound.example' } });
+    assert.equal(odd.status, 403);
+    const write = await call(r.port, '/api/tickets/A-1/notes', { method: 'POST', headers: { ...auth, origin: 'http://evil.example', 'content-type': 'application/json' }, body: '{"text":"x"}' });
+    assert.equal(write.status, 403);
+    assert.equal(r.db.pendingEvents().length, 0);
+  } finally { await r.stop(); }
+});
+
+test('a save and a read at once, 200 times, while the helper is busy: no read of one thing is behind the save, and each list carries its true change number', async () => {
+  const r = await rig();
+  try {
+    // Many kept lists keep the helper busy after every change.
+    for (let i = 0; i < 30; i++) await call(r.port, `/api/tickets?limit=${500 - i}`, { headers: auth });
+    const made = new Map(); // id -> the change number its save reached
+    for (let i = 0; i < 200; i++) {
+      const id = `T-${i}`;
+      r.db.upsertTicket({ id, source: 't' });
+      made.set(id, Number(r.db.meta('change')));
+      const save = await call(r.port, `/api/tickets/${id}/notes`, { method: 'POST', headers: { ...auth, 'content-type': 'application/json' }, body: '{"text":"n"}' });
+      assert.equal(save.status, 201);
+      assert.ok(Number(save.headers['x-change']) >= made.get(id), 'a save answer carries the change number it reached');
+      const one = await call(r.port, `/api/tickets/${id}`, { headers: auth });
+      assert.equal(one.status, 200, `${id} read after its save`);
+      assert.ok(Number(one.headers['x-change']) >= made.get(id));
+      const list = await call(r.port, '/api/tickets?limit=500', { headers: auth }), c = Number(list.headers['x-change']);
+      const ids = new Set(JSON.parse(list.body).map(t => t.id)), want = new Set([...made].filter(([, n]) => n <= c).map(([k]) => k));
+      assert.deepEqual(ids, want, `the list at change ${c} holds exactly the tickets saved by then`);
+    }
+    // At rest the helper catches up: the list carries the newest change.
+    const end = Number(r.db.meta('change'));
+    for (let i = 0; i < 200; i++) { const l = await call(r.port, '/api/tickets?limit=500', { headers: auth }); if (Number(l.headers['x-change']) >= end) break; await new Promise(ok => setTimeout(ok, 25)); }
+    assert.equal(Number((await call(r.port, '/api/tickets?limit=500', { headers: auth })).headers['x-change']), end);
+  } finally { await r.stop(); }
+});
+
+test('with the engine held for 10 seconds, every list read is still answered within 100 ms', async () => {
+  const r = await rig();
+  try {
+    r.db.upsertTicket({ id: 'A-1', source: 't' });
+    await call(r.port, '/api/tickets?limit=100', { headers: auth }); // the first read is passed on and kept
+    const release = r.hold(); // the engine's thread is held from here (a hold of 10 s: nothing is let go until the end of the reads)
+    const times = [];
+    for (let i = 0; i < 100; i++) { const t = Date.now(); const a = await call(r.port, '/api/tickets?limit=100', { headers: auth }); times.push(Date.now() - t); assert.equal(a.status, 200); assert.equal(a.headers['x-answered-by'], 'front'); }
+    assert.ok(Math.max(...times) <= 100, `slowest read ${Math.max(...times)} ms`);
+    release();
+  } finally { await r.stop(); }
+});
+
+test('the page files are the front\'s own, and the token is put in the page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
+  writeFileSync(join(dir, 'index.html'), '<html><head></head><body>hi</body></html>');
+  const socket = join(dir, 'none.sock'), front = createFront({ socket, token: TOKEN, web: dir, log: () => {} });
+  await listen(front, [0, '127.0.0.1']);
+  try {
+    const page = await call(front.address().port, '/');
+    assert.equal(page.status, 200); assert.match(page.body, new RegExp(`of-token" content="${TOKEN}`));
+    assert.equal((await call(front.address().port, '/../x')).status, 404);
+    assert.equal((await call(front.address().port, '/api/tickets', { headers: auth })).status, 502); // no engine behind: said so, not hung
+  } finally { front.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('the reader change ships off and has its own live reading', () => {
+  assert.ok(CHANGES.includes('reader'));
+  assert.equal(READERS.reader({ front: 1, slowReads: 0, bytes: 1e6 }).ok, true);
+  assert.equal(READERS.reader({ front: 1, slowReads: 1, bytes: 1e6 }).ok, false);
+  const dir = mkdtempSync(join(tmpdir(), 'of-trial-r-'));
+  try { assert.equal(trialGuard({ file: join(dir, 't.json'), root: '.' }).active('reader'), false); } finally { rmSync(dir, { recursive: true, force: true }); }
+});

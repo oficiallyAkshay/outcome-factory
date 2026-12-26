@@ -51,8 +51,11 @@ export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMer
 // A GraphQL error (GitHub's or Linear's) is the server's own fault unless it names a thing that is not there, or refuses one merge.
 const isGraphqlFault = e => /GraphQL/i.test(msg(e)) && !isMergeRefusal(e) && !/could not resolve to|not found|not exist|forbidden|unauthori[sz]ed|permission|invalid|validation/i.test(msg(e));
 
+// GitHub's answer cut off half way (gh: "unexpected end of JSON input"): a short GitHub fault of that one call. It is no outage of the machine.
+const GITHUB_CUT_TEXT = /unexpected end of JSON input/i;
+
 // A refusal for an archived repository is never short: no try clears it (src/archived-wait.mjs holds the step).
-export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
+export const isShortFault = e => !!e && !ARCHIVED_TEXT.test(msg(e)) && (!!e.timedOut || isRateFault(e) || SERVER_TEXT.test(msg(e)) || isNetworkFault(e) || isGraphqlFault(e) || GITHUB_CUT_TEXT.test(msg(e)) || isLocalFault(e) || GIT_LOCK_TEXT.test(msg(e)));
 
 // A git lock in one clone (a ref or config lock another git process holds) is that repository's own fault: it holds new
 // starts in that repository only, whatever words of the failed command surround it (live: a fetch's "cannot lock ref").
@@ -105,6 +108,13 @@ export function isStopFault(e, { named = false } = {}) {
   if (status === 404 || status === 410) return !!(named || e.named) && !isGithubLimit(e);
   return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
 }
+
+// A fault known to hit every run of the machine: no network, a full disk or database, no sign-in or credit for the agent, Claude's plan
+// limit. Any other short fault is the fault of its own run until the same one shows on two tickets (src/controller.mjs).
+// A git or gh command that hung until its limit: a stall of the network, which every run meets.
+const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
+export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
+  && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);

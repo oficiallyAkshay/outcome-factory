@@ -1,0 +1,1 @@
+The pull request step now checks a feature note's walkthrough for steps that ask for an action with no `until` or mark a control the app does not hold, and once its send-backs are spent it drops or mends those steps, so the gate no longer fails the pull request and the run ends with no question.

@@ -3,8 +3,8 @@
 import { partsOf, ownerInputAfter } from './inputs.mjs';
 import { ENDED_RUN } from './stage.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
+import { HOUR } from './time.mjs';
 
-const HOUR = 3600_000;
 export const SIDE = ['filing', 'report', 'posthog-watch', 'proof-check']; // the jobs on their own clocks (src/router.mjs SIDE_JOBS): never judged or counted
 
 const judged = r => !SIDE.includes(r.job);

@@ -90,9 +90,11 @@ export function repoKeysAlarm(db, far, repoKeys) {
   return bad;
 }
 
-// A repos name of a sent sheet that maps to no key of remoteSlots.repos is left out of the stored sheet: one alarm names it.
+// A repos name of a sent sheet that the engine routes (a key or an alias of its own repositories) but remoteSlots.repos leaves out is
+// left out of the stored sheet: one alarm names it. A name no engine repository has is only an extra clone on that machine: no alarm.
+const knownName = (n, ctx) => (ctx.repoKeys ?? []).includes(n) || Object.values(ctx.repoNames ?? {}).some(a => a.includes(n));
 function namesAlarm(db, machine, body, ctx) {
-  const key = `sheet-names:${machine}`, lost = (Array.isArray(body.repos) ? body.repos : []).filter(n => n !== 'none' && !keyOfName(n, ctx.far, ctx.repoNames));
+  const key = `sheet-names:${machine}`, lost = (Array.isArray(body.repos) ? body.repos : []).filter(n => n !== 'none' && knownName(n, ctx) && !keyOfName(n, ctx.far, ctx.repoNames));
   if (!lost.length) { db.clearAlarm?.(key); return; }
   if (!db.alarmed(key).count) db.alarm({ key, text: `the sheet of ${machine} names ${lost.length === 1 ? 'a repository' : 'repositories'} that remoteSlots.repos does not map to a key: ${lost.join(', ')}. ${lost.length === 1 ? 'It is' : 'They are'} left out of the sheet.` });
 }

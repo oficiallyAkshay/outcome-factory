@@ -7,7 +7,6 @@
 import { CLOSED_TICKET } from './stage.mjs';
 import { causeFor, kindFor, storedCause, labelsOf, SINCE } from './cause.mjs';
 
-const HOUR = 3_600_000;
 const sameKey = (c, q) => JSON.stringify([c.kind, c.key, q.body?.class ?? 'other', labelsOf(q.body?.choices)]);
 
 export function duplicatesCount(db, hours = 24) {
@@ -49,6 +48,7 @@ import { ownerClass, OWNER_STOP, lastPass } from './step-fails.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { needOfQuestion, needEnded, asksRound, UNNEEDED_FIRST, UNNEEDED_LAST } from './questions.mjs';
 import { holdsOf } from './holds.mjs';
+import { HOUR } from './time.mjs';
 
 const ANSWERS = new Set(['retry', 'fix', 'hold', 'park', 'send-back', 'not-on-main-hold', 'conflict-hold']);
 export const RETRY_TERMS = { a: 'failed step with no answer', b: 'too many retries', c: 'question on a failed step', d: 'rule not yet seen' };

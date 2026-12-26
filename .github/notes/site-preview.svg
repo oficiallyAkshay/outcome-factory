@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A question about a site: Start preview, then Open and Stop">
+<title>A question about a site: Start preview, then Open and Stop</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="64.5" y="48.5" width="512" height="288" rx="10" fill="#141516" stroke="#34343A"/>
+<text x="88" y="82" font-size="15" font-weight="600" fill="#A4A9B2">Question about a site</text>
+<rect x="88" y="104" width="400" height="8" rx="4" fill="#454850"/>
+<rect x="88" y="128" width="440" height="8" rx="4" fill="#2a2c31"/>
+<rect x="88" y="152" width="360" height="8" rx="4" fill="#2a2c31"/>
+<rect x="88" y="196" width="150" height="40" rx="8" fill="#E0A458"/>
+<text x="163" y="221" font-size="15" font-weight="600" fill="#0D1117" text-anchor="middle">Start preview</text>
+<text x="268" y="221" font-size="15" fill="#454850" text-anchor="middle">then</text>
+<rect x="298" y="196" width="80" height="40" rx="8" fill="#1d1f22" stroke="#34343A"/>
+<text x="338" y="221" font-size="15" font-weight="600" fill="#A4A9B2" text-anchor="middle">Open</text>
+<rect x="394" y="196" width="80" height="40" rx="8" fill="#1d1f22" stroke="#34343A"/>
+<text x="434" y="221" font-size="15" font-weight="600" fill="#A4A9B2" text-anchor="middle">Stop</text>
+<rect x="88" y="268" width="300" height="8" rx="4" fill="#2a2c31"/>
+<rect x="88" y="292" width="220" height="8" rx="4" fill="#2a2c31"/>
+</g>
+</svg>
