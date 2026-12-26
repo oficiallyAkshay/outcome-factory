@@ -483,7 +483,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const last = new Map();
     for (const r of await checkRunsAt(base, '', opts?.fresh ? opts : SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
     const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
-    return red.size ? checks.filter(c => !red.has(c.name ?? c.context)) : checks;
+    return red.size ? Object.assign(checks.filter(c => !red.has(c.name ?? c.context)), { onMain: [...red] }) : checks;
   };
   let merges = null; // the last list of merged pull requests: { since, at, list }
   const failedLogOf = logStore(run => gh('run', 'view', run, '--log-failed'));
@@ -934,7 +934,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },

@@ -6,6 +6,8 @@ import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { readMain, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { builtins } from '../src/steps.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { viaPrView } from './fixtures/gh-rest.mjs';
 
@@ -161,8 +163,8 @@ test('a repository with a rule on GitHub and no setting gets the repair, and a r
   assert.equal((await f.g.mainRun()).conclusion, 'failure', 'the repair reads main');
   const rules = () => f.calls.filter(c => c.includes('rules/branches/main')).length;
   assert.equal(rules(), 1, 'the answer is kept for a day');
-  assert.equal(await f.g.armMerge(3), 'armed', 'main is red and the merge is armed');
-  assert.equal(rules(), 2, 'a merge reads the rules itself, never the kept ones');
+  const p = await f.g.pr(3);
+  assert.deepEqual([p.state, p.checks.failing, p.checks.pending], ['open', [], []], 'main is red and the pull request is ready to merge');
   const t = rig(); // the controller side: a hub with no setting still feeds readMain
   t.h.requiredCheck = undefined; t.h.requiredChecks = async () => ['gate'];
   t.h.main = result('c1', 'failure');
@@ -187,7 +189,8 @@ test('a repository with two required checks is red when either fails and passes 
   assert.equal(await unfinished.g.mainRun(), null, 'one has not finished: no result');
   const red = noSetting([ruleOf('ci', 'scan'), ['commits?sha=main', [{ sha: 'tip' }]], bothRuns([2, 'success', 'ci'], [3, 'failure', 'scan']), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: ['ci', 'scan'].map(name => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS' })) }], head, ...tail]);
   assert.equal((await red.g.mainRun()).conclusion, 'failure');
-  assert.equal(await red.g.merge(3), 'merged', 'a red main holds no merge');
+  const { checks } = await red.g.pr(3);
+  assert.deepEqual([checks.failing, checks.pending], [[], []], 'a red main holds no merge');
 });
 
 test('a commit with many required checks is read once, not once for each check', async () => {
@@ -197,11 +200,11 @@ test('a commit with many required checks is read once, not once for each check',
   assert.equal(f.calls.filter(c => c.includes('/check-runs?')).length, 1);
 });
 
-test('a merge reads all the required checks and no other', async () => {
+test('the state of a pull request counts all the required checks and no other', async () => {
   const roll = [{ __typename: 'CheckRun', name: 'ci', status: 'COMPLETED', conclusion: 'SUCCESS' }, { __typename: 'CheckRun', name: 'scan', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'CheckRun', name: 'extra', status: 'COMPLETED', conclusion: 'FAILURE' }];
   const pr = ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: roll }];
   const f = noSetting([ruleOf('ci', 'scan'), pr, ...tail]);
-  await assert.rejects(f.g.merge(3), e => e.notGreen && /are fail/.test(e.message), 'a failed required check holds the merge');
+  assert.deepEqual((await f.g.pr(3)).checks.failing, ['scan'], 'a failed required check holds the merge');
   const g = noSetting([ruleOf('ci'), pr, ...tail]);
   assert.equal((await g.g.checks(3)).state, 'pass', 'a check GitHub does not require is not read');
 });
@@ -255,16 +258,61 @@ test('a look is throttled, and a hand-filed ticket with the repair role is the r
   assert.equal(reads, 2);
 });
 
-test('a pull request that failed on the same test as main is brought up to date once main passes; one that failed on another test is not', async () => {
-  const { db, h, ctx } = rig();
-  const updated = [], fails = { 11: ['tests/a.test.mjs > adds'], 12: ['tests/a.test.mjs > adds', 'tests/z.test.mjs > other'], 13: [] };
-  Object.assign(h, { openPrs: async () => [11, 12, 13].map(number => ({ number, head: `of/T-${number}` })), failedTests: async n => fails[n].map(name => ({ name })), updateBranch: async n => updated.push(n) });
-  h.main = result('c1', 'failure'); await readMain(ctx, event('c1')); await readMain(ctx, event('c1', 2));
-  assert.deepEqual(updated, [], 'nothing while main is red');
-  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2'));
-  assert.deepEqual(updated, [11], 'only the pull request that failed on main\'s test alone');
-  await readMain(ctx, event('c2'));
-  assert.deepEqual(updated, [11], 'once');
+// A ticket whose pull request 7 is open and fails; its agent changes nothing until main passes. fails: the failed tests of the pull request.
+const LANDING = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'landed', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+async function stuck({ fails = [], checks = { failing: ['gate'], pending: [] }, roles = [] }) {
+  const w = { calls: [], t: 1_800_000_000_000 }, db = w.db = open(':memory:', { now: () => w.t }), tracker = local({ db });
+  const p = w.pr = { state: 'open', conflicting: false, branch: branchFor('A-1'), head: 'h1', checks };
+  const h = w.h = hub({ findPr: async () => (p.state === 'open' ? { number: 7 } : null), pr: async () => ({ ...p }), prState: async () => p.state, changed: async () => p.state !== 'merged', localHead: async () => null,
+    branchFacts: async () => ({ tip: null, prs: [] }), checks: async () => ({}), failedTests: async () => fails.map(name => ({ name })), failedLog: async () => 'boom', deleteBranch: async () => {} });
+  const agent = { limitMs: () => 7_200_000, run: async call => {
+    w.calls.push(call.instructions.join('\n'));
+    if (w.green) p.state = 'merged';
+    return { status: 'done', result: 'x', leftOut: [], proof: { sessionId: 's' } };
+  } };
+  const adapters = { tracker, agent, github: h, githubs: [h], githubFor: () => h };
+  db.upsertTicket({ id: 'A-1', source: 'local', job: 'build', intent: 'open', repo: 'r', title: 'Add a sum', body: 'Done when:\n- it adds', roles });
+  const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: LANDING }, ...builtins(adapters), adapters, rules: { repoInfo: { r: { github: 'o/r' } } } });
+  w.go = async (n = 6) => { for (let i = 0; i < n; i++) { await c.tick(); await c.settle(); } };
+  w.main = async (sha, conclusion, run) => { h.main = result(sha, conclusion, run); db.addEvent({ key: `main:${sha}:${conclusion}`, source: 'github', type: 'check.finished', payload: { repo: 'o/r', sha, attempt: 1, branch: 'main', prs: [] } }); await w.go(); };
+  w.step = () => db.waitingStep(db.runsOf('A-1')[0].id)?.output;
+  db.upsertTicket({ id: 'R-1', source: 'local', job: 'build', intent: 'held', repo: 'r', roles: [REPAIR_ROLE] }); // the repair is somebody's already
+  db.kv('mainred:o/r', JSON.stringify({ red: true, ticket: 'R-1', sha: 'c1', flaky: [], tests: ['tests/a.test.mjs > adds'] }));
+  h.main = result('c1', 'failure');
+  await w.go();
+  return w;
+}
+
+for (const [name, given] of [['on the same test as main', { fails: ['tests/a.test.mjs > adds'] }], ['on a check that is red on main', { checks: { failing: [], pending: [], onMain: ['gate'] } }]])
+  test(`a pull request that failed ${name} waits with no agent after one round, and its agent starts again once main passes`, async () => {
+    const w = await stuck(given);
+    assert.equal(w.calls.length, 2, 'the build and one round');
+    assert.equal(w.step().said.on, 'main');
+    w.t += 60 * 60_000; await w.go();
+    assert.equal(w.calls.length, 2, 'nothing starts while main is red');
+    w.green = true;
+    w.pr.checks = { failing: ['gate'], pending: [] };
+    await w.main('c2', 'success', 300);
+    assert.equal(w.calls.length, 3, 'at the event, with no time gone by');
+    assert.match(w.calls[2], /merge origin\/main first/);
+    assert.equal(w.db.runsOf('A-1')[0].state, 'done');
+  });
+
+test('a pull request that also failed on another test, and the repair of main, never wait for main', async () => {
+  for (const given of [{ fails: ['tests/a.test.mjs > adds', 'tests/z.test.mjs > other'] }, { fails: ['tests/a.test.mjs > adds'], roles: [REPAIR_ROLE] }]) {
+    const w = await stuck(given);
+    assert.ok(w.calls.length > 2, String(w.calls.length));
+    assert.notEqual(w.step()?.said?.on, 'main');
+  }
+});
+
+test('a failure of main that did not repeat starts the waiting agent again too', async () => {
+  const w = await stuck({ fails: ['tests/a.test.mjs > adds'] });
+  w.h.culpritAnswer = async sha => NOREPEAT(sha);
+  w.green = true;
+  w.db.addEvent({ key: 'culprit', source: 'github', ...culpritEvent });
+  await w.go();
+  assert.equal(w.db.runsOf('A-1')[0].state, 'done');
 });
 
 test('the controller looks at main once at its first tick: a main red before the engine started gets its repair ticket', async () => {
@@ -550,8 +598,11 @@ test('a red main or an unfinished tip is looked at again after a minute though t
   db.kv('mainred:tip:o/same-tip', 'c1');
   const looks = async () => { reads = 0; t += 2 * 60 * 60_000; await lookMain(ctx); t += 59_000; await lookMain(ctx); assert.equal(reads, 1, 'no second look within the minute'); t += 1000; await lookMain(ctx); return reads; };
   assert.equal(await looks(), 1);
+  // A look that finds a newer tip with its own result has seen that tip.
+  result = { sha: 'c2', tip: 'c2', conclusion: 'success' };
+  assert.equal(await looks(), 1);
   // An older commit's result is not the tip's own, and neither is no result.
-  for (result of [{ sha: 'c0', tip: 'c1', conclusion: 'success' }, { sha: 'c2', tip: 'c2', conclusion: 'success' }, null]) assert.equal(await looks(), 2, JSON.stringify(result));
+  for (result of [{ sha: 'c0', tip: 'c1', conclusion: 'success' }, { sha: 'c1', tip: 'c2', conclusion: 'success' }, null]) assert.equal(await looks(), 2, JSON.stringify(result));
   result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
   assert.equal(await looks(), 2);
 });

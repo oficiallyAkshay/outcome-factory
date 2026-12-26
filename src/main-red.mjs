@@ -17,6 +17,8 @@
 //    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
 //    the first paragraph of the ticket's text, once; a newer failed commit's answer replaces it (hub.culpritAnswer, writeAnswer).
 //  - A red main holds no merge: a pull request whose own checks passed merges. The repair is the next pull request, first in line.
+//  - A pull request that fails as main does goes to its agent once. When it still fails that way, its run waits with no agent (waitMain,
+//    src/steps.mjs), and when main passes its agent is started again, to merge main in (mainPassed).
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
@@ -75,6 +77,17 @@ async function closeRepair(ctx, s, res, why, { builtStays }) {
   } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {} }
   db.kv(`${STOP_WHY}${t.id}`, JSON.stringify({ cause: 'nothing left', text: why }));
   db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
+}
+
+// The failed tests of a repository's red main as the record has them; null when main is not red.
+export const redTests = (db, slug) => { const s = load(db, slug); return s.red ? s.tests ?? [] : null; };
+// A run that waits for main to pass, and the event that ends that wait.
+export const MAIN_PASSED = 'main.passed';
+const waitKey = run => `mainwait:${run}`;
+export const waitMain = (db, run, slug) => db.meta(waitKey(run), slug === null ? null : String(slug).toLowerCase());
+export const waitsMain = (db, run) => db.meta(waitKey(run)) !== null;
+function mainPassed({ db, hub, now = Date.now }) {
+  for (const r of db.openRuns()) if (db.meta(waitKey(r.id)) === String(hub.slug).toLowerCase()) db.addEvent({ key: `engine:${MAIN_PASSED}:${r.id}:${now()}`, source: 'engine', type: MAIN_PASSED, ticket: r.ticket, payload: { repo: hub.slug } }, { handled: true });
 }
 
 // ctx: { db, hub, tracker, repoKey, into: cfg.filing.alarms, prefix, now }
@@ -203,6 +216,7 @@ export async function lookMain(ctx) {
 
 // The mark ends when a newer commit passes or when a rerun of the commit it stands on passes; the caller saves the record.
 async function clearRed(ctx, s, res) {
+  const { db, hub } = ctx;
   const rerunOfHeld = res.sha === s.sha;
   s.red = false;
   s.since = null;
@@ -212,6 +226,8 @@ async function clearRed(ctx, s, res) {
   if (rerunOfHeld) await closeRepair(ctx, s, res, 'The failure did not repeat on a rerun: main passes, so this ticket closes itself.', { builtStays: false });
   else await closeRepair(ctx, s, res, 'Main passes again before the build started: this ticket closes itself.', { builtStays: true });
   s.tests = [];
+  save(db, hub.slug, s); // a run the event wakes reads that main passes
+  mainPassed(ctx);
 }
 
 // The repair as today, then the culprit answer when one is there. A read that fails adds nothing and never stops the filing.
@@ -273,6 +289,8 @@ async function clearIfNoRepeat(ctx, s) {
     s.flaky = s.flaky.filter(f => !often.includes(f.test));
   }
   await closeRepair(ctx, s, { sha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });
+  save(db, hub.slug, s);
+  mainPassed(ctx);
   return true;
 }
 

@@ -762,6 +762,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
+      if (n && o.said?.on === 'main') return `waits for main to pass: pull request ${n} fails as main does`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
     }

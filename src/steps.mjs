@@ -12,8 +12,9 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, waitMinutes, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, waitMinutes, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
+import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
@@ -313,7 +314,8 @@ export function builtins(adapters, rules = {}) {
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
       const back = (state, failure) => {
-        const free = freeRound(db, { run, ticket, state, waited: !!w });
+        const free = freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
+        waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
         return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
@@ -325,6 +327,15 @@ export function builtins(adapters, rules = {}) {
         if (n !== null) await own.deleteBranch?.(s.p.branch ?? s.branch);
         return none(db, ticket);
       }
+      // Main fails the same way: no agent and no slot until main passes. The repair of main itself never waits for it.
+      const forMain = (tests = []) => {
+        if (n === null || isRepair(ticket) || !failsAsMain(db, { run, ticket, state: s, main: redTests(db, own.slug), tests })) return false;
+        endLandWait(db, run);
+        waitMain(db, run, own.slug);
+        ctx.said = { pr: n, on: 'main' };
+        ctx.until = event([...LAND_NEWS, MAIN_PASSED], { recheck: false, at: db.now() + QUIET_MS, since: looked });
+        return true;
+      };
       const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
       if (s.on === 'merged') {
         await noteMerge(ctx, own, s);
@@ -348,6 +359,7 @@ export function builtins(adapters, rules = {}) {
         }
         // The failing tests and the log go with the send-back. One that cannot be read never fails the step.
         const tests = (await Promise.resolve(own.failedTests?.(n)).catch(() => null) ?? []).filter(t => t?.name).slice(0, 20);
+        if (forMain(tests)) return false;
         const log = String(await Promise.resolve(own.failedLog?.(n)).catch(() => null) ?? '');
         throw back(s, { tests, log });
       }
@@ -357,6 +369,7 @@ export function builtins(adapters, rules = {}) {
         const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
         if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
+      if (forMain()) return false;
       if (s.on === 'checks' && !w) {
         const last = db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`) && x.body?.free)?.at ?? -Infinity;
         if (db.now() < last + STILL_RUNS_MS) { ctx.soon = last + STILL_RUNS_MS - db.now(); return false; }
