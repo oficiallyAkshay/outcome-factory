@@ -1,4 +1,4 @@
-// A failed run asks the owner (owner, 2026-12-10): "Try again" reruns its step with his note, "Drop it" stops the ticket. Nothing
+// A failed run asks the owner: "Try again" reruns its step with his note, "Drop it" stops the ticket. Nothing
 // else turns a failure into a cancelled ticket. Two kinds of failure: the agent ran and could not do it (its RESULT said failed),
 // or the run itself broke (a crash, a timeout, an unreadable reply, short faults used up). Outages and rate limits never reach
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other

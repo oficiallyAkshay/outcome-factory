@@ -20,8 +20,14 @@ export const churned = runs => runs.filter(r => r.end_reason === 'withdrawn' && 
 export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
 // The one place that lists the states of a run and the closed states of a ticket (a leaf: tests/one-state-module.test.mjs).
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
-export const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded'];
+// A run that finished by itself or was cancelled; a superseded run is also ended.
+export const FINISHED_RUN = ['done', 'failed', 'cancelled'];
+export const ENDED_RUN = [...FINISHED_RUN, 'superseded'];
 export const CLOSED_TICKET = ['closed', 'cancelled'];
+// The ticket stages that end a ticket.
+export const CLOSED_STAGE = ['done', 'stopped'];
+// Ended: no such ticket, closed or cancelled in the tracker, or done or stopped on the board.
+export const ticketOver = t => !t || CLOSED_TICKET.includes(t.intent) || CLOSED_STAGE.includes(t.stage);
 export const sqlList = list => list.map(s => `'${s}'`).join(',');
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
@@ -88,7 +94,7 @@ export function stageFacts(raw, ids = null) {
   const args = ids ?? [];
   const facts = new Map();
   const of = id => facts.get(id) ?? facts.set(id, {}).get(id);
-  for (const r of raw.prepare(`SELECT ticket, state, state='waiting' AND EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='redo') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='waiting') redo FROM runs WHERE state IN (${OPEN_RUN.map(s => `'${s}'`).join(',')}) AND ${SIDE} ${only}
+  for (const r of raw.prepare(`SELECT ticket, state, state='waiting' AND EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='redo') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='waiting') redo FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) AND ${SIDE} ${only}
     ORDER BY started, rowid`).all(...args)) {
     const f = of(r.ticket);
     // A working run counts before one that waits: the ticket shows what it does now.
@@ -96,7 +102,7 @@ export function stageFacts(raw, ids = null) {
   }
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
-    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') AND ${SIDE} ${only} GROUP BY ticket)`).all(...args))
+    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN (${sqlList(FINISHED_RUN)}) AND ${SIDE} ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
   // A question that holds no work (holdsNoWork: a missed-look alarm, a producer question) leaves the stage alone: its looks go on.
   for (const q of openQuestionRows(raw, ids)) if (!holdsNoWork(JSON.parse(q.body))) of(q.ticket).asked = true;
@@ -168,22 +174,6 @@ function items(rows) {
     }
   }
   return out;
-}
-
-// The text with `- <line>` as its last Done-when line, after that item's own rows (a section below the list stays below it). A text
-// with no such list gets one.
-export function addLine(body, line) {
-  const rows = String(body ?? '').split('\n');
-  const it = items(rows).at(-1);
-  if (!it) {
-    const head = rows.findIndex(l => /^\s*(#+\s*)?done when\b/i.test(l));
-    if (head >= 0) rows.splice(head + 1, 0, `- ${line}`);
-    return head >= 0 ? rows.join('\n') : `${String(body ?? '').replace(/\s*$/, '')}\n\n## Done when\n- ${line}\n`;
-  }
-  let end = it.i + 1;
-  while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end])) end++;
-  rows.splice(end, 0, `- ${line}`);
-  return rows.join('\n');
 }
 
 // The text with Done-when line `line` ticked (or, with `on` false, unticked), when that line still reads `text` and its

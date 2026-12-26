@@ -1,3 +1,4 @@
+import { ticketOver } from './stage.mjs';
 // The throughput of the factory in one read (GET /api/throughput): how long each work stream runs with no answer from the owner, what
 // each wait waits for, what his answers add, the pace of added against finished work, and the usage units and API credit ahead.
 // Pure: data in, data out. The queue is played forward in the scheduler's own order (src/router.mjs planState: Urgent first, then the
@@ -43,7 +44,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const cap = new Map([...lanes, ...pools].map(x => [x.id, x.slots]));
   const H = t => hours[t.job], WORK = t => hours[t.job] !== undefined;
-  const shut = t => !t || t.stage === 'done' || t.stage === 'cancelled' || t.intent === 'cancelled' || t.intent === 'closed';
+  const shut = ticketOver;
   const work = tickets.filter(t => !shut(t) && t.intent === 'open' && WORK(t) && route(t) && stream.has(streamOf(t)));
   const waits = t => (t.blockers ?? []).filter(b => !(t.closedBlockers ?? []).includes(b) && !shut(byId.get(b)));
   // Why a ticket holds for good, or null.
@@ -90,7 +91,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
 
   const streams = lanes.map(l => {
     const here = t => streamOf(t) === l.id, mine = alone.filter(here), more = freed.filter(here);
-    const base = { id: l.id, slots: l.slots, used: used[l.id] ?? 0 };
+    const base = { id: l.id, ...(l.name && { name: l.name }), slots: l.slots, used: used[l.id] ?? 0 };
     // A paused workstream shows what it would run on its own slots.
     if (l.off) {
       const list = work.filter(t => here(t) && !asking.has(t.id) && !stuck(t, true)), h = l.slots ? sum(list) / l.slots : 0;

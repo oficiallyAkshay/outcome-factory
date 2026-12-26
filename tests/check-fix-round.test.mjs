@@ -1,5 +1,5 @@
 // A failed check on a build's pull request starts a fix round with the failing log in the agent's prompt, and posts no question; once
-// the fix rounds run out, the engine's diagnosis acts on the cause, never a "Try again or drop it" question (owner, 2026-12-19).
+// the fix rounds run out, the engine's diagnosis acts on the cause, never a "Try again or drop it" question.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

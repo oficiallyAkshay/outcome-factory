@@ -7,7 +7,7 @@ import { hostname } from 'node:os';
 import { thingFault, describe } from './thing.mjs';
 import { time } from './until.mjs';
 import { startOf } from './proc-start.mjs';
-import { OPEN_RUN } from './stage.mjs';
+import { OPEN_RUN, ticketOver } from './stage.mjs';
 import { WATCHABLE } from './thing.mjs';
 import { LOOK_MAX_MS } from './look-again.mjs';
 import { HOUR } from './time.mjs';
@@ -17,8 +17,6 @@ export { HOUR };
 export const SLOW = ['pull-request', 'repository', 'release'];
 export const CHECK_KEY = 'moot:check', CHECK_EVERY_MS = 60_000;
 export const readKey = run => `moot:read:${run}`;
-
-const ENDED = t => !t || t.stage === 'done' || t.stage === 'stopped' || t.intent === 'closed' || t.intent === 'cancelled';
 
 // One read of a thing: { state: 'open' | 'gone' | 'unread', why }. `readers` (all optional; one missing reads as unread):
 //   ticket(id) -> the tracker's ticket or null, for a ticket the board does not hold
@@ -33,7 +31,7 @@ export async function readThing(db, t, readers = {}) {
       case 'time': return open;
       case 'ticket': {
         const row = db.ticket(t.id);
-        if (row) return ENDED(row) ? gone(`${t.id} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}`) : open;
+        if (row) return ticketOver(row) ? gone(`${t.id} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}`) : open;
         if (!readers.ticket) return gone(`${t.id} is not on the board`);
         return (await readers.ticket(t.id)) ? open : gone(`${t.id} is on neither the board nor the tracker`);
       }
@@ -41,7 +39,7 @@ export async function readThing(db, t, readers = {}) {
         const row = db.ticket(t.ticket);
         if (!row) return readers.ticket && (await readers.ticket(t.ticket)) ? open : gone(`${t.ticket} is on neither the board nor the tracker`);
         if (t.answer) return open; // a failure's own question ends only at its answer (src/controller.mjs ended); a closed ticket holds it too
-        if (ENDED(row)) return gone(`${t.ticket} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}, so its card shows no question`);
+        if (ticketOver(row)) return gone(`${t.ticket} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}, so its card shows no question`);
         const answered = db.entries(t.ticket, 'answer').some(a => a.round === t.round) || db.entrySeq(`decided:${t.ticket}:${t.round}`) > 0;
         return answered ? gone(`question ${t.round} of ${t.ticket} is answered`) : db.openQuestion(t.ticket)?.round === t.round ? open : gone(`question ${t.round} of ${t.ticket} is closed, so the card shows no question to answer`);
       }

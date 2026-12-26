@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 // (adapters/agent/railway.mjs). One burst at a time. It closes at `endsAt`, and none opens after it. The owner's stop
 // (`outcome-factory burst stop`) and the cost cap close it too, and it then stays stopped, over a restart of the engine too, until
 // the owner starts it again (`outcome-factory burst start`). No burst block: nothing here runs or writes.
-export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
 export const CELL_CLIENT = fileURLToPath(new URL('../cell/client.mjs', import.meta.url)); // the command of the cells from the image
 // A repository's GitHub address (adapters.repos.<name>.github) in the form a job carries it, or null for none and for any other form.
@@ -21,6 +20,8 @@ export function takesAddress(cmd) {
 }
 // The job command of the calls about a cell, from the settings: burst.cmd, else the client of this package for cells from the image, else the remote command.
 export const cellCmd = (burst, remoteCmd) => burst?.cmd ?? (burst?.railway?.image ? [process.execPath, CELL_CLIENT] : remoteCmd);
+// The major part of a cell version: 5 of 5.1.0, and of the plain 5 that images had before 5.1.0. NaN for any other form.
+export const cellMajor = v => Number(/^(\d+)(\.\d+\.\d+)?$/.exec(String(v ?? '').trim())?.[1] ?? NaN);
 export const CELL = 'burst:cell:'; // burst:cell:<id>: one Railway cell (adapters/agent/railway.mjs)
 export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's limit from the app (src/place.mjs limitOf)
 export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)
@@ -87,9 +88,9 @@ function railwayOf(r, at) {
   if (im != null) {
     if (u != null) throw new Error(`${at} takes upload or image, not both`);
     if (typeof im !== 'object' || typeof im.name !== 'string' || !im.name.trim()) throw new Error(`${at}.image must name { name } of the published image`);
-    if (im.version !== undefined && !(Number.isInteger(im.version) && im.version >= 1)) throw new Error(`${at}.image.version must be a whole number from 1`);
+    if (im.version !== undefined && !(['number', 'string'].includes(typeof im.version) && cellMajor(im.version) >= 1)) throw new Error(`${at}.image.version must be a version like 5.1.0, or the whole number of an image from before 5.1.0`);
   }
-  const imageVersion = im ? (im.version ?? Number(readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim())) : null;
+  const imageVersion = im ? String(im.version ?? readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8')).trim() : null;
   return { project: r.project, environment: r.environment, service: r.service,
     ...(im && { image: { name: im.name.trim(), version: imageVersion } }), token: { vault: t.vault, item: t.item, field: t.field }, ...(c && { cellToken: c.keychain ? { keychain: { service: c.keychain.service, account: c.keychain.account } } : { vault: c.vault, item: c.item, field: c.field } }), ...(w && { was: { project: w.project, environment: w.environment, service: w.service } }), ...(r.api && { api: String(r.api) }), ...(u && { upload: { repo: u.repo, paths: u.paths, ref: u.ref ?? 'origin/main', ...(u.dockerfile && { dockerfile: String(u.dockerfile) }), ...(u.cli && { cli: String(u.cli) }) } }), upMinutes: r.upMinutes ?? 10 };
 }

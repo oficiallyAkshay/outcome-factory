@@ -93,8 +93,9 @@ test('the merge of the fix ticket sets fixed in the released version; a look ask
   assert.equal(s.open().length, 0, 'a look on the state before the fix asks nothing');
   assert.equal(s.finding().state, 'fixed');
   await s.apply(look(3, '1.6.0'));
-  assert.equal(s.open().length, 1, 'a look on a later state asks again');
-  assert.equal(s.finding().state, 'asked');
+  assert.equal(s.open().length, 0, 'a look on a later state asks nothing: the same fix goes back to its build');
+  assert.equal(s.finding().state, 'fixing');
+  assert.equal(s.finding().fix, fix, 'no second fix ticket');
 });
 
 test('a fix merged before its release names the merge commit, and the version once a release holds it', async () => {
@@ -110,7 +111,8 @@ test('a fix merged before its release names the merge commit, and the version on
   await s.apply(look(3, 'c0ffee'));
   assert.equal(s.open().length, 0);
   await s.apply(look(3, '1.6.0'));
-  assert.equal(s.open().length, 1);
+  assert.equal(s.open().length, 0, 'a look on 1.6.0 sends the same fix back to its build');
+  assert.equal(s.finding().state, 'fixing');
 });
 
 test('a merge of a ticket that fixes no finding reads nothing more', async () => {

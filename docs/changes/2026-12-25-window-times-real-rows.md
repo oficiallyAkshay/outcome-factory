@@ -1,0 +1,1 @@
+Failed or offline reads in `state/window-times.jsonl` now keep only the newest 200, so they no longer push save, draw or good read rows out of the file. A line that does not use `at` and a known `kind` (such as the old `ts` rows) is dropped at the next write.

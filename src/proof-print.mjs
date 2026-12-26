@@ -45,7 +45,7 @@ export function noteRead(db, outcome, l, { print = null, ok, now = db.now() }) {
   db.kv(key(outcome, l), JSON.stringify(ok ? { print, at: now } : { print: was?.print ?? null, at: now, failed: (was?.failed ?? 0) + 1, ...(was?.okAt ?? was?.at ? { okAt: was.okAt ?? was.at } : {}) }));
 }
 
-// A last read from before the proof's last change of source or machine answered the old proof: it counts for nothing (owner, 2026-12-24).
+// A last read from before the proof's last change of source or machine answered the old proof: it counts for nothing.
 export const staleRead = (l, was) => !!was && (l.edits ?? []).some(e => e.at >= was.at && e.changes?.some(c => c.field === 'source' || c.field === 'readOn'));
 // The earliest a judged proof with no fingerprint can be read again, or null when nothing holds it back: only a read that counts holds it.
 export function dayGate(db, outcome, l) {
