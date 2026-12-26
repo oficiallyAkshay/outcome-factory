@@ -116,7 +116,7 @@ export function ownCommandDir(checkouts = []) {
 // The shim only sees a `tar` found on the PATH: a command that calls /usr/bin/tar, bsdtar or tar through env or xargs by another route still hits
 // bsdtar's refusal. On a Mac the option is dropped from the command text itself too (bsdtar matches patterns as wildcards already).
 // Only the option and the blanks before it go: every other run of blanks stays, as the indent of a script piped into an interpreter is code.
-export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/[ \t]*(?<![^\s])--(?:no-)?wildcards(?=\s|$)/g, '') : command;
+export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/(?<=\S)[ \t]+--(?:no-)?wildcards(?=\s|$)|(?<=^[ \t]*)--(?:no-)?wildcards(?=\s|$)/gm, '') : command;
 
 // A command kept in a tracker body can come back with markdown escapes on its brackets (`k\[1\]`). Only a script that then fails with a
 // Python syntax error is run again without them, so a command that really holds `\[` (a grep pattern) is read as written.
