@@ -9,7 +9,7 @@ import { dirname, join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { buildPack, namesPins, folderOf, FILLER_PATH } from '../adapters/agent/pack.mjs';
-import { PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const tmp = () => mkdtempSync(join(tmpdir(), 'of-pack-test-'));
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
@@ -105,7 +105,7 @@ test('a step whose files cannot be sent gives up its place and waits for a local
       await assert.rejects(r.go(), e => e.kind === 'transient' && e.lacks === true && e.retryAt === r.db.now() && /waits for a free local slot/.test(e.message));
       assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
       assert.deepEqual(r.here, [], 'no agent started here: the local slot is asked for first');
-      assert.equal(r.db.kv(`${PLACE}T-1#1`), STAYS, 'the run holds no place away and stays here');
+      assert.notEqual(r.db.kv(`${STAYWHY}T-1#1`), null, 'the run holds no place away and stays here');
       // With a free local slot the run goes on and the step runs here, from its saved work.
       const out = await r.go();
       assert.equal(out.status, 'done');

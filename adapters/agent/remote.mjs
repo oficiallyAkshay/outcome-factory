@@ -34,8 +34,7 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
-export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
-export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = why the run stays here (./cells.mjs stayHere); the card shows it
+export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
 export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
@@ -48,8 +47,6 @@ export const DIRECT = 'direct:'; // direct:<run id> = why the later steps of the
 export const RECEIVER_DOWN = 'receiver:down'; // until this time (ms) no step goes to it: it did not take the last job
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
-export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: an old hold, written by earlier versions only (./here.mjs)
-export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: an old hold, written by earlier versions only (./here.mjs)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
 // started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
@@ -113,7 +110,7 @@ export function reachOf(far, repos, burst) {
 // The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
 // remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
 // CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
-// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+// cell version (2 or 5.2.0: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
 const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
 async function keychainToken({ service, account }, run) {
   // A failed read gives its command's words only, never its output.
@@ -129,7 +126,7 @@ export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
   return async (far, ref_ = null) => {
     set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
     const ref = set.railway?.cellToken;
-    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+(\.\d+\.\d+)?$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
     if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
     let token = ref && CELL_TOKENS.get(burst);
     if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));

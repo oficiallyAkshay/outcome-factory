@@ -28,6 +28,7 @@ function world({ turns, slots = 1 }) {
   const hub = { slug: 'o/r', findPr: read('findPr', b => (w.prs[7]?.state === 'open' && w.prs[7].branch === b ? { number: 7 } : null)), pr: read('pr', k => (w.prs[k] ? { ...w.prs[k] } : null)),
     prState: async k => w.prs[k]?.state ?? null, checks: async () => ({}), changed: async at => at.ticket === 'A-1' && w.prs[7]?.state !== 'merged', localHead: async () => null, branchFacts: async () => ({ tip: null, prs: [] }),
     failedTests: async () => [], failedLog: async () => 'expected 4, got 5', deleteBranch: async () => {} };
+  w.hub = hub;
   const agent = { limitMs: () => 7_200_000, run: async call => {
     if (call.ticket.id !== 'A-1') { w.others.push(call.ticket.id); return { status: 'done', noChange: true, result: 'x', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 'o' } }; }
     w.calls.push(call);
@@ -228,4 +229,24 @@ test('work an older version sent back gets the landing text of today, once, and 
   const hold = 'Commit the work and end: do not land it yet: he looks first.';
   const held = await ask(kept, { landing: hold });
   assert.ok(held.includes(hold) && !held.includes('Land the work yourself'), 'a step that must not land yet is not told to land by an old send-back');
+});
+
+test('a green branch that holds a merge commit, in a repository that merges by rebase only, is made one commit by the engine: no agent is started for it', async () => {
+  const w = world({ turns: [push(), merge] });
+  const made = [];
+  w.hub.oneCommit = async n => { made.push(n); if (w.prs[n].head === 'one') return false; w.prs[n].head = 'one'; w.prs[n].checks = RUNNING; return { head: 'one' }; };
+  await w.go();
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.deepEqual(made, [7], 'the engine made the commit, once');
+  assert.equal(w.calls.length, 1, 'no agent round for it');
+  assert.equal(w.run().state, 'waiting');
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(5 * MIN);
+  assert.deepEqual(made, [7, 7], 'the new head is read once and holds no merge commit');
+  assert.equal(w.calls.length, 2);
+  assert.match(w.told(1), /Go on from step 6/);
+  assert.equal(w.run().state, 'done');
 });

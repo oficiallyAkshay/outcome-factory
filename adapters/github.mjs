@@ -1098,6 +1098,33 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async rebaseOnly() {
       try { const m = await allowed(); return m.length === 1 && m[0] === 'rebase'; } catch { return false; }
     },
+    // A pull request whose branch holds a merge commit, in a repository that takes only rebase merges, GitHub cannot merge: the branch is
+    // made one commit, with REST only, so it runs on any machine and needs no checkout: the tree of the head the checks read, the newest
+    // main as its only parent, the pull request's title and the author of that head. When main moved, it is merged in first. A branch that
+    // moved since the read is never overwritten, and a conflict with main is the build's. Returns { head } (the new head), or false when
+    // nothing was to be done or it could not be done.
+    async oneCommit(number) {
+      const m = await allowed();
+      if (!(m.length === 1 && m[0] === 'rebase')) return false;
+      const p = await get(`${api}/pulls/${number}`);
+      if (p?.state !== 'open' || !p.head?.sha || !p.head.ref || !p.base?.ref) return false;
+      const branch = p.head.ref, ref = `${api}/git/refs/heads/${branch}`;
+      if (!(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
+      const there = async () => (await get(`${api}/git/ref/heads/${branch}`))?.object?.sha;
+      if (await there() !== p.head.sha) return false;
+      const main = (await get(`${api}/git/ref/heads/${p.base.ref}`))?.object?.sha;
+      if (!main) return false;
+      let tip = p.head.sha, tree = (await get(`${api}/git/commits/${tip}`))?.tree?.sha;
+      if ((await get(`${api}/compare/${main}...${tip}`))?.behind_by > 0) {
+        try { tip = (await put('api.post', `merge:${number}:${tip}`, () => json('api', `${api}/merges`, '-f', `base=${branch}`, '-f', `head=${main}`)))?.sha ?? tip; } catch { return false; }
+        tree = (await get(`${api}/git/commits/${tip}`))?.tree?.sha;
+      }
+      const who = (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
+      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
+      if (!made?.sha || await there() !== tip) return false;
+      await put('api.patch', `one:${branch}:${made.sha}`, () => gh('api', '-X', 'PATCH', ref, '-f', `sha=${made.sha}`, '-F', 'force=true'));
+      return { head: made.sha };
+    },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
     directPaths: directPaths?.length ? directPaths : null,
     async baseHead() {
