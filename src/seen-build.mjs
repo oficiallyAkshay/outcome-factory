@@ -53,45 +53,6 @@ export function seenFiles(files, read = () => null, lines = () => null) {
   return { draws, maybe };
 }
 
-// The words of a ticket: a link's text stays and its address goes (the tracker makes a link of a ticket id, and the address holds that
-// ticket's title); a bare address is no words.
-export const wordsOf = text => String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<?\bhttps?:\/\/[^\s>)]+>?/gi, ' ');
-// A line of a ticket that must run, build or photograph a Mac app: the Mac app (or its window, menu bar or screen) beside an act word.
-// "Shows" and "looks" are no act: a spec or a report may say them of anything, and a build that changes a Swift screen is sent to a
-// Mac by its own end check (seenMac, src/end-checks.mjs). A review is never held for its text (burstOk, src/place.mjs).
-export const macSeen = text => wordsOf(text).split('\n').some(l => /\bmac(os)? (app|window|menu bar|menu|popover|screen)\b/i.test(l) && /\b(screenshots?|photograph(s|ed)?|pictures? of|launch(es|ed)?|run(s|ning)?|build(s|ing)?|open(s|ed)?)\b/i.test(l));
-
-// The two rules below keep a ticket on the engine machine before any try elsewhere, so they hold only what a ticket tells its build to DO
-// there. A line that describes a product (its sign-in, its API, what it stores) holds nothing: that ticket is built on any machine, and one
-// that does lack something there comes back with the thing it lacks and is kept here then (adapters/agent/here.mjs). Live, 2026-12-24: 39 of
-// 535 open tickets were held by a word alone ("no sign-in needed", "GET /api/tickets gives the date"), with this machine's slots full and
-// Railway cells free.
-const sentences = text => wordsOf(text).split(/\n|(?<=[.;:!?])\s+/);
-const NEGATED = /\b(?:no|not|never|without|nor)\b[^.;]{0,40}\b(?:signed[- ]in|sign-?in|login)\b/i;
-
-// A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): a
-// sentence tells the build to open or check a page or app that is signed in or behind a sign-in, or names the browser it gets for that.
-const SIGNED = /\bsigned[- ]in (?:to|as|at|with)\b|\b(?:while|when|once) signed[- ]in\b|\b(?:page|app|screen|browser|site|session)s? signed[- ]in\b|\bsigned-in (?:browser|session|page|app|account)\b|\bbehind a (?:sign-?in|login)\b/i;
-const LOOK = /\b(?:open|check|click|reach|visit|test|photograph|screenshot|compare|review|look at|walk through)\b/i;
-export const signedInSeen = text => /\bOF_BROWSER_(?:CDP|ERROR)\b/.test(String(text ?? '')) || sentences(text).some(l => SIGNED.test(l) && LOOK.test(l) && !NEGATED.test(l));
-
-// A ticket whose text or proof commands need what only the engine machine holds: the board's own database or settings, the engine's own
-// API (its local address), the tracker read through the engine, or a skill or tool installed on that machine only. A sentence that tells
-// the build to use one starts here at once, so no remote or burst run is spent to find out (OSS-4347, 2026-12-23: at least 8 steps went
-// away, ran for minutes and came back lacking it). Unclear text matches nothing and goes out as before.
-const USE = /\b(?:read|query|run|use|post|change|edit|fill|open|look (?:at|in|up)|count|copy)\b/i;
-const ENGINE_ONLY = [
-  /\b(?:board|engine)(?:'s|s)?\s+(?:own\s+|live\s+)?(?:database|db|settings|api|state)\b/i,
-  /\bthe tracker(?:'s)?\s+(?:api|database)\b/i,
-  /\b(?:skills?|tools?)\s+(?:that (?:is|are) )?installed (?:on|only on)\s+the engine\b|\binstalled (?:skills?|tools?) (?:of|on) the engine\b/i,
-];
-// The engine's own address is a bare link, which wordsOf drops, so it is read from the raw text. A route with no address is a part of the
-// engine's code, and that code is built anywhere.
-const LOCAL_API = /\b(?:localhost|127\.0\.0\.1):\d+\/api\b/i;
-export const engineSeen = text => LOCAL_API.test(String(text ?? '')) || sentences(text).some(l => USE.test(l) && ENGINE_ONLY.some(re => re.test(l)));
-// One rule for every place that asks: must this ticket's runs stay on the engine machine, before any remote try?
-export const engineBound = text => signedInSeen(text) || engineSeen(text);
-
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
 // changed file draws, and the reason is kept on the ticket (`why`); it is refused when one draws.
@@ -140,9 +101,3 @@ export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The b
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];
 export const mockLines = mock => (Array.isArray(mock) && mock.length ? ['Mock:', ...mock.map(l => `- ${String(l).replace(/\s+/g, ' ').trim()}`)] : []);
-
-// A build on a Linux cell cannot build or open a Mac app: its step runs again on a Mac, from the commits on its branch.
-export const MAC_BACK = (lacks, files = []) => `Your build changes something the owner sees in the Mac app, and your RESULT has no ${lacks.includes('images') ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")'}. ` +
-  'The step ran on a Linux cell, which cannot build or open a Mac app, so it now runs again on a Mac, in a worktree that holds the commits of your branch. ' +
-  (files.length ? `These changed files made the engine ask: ${files.join(', ')}. ` : '') +
-  'Change no code unless the app does not build. Build and open the Mac app offscreen, take a screenshot of each screen your change touches, and send the whole RESULT line again with "images" (and "mock" when the ticket has an approved mock).';

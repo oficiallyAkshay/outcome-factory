@@ -28,5 +28,9 @@ test('the tip of a branch held only as the remote copy is read, and a missing br
   git('checkout', '-q', '--detach'); git('branch', '-q', '-D', 'of/b-1'); // only origin/of/b-1 is left
   const g = github({ slug: 'o/r', cwd: work, run: exec });
   assert.equal(await g.tip({ branch: 'of/b-1' }), head);
-  await assert.rejects(g.tip({ branch: 'of/none' }), /single revision/);
+  await assert.rejects(g.tip({ branch: 'of/none' }), /branch-unread|neither refs\/heads/);
+  // The remote holds a branch this checkout never fetched: the tip is fetched and read.
+  git('remote', 'set-url', 'origin', remote);
+  git('checkout', '-q', '-b', 'of/b-2', head); git('push', '-q', '--no-verify', 'origin', 'of/b-2'); git('checkout', '-q', '--detach'); git('branch', '-q', '-D', 'of/b-2');
+  assert.equal(await g.tip({ branch: 'of/b-2' }), head);
 });

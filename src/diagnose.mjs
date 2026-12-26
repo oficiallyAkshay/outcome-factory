@@ -139,7 +139,7 @@ export async function fileFix(db, { ticket, run, sid, error, found, failed }, ad
   if (!under) return null;
   const rec = recordOf(db, run, sid);
   let fix;
-  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
+  try { ({ id: fix } = await writeFix(db, adapters, found.kind === 'unfinished' ? 'unfinished' : 'engine', { ticket, run, sid, error, found, failed, into, repo: broke?.repo ?? null, under, line: own && own !== ticket ? broke.line ?? null : null, fault: faultOf(error), record: rec?.body ?? null })); } catch (err) {
     if (!err?.noRecord) throw err;
     // A record that is missing or untyped is refused, never filed: one alarm says so, and the step asks the owner as it did before any fix.
     db.alarm({ key: 'fault-record', ticket, text: `no fix ticket filed for ${ticket} step ${sid}: ${String(err?.message ?? err).slice(0, 300)}` });

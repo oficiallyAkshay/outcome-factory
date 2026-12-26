@@ -33,7 +33,7 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
-import { tracked, doneWhenDetail, CANCEL_CAUSES } from './stage.mjs';
+import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
@@ -117,7 +117,7 @@ function nowOf(db, label) {
 // message for each row of the full list that moved (`changes.rows()`), and the catch-up read sends the rows a clock time moved. A
 // reconnect that missed a change or a clock time, the first one after a restart, and the moment the change turns on, get a `reset`: the
 // moved rows of a gap are not kept.
-export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 60_000 } = {}) {
+export function createWatcher(db, { view = rows => rows, label = () => null, maxReplay = 5000, log = () => {}, changes = null, catchupMs = 10_000, checkMs = 0 } = {}) {
   const src = (table, shape, batch = null) => ({ table, shape, batch });
   const sources = {
     ticket: src('tickets', r => ({ ...r, blockers: JSON.parse(r.blockers) }), view),
@@ -179,8 +179,8 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     for (const k of kinds) dirty.delete(k);
     if (on && list) check(Math.max(0, ...Object.values(now)));
   }
-  // The live reading: the rows as sent against the list they were read from, at most once in checkMs, since it writes the whole list to
-  // JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
+  // The live reading: the rows as sent against the list they were read from, after each change (`checkMs` can space them out; 0 by default,
+  // so each change adds one reading), though it writes the whole list to JSON. A difference sends `board`, so no window keeps a wrong row, and switches the change off.
   function check(change) {
     const at = Date.now(), all = list;
     list = null; // the check holds no list between two reads
@@ -189,15 +189,16 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
     try {
       const d = held.differences(all), detail = `${d} difference(s) between the held board and a full read`;
       if (d) for (const c of clients) send(c, frame(change, 'board', { change }));
-      changes.reading?.({ ok: d === 0, detail });
+      changes.reading?.({ ok: d === 0, detail, each: true });
       if (d) changes.fault?.(new Error(detail));
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
+  const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
   let catchup = null, scheduled = false;
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); if (isOn()) changes.fault?.(e); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database is no fault of the change: the kinds stay dirty and the next change or catchup reads again */ if (isOn() && !busy(e)) changes.fault?.(e); } });
   };
   const onChange = kind => {
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
@@ -927,7 +928,7 @@ export function createApi(db, { lanes = [], slots = 1, pools = [], laneOrder = [
       if (cause !== null && !CANCEL_CAUSES.includes(cause)) throw httpError(400, `cause must be one of ${CANCEL_CAUSES.join(', ')}`);
       const session = await caller(req).catch(() => null);
       if (session && cause === null) throw httpError(400, `a build session's cancel names its cause: one of ${CANCEL_CAUSES.join(', ')}`);
-      if (!['running', 'waiting', 'interrupted', 'cancelling', 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
+      if (![...OPEN_RUN, 'cancelled'].includes(run.state)) throw httpError(409, `run is ${run.state}`, { details: { state: run.state } });
       db.addEvent({ key: `cancel:${run.id}`, source: 'ui', type: 'cancel', ticket: run.ticket, payload: { run: run.id, cause, person: cause === null } });
       json(res, 200, record(run.id));
     } },

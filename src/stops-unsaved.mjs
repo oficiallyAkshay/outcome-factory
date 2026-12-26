@@ -8,20 +8,20 @@ import { join } from 'node:path';
 const HOUR = 3_600_000, DAY = 24 * HOUR, KEY = 'stops:selftest', RETRY = HOUR;
 
 // The stopped entries of the last `hours` with no whole save of the same run written at or after the stop and before the run's next cut.
-export function unsavedStops(db, hours = 24) {
+export function unsavedCuts(db, hours = 24) {
   const from = db.now() - hours * HOUR;
-  const rows = kind => db.raw.prepare(`SELECT key, body, at, rowid FROM entries WHERE kind=? ORDER BY rowid`).all(kind).map(r => ({ ...r, body: JSON.parse(r.body) }));
-  const cuts = rows('stopped'), saves = rows('saved').filter(e => e.body.whole === true);
-  const seen = new Set();
-  let n = 0;
+  const rows = (kind, since) => db.raw.prepare(`SELECT key, body, at, rowid FROM entries WHERE kind=? AND at>=? ORDER BY rowid`).all(kind, since).map(r => ({ ...r, body: JSON.parse(r.body) }));
+  const cuts = rows('stopped', from), saves = rows('saved', from).filter(e => e.body.whole === true);
+  const seen = new Set(), out = [];
   for (const c of cuts) {
-    if (c.at < from || seen.has(c.key)) continue;
+    if (seen.has(c.key)) continue;
     seen.add(c.key);
     const next = cuts.find(x => x.body.run === c.body.run && x.rowid > c.rowid && x.at > c.at)?.at ?? Infinity;
-    if (!saves.some(s => s.body.run === c.body.run && s.at >= c.at && s.at < next)) n++;
+    if (!saves.some(s => s.body.run === c.body.run && s.at >= c.at && s.at < next)) out.push(c);
   }
-  return n;
+  return out;
 }
+export const unsavedStops = (db, hours = 24) => unsavedCuts(db, hours).length;
 
 // The last self-test: { at, whole, files, error? }, or null.
 export function selfTestRecord(db) {

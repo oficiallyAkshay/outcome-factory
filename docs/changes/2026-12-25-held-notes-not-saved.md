@@ -1,0 +1,1 @@
+A file under `.proof/` or `.report/` that the saved commit already holds with the same content is no longer saved as a run note or counted toward the size that ties a run to one machine; an older saved entry is read the same way and frees a run kept here only for that reason; a pull request that adds a file under those folders goes back to the build once.

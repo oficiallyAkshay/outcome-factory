@@ -10,6 +10,7 @@ import { resolve, basename } from 'node:path';
 import { exec } from '../adapters/exec.mjs';
 import { createPlatform, busyReason } from '../adapters/platform/index.mjs';
 import { cswapUnits } from '../adapters/accounts/cswap.mjs';
+import { sleep as realSleep } from './time.mjs';
 
 const MACHINE_MS = 900;       // processor, memory and disk are read at most this often: a page that asks each second gets a new value
 const PROCS_MS = 15_000;      // the list of programs
@@ -80,7 +81,7 @@ const READ = { thermal: readThermal, units: readUnits, credit: readCredit, remot
 
 export function createMeters({
   config = {}, base = process.cwd(), guard = {}, sys = nodeOs, platform = createPlatform(), run = exec,
-  statfs = statfsSync, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), waitMs = WAIT_MS,
+  statfs = statfsSync, now = Date.now, sleep = realSleep, waitMs = WAIT_MS,
 } = {}) {
   let sources = config ?? {};
   let limits = guard ?? {};
