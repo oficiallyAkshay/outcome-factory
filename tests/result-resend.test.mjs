@@ -158,3 +158,10 @@ test('a result object that sits in a fence, after words or after a RESULT with n
   assert.throws(() => parseResult('Done, nothing to send.'), /no RESULT line/);
   assert.throws(() => parseResult('All good. {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
 });
+
+// A build gave "no RESULT line" after every resend: its result object sat after words and held a raw line break inside a text.
+test('a result object after words that holds a raw line break inside a text is read', () => {
+  const text = 'All done.\n```json\n{"status":"done","result":"first line\nsecond line","leftOut":[]}\n```';
+  assert.equal(parseResult(text, { build: true }).result, 'first line\nsecond line');
+  assert.throws(() => parseResult('Done.\n{"status":"maybe","result":"a\nb"}'), /no RESULT line/);
+});

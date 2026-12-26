@@ -60,6 +60,19 @@ export function leftOutFault(r, build = false) {
   return null;
 }
 
+// A raw line break inside a text of the object (the agent wrote the report over several lines) is read as a break in that text.
+function parseRaw(body) {
+  try { return JSON.parse(body); } catch {}
+  let out = '', str = false, esc = false;
+  for (const c of body) {
+    if (str && c === '\n') { out += '\\n'; continue; }
+    if (str && c === '\r') continue;
+    out += c;
+    if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; } else if (c === '"') str = true;
+  }
+  try { return JSON.parse(out); } catch {}
+}
+
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
 // The last whole {...} object of a text that carries a status of the contract, wherever it sits: after words, in a fence, over several
@@ -74,7 +87,8 @@ function lastResultObject(text) {
       if (c === '"') str = true;
       else if (c === '{') depth++;
       else if (c === '}' && --depth === 0) {
-        try { if (BARE.has(JSON.parse(text.slice(at, i + 1))?.status)) found = text.slice(at, i + 1); } catch {}
+        const body = text.slice(at, i + 1);
+        if (BARE.has(parseRaw(body)?.status)) found = body;
         break;
       }
     }
