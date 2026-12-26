@@ -50,11 +50,22 @@ export async function pinOne(slug, rel, kernel, limiter) {
   const branch = `spillproof-${rel.tag}`;
   const had = JSON.parse(await gh(['api', `repos/${slug}/pulls?state=open&head=${slug.split('/')[0]}:${branch}`]));
   // A pin pull request younger than the grace is on its way to merge: it is no fault, so it raises no alarm (every release made all repositories behind at once).
-  if (had.length) return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
+  // Nothing else merges a pin pull request (the first ones sat 7 hours with green checks), so each is armed to merge itself once its checks pass.
+  const arm = async number => {
+    if (!Number.isInteger(number)) return;
+    const merge = extra => send(['pr', 'merge', String(number), '-R', slug, '--rebase', ...extra], `merge:${number}:${extra.length}`);
+    // A repository with no required check refuses auto-merge as already clean: that one merges now.
+    try { await merge(['--auto']); } catch (e) { if (/clean status/i.test(String(e?.message ?? e))) await merge([]).catch(() => {}); }
+  };
+  if (had.length) {
+    await arm(had[0].number).catch(() => {});
+    return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
+  }
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
   await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
   for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
-  await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
+  const pr = await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
+  await arm(Number(JSON.parse(pr || '{}').number)).catch(() => {});
   return 'opened';
 }
 
