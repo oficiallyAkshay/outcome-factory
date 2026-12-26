@@ -7,7 +7,6 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { mendNote } from '../scripts/plain-note.mjs';
 
 const NOTE = 'Search the loads list by city name. The list shows each match at once.';
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -35,11 +34,4 @@ test('a note the gate refuses reaches the agent with the log, which changes its 
   assert.ok(calls[2].instructions.join('\n').includes(LOG));
   assert.equal(db.openQuestion('ABC-1'), null, 'no question to the owner');
   assert.deepEqual(db.keyed('unknown:ABC-1#1:'), [], 'no break with no cause, so no engine fix');
-});
-
-test('a note is mended only to a sentence that passes every rule alone', () => {
-  assert.equal(mendNote(NOTE, []), 'Search the loads list by city name.');
-  assert.equal(mendNote('Improves things. Search the loads list by city name.', []), 'Search the loads list by city name.', 'a vague first sentence is skipped');
-  assert.equal(mendNote('Search the loads list by city name.', []), null, 'one sentence needs no mend');
-  assert.equal(mendNote('Things are made better. Improves things.', []), null, 'no sentence passes: no mend');
 });

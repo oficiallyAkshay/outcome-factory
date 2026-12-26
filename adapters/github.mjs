@@ -8,7 +8,6 @@ import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
-import { foldSaved } from './agent/fold-saved.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, mainUnread } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
@@ -650,52 +649,6 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // The commit the run's branch holds here (null when it has none).
     async localHead({ branch, cwd: dir = cwd }) {
       return String(await run('git', ['rev-parse', '--verify', `refs/heads/${branch}^{commit}`], dir ? { cwd: dir } : undefined).catch(() => '')).trim() || null;
-    },
-    // The saved commits of stopped runs (adapters/agent/fold-saved.mjs) are folded into the commit after each, before the first push of
-    // the branch; a commit the remote branch holds is left as it is. The local branch moves to the new tip only after the new commits
-    // exist, and is the screen's to read next. Returns null when there is none, else { from, tip, stands }.
-    async fold({ branch, title, cwd: dir = cwd, remote = cfgRemote }) {
-      const git = (...a) => run('git', a, dir ? { cwd: dir } : undefined);
-      const ref = `refs/heads/${branch}`, b = bare(baseName ?? 'HEAD', remote);
-      await fetchBase(b, dir, remote);
-      const tip = String(await git('rev-parse', '--verify', `${ref}^{commit}`)).trim();
-      let theirs = String(await git('ls-remote', remote, ref).catch(() => '')).trim().split(/\s+/)[0] || null;
-      if (theirs) {
-        await git('fetch', '--quiet', remote, `+${ref}:refs/remotes/${remote}/${branch}`).catch(() => {});
-        if (!await git('cat-file', '-e', `${theirs}^{commit}`).then(() => true, () => false)) theirs = null;
-      }
-      const f = await foldSaved({ git: a => git(...a), tip, main: `refs/remotes/${remote}/${b}`, remoteTip: theirs, title: title || `Work of ${branch}` });
-      if (f) await git('update-ref', ref, f.tip, tip);
-      return f;
-    },
-    // The branch with the author or committer of the named commits set to `name <email>`, every tree, message and date as it was:
-    // fields is { <commit id>: Set of 'author' and 'committer' } (src/screen.mjs identityHits). Only the commits the branch adds
-    // to its base are written again (a later one only for its new parent), and a signature is dropped, since it signed the old
-    // commit. The local branch moves to the new tip when its tree is the old tip's; nothing is pushed here. Returns the new tip.
-    async reauthor({ branch, commit, fields = {}, name, email, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
-      const git = (args, opts) => run('git', ['--no-replace-objects', ...args], { ...(dir && { cwd: dir }), ...opts });
-      const ref = `refs/heads/${branch}`, old = commit ?? String(await git(['rev-parse', '--verify', `${ref}^{commit}`])).trim();
-      const list = String(await git(['rev-list', '--reverse', '--topo-order', `refs/remotes/${remote}/${bare(base, remote)}..${old}`])).split('\n').filter(Boolean);
-      const made = new Map();
-      for (const id of list) {
-        const raw = String(await git(['cat-file', 'commit', id], { whole: true })), cut = raw.indexOf('\n\n');
-        const set = fields[id] ?? new Set(), head = [];
-        let signed = false; // inside a signature header, whose next lines start with a space
-        for (const line of raw.slice(0, cut).split('\n')) {
-          if (signed && line.startsWith(' ')) continue;
-          signed = /^gpgsig(-sha256)? /.test(line);
-          if (signed) continue;
-          const who = /^(author|committer) .*? (\d+ [+-]\d{4})$/.exec(line), parent = /^parent ([0-9a-f]+)$/.exec(line);
-          head.push(who && set.has(who[1]) ? `${who[1]} ${name} <${email}> ${who[2]}` : parent ? `parent ${made.get(parent[1]) ?? parent[1]}` : line);
-        }
-        made.set(id, String(await git(['hash-object', '-t', 'commit', '-w', '--stdin'], { input: `${head.join('\n')}${raw.slice(cut)}` })).trim());
-      }
-      const tip = made.get(old) ?? old;
-      if (tip === old) return old;
-      const tree = async c => String(await git(['rev-parse', '--verify', `${c}^{tree}`])).trim();
-      if (await tree(tip) !== await tree(old)) throw new Error(`the commits of ${branch} written again do not hold the same files`);
-      await git(['update-ref', ref, tip, old]);
-      return tip;
     },
     // The unpushed commits of the branch written again without the changes they make to `paths` (the owner picked "Take them out" for
     // lines in those paths, and the branch's last state no longer holds them). Done only when the branch's final files already match

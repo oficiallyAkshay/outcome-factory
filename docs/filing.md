@@ -205,7 +205,7 @@ The command reads the GitHub owner, the clone folder, the tracker team and the r
 1. **Repository.** It makes `<owner>/<name>` private when it does not exist ([open-stream](reference/open-stream.md) takes `--public`).
 2. **Clone.** It clones the repository next to the others in `adapters.repos`.
 3. **Seed.** It adds each file of `seed/` the repository lacks (a rules file, an ignore list and a `gate` check) and pushes them to the default branch. A file already there is never replaced.
-4. **Auto-merge and protection.** It turns on auto-merge and makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
+4. **Protection.** It makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
 5. **Labels.** It makes `repo:<name>` and `stream:<id>` in the tracker's first team.
 6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and, while the remote command reads a list, the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
 
