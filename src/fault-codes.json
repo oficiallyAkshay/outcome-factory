@@ -43,6 +43,7 @@
     "push-key-refused": { "place": "code", "checks": false, "engine": true },
     "engine-file-missing": { "place": "code", "checks": false, "engine": true },
     "pr-empty": { "place": "code", "checks": false, "engine": true },
+    "pr-draft": { "place": "code", "checks": false, "engine": true },
     "saved-commit-missing": { "place": "code", "checks": false, "engine": false }
   }
 }
