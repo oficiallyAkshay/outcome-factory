@@ -4,7 +4,9 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys slots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList
+//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand
+//   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
+//   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -18,7 +20,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'slots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList', 'listCommand'];
 const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -27,7 +29,10 @@ export function checkSettings(config) {
 	if (unknown.length) throw new Error(`unknown setting ${unknown.join(', ')}: the file holds no secret, only ${SETTINGS.join(', ')}`);
 	if (SECRET_SHAPE.test(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
 	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
-	for (const k of ['slots', 'port']) if (!Number.isInteger(out[k]) || out[k] < 1) throw new Error(`${k} must be a whole number of 1 or more`);
+	out.repos ??= {};
+	if (out.callSlots === null) delete out.callSlots;
+	if (out.callSlots !== undefined && !(Number.isInteger(out.callSlots) && out.callSlots >= 0 && out.callSlots <= 9999)) throw new Error('callSlots must be a whole number from 0 to 9999');
+	for (const k of ['slots', 'port']) if (!Number.isInteger(out[k]) || out[k] < (k === 'slots' && out.callSlots > 0 ? 0 : 1)) throw new Error(`${k} must be a whole number of 1 or more${k === 'slots' ? ', or 0 with callSlots above 0' : ''}`);
 	for (const k of ['connectHost', 'vault']) if (!out[k]) throw new Error(`the settings name no ${k}`);
 	// The key store's sign-in: an item of the login Keychain, or a file only this user reads that is already on the Mac.
 	if (!out.keychainService === !out.connectTokenFile) throw new Error('the settings name keychainService or connectTokenFile, one of the two');
@@ -48,6 +53,10 @@ export function versionName(source) {
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
 const httpProbe = async url => { try { return (await fetch(url, { signal: AbortSignal.timeout(20_000) })).status; } catch { return null; } };
+// Both limits of the running receiver and how many are in use; nothing when it does not answer or is an older one.
+const httpLimits = async url => {
+	try { const { slots, callSlots } = await (await fetch(url, { signal: AbortSignal.timeout(20_000) })).json(); return slots ? { slots: slots.inUse, callSlots: callSlots?.inUse ?? null } : null; } catch { return null; }
+};
 const xml = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
 function paths(root) {
@@ -77,7 +86,7 @@ export function plist({ label, node, root, searchPath, home }) {
 }
 
 export function createMac({
-	root, source = SOURCE, run = exec, probe = httpProbe, alive = isAlive, env = process.env, home = os.homedir(), uid = os.userInfo().uid,
+	root, source = SOURCE, run = exec, probe = httpProbe, limits = httpLimits, alive = isAlive, env = process.env, home = os.homedir(), uid = os.userInfo().uid,
 	node = process.execPath, arch = process.arch === 'x64' ? 'x64' : 'arm64', pid = process.pid,
 	healthMs = 60_000, drainMs = STOP_S * 1000, pollMs = 500, log = text => process.stderr.write(`[cell-mac] ${text}\n`),
 }) {
@@ -237,7 +246,7 @@ export function createMac({
 			const name = current();
 			const list = name ? listOf(name) : {};
 			return {
-				version: name, healthy: await probe(url(c)) === 200, idle: idle(), slots: c.slots,
+				version: name, healthy: await probe(url(c)) === 200, idle: idle(), slots: c.slots, callSlots: c.callSlots ?? null, inUse: await limits(url(c)),
 				tools: Object.fromEntries(ownTools(list).map(t => [t.name, installed(root, t) ? t.version : null])), previous: previous(),
 			};
 		},
@@ -271,7 +280,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	const lost = want.filter(n => !got[n]);
 	if (lost.length) throw new Error(`the key store has no ${lost.join(', ')}`);
 
-	// The private word list, as salted hashes: without it a push to a public repository is refused.
+	// The private word list, as salted hashes, for a Spillproof that takes no listCommand. With neither a push to a public repository is refused.
 	const hashes = c.hashList ? fs.readFileSync(homePath(c.hashList, env), 'utf8') : '';
 
 	const tools = toolPaths(root, JSON.parse(fs.readFileSync(path.join(version, 'tools.json'), 'utf8')));
@@ -286,15 +295,16 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	return {
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
-		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
-		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
-		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
+		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
+		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), ...(c.keyItems && { CELL_KEY_ITEMS: JSON.stringify(c.keyItems) }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),
 		...(tools.spillproof ? { SPILLPROOF_CLI: tools.spillproof, SPILLPROOF_HOME: path.join(p.state, 'spillproof') } : {}),
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),
 		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
+		...(c.listCommand ? { CELL_SPILLPROOF_LIST_COMMAND: c.listCommand } : {}),
 		CELL_LOGIN_POOL: 'machine', // the login is the machine's own account pool
 		GIT_CONFIG_COUNT: String(git.length), ...Object.fromEntries(git.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])),
 	};

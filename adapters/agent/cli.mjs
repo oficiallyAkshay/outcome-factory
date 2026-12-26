@@ -15,9 +15,9 @@ import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { markHere } from './here.mjs';
+import { needsOf, needRow, lacking, placeKind, recordNeed } from '../../src/needs.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, PLACE, HERE, NOCELL, LEFT, STAYS, REWRITE_WHY } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, HERE, LEFT, STAYS, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard } from './push-guard.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
@@ -31,8 +31,9 @@ import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
+import { addressOf, takesAddress, SIDE_JOBS } from '../../src/burst.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { needsEngineBrowser, startedEnv, markUsed, macLack } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
@@ -120,7 +121,9 @@ export const FOLLOW_MODEL = 'default';
 // scratch: where a run with no repository gets its folder. The engine sets it; it is no config option.
 // secretReader: how a step's 1Password items are read; tests pass a fake.
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName } = {}) {
+// address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
+// needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [] } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -367,7 +370,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
       const to = await runnerOf(away.host, db);
-      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets });
+      const address = takesAddress(to.cmd) ? addressOf(cfgAddress) ?? undefined : undefined;
+      const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
@@ -455,12 +459,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
       const commit = db && dir && !db.run(runId)?.repo_commit ? await wt.head(runId) : null;
       const can = (db && runId && cfg.abilities?.[db.run(runId)?.lane]) ?? [];
-      const here = ticket?.id && db?.kv ? db.kv(`${HERE}${ticket.id}`) : null; // why its step left the other machine (below)
+      const here = ticket?.id && db?.kv ? needRow(db, ticket.id)?.why || db.kv(`${HERE}${ticket.id}`) || (db.kv(`${PLACE}${runId}`) === STAYS && db.kv(`${STAYWHY}${runId}`)) || null : null; // why its step left another machine (below)
       const told = (handover ?? '') + (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
         (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
         (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n` : '') +
-        (here ? `The other machine could not run this ticket's step: ${here}. You run on the engine machine${/^its job there was stopped/.test(here) ? ': commit after each part of the work' : ', which has it'}.\n` : '');
+        (here ? `Another machine could not run this ticket's step, so it runs here: ${here}.${/^its job there was stopped/.test(here) ? ' Commit after each part of the work.' : ''}\n` : '');
       // The earlier step outputs are data the agent judges on (a review reads every child ticket of its outcome there): they go in
       // whole, outside the budget. Cut, a review judged on part of the list and could not know it.
       // The instruction text is never cut: it counts against the budget, and the other inputs share what is left.
@@ -472,7 +476,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A repository that is not private: the agent reads the private words before it writes, not after a refused push. They go only
       // in the prompt it is sent: the stored prompt (served by its hash, so it can leave the machine) never holds them.
       const sent = words.length ? `${head}${privateWordsPart(words)}${tail}` : prompt;
-      if (db && runId && composed?.composed) db.recordInputs(runId, step['id'] ?? '', { instructions: JSON.stringify(sentCounts(sent.slice(sent.indexOf('\n') + 1, sent.indexOf(`\n\nWork on ticket ${ticket['id']}:`)), composed, { name: basename(index), list: shippedLines(), alarm: db.alarms?.().find(a => a.key === 'engine:instructions-edited')?.text ?? '' })) });
+      const placeNote = far ? needsNote(far, 'here').replace(/^(?=.)/, '\n') : ''; // a step here: the names it may give for what another place has (./remote.mjs)
+      // Every step that was sent instruction text leaves its counts, also one whose file the engine does not ship (nothing shipped can be missing: 0).
+      if (db && runId && text != null) db.recordInputs(runId, step['id'] ?? '', { instructions: JSON.stringify(sentCounts(sent.slice(sent.indexOf('\n') + 1, sent.indexOf(`\n\nWork on ticket ${ticket['id']}:`)), composed, { name: basename(index), list: shippedLines(), alarm: db.alarms?.().find(a => a.key === 'engine:instructions-edited')?.text ?? '' })) });
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
@@ -487,14 +493,19 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
       // A run kept here only by its saved notes (an older entry that counted files the commit holds) is free again: its next step is placed anew.
       if (at === STAYS && was && dir && keptNotes({ saved: was, dir }).how !== 'on this machine' && lastWhy(db, ticket?.id, runId)) { db.kvDelete(`${PLACE}${runId}`); at = ''; }
+      // hereOk: this machine has what the ticket needs (src/needs.mjs). When it has not, no fault of a job elsewhere brings the run here: it
+      // counts as a try there, and the step fails with the reason once its tries are used.
+      const hereOk = !far || !db || !lacking(far, 'here', [...repoNeeds, ...needsOf(db, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])]).length;
+      const noPlace = reason => { leaveFar(db, runId); return Object.assign(new Error(`this step cannot leave the engine machine (${String(reason).slice(0, 300)}), and that machine lacks what the ticket needs`), { kind: 'transient', remote: true }); };
+      const local = reason => (hereOk ? stayLocal(db, runId, reason) : noPlace(reason));
       const canGo = (at === 'remote' || at.startsWith('burst:')) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000;
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
-      if (pack?.reason) { const wait = stayLocal(db, runId, pack.reason); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } if (wait) throw wait; }
+      if (pack?.reason) { const wait = local(pack.reason); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } if (wait) throw wait; }
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
-      if (notes?.reason) { const wait = stayLocal(db, runId, notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
+      if (notes?.reason) { const wait = local(notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
       const placed = canGo && !pack?.reason && !notes?.reason;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
@@ -505,21 +516,21 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         throw Object.assign(new Error(`the burst cell ${at.slice('burst:'.length)} is gone or held by another run, so the step is placed again`), { kind: 'transient', remote: true, retryAt: db.now() });
       }
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
-      // A repository archived on GitHub is read only: its branch can never go out, so the step runs here, and so does every later
-      // run of the ticket (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
+      // A repository archived on GitHub is read only: its branch can never go out, so the step runs here (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
       const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
-        if (e?.stayHere) { const wait = stayLocal(db, runId, e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
+        if (e?.stayHere) { const wait = local(e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
         // A branch the push screen refuses cannot go out either: the step runs here, where the build writes the text another way.
         const screened = e?.faultCause === 'push-screen-refused';
         if (!screened && !ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
         const reason = screened ? 'the push screen refused its branch' : 'its repository is archived on GitHub';
-        const wait = stayLocal(db, runId, reason);
-        if (ticket?.id) markHere(db, ticket.id, `${reason}, so its branch cannot go to the other machine`, 'other');
+        const wait = local(`${reason}, so its branch cannot go to the other machine`);
         if (wait) throw wait;
         return false;
       });
       const away = ready ? { repo: await farName(dir), branch: wt.branch(runId, ticket?.id), caller: `of:${ticket.id}`, ...(host && { host }) }
         : homeBranch ? { repo: await farName(far.homeDir), branch: homeBranch, caller: `of:${ticket.id}`, cwd: far.homeDir, bare: true } : null;
+      // Placed elsewhere, and yet the step can go nowhere but here (its limit or a sign-in of its own): never on a machine that lacks a need.
+      if (!away && !hereOk && placeKind(at) !== 'here') throw noPlace(canGo ? 'it has no branch to send' : ownOnly ? 'it reads a 1Password item the repository does not allow' : `its limit is over ${far.timeoutMin} minutes`);
       if (was && ticket?.id && db) { try { setNotesHow(db, ticket.id, runId, notes?.how === 'in prompt' && away && !away.bare ? 'in prompt' : notesHow(was)); } catch {} }
       // The answer of a remote step whose branch did not come back (a fetch or push that failed): the next try fetches it again and
       // does not redo the step.
@@ -566,7 +577,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             // A job on a burst cell is open there until the call ends with the job over (./cells.mjs cellJob).
             if (away.host) cellJob(db, runId, true);
             const startedAt = db.now();
-            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote() : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
+            try { got = await call(`${sent}${pack?.text ?? ''}${notes?.how === 'in prompt' && away && !away.bare ? notes.text : ''}${cfg.factsText?.(step.facts, { db, ticket: ticket?.id, settings: { remoteSlots: far, burst: cfg.burst, model: cfg.model, models: cfg.models, promptBudget: cfg.promptBudget } }) ?? ''}\nThis request: run ${runId}${lost?.n ? `, try ${lost.n + 1}` : ''}.${away.bare ? homeNote(needsNote(far, placeKind(at))) : remoteNote(away.branch, jobMinutes(limitMs(step), far.timeoutMin), needsNote(far, placeKind(at)))}${again ? commitNote(away.branch) : ''}`, opts); farWorked(db, runId); db.kvDelete(`${LEFT}${runId}`); db.kvDelete(noAnswer); if (ticket?.id && db?.kv) db.kvDelete(`${PUSHFAULTS}${ticket.id}`); if (away.host) cellJob(db, runId, false); else farUp(db); }
             catch (e) {
               // The stop is recorded first: the entry of the stop, the hold of the ticket's next step and the cell's wait read it.
               if (e?.stopping && ticket?.id && db?.kv) remoteStopped(db, { run: runId, ticket: ticket.id, e, minutes: jobMinutes(limitMs(step), far.timeoutMin), startedAt, branch: away.branch, before, bare: !!away.bare, cell: away.host ? at.slice('burst:'.length) : null });
@@ -574,9 +585,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               const stopped = !!away.host && !!(e?.aborted || e?.timedOut);
               if (away.host && !stopped) cellJob(db, runId, false);
               // The job was not taken, or its burst cell went down: the run is placed again, and counts where it ends (src/burst.mjs).
-              // A call the command does not accept (a brief it refuses) is refused again as it is: the step runs here at once and the
-              // ticket's later runs stay here (src/place.mjs farLost).
-              const back = farLost(db, runId, e, far.downSec, ticket?.id);
+              // A call the command does not accept (a brief it refuses) is refused again as it is: this run goes on here (./cells.mjs farLost).
+              const back = farLost(db, runId, e, far.downSec, { hereOk });
               if (back) throw back;
               // The job failed there: the fault is this run's alone, and equal failures in a row hold new placements there (./cells.mjs).
               farFailed(db, runId, e, far.downSec, away.branch);
@@ -597,9 +607,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
                   if (ticket?.id && db?.kv) db.kv(`${PUSHFAULTS}${ticket.id}`, faults);
                   e.message = `the push check of the repository refused the push of the other machine to the branch ${away.branch}: ${faults.slice(0, 600) || e.message}`;
                 } else if (tip === before) {
-                  stayHere(db, runId, REWRITE_WHY);
-                  e.retryAt = db.now();
-                  e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. The next try runs on this machine. ${e.message}`;
+                  if (hereOk) { stayHere(db, runId, REWRITE_WHY); e.retryAt = db.now(); }
+                  e.message = `the push of the other machine to the branch ${away.branch} was refused: the job rewrote the branch. The branch still holds ${tip.slice(0, 12)}, the commit the job started from, and a rewritten branch needs a force push, which the other machine never makes. ${hereOk ? 'The next try runs on this machine. ' : ''}${e.message}`;
                 } else { e.faultCause = 'branch-parted'; e.message = `the push of the other machine to the branch ${away.branch} was refused: the branch moved to ${tip.slice(0, 12)} while the job ran, and its commit ${mine ? mine.slice(0, 12) : '(not named)'} is not on it. ${e.message}`; }
               }
               // The job service stopped the job at its limit and removed its checkout. The commits the job made are on the branch (the
@@ -608,13 +617,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               // the remote still holds it) and its edits stay in this worktree with no commit, as a step stopped here leaves
               // them, or in the commit the job made after them. With no such commit the fault says that those edits are lost. The same step there would be stopped at the
               // same minute again (live, 2026-12-22: a second hour there left nothing on the branch, and a third job began), so the
-              // next try runs here, at once, from what the worktree holds, and so does every later run of the ticket (HERE).
+              // next try runs here, at once, from what the worktree holds, and the run stays here. The ticket's next run is placed as any other.
               // A job that failed any other way after its saver ran leaves that commit too: it is taken out the same way.
               const saved = away.bare ? null : await dropUnfinished(farRun, dir, before, { remote: remote ?? 'origin', branch: away.branch, limiter }).catch(() => null);
-              if (e?.limitHit) {
+              if (e?.limitHit && hereOk) {
                 const n = away.bare ? 0 : Number(String(await farGit(dir, 'rev-list', '--count', `${before}..HEAD`).catch(() => '')).trim()) || 0;
-                stayHere(db, runId, `its job there was stopped at the ${e.minutes}-minute limit of the step`);
-                if (ticket?.id) markHere(db, ticket.id, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ` and, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}, the edits it had not committed` : ''}`, 'limit');
+                stayHere(db, runId, `its job there was stopped at the ${e.minutes}-minute limit of the step, and its checkout there was removed; this worktree holds the commits it made${saved ? ` and, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}, the edits it had not committed` : ''}`, { bound: true });
                 e.retryAt = db.now();
                 const edits = saved ? `the edits it had not committed ${Math.round(saveLead(e.minutes) / 60)} minutes before the stop are in this worktree, ${saved.edits ? 'with no commit' : 'in the commit it made after them'}` : 'edits it had not committed are lost with its checkout there';
                 e.message = `the job on the other machine was stopped at its limit of ${e.minutes} minutes. ${away.bare ? 'It works in no branch of its own, so nothing of it is kept' : `${n ? `${n} commit${n === 1 ? '' : 's'} of it ${n === 1 ? 'is' : 'are'} on the branch ${away.branch} and in this worktree` : `It left no commit on the branch ${away.branch}`}; ${edits}`}. The next try runs on this machine. ${e.message}`;
@@ -628,9 +636,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (e?.settled && !stopped) {
                 const n = (lost?.n ?? 0) + 1;
                 db.kv(noAnswer, JSON.stringify({ n, job: e.jobId ?? null, ...(away.host && { cell: at.slice('burst:'.length) }) }));
-                e.retryAt = db.now();
+                if (hereOk || n < NO_ANSWERS) e.retryAt = db.now(); // past that, with no place here, each try is charged
                 const why = e.reason ?? e.message;
-                if (n >= NO_ANSWERS) {
+                if (n >= NO_ANSWERS && hereOk) {
                   stayHere(db, runId, `the other machine gave no answer ${n} times`);
                   e.message = `the other machine gave no answer ${n} times, so the next try runs here: ${why}`;
                 } else e.message = `the other machine gave no answer, so the next try asks if its job is still there: ${why}`;
@@ -659,7 +667,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         };
         let said = !away && resume && spec.resume ? await call(sendBackPrompt(instructions), { ...opts, resume }) : null, r, proof;
         // A step that goes on in an earlier step's session (follows) sends its whole prompt there; a session that is gone starts fresh.
-        if (!said && !away && follows && spec.resume) said = await call(sent, { ...opts, resume: follows });
+        if (!said && !away && follows && spec.resume) said = await call(sent + placeNote, { ...opts, resume: follows });
         // A cut-off step of this ticket that starts again (in this run or a new one) goes on in its own session, on this machine, with only the
         // handover. A session that does not start (another account, cleaned history, too long) falls back once to a new session with the whole
         // prompt, and the `resumed` entry says why. A step on another machine, a preset with no resume flag and a step with no session take the handover path.
@@ -699,7 +707,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             }
           } finally { write(); }
         }
-        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = away ? await farStep() : await call(sent, opts);
+        if (!said || (said.stream?.isError && said.stream.turns === 0)) said = away ? await farStep() : await call(sent + placeNote, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
         for (let resends = 0; ; resends++) {
@@ -739,15 +747,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             said = await call(resendPrompt(e.message), { ...opts, resume: session });
           }
         }
-        // A step there that needs what only this machine has (an app, a sign-in): the run loses its place, the ticket stays here for
-        // every later run, and the step runs again in a free local cell with the reason in its prompt. Nobody is asked; a step here
-        // that answers the same is a question to the owner like any other blocked answer.
-        if (away && r.status === 'blocked' && (r.needs === 'engine' || needsEngineBrowser(r))) {
+        // The step says what it needs and this place lacks: the need is kept for the ticket (src/needs.mjs), the run leaves the place, and the
+        // engine places it where the need is met, or the card says that no machine has it. Each such answer adds a name this place lacks, so
+        // the ticket never comes back to it. Nobody is asked; an answer that names only what this place has is a question like any other.
+        // A side job runs here alone, so its answer is a question too.
+        const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && !SIDE_JOBS.has(db.run(runId)?.job) ? lacking(far, placeKind(away ? at : null), [r.needs].flat()) : [];
+        if (lacked.length) {
+          const why = String(r.result ?? '').trim() || `it needs ${lacked.join(', ')}`;
+          recordNeed(db, ticket.id, lacked, { why, step: step.id ?? null });
           leaveFar(db, runId);
-          // A lack found on a Railway cell keeps the ticket off Railway cells only: the other machine may have it. A lack found on the other machine, or an answer naming the engine, keeps it here.
-          const why = String(r.result ?? '').trim().slice(0, 500) || 'it needs the engine machine';
-          if (away.host && (r.needs !== 'engine' || macLack(why))) db.kv(`${NOCELL}${ticket.id}`, why); else markHere(db, ticket.id, why);
-          throw Object.assign(new Error(`the other machine lacks what this step needs: ${r.result ?? ''}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now(), proof });
+          if (!away) db.kv(`${PLACE}${runId}`, STAYS); // its work is in this worktree: the move saves it on the branch first (handOff)
+          throw Object.assign(new Error(`the step needs ${lacked.join(', ')}, which its machine lacks: ${why}`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now(), proof });
         }
         // Its commits conflict with the branch, which moved while it ran: the run goes back to its build here, in the worktree that
         // now holds the moved branch, with the conflict named. The same job is not run again there.

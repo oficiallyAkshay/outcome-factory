@@ -662,7 +662,8 @@ function slotPlace(db, r) {
   return ` (${nth(line.findIndex(x => x.id === r.id) + 1)} of ${plural(line.length, 'run')} waiting for this machine, waited ${plural(minutes, 'minute')})`;
 }
 
-function slotWhy(db, r, t) {
+function slotWhy(db, r, t, need) {
+  if (need) return `waits: it ${need}`;
   if (db.kv(`${FAR_HELD}${r.id}`) === 'load' && db.kv(`${PLACE}${r.id}`) === 'remote') return 'waits for the other machine: it is held for load, so no new run goes there, and no slot is free here or on Railway';
   const stays = db.kv(`${PLACE}${r.id}`) === STAYS, here = db.kv(`${HERE}${t.id}`);
   // A run that stays here keeps its true reason (stayHere); the rewritten-branch words show only for a rewritten branch. A stay with no
@@ -689,12 +690,13 @@ export function turnWait(db, t) {
   return null;
 }
 
-function waitWhy(db, t) {
+// need: why a run that needs a slot finds none that has what its ticket needs, or null (src/place.mjs needWhy).
+function waitWhy(db, t, need = () => null) {
   for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
     const step = db.waitingStep(r.id), o = step?.output ?? {}, u = o.until;
-    if (!step) return slotWhy(db, r, t); // sent back to a step: no step to wait on, a slot to take
+    if (!step) return slotWhy(db, r, t, need()); // sent back to a step: no step to wait on, a slot to take
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
-    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t);
+    if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
     if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer';
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
@@ -722,6 +724,8 @@ function waitWhy(db, t) {
       if (o.kind === 'retry') return `runs its step again after a fault with no cause found (try ${o.retry}): ${words}`;
       // A fault that sends the step on at once (its retry time has come) waits for a cell, not for the fault (live, 2026-12-22).
       if (o.kind === 'transient' && isPrPace({ message: o.error })) return `waits its turn: ${words}`;
+      const lack = o.kind === 'transient' && u.at <= db.now() ? need() : null;
+      if (lack) return `waits: it ${lack}`;
       if (o.kind === 'transient') return u.at <= db.now() ? `tries again when a cell is free: ${words}` : `waits out a fault, then tries again: ${words}`;
       if (o.failure) return `runs its step again at ${clockOf(u.at)} after a failure: ${words}`;
       if (o.look) return `looks again at ${clockOf(u.at)} at what still runs${o.look.reason ? `: ${o.look.reason.slice(0, 120)}` : ''}`;
@@ -785,7 +789,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
       return here ? `running now on this machine: ${here}` : 'running now';
     }
     if (holdsWork(db, t.id)) return 'Waits for your answer';
-    if (t.stage === 'waiting') return waitWhy(db, t);
+    if (t.stage === 'waiting') return waitWhy(db, t, () => seat?.()?.why?.(t));
     const noCell = x => { const w = db.kv(`${NOCELL}${x.id}`); return w ? `; no Railway cell: ${w}` : ''; };
     const hold = holdReason(db, t, holds());
     // The owner's own hold (a stop sign) names itself; past that, no line comes first: the ticket never runs even once the rest clears.
@@ -806,7 +810,8 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     if (st.picks.some(x => x.ticket.id === t.id)) return `starts next in ${at}${note}`;
     // A ticket kept for this machine (it may not go to the other one) while this machine has no slot: say that, not a place in line.
     const sp = seat?.();
-    if (sp?.railwayOnly?.(t)) return `waits for a Railway cell: its repository can only run on one and none is free${noCell(t)}${note}`;
+    const need = sp?.why?.(t); // what it needs is on no machine, or only on a full one (src/needs.mjs)
+    if (need) return `waits: it ${need}${note}`;
     if (sp && !sp.far(t) && sp.localSlots <= 0) {
       const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
       const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';

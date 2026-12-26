@@ -615,6 +615,26 @@ test('base-guard: a directPaths commit that the step\'s worktree only rebased on
   assert.ok(!own.includes(noteSha), 'the other job\'s commit is not');
 });
 
+// Replay of the base-moved fault of a build/make step: a timed job's inbox commit moved the base, and the step's worktree
+// fast-forwarded onto it (git records "merge <ref>: Fast-forward"). That commit was never made by the step, so it is no own commit.
+test('base-guard: a directPaths commit that the step\'s worktree fast-forwarded onto is not the step\'s own', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(engine, 'init', '-q', '-b', 'main');
+  const commit = (cwd, f, text, msg) => { writeFileSync(join(cwd, f), text); git(cwd, 'add', f); git(cwd, 'commit', '-q', '-m', msg); };
+  commit(engine, 'a.txt', '1\n', 'first');
+  const start = git(engine, 'rev-parse', 'HEAD').trim();
+  const other = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  execFileSync('git', ['clone', '-q', engine, other], { stdio: 'pipe' });
+  commit(other, 'notes.txt', 'n\n', 'a note');
+  const noteSha = git(other, 'rev-parse', 'HEAD').trim();
+  git(engine, 'fetch', '-q', other, 'main:moved');
+  git(engine, 'checkout', '-q', '-b', 'work', 'main');
+  git(engine, 'merge', '-q', '--ff-only', 'moved');
+  const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
+  const own = await g.ownCommits(engine, start);
+  assert.ok(!own.includes(noteSha), 'the other job\'s commit is not the step\'s own');
+});
+
 // Replay of OSS-5821 step build/merged: the pictures commit changed a picture the branch already held, so it was no foreign head.
 test('base-guard: a head that is the engine\'s push plus a pictures commit that replaces a picture is put back and the merge waits', async () => {
   const { clone, commit, tip } = repos();
