@@ -1,0 +1,1 @@
+A pull request that adds a control to the app's action list and marks it in a walkthrough step now passes the gate's kind and note checks: they read the list from the pull request's own files, so such a pull request no longer fails every check round.
