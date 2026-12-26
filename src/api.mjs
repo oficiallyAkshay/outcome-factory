@@ -12,6 +12,7 @@ import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
 import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
+import { whyView, checkUnexplained } from './slot-reasons.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
@@ -376,7 +377,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       }
     }
     const all = db.tickets();
-    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
+    const ctx = { all, byId: new Map(all.map(t => [t.id, t])), B: board(db, L, all), isHead: headTest(), why: explainer(store, L, { paused, all, seat, remote: facts().remote ?? null }), now: nowOf(db, labelOf), filed: db.filedOutcomes(), stops: db.stops() };
     placeMemo = { change, paused, L, at, ctx, runs: new Map(db.openRuns().map(r => [r.id, runSig(r)])), steps: stepSig(), entries: listEntries() };
     return ctx;
   };
@@ -708,7 +709,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
+      const why = explainer(db, L, { paused: isPaused(), seat, remote: facts().remote ?? null })(db.ticket(params.id));
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
@@ -980,7 +981,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/cells', handler: async ({ res }) => {
       const remote = agent?.remoteSlots ?? null;
       const held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
-      json(res, 200, { ...cellView(db, { remote, total: L.total, side: L.side, burst: agent?.burst, held }), heat: heatView() });
+      const view = cellView(db, { remote, total: L.total, side: L.side, burst: agent?.burst, held });
+      json(res, 200, { ...view, ...whyView(db, { view, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote, heat: heatView().slots }), heat: heatView() });
+    } },
+    // The number `outcome-factory slots check --unexplained` prints: what has no reason or two (src/slot-reasons.mjs). Worked out at the call.
+    { method: 'GET', path: '/api/cells/unexplained', handler: async ({ res }) => {
+      const remote = agent?.remoteSlots ?? null, held = remote?.guard ? remoteHold(await machine.remote?.().catch(() => null), remote.guard, db.now()) : null;
+      const read = () => ({ view: cellView(db, { remote, total: L.total, side: L.side, burst: agent?.burst, held }), heat: heatView().slots });
+      json(res, 200, { unexplained: checkUnexplained(db, { read, explain: explainer(db, L, { paused: isPaused(), seat, remote }).explain, remote }) });
     } },
     // The owner's cell limit for each remote source, set on its own: { remote, burst }, each a whole number of 0 or more, or null to
     // go back to the settings (remoteSlots.slots, burst.cells). It applies on the next tick, with no restart; a lower limit lets

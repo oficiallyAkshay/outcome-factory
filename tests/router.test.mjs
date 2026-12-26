@@ -6,6 +6,8 @@ import { SIDE_JOBS, SIDE_LIMIT } from '../src/job-kinds.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
+import { OTHER, inputsHash } from '../src/tries.mjs';
+import { hashOf } from '../src/sheets.mjs';
 import { createApi } from '../src/api.mjs';
 
 const clock = (start = 1000) => { let t = start; const f = () => ++t; f.jump = ms => (t += ms); return f; };
@@ -136,7 +138,10 @@ test('a running ticket the other machine could not run says why it runs here', (
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
-  db.kv('here:ABC-2', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  const body = { os: 'linux', repos: ['web-app'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' };
+  db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
+  db.tryOpen({ run: 'ABC-2#1', step: 'make', ticket: 'ABC-2', machine: OTHER, sheet: hashOf(body), needs: [], inputs: inputsHash(db, db.ticket('ABC-2')) });
+  db.tryEnd(1, 'lacked', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)', 'ticket');
   assert.equal(explain(db, 'ABC-2', L()), 'running now on this machine: its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
 });
 

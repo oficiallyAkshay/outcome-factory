@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, PLACE, HERE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 import { recordNeed } from '../src/needs.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
@@ -50,7 +50,7 @@ test('a run whose step here named a need moves to the machine that has it, its w
   const db = open(':memory:', { now: clock() });
   const w = rig(db, () => true, 4, { other: ['gpu'] });
   const r = w.waiting('a1');
-  db.kv(`${PLACE}${r}`, STAYS);
+  db.kv(`${STAYWHY}${r}`, 'it stays on this machine');
   recordNeed(db, 'a1', ['gpu'], { why: 'it draws', step: 'build/push' });
   await w.ctl.tick();
   assert.deepEqual(w.saved, [r]);
@@ -89,7 +89,7 @@ test('a ticket marked for this Mac stays, and the board says it waits for a loca
   const db = open(':memory:', { now: clock() });
   const w = rig(db, () => true);
   const r = w.waiting('c1');
-  db.kv(`${HERE}c1`, 'its job runner refused the step');
+  recordNeed(db, 'c1', ['signed-in-browser'], { why: 'its job runner refused the step' });
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');
   assert.deepEqual(w.saved, [], 'nothing was moved or saved');
@@ -103,7 +103,7 @@ test('a ticket marked for this Mac that waits behind a busy local slot is no ala
   db.upsertTicket(T('h1'));
   assert.ok(db.startRun({ id: 'h1#1', ticket: 'h1', job: 'build', lane: 'x', ttl: 60_000, runbook: build })); // holds the one local cell
   const r = w.waiting('c1');
-  db.kv(`${HERE}c1`, 'its job runner refused the step');
+  recordNeed(db, 'c1', ['signed-in-browser'], { why: 'its job runner refused the step' });
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');
   assert.deepEqual(db.alarms().filter(a => a.key.startsWith('nolocal:')), [], JSON.stringify(db.alarms()));

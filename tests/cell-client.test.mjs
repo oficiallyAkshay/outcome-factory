@@ -11,7 +11,7 @@ import { main, otherBranchPush } from '../cell/client.mjs';
 import { open } from '../src/db.mjs';
 import { burstOf, CELL } from '../src/burst.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { runnerVersion } from '../adapters/agent/here.mjs';
+import { runnerVersion } from '../src/sheets.mjs';
 import { PLACE, cellRunner, jobSaved, jobState, stopJob } from '../adapters/agent/remote.mjs';
 import { assertValid } from '../src/schema.mjs';
 import { MASK, mask } from '../src/secrets.mjs';

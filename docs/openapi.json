@@ -3390,9 +3390,19 @@
                       "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
                       "additionalProperties": { "type": "integer" }
                     },
+                    "free": {
+                      "type": "array",
+                      "description": "One entry for each free slot, with the one reason it is empty. Its length is the slot count less the busy slots.",
+                      "items": { "type": "object", "properties": { "kind": { "type": "string", "description": "The kind of slot: local, remote or burst." }, "code": { "type": "string", "enum": ["starts-next", "no-ready-ticket", "none-may-run-here", "machine-down", "over-load", "no-fresh-sheet", "heat"] }, "why": { "type": "string" } } }
+                    },
+                    "waiting": {
+                      "type": "array",
+                      "description": "One entry for each ready or waiting ticket, with the one reason it waits. The text is the one on its card.",
+                      "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "title": { "type": ["string", "null"] }, "code": { "type": "string" }, "why": { "type": "string" } } }
+                    },
                     "pinned": {
                       "type": "object",
-                      "description": "The same tickets by the same names.",
+                      "description": "Tickets only the engine Mac may host, by what they lack. Worked out at each call from the sheets and the tries; nothing is stored.",
                       "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
                     },
                     "remoteHeldFor": {
@@ -3882,6 +3892,17 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/cells/unexplained": {
+      "get": {
+        "summary": "The number that `outcome-factory slots check --unexplained` prints: free slots and waiting tickets with no reason or with two, plus a ticket told it waits for a slot while a free slot may host it. 0 is the aim.",
+        "responses": {
+          "200": {
+            "description": "The count.",
+            "content": { "application/json": { "schema": { "type": "object", "required": ["unexplained"], "properties": { "unexplained": { "type": "integer" } } } } }
           }
         }
       }
