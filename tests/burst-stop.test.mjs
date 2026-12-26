@@ -108,6 +108,8 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     assert.equal(s.ops('cellStop'), 1, 'not asked again on the next tick: it waits 1 minute first');
     for (let i = 0; i < 4; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
     assert.equal(s.ops('cellStop'), 3, 'asked again after 1, then 2 minutes: the wait grows');
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'three reads in 6 minutes are lag: no alarm yet');
+    for (let i = 0; i < 3; i++) { w.tick(6 * MIN); await p.tick(w.db, w.burst); }
     const alarms = w.db.alarms().filter(a => a.key.startsWith('burst:leak:'));
     assert.equal(alarms.length, 1);
     assert.equal(alarms[0].count, 1, 'one alarm, not one a tick');
@@ -115,10 +117,45 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     // A leaked cell counts against maxCells and is never a slot.
     assert.equal(burstCells(w.db)[0].state, 'leaked');
     s.keep = false;
-    w.tick(4 * MIN);
+    w.tick(61 * MIN);
     await p.tick(w.db, w.burst);
     assert.deepEqual(burstCells(w.db), []);
     assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'gone at last: the alarm clears');
+  } finally { await s.close(); }
+});
+
+test('a cell still listed on the first read after its stop raises no leak alarm', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s);
+    await started(w, p, 1);
+    s.keep = true; // Railway is slow to drop the instance
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(burstCells(w.db)[0].state, 'leaked', 'not confirmed gone yet');
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'one read that still shows it is lag, not a leak');
+    s.keep = false;
+    w.tick(2 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), []);
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0);
+  } finally { await s.close(); }
+});
+
+test('a stop whose list read fails raises no leak alarm and asks again', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s);
+    await started(w, p, 1);
+    s.listFails = true; // Railway is unreachable for the list: nothing shows the cell is still there
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'an unread list is no leak');
+    assert.equal(burstCells(w.db)[0].state, 'leaked', 'the cell still counts against maxCells until confirmed gone');
+    s.listFails = false;
+    w.tick(2 * MIN);
+    await p.tick(w.db, w.burst);
+    assert.deepEqual(burstCells(w.db), [], 'confirmed gone on the next read');
   } finally { await s.close(); }
 });
 
@@ -264,5 +301,22 @@ test('a run that ends done on a burst cell is counted for status', async () => {
     w.tick(1000);
     burstTick(w.db, w.burst);
     assert.deepEqual(burstDone(w.db), { count: 1, last: ['B1#1'] });
+  } finally { await s.close(); }
+});
+
+test('a cell Railway lists for under 15 minutes after its stop raises neither the leak alarm nor the starved alarm', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s, w.now);
+    await started(w, p, 1);
+    s.keep = true;
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    w.db.kv(WANT, 1);
+    for (let i = 0; i < 8; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.equal(burstCells(w.db)[0].state, 'leaked');
+    assert.deepEqual(w.db.alarms().filter(a => a.key.startsWith('burst:')).map(a => a.key), [], 'lag clears itself: no alarm to recover');
+    for (let i = 0; i < 12; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed after 15 minutes: a leak');
   } finally { await s.close(); }
 });

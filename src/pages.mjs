@@ -19,25 +19,34 @@ export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${p
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
-// The local files a page or a style names.
-export function refsOf(text, name) {
+// Markup with the text of every script, comment and template blanked (newlines kept, so a line number still holds): code and strings
+// that only look like a link are no link. The tag of a script, and its `src`, stay.
+const blank = t => t.replace(/[^\n]/g, ' ');
+const tagsOnly = text => text
+  .replace(/<!--[\s\S]*?(?:-->|$)/g, blank)
+  .replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c)
+  .replace(/(<template\b[^>]*>)([\s\S]*?)(<\/template\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c);
+// The local files a page or a style names, each with its line: [{ ref, line }].
+export function refLines(text, name) {
   const out = [];
-  const add = r => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push(v.split(/[?#]/)[0]); };
+  const src = MARKUP.test(name) ? tagsOnly(text) : text;
+  const add = (r, at) => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push({ ref: v.split(/[?#]/)[0], line: src.slice(0, at).split('\n').length }); };
   if (MARKUP.test(name)) {
-    for (const m of text.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3]);
-    for (const m of text.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0]);
+    for (const m of src.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3], m.index);
+    for (const m of src.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0], m.index);
   }
   if (MARKUP.test(name) || STYLE.test(name)) {
-    for (const m of text.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2]);
-    for (const m of text.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2]);
+    for (const m of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2], m.index);
+    for (const m of src.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2], m.index);
   }
-  return out.filter(Boolean);
+  return out.filter(o => o.ref);
 }
+export const refsOf = (text, name) => refLines(text, name).map(o => o.ref);
 
 // The page `path` of the folder `dir`, with `title`, kept. Returns { page } (the record for the question, files already in the blob
 // store) or { faults: { missing, outside, big, entry } } naming each file that stops it. `limit` is the size limit in bytes.
 export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } = {}) {
-  const faults = { missing: [], outside: [], big: null, entry: null };
+  const faults = { missing: [], outside: [], big: null, entry: null, where: {} };
   const fail = () => ({ faults });
   let top;
   try { top = realpathSync(dir); } catch { faults.entry = String(path ?? ''); return fail(); }
@@ -48,13 +57,13 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
   const seen = new Set();
   let bytes = 0;
   while (queue.length) {
-    const { abs, ref } = queue.shift();
+    const { abs, ref, at } = queue.shift();
     if (abs !== top && !abs.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let real;
-    try { real = realpathSync(abs); } catch { faults.missing.push(ref); continue; }
+    try { real = realpathSync(abs); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (real !== top && !real.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let st;
-    try { st = statSync(real); } catch { faults.missing.push(ref); continue; }
+    try { st = statSync(real); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (!st.isFile()) { if (ref === entry) faults.missing.push(ref); continue; }
     if (seen.has(real)) continue;
     seen.add(real);
@@ -64,10 +73,10 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
     files.set(rel, real);
     if (MARKUP.test(real) || STYLE.test(real)) {
       const text = readFileSync(real, 'utf8');
-      for (const r of refsOf(text, real)) {
+      for (const { ref: r, line } of refLines(text, real)) {
         let decoded = r;
         try { decoded = decodeURIComponent(r); } catch { /* keep as written */ }
-        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded });
+        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded, at: `line ${line} of ${rel}` });
       }
     }
   }
@@ -80,9 +89,9 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
 }
 
 // What an agent reads when its page cannot be kept.
-export const pageFaults = ({ missing = [], outside = [], big = null, entry = null }, limit = PAGE_BYTES) => [
+export const pageFaults = ({ missing = [], outside = [], big = null, entry = null, where = {} }, limit = PAGE_BYTES) => [
   entry != null && `the page "${entry}" is not an HTML file of your folder`,
-  missing.length && `the page uses files that are not there: ${[...new Set(missing)].join(', ')}`,
+  missing.length && `the page uses files that are not there: ${[...new Set(missing)].map(m => (where[m] ? `${m} (${where[m]})` : m)).join(', ')}`,
   outside.length && `the page uses files outside your folder: ${[...new Set(outside)].join(', ')}`,
   big && `the page and its files are over ${limit / 1e6} MB (${Math.round(big.bytes / 1e6)} MB, ${big.files} files)`,
 ].filter(Boolean);
@@ -114,12 +123,12 @@ export function pageLack({ text = '', body = '', choices = [], page = null, prev
   const faults = [];
   const local = [...new Set(all.match(LOCAL) ?? [])];
   if (local.length) faults.push(`your question gives ${local.slice(0, 3).map(l => `"${l.slice(0, 80)}"`).join(', ')}, a localhost address or a path on this machine, and the owner cannot open that`);
-  const named = !!(page?.path || preview);
+  const named = !!(page?.path || preview?.commit);
   if (!named && (local.length || HTML_PATH.test(all) || (html && ABOUT_PAGE.test(all)))) faults.push('it asks him to judge or pick from a page or a site, and names no page and no preview');
   return faults;
 }
 export const PAGE_ASK = (faults, text) => `The engine refused your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
-  + 'Ask it again (status blocked) with the page the owner opens: "page": {"path": "<the HTML file in your folder>", "title": "<a short title>"}, or "preview": true when the repository has a preview command. Give pictures beside it, never in its place, and write no localhost address or path of this machine in the question.';
+  + 'Ask it again (status blocked) with the page the owner opens: "page": {"path": "<the HTML file in your folder>", "title": "<a short title>"}, or "preview": {"commit": "<the commit sha you pushed>"} when the repository has a preview command. Give pictures beside it, never in its place, and write no localhost address or path of this machine in the question.';
 
 // The HTML files the branch adds or changes against the default branch, or [] when git cannot say.
 export async function changedHtml(dir, exec) {

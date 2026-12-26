@@ -1,0 +1,1 @@
+The engine now names its branch of a ticket with a short digest of the ticket id (of/b-<digest>), so no ticket number shows in a branch or a pull request; a branch an older engine named for its ticket carries its work to the new name on the next run, and the proof canary opens its pull request on such a branch and finds its ticket by the record.

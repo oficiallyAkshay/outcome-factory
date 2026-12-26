@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { github } from '../adapters/github.mjs';
 import { retireOldHistory, checkRoots } from '../src/roots.mjs';
+import { mainUnread } from '../src/error-kind.mjs';
 
 // The session that runs this may carry a push guard in its environment: the test repositories take none.
 for (const k of Object.keys(process.env)) if (k.startsWith('GIT_CONFIG_')) delete process.env[k];
@@ -59,6 +60,15 @@ test('a remote main that cannot be read stops the push', async () => {
   await assert.rejects(checkRoots(gitIn(w.clone), { branch: 'of/OSS-3', commit: 'HEAD', main: 'refs/remotes/origin/nothing' }), e => e.kind === 'refused' && e.faultCause === 'remote-main-unread' && /cannot be read/.test(e.message));
 });
 
+test('a network fault while the roots are read makes the push wait, with no fault', async () => {
+  const sha = 'a'.repeat(40);
+  const run = async (cmd, args) => {
+    if (args[0] === 'rev-list') throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid");
+    return args[0] === 'rev-parse' ? sha : '';
+  };
+  await assert.rejects(github({ repo: 'o/r', base: 'main', run }).push({ branch: 'of/OSS-5' }), e => e.kind === 'transient' && e.faultCause === undefined && /cannot be read/.test(e.message));
+});
+
 test('the clone moves its old branches out of refs/heads and refs/remotes, and keeps the new ones', async () => {
   const w = world();
   git(w.clone, 'checkout', '-q', '--detach');
@@ -69,4 +79,20 @@ test('the clone moves its old branches out of refs/heads and refs/remotes, and k
   assert.doesNotMatch(heads, /of\/OSS-1/);
   assert.match(heads, /of\/OSS-4/);
   assert.match(git(w.clone, 'for-each-ref', '--format=%(refname)', 'refs/old-history'), /of\/OSS-1/);
+});
+
+test('a remote main that cannot be reached over the network waits and tries again, with no fault and no question', () => {
+  const e = mainUnread('of/OSS-4', new Error("git exited 128: fatal: unable to access 'https://example.invalid/r.git/': Could not resolve host: example.invalid"));
+  assert.equal(e.kind, 'transient');
+  assert.equal(e.faultCause, undefined);
+  const other = mainUnread('of/OSS-4', new Error('fatal: not a git repository'));
+  assert.equal(other.kind, 'refused');
+  assert.equal(other.faultCause, 'remote-main-unread');
+});
+
+test('the run record of a connect timeout on port 443 ends transient, with no fault cause and no question', () => {
+  const e = mainUnread('of/OSS-4727', new Error("git exited 128: fatal: unable to access 'https://example.invalid/org/repo.git/': Failed to connect to example.invalid port 443 after 21993 ms: Couldn't connect to server"));
+  assert.equal(e.kind, 'transient');
+  assert.equal(e.faultCause, undefined);
+  assert.match(e.message, /remote main cannot be read/);
 });

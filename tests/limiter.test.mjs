@@ -66,3 +66,18 @@ test('a job that makes many writes goes behind the others, later each time, and 
   assert.equal(go('job:small:1'), null, 'another job is not held behind it');
   assert.equal(go('engine:pr'), null, 'a key that is no job is never crowded');
 });
+
+test('with the hour nearly used, a merge gets a turn before an earlier branch delete, and a low write waits at most an hour', () => {
+  const f = mk(), go = (run, kind) => hold(f.db, 'github', kind, run);
+  for (let i = 0; i < SERVICES.github.perHour; i++) { assert.equal(go(`fill${i}`, 'status'), null); f.at(1000); }
+  // the hour is full: the next turns wait for it to run out
+  const del = go('del', 'branch.delete');
+  assert.equal(del?.kind, 'pace');
+  f.at(1000);
+  const merge = go('merge', 'pr.merge');
+  assert.ok(merge.at < go('del', 'branch.delete').at, 'the merge goes first');
+  // a low write is never put off past an hour by a stream of merges
+  let last = go('del', 'branch.delete').at;
+  for (let i = 0; i < 30; i++) { f.at(60_000); go(`m${i}`, 'pr.merge'); last = go('del', 'branch.delete').at; }
+  assert.ok(last - f.now() <= 60 * 60_000, 'the low write waits at most an hour');
+});

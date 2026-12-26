@@ -15,6 +15,7 @@ import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
 export const OPEN_RUN = ['running', 'waiting', 'interrupted', 'cancelling'];
 const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded'];
+export const THIS_MACHINE = 'this machine'; // the name a heat stop gives the machine the engine runs on (src/controller.mjs)
 export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runbook as the engine runs it now (src/controller.mjs writes it)
 
 const ok = rule => ({ ok: true, rule });
@@ -27,8 +28,9 @@ const closedAfter = (db, id, at) => {
 
 // Why the ticket may or may not start now. { ok: true, rule } or { ok: false, cause, run } (the run whose end nothing has changed).
 // cap: the slot count of the ticket's lane now; placed: the start plan places the ticket (an order stop clears only then).
+// elsewhere(on): may the ticket start now on a machine that heat did not stop it on (a free slot there)? The plan and the start give it from their own placing.
 // holding: the ids of the runs that hold a slot in the start plan (the plan passes them); a run named by an order stop that holds none now (it waits, or only re-checks a wait) no longer holds the ticket back.
-export function restartCheck(db, t, { side = [], cap = null, placed = false, holding = null } = {}) {
+export function restartCheck(db, t, { side = [], cap = null, placed = false, holding = null, elsewhere = null, hashes = null } = {}) {
   if (!t.job || side.includes(t.job)) return ok('first');
   const runs = db.runsOf(t.id);
   if (runs.some(r => OPEN_RUN.includes(r.state))) return ok('first'); // a run goes on under its own id: no new start
@@ -42,7 +44,7 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (last.state === 'done' && !kept) return ok(last.end_reason === 'keep_open' ? 'd' : 'f'); // a ticket that finished and starts again was reopened; a kept-open review that starts by its own clock or stale note was reopened by nobody
   if (!kept && (last.end_reason !== 'withdrawn' || !last.withdrawn_by)) return ok('c'); // a restart, a crash, a time limit, an unreachable machine
   let now;
-  try { now = inputsOf(db, t.id, { runbook: db.kv(`${RUNBOOK}${t.job}`) ?? last.runbook_hash }); }
+  try { now = inputsOf(db, t.id, { runbook: (hashes ? hashes.get(`${RUNBOOK}${t.job}`) : db.kv(`${RUNBOOK}${t.job}`)) ?? last.runbook_hash }); }
   catch { return ok('first'); } // a hash that cannot be computed holds nothing (db.noteEnd raised the alarm)
   const was = partsOf(last.inputs), is = partsOf(now);
   if (was.owner !== is.owner && ownerInputAfter(db, t.id, last.ended ?? 0)) return ok('f'); // his words, or a reopen, after the run ended: a line the run or the engine wrote never counts
@@ -64,8 +66,11 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (by === 'kept') return hold('its last run kept the ticket open, and no person or outside event changed anything since it ended');
   if (by === 'heat') {
     const heat = db.heat();
+    const on = stop?.on ?? [];
     if (!heat || stop?.cap == null || heat.total > stop.cap) return ok('c');
-    return hold(`its last run was stopped for heat (${(stop.on ?? []).join(', ')}), and the machine total is still ${heat.total}`, true);
+    if (on.length && heat.machines && !on.some(n => heat.machines.includes(n))) return ok('c'); // the machine that stopped it is cool now
+    if (elsewhere?.(on)) return ok('c'); // a machine that is not hot has a free slot for it: it never waits for the hot one to cool
+    return hold(`its last run was stopped for heat (${on.join(', ')}), and that machine is still hot`, true);
   }
   return ok('c'); // a pause, a stop sign, a blocker or another hold: the hold is gone, or holdReason would have named it first
 }
@@ -82,13 +87,15 @@ export const CLEARED = 'cleared:';
 export const DROPPED = 'cleared-dropped:'; // the reason an entry above was cleared: { run, rule, why, at }
 export function noteClears(db, side = []) {
   const now = db.now(), had = db.recordedTickets(false);
+  // The marks of every ticket in one read, not one read of the intake table for each ticket (about 2,800 in a pass on the live board).
+  const marks = db.kvPrefixed(CLEARED), hashes = db.kvPrefixed(RUNBOOK);
   for (const t of db.tickets()) {
     if (!had.has(t.id)) continue;
     if (!['new', 'ready'].includes(t.stage) || (t.intent ?? 'open') !== 'open') continue;
     const last = db.recordOf(t.id, t.job);
     if (!last) continue;
-    const prior = db.kv(`${CLEARED}${t.id}`);
-    let g; try { g = restartCheck(db, t, { side }); } catch { continue; }
+    const prior = marks.get(`${CLEARED}${t.id}`) ?? null;
+    let g; try { g = restartCheck(db, t, { side, hashes }); } catch { continue; }
     const clear = g.ok && /^[bcf]$/.test(g.rule);
     if (prior && JSON.parse(prior).run === last.id) {
       if (!clear) { db.kvDelete(`${CLEARED}${t.id}`); db.kv(`${DROPPED}${t.id}`, JSON.stringify({ run: last.id, rule: JSON.parse(prior).rule, why: g.ok ? `rule ${g.rule} is no cause` : g.cause, at: now })); } // the entry is cleared and says why

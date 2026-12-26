@@ -33,7 +33,18 @@ An open fix of the same fault is joined, not copied. Two records are one fault w
 | Code not listed | 1 for each engine record whose code is not in `src/fault-codes.json`. |
 | Missing code | 1 for each of `agent-killed`, `behind-base`, `branch-parted` and `note-refused` that the list lacks. |
 
-The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree` and `unknown-repo`.
+The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree`, `unknown-repo` and `pr-closed`. A saved commit that is on neither the branch nor main is no step fault: the run goes on and its record has the code `saved-commit-missing`.
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
+
+## faults --reports
+
+`faults --reports` prints one number: the bad fault reports the last look of the PostHog watcher found. The goal is 0. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+
+| Part | Adds |
+| --- | --- |
+| Bad report | 1 for each report of the last 24 hours, of a version at or after the first that sent a cause or an origin, per sender. It is bad when it holds a property its event does not list (PostHog's own `$` keys in `src/posthog-watch.json` pass) or a value its type refuses; when a crash, uncaught or connect, or a loop or stuck run with an origin other than none, has no cause and no error class, or the class `other`; when a loop with origin none has no cause; when it has no origin, origin `unplaced`, origin `ours` with no file, or origin `none` on a crash or uncaught error; or when its place only detects. Idle and slow need no class. |
+| Two places | 1 for each finding whose reports hold two different class and place pairs. |
+| No classed sender | 1 for each sender (engine, Mac app) whose first classed report has not arrived. |
+| Old look | 1 when the last look that read PostHog is older than 8 hours. A failed look keeps the old number and its time. |

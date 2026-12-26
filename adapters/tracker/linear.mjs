@@ -3,7 +3,7 @@
 // README.md next to this file; what every tracker does the same way (rate limits, read position, statuses, write-once, push, ticket rules) is in core.mjs.
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
-import { FIELDS, issuesQuery, LINKS } from './linear-queries.mjs';
+import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -23,15 +23,15 @@ const DEFAULT_STATES = { in: { Triage: 'held', Backlog: 'held', Duplicate: 'stop
 const TYPE_OF = { todo: 'unstarted', inprogress: 'started', done: 'completed', canceled: 'canceled', cancelled: 'canceled', backlog: 'backlog' };
 const alike = (status, s) => s.type === TYPE_OF[statusKey(status)] && !/triage|block|review|wait|hold|pause/i.test(s.name);
 export function linear({
-  apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
+  apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', designJob = null, gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
+  states = {}, pushFrom = 'now', repos = null, repoInfo = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
   teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
   const teams = [team].flat().filter(Boolean), teamOfId = id => { const k = String(id ?? '').split('-')[0]; return teams.includes(k) ? k : teams[0]; };
-  const rules = ticketRules({ jobLabels, defaultJob, skipTitles, gateTitles, gateLabels }), labelsOf = i => (i.labels?.nodes ?? []).map(l => l.name);
+  const rules = ticketRules({ jobLabels, defaultJob, designJob, skipTitles, gateTitles, gateLabels }), labelsOf = i => (i.labels?.nodes ?? []).map(l => l.name);
   // no project: no outcome, a standalone ticket (never the team key)
   const outcomeFor = i => (outcomeFrom === 'parent' ? i.parent?.identifier ?? i.identifier : outcomeFrom === 'team' ? teamOfId(i.identifier) : i.project?.name ?? null);
   const map = statusMap(DEFAULT_STATES, states);
@@ -51,11 +51,11 @@ export function linear({
     const i = await issueOf(id, 'parent{identifier} createdAt'); if (i?.createdAt) made.set(id, i.createdAt); return i?.parent?.identifier; }, id => made.get(id));
   const recent = recentStates(now); // the state a read or write just saw: a write to that same state sends nothing, and the read after a write is its answer
   const teamStates = {}, teamIds = {}, lastState = new Map(); // lastState: each issue's state at its newest read, for the push's stop sign
-  // A label's id by name, created in the team when it is missing. Linear keeps one label of a name, whatever its case, across the
-  // team and the whole workspace: a workspace label is used, because creating a team one beside it is refused as a duplicate.
-  const labelId = async (teamId, name) => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]})
-    {nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id
-      ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id;
+  // A label's id by name, created in the team when missing. Linear keeps one label of a name across the team and workspace, so a workspace
+  // label is used; a refusal as a duplicate means it appeared since the read (a second filing at once): use that one.
+  const labelId = async (teamId, name) => {
+    const find = async () => (await gql(`query($t:ID!,$n:String!){issueLabels(filter:{name:{eqIgnoreCase:$n},or:[{team:{id:{eq:$t}}},{team:{null:true}}]}){nodes{id}}}`, { t: teamId, n: name })).issueLabels.nodes[0]?.id;
+    try { return await find() ?? (await gql(`mutation($input:IssueLabelCreateInput!){issueLabelCreate(input:$input){issueLabel{id}}}`, { input: { teamId, name } })).issueLabelCreate.issueLabel.id; } catch (e) { if (/duplicate/i.test(String(e?.message ?? e))) { const again = await find(); if (again) return again; } throw e; } };
   const teamIdOf = async key => (teamIds[key] ??= (await gql(`query($k:String!){teams(filter:{key:{eq:$k}}){nodes{id}}}`, { k: key })).teams.nodes[0]?.id)
     ?? (() => { throw new Error(`linear: no team ${key}`); })();
   const statesOf = async key => (teamStates[key] ??= (await gql(`query($team:String!){workflowStates(filter:{team:{key:{eq:$team}}}){nodes{id name type position}}}`,
@@ -86,14 +86,14 @@ export function linear({
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
     limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
-    repoFallback: id => teamRepos[teamOfId(id)] ?? null,
+    repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);
       const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
       const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
-        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, parentJob });
+        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, repoInfo, parentJob });
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
         ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */,
         parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels,

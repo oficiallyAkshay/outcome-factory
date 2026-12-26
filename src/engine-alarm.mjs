@@ -16,11 +16,28 @@ export function faultChanged(db, what, text) {
 export function retired(db, what) { try { db.clearAlarm(`engine:${what}`, { counted: false }); } catch {} }
 // A fault of a thing read over the network (GitHub): one failed read is not an alarm, since the next read mostly works and the
 // alarm would recover by itself (engine:github-poll recovered 3 times in a day). The alarm is raised at the FAIL_STREAK-th
-// failure in a row; a success (healed) starts the count again.
-export const FAIL_STREAK = 3;
+// failure in a row, and only when the failures have lasted FAIL_MS: a read every 30 seconds fails three times in 90 seconds on
+// one short network blip, and engine:ci-runner still recovered 3 times in a day after the count alone was added. A success
+// (healed) starts the count again.
+export const FAIL_STREAK = 3, FAIL_MS = 5 * 60_000;
 const streaks = new Map();
-export function faultSoon(db, what, e) { const n = (streaks.get(what) ?? 0) + 1; streaks.set(what, n); if (n >= FAIL_STREAK) fault(db, what, e); }
+export function faultSoon(db, what, e, now = Date.now()) {
+  const s = streaks.get(what) ?? { n: 0, since: now };
+  s.n += 1; streaks.set(what, s);
+  if (s.n < FAIL_STREAK || now - s.since < FAIL_MS) return;
+  // Each further failed pass of the same fault would raise the standing alarm again and add one to its count: engine:ci-runner showed
+  // "raised 3 times" for one fault, three passes 30 seconds apart. The alarm is raised once, and again when its text changes.
+  try { if (db.alarms().some(a => a.key === `engine:${what}` && a.text === `${what}: ${e?.message ?? e}` && a.count > 0)) return; } catch {}
+  fault(db, what, e);
+}
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
+export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapshot alarm whose second copy failed (src/db.mjs)
+// The hourly copy of the work database (bin/of.mjs). One that cannot be taken or fails its damage check is the alarm engine:snapshot.
+// False for such a one, so it is tried again (periodic's retry). An alarm of the second copy stands: that copy is made after this
+// returns, and it clears its own alarm (src/db.mjs).
+export async function snapshotPass(db) {
+  try { db.pruneRunInputs(); await db.snapshot(); if (!db.alarms?.().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) healed(db, 'snapshot'); return true; } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(db, 'snapshot', e); return false; }
+}
 
 // The repeat rule of the alarm pass: this many raises, or recoveries within this many hours, of one cause file one fix ticket.
 export const RECUR = { count: 3, hours: 24 };

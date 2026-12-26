@@ -4,6 +4,13 @@ import assert from 'node:assert/strict';
 import { builtins } from '../src/steps.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { open } from '../src/db.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const setup = (view = {}, arm = async () => 'armed') => {
   const db = open(':memory:', { now: () => 1_000_000 });
@@ -77,12 +84,12 @@ test('a branch GitHub cannot rebase goes back to its build with the refusal', as
 });
 
 test('the adapter reads the host\'s armed merge and its changed file count from the pull request view', async () => {
-  const { github } = await import('../adapters/github.mjs');
-  const view = extra => github({ repo: 'o/r', run: async (cmd, args) => (args.includes('rate_limit') ? '{}' : JSON.stringify({ state: 'OPEN', mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', headRefName: 'b', headRefOid: 'h', statusCheckRollup: [], ...extra })) }).pr(131);
-  const off = await view({ autoMergeRequest: null, changedFiles: 0 });
+  const view = extra => github({ repo: 'o/r', run: async (cmd, args) => (args.includes('rate_limit') ? '{}' : args[2] === 'repos/o/r/pulls/131' || args[1] === 'repos/o/r/pulls/131'
+    ? JSON.stringify({ state: 'open', mergeable: true, mergeable_state: 'clean', head: { ref: 'b', sha: 'h' }, base: {}, ...extra }) : '{}') }).pr(131);
+  const off = await view({ auto_merge: null, changed_files: 0 });
   assert.equal(off.armed, false);
   assert.equal(off.changed, 0);
-  const on = await view({ autoMergeRequest: { mergeMethod: 'SQUASH' }, changedFiles: 6 });
+  const on = await view({ auto_merge: { merge_method: 'squash' }, changed_files: 6 });
   assert.equal(on.armed, true);
   assert.equal(on.changed, 6);
   const none = await view({});
@@ -105,4 +112,30 @@ test('the card names why the run waits once the host turned the merge off for go
   db.upsertTicket({ id: 'A-1', source: 'test', job: 'ship', outcome: 'A-1', intent: 'open' });
   await c.tick(); await c.settle();
   assert.match(explainer(db, layoutOf(lanes, 1, []))(db.ticket('A-1')), /waits for pull request 78 to merge: GitHub turned the automatic merge of pull request 78 off, so it was armed again \(1 of 3\)/);
+});
+
+test('arming a pull request the host refuses as empty (pr-empty) closes it and ends the step as no pull request, with no fault', async () => {
+  const s = setup();
+  const refuse = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  const { waits, code } = builtins({ github: { pr: async () => ({ branch: 'b' }), closePr: async (n, t) => s.calls.closed.push([n, t]), deleteBranch: async b => s.calls.deleted.push(b), armMerge: async () => { throw refuse; }, merge: async () => { throw refuse; } } });
+  const ctx = { db: s.db, run: 'r', ticket: s.db.ticket('T'), outputs: {}, step: {} };
+  for (const key of ['github.pr.arm', 'github.pr.merge']) {
+    const out = await code[key](ctx).catch(e => e);
+    assert.ok(!(out instanceof Error), `${key}: ${out?.message}`);
+    assert.equal(await waits['github.pr.merged']({ ...ctx, outputs: { arm: out } }), true);
+  }
+  assert.equal(s.calls.closed.length, 2);
+  assert.deepEqual(s.calls.deleted, ['b', 'b']);
+});
+
+test('the merged wait arming a pull request the host refuses as empty (pr-empty) closes it and ends as merged, with no fault', async () => {
+  const empty = Object.assign(new Error('pull request 131 not merged: it changes no files'), { kind: 'refused', faultCause: 'pr-empty' });
+  for (const [view, output] of [[{ checks: { failing: [], pending: [], cancelled: [] } }, MERGE_LATER], [{ armed: false }, 'armed']]) {
+    const s = setup({ changed: 6, ...view }, async () => { throw empty; });
+    s.db.meta('clash:r', '1');
+    const { done } = await s.look(output);
+    assert.equal(done, true, String(output));
+    assert.equal(s.calls.closed.length, 1);
+    assert.deepEqual(s.calls.deleted, ['b']);
+  }
 });

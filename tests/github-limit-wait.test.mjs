@@ -90,12 +90,13 @@ test('a given-back turn is no wait, and a refused run keeps its first ask time',
   assert.ok(first >= f.db.limitAsks('github', 'pr.new')[0].asked);
 });
 
-test('the replay of a busy day keeps 9 in 10 at 15 minutes or less and the turns under what GitHub refused at', () => {
+test('the replay of a busy day keeps 9 in 10 at 15 minutes or less and an hour under the most GitHub took', () => {
   const t0 = Date.UTC(2026, 11, 23, 4), arrivals = [];
-  for (let i = 0; i < 60; i++) arrivals.push({ t: t0 + i * 60_000 }); // 60 an hour for an hour: more than the pace
+  for (let i = 0; i < 180; i++) arrivals.push({ t: t0 + i * 40_000 }); // 90 an hour for two hours: more than the pace
   const r = replay(arrivals, {});
-  assert.equal(r.n, 60);
-  assert.ok(r.hour <= 41 && r.twoHours <= 100, `${r.hour} in an hour, ${r.twoHours} in two`);
+  assert.equal(r.n, 180);
+  assert.ok(r.hour <= 64 && r.twoHours <= 124, // it took 82 in an hour on 2026-12-25
+    `${r.hour} in an hour, ${r.twoHours} in two`);
   const calm = replay(arrivals.filter((_, i) => i % 2 === 0), {});
   assert.ok(calm.p90 <= 15, `p90 ${calm.p90}`);
 });

@@ -1,5 +1,5 @@
 <!-- The app's controls a walkthrough step may mark, as the app draws them (outcome-factory-web: web/card/view.js,
-     web/views/outcome.js, web/views/question.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js, web/views/attach.js, web/views/dictate.js), each in the states a step
+     web/views/outcome.js, web/views/question.js, web/views/report.js, web/views/setup.js, web/views/graph-chrome.js, web/graph/render.js, web/index.html, web/ctl/whatsnew.js, web/views/attach.js, web/views/dictate.js, web/ctl/preview.js), each in the states a step
      can wait for. The note check (scripts/note-check.mjs) looks up each step's target in this markup: a target that marks
      nothing here fails the check. A step that marks a control not listed yet adds that control's markup here, as the app
      draws it, in the same pull request. The actions a step's until may wait for, and their controls and parts, are in
@@ -12,6 +12,7 @@
 <!-- The mark the walkthrough sets on <html> while it shows, one name for each action done since the step began (app-actions.json). -->
 <div data-did="text-size undo select card-move note-save wait-why update-check fault-sent line-card"></div>
 <div class="oc signed" data-oc="OUT-2"><div class="oc-card"></div></div>
+<div class="lc" role="dialog" aria-label="Proof of a Done when line"><div class="lc-nx"></div></div>
 <div class="oc done"><div class="oc-card"></div></div>
 <aside class="gside pane rep"><div class="gside-tools"><button type="button" class="btn sm ghost gside-x" data-act="gside:close" aria-label="Close"></button></div>
   <nav><a href="#" data-act="gtab:overview" aria-current="page">Overview</a><a href="#" data-act="gtab:needs">Needs you</a><a href="#" data-act="gtab:tickets">Tickets</a><a href="#" data-act="gtab:activity">Activity</a><a href="#" data-act="gtab:chat">Chat</a><a href="#" data-act="gtab:chat" aria-current="page">Chat</a></nav>
@@ -33,3 +34,6 @@
 <div class="pft"><button type="button" class="qmic on" data-act="dictate:goal-text" aria-label="Stop dictation" title="Stop dictation" aria-pressed="true"></button><span class="listen" role="status">Listening</span></div>
 <details class="wsdd" open><summary class="gt" title="Pick a workstream">Audits</summary><div class="wslist"><a href="#/graph" aria-current="true"><span>Audits <span class="wo">(23)</span></span><span class="wslots" role="img" aria-label="2 of 4 slots in use"></span><span class="wq" title="2 questions for you">2</span></a></div></details>
 <a class="btn sm" data-open-page href="/pages/P-1" target="_blank" rel="noopener">Open page</a>
+<div class="pvbar"><button type="button" class="btn sm" data-act="previewstart" data-id="OUT-2">Start preview</button></div>
+<div class="pvbar"><a class="btn sm" data-open-preview href="http://127.0.0.1:4100/" target="_blank" rel="noopener">Open preview</a></div>
+<button type="button" class="btn sm" data-act="previewstop" data-id="OUT-1">Stop</button>

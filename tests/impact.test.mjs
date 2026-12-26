@@ -115,15 +115,16 @@ test('the npm reader asks the downloads API for the range, or the registry for t
   await assert.rejects(npmReader(async () => ({ ok: false, status: 404 }))({ ref: 'none' }), /answered 404/);
 });
 
-test('the GitHub reader reads stars, releases and merged pull requests through gh api', async () => {
+test('the GitHub reader reads stars, releases and merged pull requests through the GitHub kernel', async () => {
   const paths = [];
-  const run = async (cmd, args) => {
-    assert.equal(cmd, 'gh'); paths.push(args[1]);
-    if (args[1].startsWith('search/')) return JSON.stringify({ total_count: 31 });
-    if (args[1].includes('/releases')) return JSON.stringify(args[1].endsWith('page=1') ? Array(100).fill({}) : [{}, {}]);
-    return JSON.stringify({ stargazers_count: 12 });
+  const get = async (path, { own }) => {
+    paths.push(path);
+    assert.equal(own, path !== 'repos/example/pool', 'an answer that differs with who asks goes with the login');
+    if (path.startsWith('search/')) return { body: { total_count: 31 } };
+    if (path.includes('/releases')) return { body: path.endsWith('page=1') ? Array(100).fill({}) : [{}, {}] };
+    return { body: { stargazers_count: 12 } };
   };
-  const read = githubReader(run);
+  const read = githubReader({ get });
   assert.equal(await read({ ref: 'example/pool' }), 12);
   assert.equal(await read({ ref: 'example/pool', metric: 'releases' }), 102);
   assert.equal(await read({ ref: 'example/pool', metric: 'mergedPullRequests', from: '2026-12-01T00:00:00Z' }), 31);

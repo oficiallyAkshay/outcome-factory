@@ -4,8 +4,9 @@
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
-import { choiceFaults, engineAct, promisesFact } from './choice-rules.mjs';
+import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
 import { time } from './until.mjs';
+import { chatLines } from './question-chat.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { pageUrl } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
@@ -180,7 +181,7 @@ function followsOf(db, ticket, own = []) {
 // A choice that names an act of the engine on the branch ("the engine resets the branch") is never taken: a decision is stored and
 // read by the build, and no code does the act (live, 2026-12-22: taken twice on one ticket, and nothing reset the branch).
 export function settleChoice(q = {}, classes) {
-  if (classOf(q.class, classes) !== 'other') return null;
+  if (classOf(q.class, classes) !== 'other' || skipsCheck(q)) return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
   const said = String(q.suggestion ?? '').trim();
   // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not
@@ -449,7 +450,7 @@ function overAsk(db, t, q) {
 }
 // The tickets with a run that ended, kept in the read view until a run changes.
 const endedRunTickets = db => {
-  const read = () => new Set(db.runs().filter(r => !OPEN_RUN.includes(r.state)).map(r => r.ticket));
+  const read = () => new Set(db.runTickets({ ended: true }));
   return db.viewMemo ? db.viewMemo('endedRunTickets', ['runs'], read) : read();
 };
 // ---- A question lives only while its answer matters (OSS-4698) ---------------------------------------------------------
@@ -565,7 +566,7 @@ function scope(db, now) {
   lastPass.set(db, before?.seen === seen && now - before.at < TICK_MS ? { ...before, steps } : { seen, steps, at: now });
   if (before?.seen !== seen || now - before.at >= TICK_MS) return null;
   if (before.steps === steps) return [];
-  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runs().map(r => r.ticket)));
+  const run = db.viewMemo('ticketsWithRuns', ['runs'], () => new Set(db.runTickets()));
   return db.openQuestionIds().filter(t => run.has(t));
 }
 // One pass over the open questions: each whose need is over closes with `settled:<ticket>:<round>` and its reason. Safe at every
@@ -660,6 +661,24 @@ export function pickedYes(db, run, ticket) {
   return { round: q.round, picked: picked.map(c => c.label) };
 }
 
+// A go-ahead he gave on this ticket to a question for his look that showed pictures (OSS-5837: "Learn from all of them" was his yes).
+// { round, picked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
+// choice that is no refusal, carry no words that ask for other work, and have no note or instruction of his after it.
+const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave)/i;
+export function approvedLook(db, id) {
+  const questions = db.entries(id, 'question');
+  const last = db.entries(id, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) })).filter(({ q }) => q && aboutLook(q.body)).at(-1);
+  if (!last) return null;
+  const { a, q } = last, body = { ...q.body, ...(db.questionView?.(id, a.round) ?? {}) };
+  if (q.body.approval || q.body.picks || q.body.screen || wordsOf(body, a.body)) return null;
+  const shown = picturesOf(body);
+  if (!shown.length && !body.page) return null;
+  const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+  if (!found.length || found.some(l => REFUSAL.test(l))) return null;
+  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: found.join(', '), pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+}
+
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
 // does not ask (owner, 2026-12-10). { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
 // answers again; "none" or "skip" to more fixes leaves the earlier pick standing; a no to a merge ends it.
@@ -743,7 +762,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) + chatLines(db, ticket) } });
     db.refreshStage(ticket);
     return true;
   });
@@ -882,7 +901,7 @@ export function cleared(db, ticket, stops) {
   }
   // Plain words, short lines: what stopped and how much, then at most 5 stopped lines cut to 100 characters. A private word is
   // named (the owner wants it, 2026-12-09); a credential line is never quoted.
-  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`);
+  const show = l => (KEY_SHAPES.some(p => p.test(l.text)) ? `${l.path} adds a line that looks like a credential` : `${l.path} ${l.sign}${String(l.text).replace(/\s+/g, ' ').slice(0, 100)}`) + (l.gone ? ' (only in an earlier commit)' : '');
   const quote = s => s.rule === 'private-words' ? s.lines.map(l => { const w = (l.found ?? []).map(x => `"${x}"`).join(', '); return l.sign === 'text' ? `the ${l.path} holds a private word${w ? `: ${w}` : ''}` : `${l.path} holds a private word${w ? `: ${w}` : ''}`; })
     : s.lines.map(show);
   const all = [...new Set(stops.flatMap(quote))];
@@ -892,7 +911,8 @@ export function cleared(db, ticket, stops) {
     const heldPaths = e => db.entries(ticket, 'note').find(n => n.key === `screen-paths:${ticket}:${e.body?.screen}`)?.body?.text.split('\n') ?? [];
     const prior = db.entries(ticket, 'question').filter(e => e.body?.screen && e.body.screen !== key && paths.every(p => heldPaths(e).includes(p)))
       .map(e => ({ e, r: ruling(db, ticket, e, GO) })).findLast(x => x.r && TAKE_OUT.includes(x.r.choice));
-    if (prior) {
+    // Lines only an earlier commit holds are not written again: the question says where they are instead (below).
+    if (prior && !stops.every(s => s.lines.every(l => l.gone))) {
       const sentKey = `taken-again:${ticket}:${paths.join('\n')}`, error = refusal(`${reason}; the owner had these lines taken out: they are written again`);
       if (db.entrySeq(sentKey)) throw Object.assign(error, { final: true });
       throw Object.assign(error, { ownerKey: sentKey, rewrites: inCommit(stops), sendBack: [
@@ -906,7 +926,11 @@ export function cleared(db, ticket, stops) {
   const whole = stops.some(s => s.whole), asked = protectedOnly(stops) && asksFor(db.ticket?.(ticket), keyPaths(stops));
   const sensitive = stops.some(s => s.rule !== 'protected');
   const why = asked ? `The ticket asks for a change to ${keyPaths(stops).join(', ')}, so it cannot be done without these lines.` : whole ? 'These lines are the whole change: taking them out leaves nothing to send.' : null;
-  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
+  // Lines a commit adds and a later commit takes out are not in the change as it would be sent: the question says where they are.
+  const stopLines = stops.flatMap(s => s.lines), gone = stopLines.filter(l => l.gone).length, onGitHub = stopLines.some(l => l.pushed);
+  const earlier = gone ? [`${gone} of these ${gone === 1 ? 'line is' : 'lines are'} only in an earlier commit of the branch: the change as it stands no longer holds ${gone === 1 ? 'it' : 'them'}.`,
+    ...(onGitHub ? ['That commit is already on GitHub, and the engine does not rewrite a commit that is there, so taking the lines out again does not end this.'] : [])] : [];
+  const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...earlier, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
   const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
   const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
   if (protectedOnly(stops)) db.addEntry({ ticket, kind: 'note', key: `screen-paths:${ticket}:${key}`, body: { text: keyPaths(stops).join('\n') } });

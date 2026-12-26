@@ -10,8 +10,9 @@ import { startOf } from './proc-start.mjs';
 import { OPEN_RUN } from './stage.mjs';
 import { WATCHABLE } from './thing.mjs';
 import { LOOK_MAX_MS } from './look-again.mjs';
+import { HOUR } from './time.mjs';
 
-export const HOUR = 3_600_000;
+export { HOUR };
 // The things read at most once an hour: each needs a call to another service.
 export const SLOW = ['pull-request', 'repository', 'release'];
 export const CHECK_KEY = 'moot:check', CHECK_EVERY_MS = 60_000;
@@ -126,7 +127,7 @@ export function readersOf({ db, adapters = {}, rules = {} }) {
   const hubOf = (repo, run) => { try { const t = db.tickets().find(x => x.repo === repo); return adapters.githubFor?.(t ?? { repo }, run) ?? adapters.github; } catch { return adapters.github; } };
   return {
     ticket: async id => (adapters.tracker?.read ? (await adapters.tracker.read(id)) ?? null : null),
-    pr: async (repo, n) => { const v = await hubOf(repo).pr(n); return v ? (v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed') : 'missing'; },
+    pr: async (repo, n) => { const hub = hubOf(repo), v = hub.prState ? { state: await hub.prState(n) } : await hub.pr(n); return v?.state ? (v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed') : 'missing'; },
     prHealth: async (repo, n) => { const v = await hubOf(repo).pr(n); return v ? { state: v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed', failing: (v.checks?.failing?.length ?? 0) > 0, conflicting: !!v.conflicting } : { state: 'missing' }; },
     repo: async repo => { try { await hubOf(repo).archived(); return 'present'; } catch (e) { if (e?.status === 404 || /\b404\b|not found|could not resolve to a repository/i.test(String(e?.message ?? e))) return 'gone'; throw e; } },
     release: t => !rules.updaters?.length || rules.updaters.some(u => u.tool === t.tool && (!t.machine || u.machine === t.machine)),

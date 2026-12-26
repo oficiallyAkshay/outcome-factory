@@ -1,7 +1,8 @@
 // The one writer of a Done-when line's proof (owner, 2026-12-20): the planner's goal, a filing plan and a review that adds a proof all
 // write through writeProofs, and the draft check reads the same faults. A proof is the typed record of src/proof-typed.mjs, stored on
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
-import { proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { repoKeyOf } from './child.mjs';
+import { alwaysTrue, proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -17,7 +18,8 @@ export function titleOnlyQuestion(question, title) {
   return ` ${q.join(' ')} `.includes(` ${t} `) && rest.length === 0;
 }
 
-export function proofsFaults(proofs, lines, { machines, repos } = {}) {
+export function proofsFaults(proofs, lines, { machines, repos, repoInfo, standard } = {}) {
+  if (repoInfo && Array.isArray(proofs)) { const r = resolveProofRepos(proofs, repoInfo); if (r.faults.length) return r.faults.map(f => `proofs: ${f}`); proofs = r.proofs; }
   const have = typeof lines === 'number' ? Array.from({ length: lines }, (_, i) => ({ line: i + 1 })) : lines ?? [];
   if (proofs === undefined) return [];
   if (!Array.isArray(proofs)) return ['proofs is not a list of { line, proof }'];
@@ -31,12 +33,14 @@ export function proofsFaults(proofs, lines, { machines, repos } = {}) {
     const f = proofFaults(p.proof, { machines: machines?.length ? machines : undefined, repos, select: true }).filter(x => !(same && x.field.startsWith('source.evidence'))); // no list set: any named machine
     const target = judgedTargetFault(p.proof);
     if (f.length || (target && !same)) out.push(`${at}: line ${l.line} proof is refused: ${[f.length ? faultText(f) : '', same ? '' : target ?? ''].filter(Boolean).join('; ')}`);
+    else if (standard && !same && (typeof p.proof.measure !== 'string' || !p.proof.measure.trim())) out.push(`${at}: line ${l.line} proof is refused: measure: missing: give "measure", plain words for what the target counts or what is true`);
+    else if (standard && !same && alwaysTrue(p.proof?.target)) out.push(`${at}: line ${l.line} proof is refused: the target is true for every value, give one a value can miss`);
     else if (p.proof?.source?.type === 'judged-text' && titleOnlyQuestion(p.proof.source.question, l.text)) out.push(`${at}: line ${l.line} proof is refused: the question only repeats the line title; ask for what the line's detail names, with a source that reaches it`);
   });
   return out;
 }
 
-// A line's other way to be covered (owner, 2026-12-23): a short reason why merged code alone shows it, given in `reasons`
+// A line's other way to be covered: a short reason that names what settles it with no proof, given in `reasons`
 // ([{ line, reason }], line the 1-based number or the key of a line). Every line of a new outcome has a typed proof or a reason; the
 // engine never guesses from a line's words which one it needs.
 export const REASON_MAX = 200;
@@ -52,7 +56,7 @@ export function reasonsFaults(reasons, lines) {
     if (seen.has(l.line)) return out.push(`${at}: line ${l.line} has a reason already in this list`);
     seen.add(l.line);
     if (!why) out.push(`${at}: line ${l.line} has an empty reason`);
-    else if (why.length > REASON_MAX) out.push(`${at}: line ${l.line} reason is longer than ${REASON_MAX} characters; say in one short sentence why merged code alone shows it`);
+    else if (why.length > REASON_MAX) out.push(`${at}: line ${l.line} reason is longer than ${REASON_MAX} characters; say in one short sentence what settles it with no proof`);
   });
   return out;
 }
@@ -63,7 +67,7 @@ export function uncoveredFaults(proofs, reasons, lines) {
   const have = haveOf(lines), covered = new Set();
   for (const p of Array.isArray(proofs) ? proofs : []) covered.add(lineOf(have, p?.line)?.line);
   for (const r of Array.isArray(reasons) ? reasons : []) covered.add(lineOf(have, r?.line)?.line);
-  return have.filter(l => !covered.has(l.line)).map(l => `line ${l.line}${l.text ? ` ("${String(l.text).split('\n')[0].slice(0, 60)}")` : ''} has no proof and no reason: give a typed proof for it in outcome.proofs, or a short reason in outcome.reasons why merged code alone shows it`);
+  return have.filter(l => !covered.has(l.line)).map(l => `line ${l.line}${l.text ? ` ("${String(l.text).split('\n')[0].slice(0, 60)}")` : ''} has no proof and no reason: give a typed proof for it in outcome.proofs, or a short reason in outcome.reasons that names what settles it with no proof`);
 }
 
 // The reasons kept by the engine, by the outcome and the line's title (a line's number moves when lines are added, its title does not):
@@ -79,15 +83,44 @@ export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.
 export function coverFaults(proofs, reasons, lines, opts = {}) {
-  return [...proofsFaults(proofs, lines, opts), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+  return [...proofsFaults(proofs, lines, { ...opts, standard: true }), ...reasonsFaults(reasons, lines), ...uncoveredFaults(proofs, reasons, lines)];
+}
+
+// A short repository name in a proof's source (or its evidence) becomes the full owner/name of the one repository of `info`
+// (adapters.repos: { key: { github } }) that it names, by its key or by the name part of its GitHub name; a name that matches no
+// repository, or more than one, is a fault, since a proof that names a repository the engine cannot find is never read.
+// Returns { proofs: a copy with each name resolved, faults }. A name with a slash is taken as given.
+export function resolveProofRepos(proofs, info) {
+  const faults = [], keys = Object.keys(info ?? {});
+  const full = name => {
+    if (typeof name !== 'string' || name.includes('/')) return name;
+    const key = repoKeyOf(name, info), gh = key && info[key]?.github;
+    if (gh) return gh;
+    faults.push(`source.repo "${name}" matches no repository of the engine${keys.length ? ` (${keys.join(', ')})` : ''}: give a key or owner/name of one it has`);
+    return name;
+  };
+  const src = (s, at) => {
+    if (!s || typeof s !== 'object') return s;
+    const out = { ...s };
+    if (typeof out.repo === 'string') out.repo = full(out.repo);
+    if (Array.isArray(out.evidence)) out.evidence = out.evidence.map(e => src(e));
+    return out;
+  };
+  const out = (proofs ?? []).map(p => (p?.proof?.source ? { ...p, proof: { ...p.proof, source: src(p.proof.source) } } : p));
+  return { proofs: out, faults: [...new Set(faults)] };
 }
 
 // Writes each proof on its line of `outcome`, all or none: a list with a fault throws, naming each, and writes nothing. by: who writes
 // ('owner', or an agent's name). An edit that loosens a line's proof (src/proof-typed.mjs loosenings) is the owner's only: from anyone
 // else it throws with code 'owner_only'. Each edit of a proof is recorded on its line (src/db.mjs setTypedProof).
-export function writeProofs(db, outcome, proofs, { machines, repos, by = 'agent' } = {}) {
+export function writeProofs(db, outcome, proofs, { machines, repos, repoInfo, by = 'agent', standard } = {}) {
   if (!proofs?.length) return 0;
-  const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines, repos });
+  if (repoInfo) {
+    const r = resolveProofRepos(proofs, repoInfo);
+    if (r.faults.length) throw Object.assign(new Error(`${outcome}: ${r.faults.join('; ')}`), { faults: r.faults });
+    proofs = r.proofs;
+  }
+  const lines = db.lines(outcome), faults = proofsFaults(proofs, lines, { machines, repos, standard });
   if (faults.length) throw Object.assign(new Error(`${outcome}: ${faults.join('; ')}`), { faults });
   const at = p => lines.find(x => x.line === p.line || (x.key && x.key === p.line));
   if (by !== 'owner') {

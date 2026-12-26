@@ -30,6 +30,8 @@ import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
+export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = why the run stays here (./cells.mjs stayHere); the card shows it
+export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
@@ -78,10 +80,12 @@ export const PUSH_REFUSED = /! \[(?:remote )?rejected\]|failed to push some refs
 
 const finite = v => typeof v === 'number' && Number.isFinite(v);
 
-// The settings as the engine uses them, or null when remote slots are off (none, or 0 slots).
+// The settings as the engine uses them, or null when there are none. 0 slots are still settings: the other machine takes no run, and
+// the local limit and the burst cells stay in force. Read as none, 0 took every limit off this machine: 15 waiting runs went on here at
+// once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
-  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots > 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
+  if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -104,7 +108,6 @@ function guardOf(g = LOAD_GUARD) {
 const needsHere = ' When the step needs an app, a sign-in or a file that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
 
 // A remote run gets neither OF_BROWSER_CDP nor OF_BROWSER_ERROR: say why in plain words (the same cause browserCause reads).
-const OWN_TMP = 'Temp files: before any other work run `export TMPDIR="$(mktemp -d)"`, so this run has its own temp folder, and before you write the RESULT line run `rm -rf "$TMPDIR"` to remove it.\n';
 const NO_BROWSER_THERE = 'This machine has no signed-in browser: the signed-in browser is on the engine machine only. A step that needs it (a sign-in page, an app checked signed in) ends blocked with "needs": "engine", never a question to the owner.\n';
 
 // A run with no repository of its own pushes nothing, so no picture comes back from it: a step that needs one runs here.
@@ -169,13 +172,13 @@ export async function dropUnfinished(git, dir, from, { remote = 'origin', branch
   return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${OWN_TMP}${NO_BROWSER_THERE}${picturesNote(branch)}`;
+export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${NO_BROWSER_THERE}${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 // What a build reads when the engine sends its step there again: its earlier job ended done with no "commit" field and the branch
 // did not move, so the engine cannot tell a build with nothing to add from one whose work never left that machine (./cli.mjs farHeld).
 export const commitNote = branch => `\nAn earlier job of this step ended done with no "commit" field in its RESULT line, and the branch ${branch} holds no new commit. The checkout of that job is gone: what it did not push is lost. Look at the branch as it is now. Do only what the ticket still lacks there, then commit and push it. End with "commit" in your RESULT line: the full id of your last commit, or null when the branch already holds all the work and you made no commit.`;
-export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${OWN_TMP}${NO_BROWSER_THERE}${NO_PICTURES}`;
+export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_BROWSER_THERE}${NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
 // A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) and a report it names (a file of .report/)
@@ -192,14 +195,14 @@ export const picturesNote = branch => `Pictures and reports: each picture your R
   `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,
-// and only added picture files. Returns { parent, paths }.
+// and only added or changed picture files (a screenshot taken again over one an earlier job pushed). Returns { parent, paths }.
 export async function picturesCommit(git, dir, tip) {
   const [subject, parents = ''] = String(await git(['-C', dir, 'log', '-1', '--format=%s%x00%P', tip])).replace(/\n$/, '').split('\0');
   const parent = parents.trim().split(' ');
   if (subject !== PICTURES_MARK || parent.length !== 1 || !parent[0]) return null;
   const rows = String(await git(['-C', dir, 'diff-tree', '-r', '-z', '--no-renames', '--name-status', parent[0], tip])).split('\0').filter(Boolean);
   const paths = [];
-  for (let i = 0; i < rows.length; i += 2) { if (rows[i] !== 'A' || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
+  for (let i = 0; i < rows.length; i += 2) { if (!['A', 'M'].includes(rows[i]) || !COMES_HOME(rows[i + 1] ?? '')) return null; paths.push(rows[i + 1]); }
   return paths.length ? { parent: parent[0], paths } : null;
 }
 

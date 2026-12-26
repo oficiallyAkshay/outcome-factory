@@ -5,6 +5,7 @@ import { open } from '../src/db.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { guarded, forget, retryRefused, pruneRefused, refusedKey, SKIPPED } from '../src/refused-call.mjs';
 import { runnerFallback, LABEL } from '../src/runner-fallback.mjs';
+import { kernelOn } from './fake-gh.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -96,7 +97,7 @@ function fake({ refuseLent = false } = {}) {
 
 test('one refused repository leaves the calls for the other repositories running', async () => {
   const db = open(':memory:'), gh = fake();
-  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/bad' }, b: { github: 'o/ok' } }), fetch: gh.fetch, token: async () => 'login' });
+  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/bad' }, b: { github: 'o/ok' } }), kernel: kernelOn(gh.fetch) });
   await w.pass(); await w.pass(); await w.pass();
   assert.equal(gh.seen.filter(s => s.includes('o/bad')).length, 1, 'the refused repository is read once');
   assert.equal(gh.seen.filter(s => s.includes('repos/o/ok/actions/runs?')).length, 3, 'the other repository is read at each pass');
@@ -106,7 +107,7 @@ test('one refused repository leaves the calls for the other repositories running
 
 test('a read refused to the lent sign-in and allowed to the login raises nothing', async () => {
   const db = open(':memory:'), gh = fake({ refuseLent: true });
-  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/ok' } }), fetch: gh.fetch, token: async () => 'login', lend: async () => ({ token: 'lent' }) });
+  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/ok' } }), kernel: kernelOn(gh.fetch, { lend: async () => ({ token: 'lent' }) }) });
   await w.pass();
   assert.ok(gh.seen.some(s => s.startsWith('lent ')) && gh.seen.some(s => s.startsWith('login ')), 'tried with the lent sign-in, then with the login');
   assert.equal(db.alarms().length, 0);
