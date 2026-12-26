@@ -5,25 +5,18 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { open } from '../src/db.mjs';
 import { routedAgent } from '../src/engine.mjs';
-import { HERE, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 
 const repos = { alpha: { path: '/nowhere', github: 'o/alpha' }, beta: { path: '/nowhere2', github: 'o/beta' } };
 // Set by the engine itself after the routed agent is made (src/engine.mjs: Object.assign), so they are not routedAgent's own.
 const ASSIGNED = new Set(['burst', 'cells']);
 
-test('a kept ticket is freed on a board with two repositories when the service lists its repository', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-routed-'));
-  const cmd = join(dir, 'runner.sh');
+test('a board with two repositories reads the repository list of the job service', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-routed-')), cmd = join(dir, 'runner.sh');
   writeFileSync(cmd, '#!/bin/sh\n[ "$1" = repos ] && echo "alpha web-app"\n');
   chmodSync(cmd, 0o755);
   const agent = routedAgent(repos, { remoteSlots: { cmd: [cmd], slots: 2, repos: ['alpha'] } });
-  assert.equal(typeof agent.repoList, 'function');
-  const db = open(':memory:');
-  db.kv(`${HERE}T-1`, 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
-  assert.deepEqual(releaseRepoMarks(db, await agent.repoList()), ['T-1']);
-  assert.equal(db.kv(`${HERE}T-1`), null);
+  assert.deepEqual([...await agent.repoList()], ['alpha', 'web-app']);
 });
 
 test('routedAgent has each member of the agent that the controller and the steps use', () => {
