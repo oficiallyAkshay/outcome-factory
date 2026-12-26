@@ -33,6 +33,7 @@ import { passGate } from './pass-gate.mjs';
 import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
+import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -1431,8 +1432,9 @@ export function createController(db0, cfg) {
     let n = 0, paused, B, full, beside;
     for (const d of dueProofs(db)) {
       const t = db.ticket(d.outcome);
-      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.manual ? manualEnded : checkFailed)(db, d); continue; }
-      if (!t || t.intent !== 'open') { checkEnded(db, d.outcome); continue; }
+      if (d.run) { if (!OPEN_RUN.includes(db.run(d.run)?.state)) (d.live ? liveFailed : d.manual ? manualEnded : checkFailed)(db, d); continue; }
+      // A build's last live check (src/live-check.mjs) is made for the run that waits, on a ticket a merge may have closed.
+      if (!t || (d.live ? !liveWanted(db, t, d.live) : t.intent !== 'open')) { checkEnded(db, d.outcome); continue; }
       // A paused stream still has its proofs read, quietly: no why step runs, so nothing is filed for it (owner, 2026-12-22).
       // Only a stream with no slot at all reads nothing.
       const quiet = (paused ??= pausedLanes())(t);
@@ -1440,6 +1442,7 @@ export function createController(db0, cfg) {
       full ??= layoutOf(lanes, slots, pools); B ??= board(db, full);
       const lane = B.route(t) ?? t.lane ?? null, cap = [...full.lanes, ...full.pools].find(x => x.id === lane)?.slots;
       // A check the owner asked for (d.manual: src/proof-read.mjs checkNow) starts in a paused stream too, and past the limit.
+      if (lane != null && cap === 0 && d.live) { db.kv(`${HELD_ON}${d.outcome}`, 'its work stream has no slot'); continue; }
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
       if (!d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
@@ -1732,6 +1735,7 @@ export function createController(db0, cfg) {
   function ended(r, held) {
     if (!held || db.now() >= waitAt(held, r.id)) return true;
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
+    if (liveAnswered(db, held)) return true;
     const u = held.output?.until;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);

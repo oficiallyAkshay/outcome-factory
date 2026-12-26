@@ -61,9 +61,11 @@ Most jobs need nothing and run anywhere. A need comes only from a declared field
 - `needs` of an agent step in a runbook. One place is chosen for the whole run, so the need of one step is the need of the run.
 - `needs` of a repository in `adapters.repos`.
 - A ticket label `needs:<name>`.
-- `needs` in the blocked answer of a step, one name or a list. The engine keeps it for the ticket, takes the run off that machine and places it where the name is met. Nobody is asked. An answer that names only what its machine has is a question to the owner, like any blocked answer. The need goes when the ticket is over, when its text changes or when a person answers on it.
+- `needs` in the blocked answer of a step, one name or a list. The engine keeps it for the ticket, takes the run off that machine and places it where the name is met. Nobody is asked. An answer that names only what its machine has is a question to the owner, like any blocked answer. The ticket keeps a note with the names and the reason, and while it runs its card says `running now on a machine that has desktop-app`. The need goes when the ticket is over, when its text changes or when a person answers on it.
 
-Each answer adds a name that its machine lacks, so a ticket never goes back to a machine that could not run it. A need that no place has holds the ticket, and its card says `waits: it needs desktop-app: no machine has desktop-app`. It starts when a list names it. A need that only a full place has says that too. A desktop app or more time than a cell allows are such names (`desktop-app`, `long-run`): add them to the list of the machine that has them.
+A last look at the live system is no need: a build ships its code, ends done and gives the look in `leftOut` as `{"part":"<a yes or no question>","state":"live"}`. After the merge its run waits with no slot, a proof check on this machine looks (a side job), and the ticket is done only when it was seen. What was not seen goes back to the build, which sends a second change. After 3 looks that did not pass the step fails as any other.
+
+Each answer adds a name that its machine lacks, so a ticket never goes back to a machine that could not run it. A need that no place has holds the ticket, and its card says `waits: it needs desktop-app: no machine has desktop-app`. It starts when a list names it. A need that only a full place has says that too. A desktop app or more time than a cell allows are such names (`desktop-app`, `long-run`, `more-cores`): add them to the list of the machine that has them.
 
 `outcome-factory slots holds` lists each held ticket with its need and full reason ([slots](slots.md)). Holds that an earlier version wrote stay as they are until the next step of their ticket starts.
 

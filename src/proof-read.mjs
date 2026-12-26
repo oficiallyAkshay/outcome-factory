@@ -27,6 +27,7 @@ import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs'
 import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
 import { WHY_INDEX, redOf } from './proof-why.mjs';
+import { liveDue, liveRead } from './live-check.mjs';
 import { fingerprint, decideRead, noteRead } from './proof-print.mjs';
 import { fileUnreadFix, clearUnread, stayReason, BOARD_CAUSE, MACHINE_CODES } from './proof-unread.mjs';
 
@@ -49,7 +50,7 @@ const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) 
 // The run that reads an outcome's pending check, kept on the check so an ended run is seen.
 export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -71,6 +72,7 @@ const asked = (db, outcome) => new Set(db.openQuestion(outcome)?.body?.watch ?? 
 // The due step: { outcome, proofs: [{ line, key?, text, source, readOn, target, method }], held: [line], stronger }.
 export function proofsDue(db, ticket) {
   const d = pending(db, ticket.id), all = db.lines(ticket.id), hold = asked(db, ticket.id);
+  if (d?.live) return { outcome: ticket.id, live: true, proofs: liveDue(ticket, d.live), held: [], stronger: true }; // a build's last live check (src/live-check.mjs)
   const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof);
   const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target,
     method: lookMethod(db, ticket.id, l) ?? (staleMethod(l.method) ? null : l.method) ?? null }));
@@ -146,7 +148,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
   // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed. Each is
   // made when it was read, never at the time of the evidence it read, so the fresh reading is its line's newest check-in.
-  const { quiet, extra = [], manual = false } = pending(db, id) ?? {};
+  const { quiet, extra = [], manual = false, live = null } = pending(db, id) ?? {};
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
   catch (e) {
@@ -154,6 +156,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
     refused = e.message;
     got = new Map(due.proofs.map(p => [p.line, { unread: true, reason: `the engine could not read the answer: ${e.message}`, made: now }]));
   }
+  if (live) { liveRead(db, id, live, got); return { checked: [...got.keys()], met: [], red: [] }; }
   for (const p of coded) got.set(p.line, p.checkIn);
   // A manual check of a line an open question came to watch after the ask reads nothing: its card says why.
   if (manual) for (const n of due.held ?? []) got.set(n, { unread: true, reason: HELD, made: now });

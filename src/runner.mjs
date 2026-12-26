@@ -29,6 +29,7 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
+import { liveCheck } from './live-check.mjs';
 import { keyless, CANCEL_CAUSES, CLOSED_TICKET } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
@@ -615,7 +616,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'waiting', step: sid };
     }
   }
-  return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
+  const looks = !scope && lookAfterMerge(db, { run, runbook, ticket, outputs });
+  if (looks) return looks;
+  // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
+  const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
+  if (live?.fail) return failStep(db, run, live.step, new Error(live.fail), rules.classes);
+  return live ?? { state: 'done', outputs };
 }
 
 // The pull request of this run when it is still open: { n, hub }, else null. A read that fails counts as not open.

@@ -14,7 +14,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
-import { placeOf, MOVED } from '../adapters/agent/cells.mjs';
+import { placeOf } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
 import { seenChange, seenAsk, seenFiles, hasMock } from '../src/seen-build.mjs';
@@ -62,18 +62,14 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.equal(bodies.length, 0, 'no pull request opens');
 });
 
-test('a run placed away that forgets its pictures three times takes its fresh try on this machine and ends done with no question', async () => {
+test('a run placed away that cannot take its pictures hands them over as a live check, and never moves to this machine', async () => {
   const none = { status: 'done', result: 'Built.' };
-  const { go, calls, db } = build([none, none, none, { ...none, images: SHOT }], { burst: 'c1' });
-  const waits = await go();
-  assert.equal(waits.state, 'waiting', 'the move to this machine waits for a free local cell');
-  assert.equal(waits.movedHere, true);
-  assert.equal(calls(), 3);
-  db.kvDelete(`${MOVED}ABC-1#1`); // the controller admits it (src/place.mjs goOn)
+  const { go, calls, db } = build([none, none, none, { ...none, leftOut: [{ part: 'Does the board show the new count?', state: 'live' }] }], { burst: 'c1' });
   const res = await go();
-  assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 4);
-  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the fresh try stays on this machine');
+  assert.match(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).at(-1).body.text, /do not wait for another one: give each as .*"state":"live"/);
+  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'burst:c1', 'it kept its place');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check'], 'the ticket is not done before the check');
   assert.equal(db.openQuestion('ABC-1'), null);
 });
 
