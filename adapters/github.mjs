@@ -1642,10 +1642,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     },
     // Blocked with every check green is a rule the engine cannot meet by itself: a missing approving review, or a required check that is red
     // on the head and on main too (the engine does not count that one, the host does). Named, so the alarm says what to do instead of only
-    // that the host refuses. A read that fails adds nothing.
+    // that the host refuses. A read that fails says so, with its error, so the alarm never looks like a blocked pull request with no cause.
     async blockedBy(number) {
       try {
         const q = await prView(number, 'baseRefName,statusCheckRollup');
+        if (!q?.baseRefName) return ': the reason could not be read (GitHub did not answer)';
         const names = await requiredChecks(q.baseRefName);
         const red = summarizeChecks(newest((q.statusCheckRollup ?? []).filter(c => names.includes(c.name ?? c.context)))).failing;
         const redSaid = red.length ? `: the required check ${red.join(', ')} is red on the head, and red on main too when the engine counts it green, so the host holds the merge until it passes` : '';
@@ -1656,7 +1657,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         for (const r of (await get(`${api}/pulls/${number}/reviews`)) ?? []) if (r?.user?.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(String(r.state).toUpperCase())) latest.set(r.user.login, String(r.state).toUpperCase());
         const has = [...latest.values()].filter(x => x === 'APPROVED').length;
         return has >= need ? redSaid : `${redSaid}: the branch rules need ${need} approving review${need > 1 ? 's' : ''}, and it has ${has}`;
-      } catch { return ''; }
+      } catch (e) { return `: the reason could not be read (${String(e?.message ?? e).split('\n')[0].slice(0, 120)})`; }
     },
     // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
     // in turn. Answers 'merged', or in words why it is not ready.

@@ -105,3 +105,10 @@ test('mergeIfReady names a required check that is red on the head and on main to
   assert.match(said, /the host says blocked/);
   assert.match(said, /required check gate is red on the head/);
 });
+
+test('mergeIfReady says the reason could not be read when GitHub refuses the read (a rate limit), instead of naming nothing', async () => {
+  const limited = path => { if (/pulls\/7$/.test(path)) return pull({ mergeable_state: 'blocked' }); if (/rules\/branches|check-runs/.test(path)) throw new Error('API rate limit exceeded (HTTP 403)'); return green(path); };
+  const said = await hub(limited).g.mergeIfReady(7);
+  assert.match(said, /the host says blocked/);
+  assert.match(said, /the reason could not be read \(.*rate limit/);
+});
