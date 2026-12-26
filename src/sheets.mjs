@@ -25,7 +25,11 @@ export function repoNamesOf(repos = {}) {
   for (const [key, r] of Object.entries(repos ?? {})) out[key] = [...new Set([key, r?.github && basename(String(r.github)), r?.path && basename(String(r.path))].filter(Boolean).map(s => s.replace(/\.git$/, '')))];
   return out;
 }
-const keyOfName = (name, far, names) => (far.repos ?? []).find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
+// The repository keys a machine may take (adapters/agent/remote.mjs reachOf): one list for the other Mac, one for the cells. A machine that
+// gets an address with each job (anyRepo) takes every key of its list, whatever list it holds itself.
+const reposOf = (machine, far) => (machine === OTHER ? far.repos : far.cellRepos ?? far.repos) ?? [];
+const anyRepo = (machine, far) => !!far.byAddress?.[machine === OTHER ? 'other' : 'cells'];
+const keyOfName = (name, list, names) => list.find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
 
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
 export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
@@ -41,23 +45,24 @@ function shape(sheet, machine, far) {
   return { ...sheet, repos };
 }
 
-// A sheet a machine sent: runner names become keys through remoteSlots.repos (an unmapped name is left out), then the whole sheet is
-// checked. Throws the field it refuses.
+// A sheet a machine sent: runner names become keys through remoteSlots.repos (an unmapped name is left out), or, for a machine that takes
+// any address, the engine's own list stands and `repos` may be missing; then the whole sheet is checked. Throws the field it refuses.
 export function fromRunner(body, machine, ctx, build = null) {
   const far = ctx.far;
   if (build && body && typeof body === 'object' && !Array.isArray(body) && typeof body.build === 'string' && !body.build.trim()) body = { ...body, build }; // a cell runner that does not know its build: the cell's own commit stands for it
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('sheet is not an object');
   const known = Object.fromEntries(Object.entries(body).filter(([k]) => !SHEET_FIELDS.includes(k)));
   if (Object.keys(known).length) throw new Error(`sheet field "${Object.keys(known)[0]}" is not a known field`);
-  if (Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
-  const mapped = Array.isArray(body.repos) ? [...new Set(body.repos.map(n => keyOfName(n, far, ctx.repoNames)).filter(Boolean))] : body.repos;
+  const list = reposOf(machine, far), any = anyRepo(machine, far);
+  if (!any && Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
+  const mapped = any ? [...list] : Array.isArray(body.repos) ? [...new Set(body.repos.map(n => keyOfName(n, list, ctx.repoNames)).filter(Boolean))] : body.repos;
   return checkSheet(shape({ ...body, repos: mapped }, machine, far), { repos: keysOf(ctx) });
 }
 
 // A machine that never sent a sheet: the engine composes one and marks it not sent.
 export function composed(machine, ctx, { names = null } = {}) {
-  const far = ctx.far, listed = names ? new Set(names.map(n => keyOfName(n, far, ctx.repoNames)).filter(Boolean)) : null;
-  const repos = (far.repos ?? []).filter(k => !listed || listed.has(k));
+  const far = ctx.far, list = reposOf(machine, far), listed = names && !anyRepo(machine, far) ? new Set(names.map(n => keyOfName(n, list, ctx.repoNames)).filter(Boolean)) : null;
+  const repos = list.filter(k => !listed || listed.has(k));
   return shape({ os: machine === OTHER ? 'mac' : 'linux', repos, minutes: far.timeoutMin, browser: false, board: false, rewrite: false, vault: false, build: String(ctx.runner || 'unknown') }, machine, far);
 }
 

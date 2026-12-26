@@ -8,6 +8,8 @@ Checks that every named step, wait, runbook and filed blocker exists and that th
 
 ## Board facts for a step on another machine
 
+An agent step may carry `"needs": [...]`: what it needs of the place it runs on, by name, such as `["signed-in-browser"]`. The run goes only to a place that has every name ([where a run may go](lanes.md#where-a-run-may-go)).
+
 An agent step may carry `"facts": [...]`. When the run's step goes to another machine (a remote slot or a Railway cell), the engine reads these facts, read only, and gives them in the step's prompt. The step then needs no door into the engine.
 
 | Fact | What the step reads |

@@ -205,9 +205,9 @@ The command reads the GitHub owner, the clone folder, the tracker team and the r
 3. **Seed.** It adds each file of `seed/` the repository lacks (a rules file, an ignore list and a `gate` check) and pushes them to the default branch. A file already there is never replaced.
 4. **Auto-merge and protection.** It turns on auto-merge and makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
 5. **Labels.** It makes `repo:<name>` and `stream:<id>` in the tracker's first team.
-6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
+6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and, while the remote command reads a list, the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
 
-It prints one row for each step, then one `todo` line for each thing a person or another repository must still do. The job service's repository list is always one: it is in the job service's own repository, and until the name is there, every remote job of the stream is refused. A second run prints `already` for every step and changes nothing.
+It prints one row for each step, then one `todo` line for each thing a person or another repository must still do. The job service's repository list is one while the remote command reads a list (any command but this package's `cell/client.mjs`): it is in the job service's own repository, and until the name is there, every remote job of the stream is refused. A second run prints `already` for every step and changes nothing.
 
 Then file the stream's first outcome with a plan as above; its tickets name the repository in `repo`.
 
