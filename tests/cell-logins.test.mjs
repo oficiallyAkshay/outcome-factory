@@ -15,7 +15,7 @@ import { createService, jobEnv } from '../cell/receiver/index.mjs';
 const MAIN = fileURLToPath(new URL('../cell/receiver/main.mjs', import.meta.url));
 const VAULT = 'v'.repeat(26);
 const ITEMS = { LOGIN_C: 'value-login-c', LOGIN_A: 'value-login-a', LOGIN_B: 'value-login-b' };
-const ORDER = 'LOGIN_C, LOGIN_A LOGIN_B';
+const ORDER = 'LOGIN_C, LOGIN_A,LOGIN_B';
 
 // One item per key; `items` can change while it runs. A string in `broken` is answered in place of that item's JSON.
 async function connect(t, items = { ...ITEMS }, { port = 0, broken = {} } = {}) {
@@ -29,7 +29,7 @@ async function connect(t, items = { ...ITEMS }, { port = 0, broken = {} } = {}) 
 			const title = /^title eq "(.*)"$/.exec(url.searchParams.get('filter'))[1];
 			return send(200, title in items || title in broken ? [{ id: title }] : []);
 		}
-		const id = url.pathname.slice(base.length + 1);
+		const id = decodeURIComponent(url.pathname.slice(base.length + 1));
 		// The first names answer last, so the order cannot come from the answers.
 		return setTimeout(() => send(200, broken[id] ?? { fields: [{ id: 'credential', value: items[id] }] }), id === 'LOGIN_C' ? 40 : 0);
 	});
@@ -192,4 +192,20 @@ test('the started cell: 503 names the missing login; with all of them it hands t
 		noValue(out + JSON.stringify(failed));
 		await stop();
 	}
+});
+
+test('a login item may have spaces in its title, and OP_ITEM does not hide it', async t => {
+	const { env } = await connect(t, { 'Login one': 'value-one', 'Login two': 'value-two' });
+	const c = cswap();
+	const login = await startLogins({ env: { ...env, OP_ITEM: 'Shared', CELL_LOGIN_ITEMS: 'Login two,Login one' }, exec: c.exec });
+	assert.equal(login.ok, true);
+	assert.deepEqual(c.tokens(), ['value-two', 'value-one']);
+});
+
+test('CELL_KEY_ITEMS names the item of a key, or a list of them joined in order; one missing leaves the key out', async t => {
+	const { env, items } = await connect(t, { 'Project token': 'value-p', 'Login one': 'value-one', 'Login two': 'value-two', PLAIN: 'value-plain' });
+	const load = () => keyProvider({ ...env, CELL_KEY_ITEMS: JSON.stringify({ PROJECT: 'Project token', LIST: ['Login two', 'Login one'] }) }).load(['PROJECT', 'LIST', 'PLAIN']);
+	assert.deepEqual(await load(), { PROJECT: 'value-p', LIST: 'value-two,value-one', PLAIN: 'value-plain' });
+	delete items['Login one'];
+	assert.deepEqual(await load(), { PROJECT: 'value-p', PLAIN: 'value-plain' });
 });

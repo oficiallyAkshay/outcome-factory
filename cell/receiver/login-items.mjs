@@ -1,5 +1,5 @@
 // The cell's Claude logins, read by name from the key provider (keys.mjs) at start. CELL_LOGIN_ITEMS: the names in order, split by
-// spaces or commas; each holds one `claude setup-token` value. They go to the same import as CELL_CLAUDE_TOKENS, in that order: a
+// commas (or by spaces when there is no comma, so a title may hold spaces); each holds one `claude setup-token` value. They go to the same import as CELL_CLAUDE_TOKENS, in that order: a
 // caller names a login by its position, so the cell never runs with fewer. Until every one is read it is unfit, says which name is
 // missing, and reads again. Not set: login.mjs decides, as before. A value is never in a reason or a log line.
 import { importLogins } from './login.mjs';
@@ -19,8 +19,8 @@ export function hostAllowed(host) {
 }
 
 /** { ok, accounts, why, secrets }. With CELL_LOGIN_ITEMS the object is live: it turns ok when a later read finds every login. */
-export async function startLogins({ env = process.env, exec = run, provider = keyProvider(env), log = () => {}, wait = pause } = {}) {
-	const names = String(env.CELL_LOGIN_ITEMS ?? '').split(/[\s,]+/).filter(Boolean);
+export async function startLogins({ env = process.env, exec = run, provider = keyProvider({ ...env, OP_ITEM: '' }), log = () => {}, wait = pause } = {}) {
+	const list = String(env.CELL_LOGIN_ITEMS ?? ''), names = list.split(list.includes(',') ? ',' : /\s+/).map(n => n.trim()).filter(Boolean); // each login is its own item, with OP_ITEM set too
 	if (!names.length) return { ...await importLogins({ env, exec }), secrets: [] };
 	const login = { ok: false, accounts: names.length, why: '', secrets: [] };
 	if (provider.kind === 'connect' && !hostAllowed(env.OP_CONNECT_HOST)) {

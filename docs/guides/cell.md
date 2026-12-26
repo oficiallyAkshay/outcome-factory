@@ -24,11 +24,11 @@ At start and before each ticket the receiver checks the tools and their versions
 
 ## Keys
 
-The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name. A value is passed on unchanged, so a key may hold a list with commas.
+The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name. `CELL_KEY_ITEMS` names the item of a key that has its own: `{ "NAME": "title" }`, or a list of titles whose values are joined by commas in that order. A value is passed on unchanged, so a key may hold a list with commas.
 
 ## Logins from the key source
 
-`CELL_LOGIN_ITEMS` is an ordered list of names, split by spaces or commas (a name has no space in it). When it is set, the cell reads each Claude login from the key source at start and hands them to the account switcher in that order. Each name holds one login. `CELL_CLAUDE_TOKENS` and `CELL_ACCOUNT_EXPORT` are then not read. Remove `CELL_LOGIN_ITEMS` and restart the cell to go back to them.
+`CELL_LOGIN_ITEMS` is an ordered list of names, split by commas, or by spaces when it has no comma. Each names an item of its own, also with `OP_ITEM` set. When it is set, the cell reads each Claude login from the key source at start and hands them to the account switcher in that order. Each name holds one login. `CELL_CLAUDE_TOKENS` and `CELL_ACCOUNT_EXPORT` are then not read. Remove `CELL_LOGIN_ITEMS` and restart the cell to go back to them.
 
 - The order is kept, so a login can be named by its position. The cell never works with fewer logins than the list.
 - When a login is missing or cannot be read, `/health` answers 503 with its name and the cell takes no job. It reads again after 2 seconds, then after waits that double up to 60 seconds. The value is never shown.
@@ -61,3 +61,7 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start; without it a push to a public repository is refused.
+
+## The key server for Railway cells
+
+`cell/connect/` builds 1Password Connect as one service. Its two programs share one data folder, and two Railway services cannot share one. Deploy it in the project of the cells with `railway up cell/connect`, and set `OP_SESSION` (the credentials file in base64) and `PORT=8080`. Give it no public address: the cells reach it by its private Railway name on port 8080. It keeps nothing on disk and reads the vault again at each start. The cells hold only its address, a token that reads one vault, and the names of the items.
