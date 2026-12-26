@@ -79,6 +79,7 @@ import { ensureWatcher } from './job-watcher.mjs';
 import { readMain, lookMain, isRepair, redWhy, noteMain, nextMainLook, offRepos, LOOK_GAP_MS } from './main-red.mjs';
 import { handTurn, handRepairs, turnHolder, repairTicket, urgentTicket as urgentByTree } from './merge-turn.mjs';
 import { auditWrites } from './write-audit.mjs';
+import { sleep } from './time.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
 // seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
@@ -95,13 +96,17 @@ export const HEAT_RISE_MS = 30_000;
 // Heat stops a running build only when the machine was hot without a break for this long (owner, 2026-12-23): live, one urgent build
 // was stopped 5 times in 12 minutes by hot spells of 2, 11 and 20 seconds. A hot verdict still holds back new starts at once.
 export const HEAT_STOP_MS = 120_000;
-// A ticket that heat stopped in the last 30 minutes is stopped again only after the others; 3 heat stops in an hour raise one alarm.
-const HEAT_RECENT_MS = 30 * 60_000, HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
+// The ticket with the fewest heat stops in the last hour is stopped first, so stops spread; 3 heat stops in an hour raise one alarm.
+const HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // The names a heat reason gives each machine: the other machine's meter may give the name the owner calls it.
 // A ticket whose runs were withdrawn this many times (a pause excepted: it stops every ticket) raises one alarm: a loop of stops and
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
 export const WITHDRAWN_ALARM = 5;
 export { THIS_MACHINE };
+// A job's wrapper holds about 100 MB each, 8 or more at once (OSS-6183): V8's young generation grows to 16 MB per half by default and its
+// collector runs helper threads, each with its own stacks. One small half and one thread keep the wrapper near the size of its code.
+export const JOB_FLAGS = ['--max-semi-space-size=1', '--single-threaded-gc'];
+export const jobArgs = (script, rest) => ['--disable-warning=ExperimentalWarning', ...JOB_FLAGS, script, ...rest];
 export const OTHER_MACHINE = 'the other machine';
 
 // Where the heat verdict is read, in order: SwarmJanitor's file, then Virama's until the swap.
@@ -175,8 +180,8 @@ export function createController(db0, cfg) {
     if (passes > 1) return p;
     // One budget for the whole first pass, counted from the start: 50 reads of 1 s each must not add up to 50 s.
     const left = Math.max(0, FIRST_PASS_MS - (Date.now() - startedAt));
-    let timer;
-    return Promise.race([p, new Promise(ok => { timer = setTimeout(ok, left); timer.unref?.(); })]).finally(() => clearTimeout(timer));
+    const nap = sleep(left, { unref: true });
+    return Promise.race([p, nap]).finally(nap.stop);
   };
   const sayFirst = what => {
     if (firstLogged) return; firstLogged = true;
@@ -344,7 +349,7 @@ export function createController(db0, cfg) {
       handle.done = done; live.set(runId, handle);
       return;
     }
-    const args = ['--disable-warning=ExperimentalWarning', JOB_PROCESS, '--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)];
+    const args = jobArgs(JOB_PROCESS, ['--db', proc.db, '--run', runId, '--engine', proc.engine, '--ttl', String(ttl)]);
     if (policy.jobKill != null) args.push('--kill-grace', String(policy.jobKill));
     if (proc.config) args.push('--config', proc.config);
     // Its own process group, so a cancel also stops what the step started (an agent, a shell).
@@ -449,21 +454,35 @@ export function createController(db0, cfg) {
   }
 
   // One entry for each stop of a run, on its ticket (key saved:<run>:<n>): what the save of a stopped run did (adapters/agent/save-work.mjs).
-  // A save that was not whole writes none (the folder is kept and the sweep saves again); a second save of the same stop writes none.
+  // A save that was not whole writes none: it throws, so the folder is kept, the saved:<run> alarm is raised and the sweep saves again.
+  // A second save of the same stop writes none.
   // A run with no worktree and no folder has no work to keep: its save is an empty whole one (a run that is done has none to write).
   const NOTHING = { head: null, files: [], leftOut: [], kept: null, commits: [], whole: true };
   function recordSaved(r, saved, cause) {
-    if (saved === null && r.state !== 'done') saved = NOTHING;
+    if (saved === null && r.state !== 'done') {
+      // The run's own end already saved and removed the folder: its result stands in for the sweep's empty one.
+      try { saved = JSON.parse(db.kv(`finished:${r.id}`) ?? 'null'); } catch { saved = null; }
+      saved ??= NOTHING;
+    }
     // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
-    if (!saved?.whole && !saved?.record) return;
+    if (!saved) return;
+    if (!saved.whole && !saved.record) {
+      const left = (saved.files ?? []).filter(f => f.where === 'failed').map(f => f.path).slice(0, 5).join(', ');
+      throw Object.assign(new Error(`the work of ${r.id} could not be saved whole${saved.kept ? `; its folder ${saved.kept} is kept` : ''}${left ? `: ${left}` : ''}`), { saved });
+    }
     const sig = JSON.stringify([saved.head, saved.files, saved.leftOut, saved.job ?? null, saved.whole]);
-    if (db.kv(`savedSig:${r.id}`) === sig) return;
+    // The same work saved again is written once for each stop: a run saved, resumed and stopped again needs a whole save after that stop.
+    if (db.kv(`savedSig:${r.id}`) === sig) {
+      const cut = db.entries(r.ticket, 'stopped').filter(e => e.body?.run === r.id).reduce((m, e) => Math.max(m, e.at), -Infinity);
+      if (db.entries(r.ticket, 'saved').some(e => e.body?.run === r.id && e.body.whole === true && e.at >= cut)) return;
+    }
     const n = db.raw.prepare('SELECT count(*) c FROM entries WHERE ticket=? AND key LIKE ?').get(r.ticket, `saved:${r.id}:%`).c + 1;
     const end = r.ended ?? db.now(), by = r.withdrawn_by;
     db.addEntry({ ticket: r.ticket, kind: 'saved', key: `saved:${r.id}:${n}`, body: { run: r.id, cause: cause ?? (by ? `withdrawn:${by}` : r.end_reason ?? r.state), head: saved.head, files: saved.files, leftOut: saved.leftOut, kept: saved.kept, commits: saved.commits,
       machine: saved.machine ?? hostname(), minutes: Math.round(Math.max(0, end - (r.started ?? end)) / 6000) / 10, tokens: r.tokens ?? 0, whole: saved.whole === true,
       ...(saved.remote && { remote: saved.remote }) } });
     db.kv(`savedSig:${r.id}`, sig);
+    db.kvDelete(`finished:${r.id}`);
   }
   // A run that goes on under its own id (a shutdown, a restart, a crash) keeps its worktree: the commit, the copies and the entry only.
   async function saveKept(r, cause) {
@@ -699,13 +718,14 @@ export function createController(db0, cfg) {
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
-  function withdraw() {
+  async function withdraw() {
     // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
     // planState, L.seat): it stops no build that was started past it. The order is the plan at the Settings slots: heat stops a run
     // only on its own machine, below.
     const far = adapters.agent?.remoteSlots ?? null;
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps(), longestOf: t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs) });
     const fresh = idealPlan(db, { ...cooled(inMode('live')), seat }), order = fresh.picks.map(p => p.ticket.id), keep = new Set(order);
+    await gap('withdraw-plan'); // the plan above is one read of the board; the parts below each read it again
     const checking = checkingRuns(db);
     const moves = mover();
     // A run that no plan stops: one with a pull request that finishes, an outcome's side work, or one whose agent work is over.
@@ -721,6 +741,7 @@ export function createController(db0, cfg) {
     {
       const running0 = new Set(db.runsIn('running', 'interrupted').map(r => r.ticket));
       const longest = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs), total = layoutOf(lanes, slots, pools).total;
+      await gap('withdraw-starts');
       const starts = new Set(schedule(db, { ...heated(layoutOf(lanes, slots, pools)), seat: seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }), extra: burstExtra() }).map(p => p.ticket.id));
       const mayFar = seats(db, { remote: far, total, held: farWas, caps: caps(), longestOf: longest }).far;
       for (const p of fresh.picks) if (fresh.urgent.has(p.ticket.id) && !running0.has(p.ticket.id) && !starts.has(p.ticket.id)) needs.push({ far: mayFar(p.ticket) });
@@ -769,13 +790,14 @@ export function createController(db0, cfg) {
     // never stopped for heat here, nor one here for heat there, nor one on a Railway cell.
     const at = cells(db), m = machineSlots(), now = db.now();
     const heatStops = id => db.entries(id, 'stopped').filter(e => e.body.reason === 'heat');
-    const lastIn = (id, ms) => heatStops(id).some(e => e.at >= now - ms);
+    const stopsIn = (id, ms) => heatStops(id).filter(e => e.at >= now - ms).length;
+    for (const a of db.alarms()) if (a.key.startsWith('heat:') && a.ticket && stopsIn(a.ticket, HEAT_ALARM_MS) < HEAT_ALARM_STOPS) db.clearAlarm(a.key); // the stops aged out: the alarm recovers, and a new burst raises it again
     const priorityOf = r => { const p = db.ticket(r.ticket)?.priority ?? 0; return p === 0 ? 5 : p; };
     const sustained = h => h.since != null && h.last - h.since >= heatStopMs;
     for (const [h, runs, cap, name] of [[here, at.local, m.localCap, THIS_MACHINE], [there, far ? at.remote : [], m.remoteCap, farMeter?.name ?? OTHER_MACHINE]]) {
       let over = runs.length - cap;
       if (h.cap == null || over <= 0 || !sustained(h)) continue;
-      const first = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: lastIn(r.ticket, HEAT_RECENT_MS), p: priorityOf(r) }))
+      const first = runs.filter(r => r.state === 'running' && !stays(r, db.ticket(r.ticket) ?? {})).map(r => ({ r, urgent: priorityOf(r) === 1, recent: stopsIn(r.ticket, HEAT_ALARM_MS), p: priorityOf(r) }))
         .sort((a, b) => a.urgent - b.urgent || a.recent - b.recent || b.p - a.p || b.r.started - a.r.started || (a.r.id < b.r.id ? 1 : -1));
       for (const { r } of first) {
         if (over <= 0 || !sustained(h)) break;
@@ -931,12 +953,13 @@ export function createController(db0, cfg) {
     await gap('events');
     db.board(); // the tick's view of the board: its ticket, children and stop-sign lookups read it until a write changes the board
     readEvents();
+    await gap('adopted');
     holdAdopted();
     await slow('meter', readFar); // the other machine's meter: its hot or cool verdict (checkHeat) and its load guard (farHeld)
     await gap('heat');
     checkHeat(); // before the withdraw plan: a hot reading stops the runs over the cap on this same tick
     await gap('withdraw');
-    withdraw();
+    await withdraw();
     // A run left waiting on a ticket the tracker stopped is cancelled: no job holds it, so it ends now. A closed ticket is not:
     // the engine's own pull request closes it on merge, and the run must still read the merge and finish its last steps. A report
     // run is not: it writes the stopped outcome's short report, and waits only to write it again.
@@ -1009,7 +1032,21 @@ export function createController(db0, cfg) {
     // No resume while the disk is short: a job that died on a full disk would only die again.
     const resumeRoom = roomOnDisk();
     if (resumeRoom) log(`${resumeRoom}, no resumes`);
-    for (const r of db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now())) {
+    // A run found as running with a lapsed claim (a hard stop) still counts as a local cell, so the slot check of a resume would see
+    // every such run as holding one. Each is first saved and made interrupted, which frees its count; the pass below then lets back only
+    // as many as the machine has slots, and the others wait in the line with their reason (live, 2026-12-25: 7 runs of 1 local slot).
+    const cutLapsed = new Set();
+    if (!resumeRoom && !grace) {
+      for (const r of db.runsIn('running').filter(r => r.claim_until < db.now() && !live.has(r.id))) {
+        if (db.runSteps(r.id).length) db.cutRun(r.id, 'engine-killed');
+        await saveKept(r, 'engine-killed'); // before anything else touches its folder
+        if (reapJob(r)) log(`${r.id} earlier job killed on takeover`);
+        if (db.moveRun(r.id, ['running'], 'interrupted')) cutLapsed.add(r.id);
+      }
+    }
+    // The run that was already on this machine goes first; a run placed on the other machine keeps its place and asks no local cell.
+    const lapsedFirst = db.runsIn('interrupted', 'running').filter(r => r.state === 'interrupted' || r.claim_until < db.now()).sort((a, b) => Number(isAway(db, a.id)) - Number(isAway(db, b.id)));
+    for (const r of lapsedFirst) {
       if (resumeRoom) break;
       if (grace && r.state === 'running') continue;
       if (live.has(r.id)) {
@@ -1020,7 +1057,7 @@ export function createController(db0, cfg) {
         continue;
       }
       if (db.runSteps(r.id).length) db.cutRun(r.id, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // a job that died: the cut is written when the engine finds it
-      await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
+      if (!cutLapsed.has(r.id)) await saveKept(r, r.state === 'interrupted' ? 'engine-shutdown' : 'engine-killed'); // before anything else touches its folder
       const cut = r.state === 'interrupted' ? db.runSteps(r.id).filter(s => s.state === 'running').at(-1) ?? null : null;
       let again = r.state === 'interrupted' ? placedAgain(r, cut) : 'kept';
       if (again === 'kept' && r.state === 'interrupted') again = await placedAway(r, cut);
@@ -1033,7 +1070,7 @@ export function createController(db0, cfg) {
       // The job of an earlier engine process (after a handoff or a restart) may still be alive and writing in the
       // worktree: its group stops before the new job starts.
       if (r.state === 'running' && reapJob(r)) log(`${r.id} earlier job killed on takeover`);
-      if (r.state === 'interrupted') { db.interruptSteps(r.id); saidResume(r, 'interrupted'); }
+      if (r.state === 'interrupted' && !cutLapsed.has(r.id)) { db.interruptSteps(r.id); saidResume(r, 'interrupted'); }
       launch(r.id); started++;
     }
     // A waiting run resumes only when what it waits for came: its retry time, an answer, or an event its wait names on its
@@ -1050,7 +1087,10 @@ export function createController(db0, cfg) {
     else if (!waits.some(lost) && login) db.clearAlarm(CLAUDE_LOGIN_KEY);
     if (waits.some(broke) && !credit) db.alarm({ key: CLAUDE_CREDIT_KEY, text: CLAUDE_CREDIT_ALARM, cause: 'no-credit' });
     else if (!waits.some(broke) && credit) db.clearAlarm(CLAUDE_CREDIT_KEY);
-    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o)); // a remote job's fault is its ticket's alone
+    // A fault of a GitHub token pool has its own alarm (engine:config:github-pool, src/github-kernel.mjs), which ends when a lent token works:
+    // counted here too, the outage text changed with each count and raised again while nothing recovered.
+    const poolFault = o => /GitHub token pool/.test(String(o?.error ?? ''));
+    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o) && !poolFault(o)); // a remote job's fault is its ticket's alone
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;
@@ -1219,12 +1259,14 @@ export function createController(db0, cfg) {
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
     const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
+    await gap('clears');
     try {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...SIDE_JOBS]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
+    await gap('plan');
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
@@ -1777,15 +1819,14 @@ export function createController(db0, cfg) {
   async function shutdown({ grace = pol('grace') } = {}) {
     stopping = true;
     for (const h of live.values()) if (h.child) signal(h.child, 'SIGTERM', false);
-    let timer;
-    const timeout = new Promise(ok => { timer = setTimeout(ok, grace); timer.unref?.(); });
+    const timeout = sleep(grace, { unref: true });
     await Promise.race([settle(), timeout]);
-    clearTimeout(timer);
+    timeout.stop();
     for (const [id, h] of live) {
       if (h.child) signal(h.child, 'SIGKILL', true);
       if (db.moveRun(id, ['running'], 'interrupted')) { const r = db.run(id); if (r) await saveKept(r, 'engine-shutdown'); }
     }
-    await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), new Promise(ok => setTimeout(ok, 2000).unref())]);
+    await Promise.race([Promise.all([...live.values()].filter(h => h.child).map(h => h.done)), sleep(2000, { unref: true })]);
     return { left: live.size };
   }
 

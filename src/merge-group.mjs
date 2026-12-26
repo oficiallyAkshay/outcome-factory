@@ -8,6 +8,7 @@
 // split in two and each half is checked, until the one that fails is alone; it goes back to its build with the log, the rest merge.
 // A pull request that conflicts with the group is left out and goes on in the usual way (a turn, then an update of its branch).
 import { mergeTurn, waiting } from './merge-turn.mjs';
+import { sleep } from './time.mjs';
 
 export const GROUP_MAX = 8;
 export const GROUP_HOLD_MS = 15000; // a holder that waits for others to reach their merge looks again after this long
@@ -30,7 +31,7 @@ async function green(hub, w) {
 // failed alone, { on: 'group', check, size } while a group that holds it is checked, or null when it is in no group.
 // `behind`: the repository asks for branches up to date, and this one is not. `clash`: it does not ask, and main changed a file of this one.
 // `mayStart` says whether a new group may be checked now (not on a red main).
-export async function groupTurn(db, hub, run, ticket, { behind, clash = false, mayStart = async () => true, pause = ms => new Promise(ok => setTimeout(ok, ms)) }) {
+export async function groupTurn(db, hub, run, ticket, { behind, clash = false, mayStart = async () => true, pause = sleep }) {
   if (!hub.groupOpen) return null;
   const landed = db.meta(`landed:${run}`);
   if (landed) return { landed };

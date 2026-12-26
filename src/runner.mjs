@@ -11,7 +11,7 @@ import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, loo
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
-import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct } from './choice-rules.mjs';
+import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { previewLack } from './preview.mjs';
@@ -535,6 +535,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             if (refuse(`move-to:${at}${redoTag()}`, `You ended with status moved, but ${why}. The repositories are: ${known.join(', ') || 'none'}. Give "repo" as one of them, or end with another status. Send the whole RESULT line again.`)) continue;
             return failStep(db, run, sid, Object.assign(new Error(`the agent moves the ticket and ${why}`), { kind: 'fatal', shape: true }), rules.classes);
           }
+          // A move straight back to the repository the ticket just left is refused: noted once on the card, and one question names both.
+          if (bounceOf(db, ticket, to)) {
+            const here = db.ticket(ticket.id)?.repo ?? ticket.repo;
+            db.addEntry({ ticket: ticket.id, kind: 'note', key: `move-refused:${ticket.id}:${to}:${here}`, body: { text: `A move back to ${to} was refused: the ticket moved from ${to} to ${here} and nothing has changed since. It stays in ${here}.` } });
+            const q = { text: `Which repository owns this work: ${here} or ${to}?`, body: `The ticket moved from ${to} to ${here}, and the run there said ${to} owns the work. The two steps point at each other, so the move back was refused and the ticket stays in ${here}.\nMove it to ${to} and it starts again there. Keep it in ${here} and it starts again here.`,
+              choices: [{ label: `Keep it in ${here}`, description: `The ticket stays in ${here} and starts again there.` }, { label: `Move it to ${to}`, description: `The ticket moves to ${to} and starts again there; the move is allowed once.` }],
+              class: 'owner', suggestion: `Keep it in ${here}`, evidence: [`The ticket moved from ${to} to ${here}; the next run asked to move it back.`] };
+            const r = await askBlocked(db, Object.assign(new Error('the move back was refused'), { kind: 'fatal', blocked: true, question: q }), { run, sid, at, step, ticket, adapters, rules, refuse, dirOf, choicesHeld, memo, runbook, outputs });
+            if (r.again) continue;
+            return r;
+          }
           // An open pull request of this run is followed to its merge first (or closed, when the step says its work is not wanted):
           // the move is applied once it has merged, so the ticket never leaves a pull request with nothing that arms it (OSS-5254).
           const open = await openPull(db, { run, ticket, adapters, scope });
@@ -640,8 +651,20 @@ async function applyRepoMove(db, { run, sid, ticket, to, reason, adapters }) {
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `repo-label:${ticket.id}:${to}`, body: { text: `The ticket now has the repo:${to} label.` } });
   db.addEntry({ ticket: ticket.id, kind: 'note', key: `moved:${run}:${sid}`, body: { text: `Moved from ${ticket.repo ?? 'no repository'} to ${to}${reason ? `: ${String(reason).slice(0, 500)}` : ''}` } });
   db.setStep(run, sid, 'done', { movedTo: to });
+  db.meta(`lastmove:${ticket.id}`, JSON.stringify({ from: cur.repo ?? ticket.repo ?? null, to, said: said(db, ticket.id) }));
   return { state: 'withdrawn', step: sid, moved: to, by: 'moved' };
 }
+
+// The ticket just moved from `to` into its repository and nothing since came from a person (an answer or a cancel): a move straight
+// back would bounce it between two repositories, one stop and one new run each time (OSS-5752: six bounces in 12 minutes).
+function bounceOf(db, ticket, to) {
+  let last;
+  try { last = JSON.parse(db.meta(`lastmove:${ticket.id}`) ?? 'null'); } catch { last = null; }
+  if (!last || last.from !== to || last.to !== (db.ticket(ticket.id)?.repo ?? ticket.repo)) return null;
+  return said(db, ticket.id) > (last.said ?? 0) ? null : last;
+}
+// How many answers and person entries the ticket holds: a move is allowed again once one is added after a move.
+const said = (db, id) => db.entries(id, 'answer').length + db.entries(id, 'person').length;
 
 // A wait step: done (null), or the run waits, goes back to an agent step or fails (the result).
 async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy }) {
@@ -935,6 +958,8 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (refuse(`ask-settled:${at}:${db.entries(ticket.id, 'question').length}`, askSettled(q.text, settled))) return AGAIN;
     return failStep(db, run, sid, Object.assign(new Error(`the blocked agent asked again what is settled: ${settled.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
   }
+  // A question to skip a commit or push check, a hook or a key scan is never decided by the engine: the run gets it back once.
+  if (step.kind === 'agent' && skipsCheck(q) && refuse(`ask-skip-check:${at}`, `${SKIP_BACK} Your question was: ${q.text.slice(0, 1500)}`)) return AGAIN;
   // A choice that has the engine act on the branch gets the question back once, and the step runs here from then on: the
   // rewrite it asks for is the build's own work, and only this machine lets its push land (src/choice-rules.mjs engineAct).
   const acts = step.kind === 'agent' ? engineActs(q) : [];
@@ -1097,13 +1122,14 @@ function movingConflict(db, ticket, run, sid) {
 function failStep(db, run, sid, e, classes) {
   const error = errorText(e), kind = kindOf(e), cls = classOf(e?.class, classes), failed = e?.failed;
   const cause = e?.faultCause ?? null, shape = !!(e?.shape || e?.reask); // an answer of the wrong shape sent back already: its repeat asks on this ticket alone
+  const named = Number.isFinite(e?.retryAt) && e.retryAt > db.now() ? e.retryAt : null; // the next-try time the fault names: a retry waits for it
   db.setStep(run, sid, 'failed', { error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}) });
   // The record of the cause, from the same diagnosis the failure path reads next (src/diagnose.mjs); a record that cannot be written
   // never stops the failure: one alarm says so (src/fault-record.mjs).
   let ticket = null, found = null;
   try { ticket = db.run(run)?.ticket; found = diagnose(db, { ticket, run, sid, error, kind, class: cls, failed, shape, cause }); } catch { /* recorded as unknown */ }
   recordFailedStep(db, { ticket, run, sid, e, found });
-  return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}) };
+  return { state: 'failed', step: sid, error, kind, class: cls, ...(failed ? { failed } : {}), ...(shape ? { shape } : {}), ...(cause ? { cause } : {}), ...(named ? { retryAt: named } : {}) };
 }
 
 // Send a run back to an earlier step with an instruction for its agent; the steps from there on run again in the same worktree.
@@ -1188,7 +1214,7 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 // agent suggested. After the last, it is an engine cause: { found } goes to actOn, which files one fix (fileFix) or, with nowhere to file or
 // a fix already filed for this step, holds the step and asks nothing. Still asked at once: a failure in an owner class and an outbound
 // screen stop the owner answered Stop (those are not retried). Returns { res } for a retry.
-function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }, policy) {
+function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, retryAt: named }, policy) {
   // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
   if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
@@ -1197,7 +1223,7 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls }
       ? { found: { where: 'engine', kind: 'unfinished', cause: `The agent ended the step as failed ${n + 1} times. It ran again ${n} times with what it tried, and could not finish. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}` } }
       : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
   }
-  const retryAt = db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax);
+  const retryAt = Math.max(db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax), Number.isFinite(named) ? named : 0); // never before the time the fault names
   db.tx(() => {
     recordHandled(db, { ticket, sid }, 'retry', { run, n: n + 1, retryAt });
     db.addEntry({ ticket, kind: 'finding', key: `unknown:${run}:${sid}:${n + 1}`, body: { run, step: sid, error: String(error ?? '').slice(0, 2000), retryAt } });
@@ -1275,7 +1301,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
       const adapters = engine.adapters?.tracker ? { ...engine.adapters, tracker: engine.adapters.tracker.forDb?.(db) ?? engine.adapters.tracker } : engine.adapters;
       // The break is diagnosed from the run's record first (src/diagnose.mjs): an engine cause files a fix and waits on it, a known
       // fix runs, and only a cause in his classes, or none found, asks him; his question names the cause, and a fault sent back once by name.
-      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape, cause: res.cause };
+      const at = { ticket: ticket.id, run: runId, sid, error: res.error, kind: res.kind, class: res.class, failed: res.failed, shape: res.shape, cause: res.cause, retryAt: res.retryAt };
       // No cause found: the step runs again after a growing wait, and after unknownTries the fault files a fix like an engine cause.
       recordFail(db, at); // stored before anything handles it
       let found = diagnose(db, at);
@@ -1321,7 +1347,11 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
   if (['done', 'failed', 'cancelled'].includes(res.state)) {
-    try { await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket }); }
+    try {
+      // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
+      const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });
+      if (saved && res.state !== 'done') db.kv(`finished:${runId}`, JSON.stringify(saved));
+    }
     catch (e) { log(`${runId} worktree not removed: ${e.message ?? e}`); }
   }
   log(`${ticket.id} ${res.state}`);

@@ -48,7 +48,7 @@ for (const [name, body] of [['Stop with words', { choice: 'Stop', text: 'Keep th
 }
 
 test('every no with words goes back, past the step redo count', async () => {
-  const { db, go, reply } = world([MAKE, { id: 'arm', kind: 'code', run: 'github.pr.arm' }], { hub: { armMerge: async () => 'armed' } });
+  const { db, go, reply } = world([MAKE, { id: 'arm', kind: 'code', run: 'github.pr.arm' }], { hub: { armMerge: async () => 'armed' }, act: () => ({ status: 'done', result: 'The page header shows a new colour.', attachments: ['look.png'] }) });
   db.upsertTicket({ id: 'T-1', source: 's', title: 'Change the page', job: 'build', intent: 'open', roles: ['owner-review'] });
   db.setPr('r', 7);
   await go();
