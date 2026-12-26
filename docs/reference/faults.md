@@ -59,7 +59,7 @@ A fix is never closed as confirmed while one of the first three holds: the close
 
 ## A fix stays open after its merge
 
-A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says "Part of", not "Closes". The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
+A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says that the ticket stays open until the fault is shown gone. The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
 
 ## faults --reports
 
