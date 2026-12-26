@@ -45,8 +45,6 @@ function isNetworkFault(e) {
 export const ARCHIVED_TEXT = /repository was archived|archived so it is read-only/i;
 // GitHub's refusal of a rebase merge for a branch it cannot replay (one that holds a merge commit with resolved conflicts).
 export const NO_REBASE_TEXT = /(can'?t|cannot) be rebased/i;
-// GitHub's refusal of a merge for a pull request still marked a draft.
-export const DRAFT_TEXT = /pull request is still a draft/i;
 // GitHub's refusal of one pull request's merge: its words end with the mutation's name. It is that ticket's own fault, never
 // the server's, so it holds no other run (live, 2026-12-22: "This branch can't be rebased (mergePullRequest)" held every start).
 export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMerge)\)/.test(msg(e)) || NO_REBASE_TEXT.test(msg(e));

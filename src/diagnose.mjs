@@ -24,11 +24,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
-<<<<<<< HEAD
 import { ARCHIVED_TEXT } from './error-kind.mjs';
-=======
-import { NO_REBASE_TEXT, ARCHIVED_TEXT, DRAFT_TEXT } from './error-kind.mjs';
->>>>>>> origin/main
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { handledSince, recordHandled } from './step-fails.mjs';
 
@@ -99,21 +95,6 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
-<<<<<<< HEAD
-=======
-  if (DRAFT_TEXT.test(text)) return { where: 'engine', kind: 'pr-draft', cause: `The pull request is still a draft and stays one after the engine marked it ready for review, so GitHub refuses the merge: ${text.slice(0, 300)}.` };
-  if (NO_REBASE_TEXT.test(text)) {
-    const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
-    const sent = Math.max(db.entrySeq(noRebaseKey(run)), ...db.keyed(`${noRebaseKey(run)}:engine:`).map(x => db.entrySeq(x.key)));
-    if (!sent) return { where: 'rebase', kind: 'no-rebase', cause: refused };
-    const ours = db.keyed(settledMergeKey(run)).find(x => db.entrySeq(x.key) > sent);
-    return ours
-      ? { where: 'rebase', kind: 'no-rebase', owner: `${noRebaseKey(run)}:engine:${ours.key.slice(settledMergeKey(run).length)}`, cause: `${refused}. The merge commit ${String(ours.body?.commit ?? '').slice(0, 12)} is the engine's own: it merged main into the branch after the build's send-back` }
-      : { where: 'engine', kind: 'no-rebase', cause: `${refused}. The build was sent back once to make the branch one commit on top of main, and GitHub still refuses the merge.` }; // a second refusal is the engine's: a fix ticket, never a question
-  }
-  if (NOT_ON_MAIN.test(text)) return { where: 'rebase', kind: 'not-on-main', cause: `The branch does not build on the newest main, so nothing was pushed: ${text.slice(0, 300)}` };
-  if (UPDATE_CONFLICT.test(text)) return { where: 'rebase', kind: 'update-conflict', cause: `The pull request branch cannot be brought up to date with main because it conflicts: ${text.slice(0, 300)}` };
->>>>>>> origin/main
   return null;
 }
 
