@@ -188,7 +188,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       // An answer on another ticket reaches this ticket's agent as its own instruction.
       if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
       // "Try again" on a step that sends work back to an agent step (onConflict, onFail) starts a new agent round with the failure and his
-      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds (owner, 2026-12-10).
+      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds.
       const back = step.onConflict ?? step.onFail;
       if (back && !failure.failed) {
         const r = redo(db, { run, runbook, ticket, step, sid, scope, to: back, owner: `redo:${run}:${sid}:retry:${said.where.ticket}:${said.where.round}`,

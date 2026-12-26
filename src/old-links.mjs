@@ -1,10 +1,10 @@
-// Turn each open link between tickets of two outcomes into one link between the outcomes (owner, 2026-12-20): such links were made
+// Turn each open link between tickets of two outcomes into one link between the outcomes: such links were made
 // before the doors refused them (src/ring.mjs crossingOf), or made by a tracker move to another parent (fixCrossings, run by the
 // controller after such a move). A second run finds nothing to do.
 // planCrossingFix reads a ticket list and says what to change; applyCrossingFix makes those changes through the engine's own blockers
 // route, so the tracker and the board are written together and the route's loop checks run again.
 // A link with the fix outcome (`home`, config filing.alarms.under) at an end of its outcome link is never turned into an outcome link
-// (owner, 2026-12-21): moveNits moves the ticket under it to the other outcome (src/wait-link.mjs), and the ticket link stays there.
+//: moveNits moves the ticket under it to the other outcome (src/wait-link.mjs), and the ticket link stays there.
 import { crossingOf, crossingText, crossingAdvice, homeLink, ringOf, ringText } from './ring.mjs';
 import { httpError } from './http-error.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
@@ -103,7 +103,7 @@ export async function setBlockers(db, tracker, id, { add = [], remove = [] }, ho
     // A link between tickets of two outcomes is refused: the outcomes link instead (src/ring.mjs crossingOf).
     const link = crossingOf(all, t.id, x);
     if (link) throw httpError(400, crossingText(t.id, x, link, home), { code: 'crossing', details: { link } });
-    // The fix outcome never takes an outcome link, either way (owner, 2026-12-21): the ticket goes in the outcome that needs it.
+    // The fix outcome never takes an outcome link, either way: the ticket goes in the outcome that needs it.
     const homed = homeLink(all, t.id, x, home);
     if (homed) throw httpError(400, `${t.id} cannot wait on ${x}: ${crossingAdvice(homed, home)}`, { code: 'crossing', details: { link: homed } });
     all = all.map(y => (y.id === t.id ? { ...y, blockers: [...y.blockers, x] } : y));

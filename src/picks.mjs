@@ -1,6 +1,6 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
-// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
+// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end.
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo, needsOwner }) and from nothing in
 // its prose.
 import { fileTree } from './outcome-file.mjs';
@@ -168,7 +168,7 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
 
 // Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label. An answer may name a
 // finding by its label or by its old slug; keys are returned. A label with a comma in it is read whole.
-// none: the owner said "None of these". unread: the answer named no finding and no words to file, so nothing is decided yet.
+// none: the owner picked the none choice. unread: the answer named no finding and no words to file, so nothing is decided yet.
 export function picksOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const picks = question?.picks ?? [];
@@ -182,7 +182,7 @@ export function picksOf(question, a) {
     return t.split(/[;\n,]+/);
   });
   const tokens = pieces.map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
-  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick (owner, 2026-12-16).
+  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick.
   const words = pieces.filter(v => !names.has(String(v ?? '').toLowerCase().trim()) && /[\p{L}\p{N}]/u.test(v)).map(v => v.trim()).join('\n');
   if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false, words };
   const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;
