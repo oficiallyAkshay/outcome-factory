@@ -20,7 +20,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, recordSkips, fileUndone, filedBefore, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, filedBefore, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -344,7 +344,7 @@ async function undoneBack(c) {
   c.undone = { self, skips, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
   if (!all.length) return GO;
   const held = await hold(c);
-  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part), filedBefore(c.db, self.id)), (runs.length || own.length) && LOOK_BACK(runs, own)].filter(Boolean).join(' ');
+  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part), filedBefore(c.db, self.id)), (runs.length || own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self))].filter(Boolean).join(' ');
   // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
   // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
   const redos = redosOf(c.db, c.ticket.id, c.run);
