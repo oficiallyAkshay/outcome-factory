@@ -6,7 +6,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ticketOfPull } from './pull-record.mjs';
 import { hookSources } from '../adapters/hooks.mjs';
 import { SCHEMAS } from './schema.mjs';
-import { backoff } from './runner.mjs';
+import { backoff, withDeadline } from './runner.mjs';
 import { fileOffTracker } from './off-tracker.mjs';
 import { tellStuckProofs } from './proof-schedule.mjs';
 import { inTick } from './outbound.mjs';
@@ -155,9 +155,14 @@ export function trackerHealth(db) {
 // next waits, doubling per failure in a row. With webhooks registered (hooked), the pull is a slow fallback.
 // The first turn of an engine waits at most this long for the tracker pull.
 export const FIRST_PULL_MS = 3000;
+// Every later turn waits at most this long for a pull that is still open, then the tick goes on from the stored state. A pull whose
+// answer never came held the loop until a restart (live, 2026-12-26: twice in 20 minutes).
+export const PULL_WAIT_MS = 30_000;
+// A read of the tracker still open after this long has failed: the next one is made after the usual wait, and a late answer is dropped.
+export const PULL_LOST_MS = 10 * 60_000;
 const PULLS = new WeakMap(), FIRST = new WeakSet(), CHECKED = new WeakSet();
 export function pullAndTick(b, opts) { return inTick(b.db, () => tickOnce(b, opts)); } // every outbound call of the turn that ends moves the stalled clock (src/outbound.mjs)
-async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true } = {}) {
+async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { warn = m => console.error(m), pull: pulls = true, waitMs = PULL_WAIT_MS, lostMs = PULL_LOST_MS } = {}) {
   const pull = trackerHealth(db)?.pull;
   const D = SCHEMAS.config.properties, due = !hooked || Date.now() - (pull?.ok ?? 0) >= (cfg.webhooks?.fallbackMinutes ?? D.webhooks.properties.fallbackMinutes.default) * 60_000;
   const wait = pull?.failures ? backoff(pull.failures + 1, (cfg.pullBackoffSeconds ?? D.pullBackoffSeconds.default) * 1000, (cfg.pullBackoffMaxMinutes ?? D.pullBackoffMaxMinutes.default) * 60_000) : 0;
@@ -169,20 +174,22 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
   if (pulls && adapters.tracker && due && !backedOff && !saving) {
     // The read position moves in the transaction that stores the events, so a crash between the two replays or loses none.
     // The first turn of an engine does not wait for a slow pull: the tick starts and resumes from the stored state, and the pull ends
-    // beside it and wakes the controller. A pull still open when the next turn comes is waited for, never made twice (OSS-4916).
+    // beside it and wakes the controller. A pull still open when the next turn comes is waited for (PULL_WAIT_MS), never made twice (OSS-4916).
     const reads = async () => {
-      try { const pulled = await refusable('tracker-pull', () => adapters.tracker.pull(db)); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
+      try { const pulled = await refusable('tracker-pull', () => withDeadline(() => adapters.tracker.pull(db), lostMs, 'the read')); if (pulled !== SKIPPED) { db.tx(() => { for (const ev of pulled) db.addEvent(ev); pulled.commit?.(); }); record(db, 'pull'); } } catch (e) { warn(`tracker pull failed: ${e.message}`); const n = record(db, 'pull', e); faults?.connect(adapters.tracker.name, n, e); }
       // After each read: a board ticket that is not in the tracker is filed there and its copy closed (src/off-tracker.mjs).
       // Once per engine start: an open ticket the tracker holds closed (closed while the engine was down) closes here. A normal tick adds no read.
       if (!CHECKED.has(db) && typeof adapters.tracker.closedAmong === 'function') {
-        try { const found = await refusable('tracker-pull', () => adapters.tracker.closedAmong(db)); if (found !== SKIPPED) { CHECKED.add(db); db.tx(() => { for (const ev of found) db.addEvent(ev); }); } } catch (e) { warn(`closed tickets not checked: ${e.message}`); }
+        try { const found = await refusable('tracker-pull', () => withDeadline(() => adapters.tracker.closedAmong(db), lostMs, 'the read')); if (found !== SKIPPED) { CHECKED.add(db); db.tx(() => { for (const ev of found) db.addEvent(ev); }); } } catch (e) { warn(`closed tickets not checked: ${e.message}`); }
       }
-      try { await fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
+      try { await withDeadline(() => fileOffTracker(db, adapters.tracker, { prefix: adapters.agent?.branchPrefix }), lostMs, 'the check'); } catch (e) { warn(`tickets not in the tracker not checked: ${e.message}`); }
     };
     let open = PULLS.get(db);
     if (!open) { open = reads().finally(() => { PULLS.delete(db); db.wake?.(); }); PULLS.set(db, open); open.catch(() => {}); }
-    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); const nap = sleep(FIRST_PULL_MS, { unref: true }); await Promise.race([open, nap]).finally(nap.stop); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
-    else await open;
+    const first = !FIRST.has(db), t0 = Date.now(); FIRST.add(db);
+    const nap = sleep(first ? FIRST_PULL_MS : waitMs, { unref: true });
+    await Promise.race([open, nap]).finally(nap.stop);
+    if (PULLS.get(db) === open) console.log(new Date().toISOString(), `${first ? 'first pull' : 'tracker pull'} still running after ${Date.now() - t0} ms: the tick goes on from the stored state`);
   }
   tickProgress(db);
   const started = await ctl.tick();
