@@ -15,6 +15,7 @@ export const WITH_ENGINE = {
   '/api/tickets/:id/ci': 'it asks GitHub for the checks of the pull request',
   '/api/statuses': 'it asks the tracker for its statuses',
   '/api/cells': 'it reads the other machine (its guard) before it answers',
+  '/api/cells/unexplained': 'it reads the other machine (its guard) before it answers',
   '/api/phone': 'it asks the tailscale tool',
   '/api/filing': 'it asks the tracker for its labels',
   '/api/filing/check/:outcome': 'it asks the tracker for its labels',

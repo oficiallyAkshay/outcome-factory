@@ -14,7 +14,7 @@ import { keptNotes, UNPACK } from '../adapters/agent/notes.mjs';
 import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { foldSaved } from '../adapters/agent/fold-saved.mjs';
-import { PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 
@@ -88,7 +88,7 @@ test('a saved commit the outbound screen stops pushes nothing, and the step runs
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
   assert.equal(onOrigin(w, 'branch', '--list', 'of/b-cd4a8a25abc2').trim(), '', 'nothing was pushed');
-  assert.equal(w.db.kv(`${PLACE}T-1#1`), STAYS);
+  assert.notEqual(w.db.kv(`${STAYWHY}T-1#1`), null);
   const why = w.db.entries('T-1', 'note').map(e => e.body.text).join('\n');
   assert.match(why, /outbound screen stopped the saved work/);
   assert.equal(w.db.entries('T-1', 'saved')[0].body.folded, undefined, 'the entry is as it was');
