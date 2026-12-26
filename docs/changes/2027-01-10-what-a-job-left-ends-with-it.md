@@ -1,0 +1,1 @@
+What a job left running ends with the job. A script an agent put in the background could run on for an hour after its job, on a Mac or a cell, and keep the machine too busy for new work. The receiver now ends it when the job ends. The cell version is 5.
