@@ -73,7 +73,7 @@ export function serial(onError = () => {}) {
 
 // The engine alarm pair and its recovery count live in a leaf, so an adapter can raise one (src/engine-alarm.mjs).
 export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } from './engine-alarm.mjs';
-import { fault, healed } from './engine-alarm.mjs';
+import { fault, faultSoon, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
 import { sleep } from './time.mjs';
@@ -107,6 +107,9 @@ export function restartNeeded(db, keys) {
     for (const k of keys) if (!db.alarmed(`engine:restart:${k}`).count) db.alarm({ key: `engine:restart:${k}`, text: `restart needed: ${k}` });
   } catch {}
 }
+// A tick that threw is an alarm only when the failures last (faultSoon): one failed tick (a locked database, a network blip) is
+// healed by the next good tick, and engine:tick recovered 3 times in a day with one raise each.
+export function tickFailed(db, e, now) { faultSoon(db, 'tick', e, now); }
 export function tickFinished(db) { try { db.meta('tick', db.now()); } catch { return; } healed(db, 'tick'); healed(db, 'stalled'); }
 // A phase of a tick that finished moves the clock without clearing the alarm: a long tick that still makes progress is no hung tick.
 // A tick that ends by throwing has ended too: it is no hung tick, so the clock restarts and the stalled alarm clears. It is no
