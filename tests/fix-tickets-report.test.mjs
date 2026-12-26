@@ -22,7 +22,7 @@ async function install() {
   const db = open(':memory:');
   const tracker = local({ db });
   const merged = [];
-  const github = { mergedIn: async n => (merged.push(n), { commit: SHA, version: null }), armMerge: async n => `armed ${n}` };
+  const github = { mergedIn: async n => (merged.push(n), { commit: SHA, version: null }) };
   const adapters = { tracker, github };
   const { code } = builtins(adapters);
   db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the errors', body: BODY('No crash is seen for 30 days') });
@@ -74,10 +74,10 @@ test('a finding seen on a state that holds the merged fix files a revert that me
   assert.deepEqual(db.ticket(revert.id).roles, [REVERT, 'engine'], 'a revert is the engine\'s own ticket');
   assert.match(revert.body, /Revert pull request 41 \(merge commit abc1234def\)/);
   assert.equal(revert.job, 'build');
-  // Its pull request is armed with no merge question.
+  // It passes the look with no merge question.
   db.startRun({ id: `${revert.id}#1`, ticket: revert.id, job: 'build' });
   db.setPr(`${revert.id}#1`, 42);
-  assert.equal(await code['github.pr.arm']({ db, run: `${revert.id}#1`, ticket: db.ticket(revert.id), outputs: {} }), 'armed 42');
+  assert.equal(await code['github.look']({ db, run: `${revert.id}#1`, ticket: db.ticket(revert.id), outputs: {} }), null);
   assert.equal(db.openQuestion(revert.id), null);
   const open = openAsks(db, asks);
   assert.equal(open.length, 1, 'the finding is asked again');

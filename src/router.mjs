@@ -7,14 +7,14 @@ import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate, faultFree } from './board-facts.mjs';
-import { isPrPace, isRepoFault, prTurnCause, BUDGET_WORDS } from './error-kind.mjs';
+import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
-import { turnHolder } from './merge-turn.mjs';
+import { mayLand } from './landing-step.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
 import { missingOf } from './missing.mjs';
@@ -27,13 +27,11 @@ export { signOf };
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
-// A stop sign holds it too, except a run whose pull request waits to merge (merging): that one goes on and lands.
-// merging: the run's pull request is armed to merge. It goes on behind a stop sign and in a lane that is off: it starts no new work,
-// only reads the merge and closes its ticket, and a lane turned off after the arm left such runs waiting for ever (OSS-2293, 2026-12-12).
-export function mayMove(t, B, L, { merging = false } = {}) {
+// A stop sign and a lane that is off hold it too, also a run on its way to merge: its agent is the one that merges.
+export function mayMove(t, B, L) {
   const at = B.route(t);
   const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
-  return !heldBy(t) && !!lane && (merging || modeOf(lane) === 'live') && (merging || !B.signed(t));
+  return !heldBy(t) && !!lane && modeOf(lane) === 'live' && !B.signed(t);
 }
 
 
@@ -409,10 +407,8 @@ export function checkingRuns(db) {
 
 const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
 
-// The step that opens the pull request: the work is on its branch, and what is left is one call to GitHub, so it holds no slot. New pull
-// requests go out in turns, and a run whose turn came while the one local cell was taken lost it: two waited 1 and 2 hours past
-// their turn (live, 2026-12-25).
-const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.run === 'github.pr.open' && String(id).endsWith(`${rb.id}/${s.id}`));
+// The steps of an older runbook between the agent and the merge wait do nothing now (src/steps.mjs), so they hold no slot.
+const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => ['github.push', 'github.pr.open', 'github.pr.merge'].includes(s.run) && String(id).endsWith(`${rb.id}/${s.id}`));
 
 const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && !opensPull(rb, id) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
 
@@ -648,11 +644,13 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
   const waitRun = new Map(db.runsIn('waiting').map(r => [r.ticket, r])), bySlot = slotOrder(db);
   // A waiting run that keeps its place here ranks with the tickets that run only here: it is not passed over by a new build of that kind.
   const stays = t => (seat.only(t) || (inc.has(t.id) && L.holds?.get(t.id) === 'local') ? 1 : 0);
+  // A run started again to land its finished change goes before all new work: that turn is short, and the change is already built.
+  const landsNow = new Set([...inc].filter(id => waitRun.has(id) && mayLand(db, waitRun.get(id).id)));
   // A run that goes on in the place it keeps here stands before every ready ticket that is not more urgent: the start pass leaves the free
   // local slot to it, so the plan that asks for the slot must give it too. Placed by its stream's rank it was refused behind the same ready
   // tickets that left it the slot, and 2 free slots stayed empty while 10 runs waited (live, 2026-12-24).
   const keepsHere = t => (inc.has(t.id) && L.holds?.get(t.id) === 'local' ? 1 : 0);
-  const ready = asked.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
+  const ready = asked.filter(t => (!alone || inc.has(t.id)) && can(t) && B.route(t) && !(held.has(t.repo ?? '') && !inc.has(t.id) && !busy.has(t.id)) && (inc.has(t.id) || busy.has(t.id) || !B.unplaced(t)) && !(fresh && !inc.has(t.id) && ctx.kids.has(t.id))).sort((a, b) => landsNow.has(b.id) - landsNow.has(a.id) || urgent.has(b.id) - urgent.has(a.id) || keepsHere(b) - keepsHere(a) || rankOf(b) - rankOf(a) || (seat ? stays(b) - stays(a) : 0) || (waitRun.has(a.id) && waitRun.has(b.id) ? bySlot(waitRun.get(a.id), waitRun.get(b.id)) : 0) || turn(a, b));
   // Lanes by outcomes share the machine total, so their slots may add up to more: then the total caps the sum.
   const shared = (L.total ?? Infinity) < Object.values(cap).reduce((n, x) => n + x, 0);
   const off = L.off ?? new Set();
@@ -671,7 +669,7 @@ function planState(db, L, { fresh = false, resuming = new Set(), alone = false, 
     picks.push({ ticket: t, lane: at, side: true }); side--;
   }
   // An Urgent ticket takes a free slot of its lane in the first pass, before any lane's minimum.
-  for (const below of [(at, t) => used[at] < (urgent.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
+  for (const below of [(at, t) => used[at] < (urgent.has(t.id) || landsNow.has(t.id) ? cap[at] : Math.min(min[at], cap[at])), at => used[at] < cap[at]]) for (const t of ready) {
     if (SIDE_JOBS.has(t.job)) continue;
     const at = B.route(t);
     const away = off.has(t.id), over = !away && room <= 0;
@@ -710,15 +708,16 @@ export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
-// The order in which waiting runs take a slot: Urgent first, a run that keeps its cell before one placed again,
+// The order in which waiting runs take a slot: a run started again to land its finished change first (src/landing.mjs), then Urgent, then a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
 // Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays
 // read at first ask only, because cellGone writes the step of a lost cell (adapters/agent/cells.mjs backgroundLost).
 export const slotOrder = db => {
   const once = read => { const seen = new Map(); return r => { let v = seen.get(r.id); if (v === undefined) seen.set(r.id, v = read(r)); return v; }; };
-  const urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));
-  return (a, b) => urgent(b) - urgent(a)
+  const lands = once(r => mayLand(db, r.id)), urgent = once(r => db.ticket(r.ticket)?.priority === 1), gone = once(r => cellGone(db, r.id)), built = once(r => agentDone(db, r)), since = once(r => waitedSince(db, r));
+  return (a, b) => lands(b) - lands(a)
+    || urgent(b) - urgent(a)
     || gone(a) - gone(b)
     || built(b) - built(a)
     || since(a) - since(b) || a.started - b.started || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
@@ -746,21 +745,6 @@ function slotWhy(db, r, t, need, full) {
   return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}${place}`;
 }
 
-// A wait for a turn to open a pull request, as fields (the words of waitWhy stay): { turn: true, service, kind, since, until, ms,
-// problem, cause }. cause is 'queue' (the engine's own pace) or 'refusal' (GitHub's limit); a wait over TURN_PROBLEM_MS is a
-// problem and carries it, else cause is null. It is a wait, never a fault or blocked work. Null when the ticket waits for no turn.
-export const TURN_PROBLEM_MS = 30 * 60_000;
-export function turnWait(db, t) {
-  if (t.stage !== 'waiting') return null;
-  for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
-    const step = db.waitingStep(r.id), o = step?.output, u = o?.until, cause = o?.kind === 'transient' && u?.kind === 'time' ? prTurnCause({ message: o.error }) : null;
-    if (!cause) continue;
-    const ms = Math.max(0, u.at - step.at), problem = ms > TURN_PROBLEM_MS;
-    return { turn: true, service: 'github', kind: 'pr.new', since: step.at, until: u.at, ms, problem, cause: problem ? cause : null };
-  }
-  return null;
-}
-
 // need: why a run that needs a slot finds none that has what its ticket needs, or null (src/place.mjs needWhy).
 // full: why a side job that goes back to work waits (sideFull).
 function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side jobs run on this machine') {
@@ -778,18 +762,9 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
       if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
-      if (n && o.said?.on === 'group') return `merges with ${o.said.size - 1} other${o.said.size === 2 ? '' : 's'} after one check of all of them together${o.said.check ? `: group check on pull request ${o.said.check}` : ''}`;
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
-      // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
-      // never words stored when the wait began.
-      let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
-      if (n && o.said?.on === 'repair') return `conflicts with main again: pull request ${n} is repaired when fewer others are`;
-      if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
-      if (n && o.said?.on === 'turn') {
-        const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
-        return ahead ? `waits for pull request ${ahead} to merge first, then pull request ${n} is brought up to date` : `waits for its turn, then pull request ${n} is brought up to date`;
-      }
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
+      if (n && o.said?.on === 'main') return `waits for main to pass: pull request ${n} fails as main does`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;
     }

@@ -1,0 +1,224 @@
+// The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, fixes red checks, settles a
+// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts the same session
+// again at GitHub's message (`landWait`); where no session can go on (another machine), it waits itself. The engine starts the agent, reads the
+// result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
+// agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
+// do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { hubFor } from './pr-home.mjs';
+import { asksOwner, noPick } from './roles.mjs';
+import { isWatchFix, REVERT } from './watch.mjs';
+import { isFaultFix } from './fault-watch.mjs';
+import { pageTicket } from './design-gate.mjs';
+import { rootOf } from './filing.mjs';
+import { OUTCOME } from '../scripts/pr-kind.mjs';
+import { MERGE_TEXT } from './error-kind.mjs';
+import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand } from './landing-step.mjs';
+
+export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand };
+
+// What an agent ends with ("waitsFor") while its checks run: at once on a machine where its session can go on, else after about 90
+// minutes of its own waiting. The run goes on to the check, which starts it again.
+export const MERGE_WAIT = 'merge';
+// Checks that still run send the agent back at once, then at most this often, so an agent that ends its turn at once cannot loop.
+export const STILL_RUNS_MS = 15 * 60_000;
+// The wait of the engine for the checks of a landing: with no message from GitHub for QUIET_MS it reads the pull request once. Checks that
+// have not started yet get START_MS (a repository with no check at all is then taken as green). After LONG_MS of one wait the agent looks at
+// what holds the checks.
+export const QUIET_MS = 15 * 60_000, START_MS = 2 * 60_000, LONG_MS = 90 * 60_000;
+// The most rounds of one run that are not counted against `maxRedo`, and of one commit whose checks still run.
+const ROUNDS = 12, STILL_ROUNDS = 4;
+
+// ---- The runbook ------------------------------------------------------------------------------------------------------------
+export const landingWait = runbook => runbook?.steps?.find(s => s.until === CHECK) ?? null;
+// The agent step the check sends unfinished work back to: the one it names, else the last agent step before it.
+export const landerOf = (runbook, wait = landingWait(runbook)) => {
+  const id = wait && (wait.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(wait)).findLast(s => s.kind === 'agent')?.id);
+  return (id && runbook.steps.find(s => s.id === id)) ?? null;
+};
+
+// ---- Who must look first ----------------------------------------------------------------------------------------------------
+// Work for the owner's look merges only after his yes. A revert of a fix a watch still sees needs none. A watch files a fix only
+// after he ruled on it, so it needs none unless its own text asks him for a look.
+export function needsLook(db, ticket) {
+  if (ticket.roles?.includes(REVERT)) return false;
+  if (isWatchFix(db, ticket.id)) return asksOwner(ticket);
+  return noPick(ticket, ticket.parent ? db.ticket(ticket.parent) : null) || !!ticket.roles?.includes('owner-review');
+}
+
+// ---- The texts --------------------------------------------------------------------------------------------------------------
+export const HOLD_MARK = 'Commit the work and end: do not land it yet';
+
+const PAGE_FIRST = 'First look at your own change: when it touches a page, a style or a drawn file, commit and end without a push. A fresh agent reviews the page, and you are started again to land it.';
+
+const PROTECTED = paths => `Protected paths: ${paths.join(', ')}. Only the owner can let a change to one of them out. When a push is refused for one, or your change touches one and you run on another machine, do this and nothing else: commit (on another machine also push the branch, as you are told there), open no pull request, do not take the lines out, and end with your RESULT line. The engine asks him and starts you again with his answer. When you have his yes for these lines, land them as below.`;
+
+// The least time of a step that lands its work, and how long it waits for checks in it before it ends its turn.
+export const waitMinutes = (agent, step = {}) => {
+  const limit = agent?.limitMs?.({ ...step, lands: true });
+  return limit > 0 ? Math.max(10, Math.min(90, Math.floor(limit * 0.75 / 60_000))) : 90;
+};
+
+// Step 3 of the text, as an agent reads it whose session cannot go on later (another machine, an agent with no resume), and as one reads it
+// whose session can: the agent adapter knows which it is when it starts the agent, and puts the second in (`landHere`).
+const waitFar = minutes => `3. Wait for the checks yourself: wait 10 minutes (two commands of \`sleep 300\`), read them once with \`gh pr checks <number>\`, and do so again until they end. Right after a push the list is empty or old: count only the checks of your newest commit. Never read them more often and never use --watch: each read spends the hourly limit of GitHub that everyone shares. After about ${minutes} minutes of waiting, end your turn with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what still runs>"}: the engine starts you again to finish.`;
+export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [], minutes = 90 } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
+1. Push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.
+2. Open the pull request with \`gh pr create\`, or update the open one of this branch with \`gh pr edit\`. Its body says in plain words what changed, and holds the line \`Kind: fix\` or \`Kind: feature\` (the same as "prKind" of your RESULT). A feature also has these lines, each on one line: \`Title:\`, \`Note:\`, \`Picture:\` and \`Steps:\` (the walkthrough as one JSON list), or only \`No note: <why>\` when a developer alone feels it.${outcome ? ` A feature with a note also has the line \`Outcome: ${outcome}\`.` : ''}${fault ? ' Say in the body that the ticket stays open until the fault is shown gone. The change must hold the test that reproduces the cause before you merge it, and "faultTest" of your RESULT names it.' : ''} When you made screenshots or a list of differences from a mock, the body shows them too. Name no ticket and nothing private: write the body in a file outside the repository, run \`git hook run commit-msg -- <file>\` (the screen of your commit messages), take out what it refuses, and give that file with --body-file. When the ticket names an open pull request to go on with, merge its branch into yours, open your own and close that one with a comment that names yours.
+${waitFar(minutes)}
+4. A red check: read its failing log (\`gh run view <run> --log-failed\`), fix the cause, run only the test files of the files you changed, commit, push and go on from step 3. A job that was cancelled, or failed for a cause outside your change, runs again once with \`gh run rerun <run> --failed\`. Close and reopen the pull request when a required check never starts.
+5. A conflict: ${MERGE_TEXT}, resolve it so both sides keep their intent, commit, push and go on from step 3.
+6. Every check of your newest commit has ended and none failed: \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
+7. When main already holds the work, merge origin/main into the branch and take the side of main where they differ, push, and close the pull request with a comment that says main holds the work.
+Read GitHub only with the plain \`gh\` command, with no token of your own: it uses the shared read keys where the machine has them. When GitHub says its rate limit is spent, wait for the reset time it names and try again. When a check fails in seconds with a notice about the Actions budget, end your turn with the waiting RESULT of step 3.
+End with "done" only when the pull request says MERGED, when it is closed because main holds the work, or when there was nothing to change. ${LAND_END}`;
+
+export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
+const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
+
+
+// The text a step's agent gets, or null for a step that lands nothing. rules.filing.alarms.under: the standing fix outcome, which never closes.
+export function landingText(db, { runbook, step, ticket, run, rules = {}, branch, minutes }) {
+  const wait = landingWait(runbook), lander = landerOf(runbook, wait);
+  if (!lander || step.kind !== 'agent' || ![lander.id, lander.session].includes(step.id)) return null;
+  const steps = runbook.steps, later = steps.slice(steps.findIndex(s => s.id === step.id) + 1);
+  const gated = steps.some(s => s.run === 'github.look' || s.run === 'github.pr.arm'), looks = needsLook(db, ticket);
+  const root = rootOf(db, ticket.id), outcome = root !== ticket.id && root !== (rules.filing?.alarms?.under ?? null) && OUTCOME.test(root) ? root : null;
+  const land = page => LAND({ branch, outcome, fault: isFaultFix(db, ticket.id), page, guarded: rules.screen?.protected, minutes });
+  if ((onlyLands(step) || mayLand(db, run)) && (gated || !looks)) return land(false);
+  if (looks) return HOLD(LOOK_WHY);
+  const review = later.some(s => s.when === 'design.pageChanged');
+  return review && pageTicket(ticket) ? HOLD(PAGE_WHY) : land(review);
+}
+
+// ---- The engine's wait for the checks ------------------------------------------------------------------------------------------
+// While an agent whose session can go on has ended its turn for its checks, the run holds { began, since, next, head, pr }:
+//   began  when the wait began                    since  when the engine last looked: a message stored from then on is news
+//   next   when it reads with no message (null: it reads at the next look, so a check that ended before the wait began is seen)
+const WAITS = 'landwait:';
+export const landWait = (db, run) => { try { return JSON.parse(db.meta(`${WAITS}${run}`) ?? 'null'); } catch { return null; } };
+export const holdLanding = (db, run, more = {}) => { const w = { began: db.now(), since: db.now(), next: null, ...landWait(db, run), ...more }; db.meta(`${WAITS}${run}`, JSON.stringify(w)); return w; };
+export const endLandWait = (db, run) => { if (db.meta(`${WAITS}${run}`) !== null) db.meta(`${WAITS}${run}`, null); };
+
+// The messages of GitHub that may end the wait: the end of the pull request, or a finished check of the commit it waits for. A check of an
+// older commit (a run that a newer push cancelled) says nothing.
+export const LAND_NEWS = ['pr.merged', 'pr.closed', 'check.finished'];
+export const landNews = (db, ticket, w) => db.eventSeen(ticket, w.since, ['pr.merged', 'pr.closed'])
+  || db.eventsOf([ticket], w.since - 1).some(e => e.type === 'check.finished' && (!w.head || !e.payload?.sha || e.payload.sha === w.head));
+
+// Is a round of the landing left out of the count of `maxRedo`? After a wait of the engine, the first round for a commit and what its pull
+// request shows is: the agent did what it was asked and now hears the result. The same result for the same commit is counted, so an agent
+// that ends its turn at once cannot loop, and ROUNDS bounds them all. Checks that only still run are left out a few times for one commit.
+export function freeRound(db, { run, ticket, state, waited }) {
+  const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`));
+  const rounds = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => x.body?.landing);
+  const same = rounds.filter(x => x.body.landing === state.on && (x.body.head ?? null) === (state.p?.head ?? null)).length;
+  return rounds.length < ROUNDS && (state.on === 'checks' ? same < STILL_ROUNDS : !!waited && same === 0);
+}
+
+// Does the pull request fail only as the red main does, after its agent had a round for that? Then no agent can end it: the run waits for
+// main (src/main-red.mjs). main: the failed tests of the red main, null when it passes.
+export function failsAsMain(db, { run, ticket, state, main, tests = [] }) {
+  if (!main || !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === state.on)) return false;
+  return state.on === 'red' ? tests.length > 0 && tests.every(t => main.includes(t.name)) : state.on === 'green' && !!state.p.checks?.onMain?.length;
+}
+
+// ---- The state of the landing -----------------------------------------------------------------------------------------------
+export const branchOf = (ticket, outputs = {}, step = {}, prefix) => step.branch ?? (typeof outputs.branch === 'string' ? outputs.branch : null)
+  ?? Object.values(outputs).find(v => v && typeof v.branch === 'string')?.branch ?? branchFor(ticket.id, prefix);
+
+// The pull requests of a ticket the engine recorded as merged, by number (src/steps.mjs noteMerge writes each once).
+export const mergesOf = (db, id) => db.runsOf(id).flatMap(r => db.eventsKeyed(`engine:merged:${r.id}:`)).map(e => Number(e.key.split(':').at(-1)));
+
+// Where the work of a run is: { on, pr?, p?, branch }.
+//   merged   its pull request is merged and the branch holds nothing newer
+//   nothing  no pull request is open and the branch adds nothing to main
+//   checks   the pull request is open and its checks run      red       a check failed
+//   conflict it conflicts with main                           green     open with nothing in its way, and not merged
+//   closed   closed with no merge, and main lacks the work    none      no pull request holds the work
+// known: the pull request the engine already waits on: while it is open, its branch is not asked for one.
+// claims: the run's own steps say that it changed nothing, so with no pull request there is nothing to compare.
+export async function landingState({ db, run, ticket, outputs, step, adapters, claims = false, known = null }) {
+  const branch = branchOf(ticket, outputs, step, adapters.agent?.branchPrefix), had = db.pr(run);
+  if (adapters.githubFor && !ticket.repo && had === null) return { on: 'nothing', branch };
+  const hub = hubFor(adapters, ticket), at = { branch, base: step?.base, cwd: step?.cwd, ticket: ticket.id };
+  const differs = async () => (await hub?.changed?.(at)) !== false;
+  const read = n => (n === had ? hubFor(adapters, ticket, run) : hub).pr(n);
+  let p = known === null ? null : await read(known), pr = known;
+  if (p?.state !== 'open') {
+    pr = (await hub?.findPr?.(branch))?.number ?? had;
+    p = pr === null ? null : pr === known && p ? p : await read(pr);
+  }
+  if (pr !== null && !p) throw Object.assign(new Error(`pull request ${pr} could not be read`), { kind: 'transient' });
+  const tip = p?.state === 'open' ? null : await hub?.localHead?.(at) ?? null;
+  if (pr === null || (p.state !== 'open' && tip && p.head && tip !== p.head)) {
+    // The agent opened one since the last look, and it is merged or closed already. A merged pull request of an earlier run on the same
+    // branch is not this work.
+    const spent = new Set(mergesOf(db, ticket.id));
+    const facts = await hub?.branchFacts?.(branch) ?? { tip: null, prs: [] }, head = tip ?? facts.tip, merged = x => String(x.state).toLowerCase() === 'merged';
+    const mine = facts.prs.filter(x => x.number !== pr && !spent.has(x.number)), next = mine.find(x => merged(x) && x.head === head) ?? (pr === null ? mine.find(merged) ?? mine[0] : null);
+    if (next) { pr = next.number; p = await read(pr) ?? p; }
+  }
+  if (pr === null) return !claims && (await differs()) ? { on: 'none', branch } : { on: 'nothing', branch };
+  const found = { pr, p, branch };
+  if (p.state === 'merged') {
+    // Commits made after the merge are work main lacks: they need a pull request of their own.
+    if (!tip || !p.head || tip === p.head || await Promise.resolve(hub.holds?.(tip, p.head)).catch(() => false) || !(await differs())) return { on: 'merged', ...found };
+    return { on: 'none', branch, after: pr };
+  }
+  if (p.state !== 'open') return (await differs()) ? { on: 'closed', ...found } : { on: 'nothing', ...found };
+  if (p.conflicting) return { on: 'conflict', ...found };
+  if (p.checks?.pending?.length) return { on: 'checks', ...found };
+  return { on: p.checks?.failing?.length ? 'red' : 'green', ...found };
+}
+
+// The pull requests of the ticket's other runs that are still open: [{ pr, slug }]. A ticket never ends done while one is.
+export async function openBefore({ db, run, ticket, adapters, pr = null }) {
+  const seen = new Set(), out = [];
+  for (const r of db.runsOf(ticket.id)) {
+    const n = db.pr(r.id), from = db.meta(`movedfrom:${r.id}`);
+    if (n === null || r.id === run) continue;
+    const hub = hubFor(adapters, from ? { ...ticket, repo: from } : ticket, r.id), key = `${hub?.slug}#${n}`;
+    if ((n === pr && !from) || seen.has(key)) continue;
+    seen.add(key);
+    const state = hub?.prState ? await hub.prState(n) : (await hub?.pr?.(n))?.state;
+    if (state === 'open') out.push({ pr: n, slug: hub.slug ?? null });
+  }
+  return out;
+}
+
+// ---- The send-back ----------------------------------------------------------------------------------------------------------
+// The public scan reads the patch of every commit of the branch: a refusal in an earlier commit stays after a fix commit on top, so a fix round that only adds commits never clears it: this is the one case for a force push, and the run stays on this machine for it.
+export const SCAN_REFUSED = /spillproof ci: refused:/;
+// A format check prints the lines it would change (rustfmt: "Diff in <file>:<line>:", gofmt: "diff -u", prettier: "[warn] <file>"); the tool, not a hand edit, makes them right.
+export const FORMAT_FAILED = /^Diff in \S+:\d+:|^diff -u |^\[warn\] \S+\.\w+$|Code style issues found/m;
+export const FORMAT_TEXT = 'A format check failed: run the formatter of that language over the whole project (cargo fmt, gofmt, prettier) and commit what it changes, so every file the check names is rewritten by the tool, never by hand.';
+export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push it with git push --force-with-lease: the branch on the remote still holds the refused commit, so a plain push is refused, and merging that old head back into the branch brings the refused commit back into the scan, so never do that. Check with git log -p main..HEAD, not only git diff main.';
+
+const shown = (s, failure) => {
+  const n = s.pr, checks = s.p?.checks ?? {};
+  switch (s.on) {
+    case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}`,
+      told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
+        'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
+        SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
+    case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
+    case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
+    case 'green': return { said: `pull request ${n} is open and not merged`, told: [`Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
+      checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
+    case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work.`] };
+    case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,
+      told: [`An earlier run of this ticket left open: ${s.before.map(b => (b.slug ? `${b.slug}#${b.pr}` : `pull request ${b.pr}`)).join(', ')}. Take each to its merge when its work is still wanted, else close it with a comment that gives the reason. The ticket is not done while one is open.`] };
+    default: return { said: `no pull request holds the work of the branch ${s.branch}`, told: [s.after ? `Pull request ${s.after} is merged, and the branch ${s.branch} holds later work that main lacks. It needs a new pull request.` : `The branch ${s.branch} holds work that main lacks, and no pull request is open for it.`] };
+  }
+};
+
+// The error of a landing that is not finished: the runner sends the work back to its agent with `sendBack` (src/runner.mjs). `free`:
+// the round is not counted (freeRound). The text stands by itself: a session on another machine has read nothing.
+export function landingFault(state, { text, failure = {}, free = state.on === 'checks' }) {
+  const { said, told } = shown(state, failure), red = state.on === 'red';
+  return Object.assign(new Error(said), { landing: state.on, free, kind: red ? 'checks-failed' : state.on === 'conflict' ? 'conflict' : 'fatal', pr: state.pr ?? null, head: state.p?.head,
+    ...(red && SCAN_REFUSED.test(failure.log ?? '') && { rewrites: true }),
+    ...(red && { checksFailed: true, failing: state.p.checks.failing, failedTests: failure.tests ?? [], failedLog: failure.log ?? '' }), ...(state.on === 'conflict' && { conflict: true }),
+    sendBack: [`The work of this ticket is not finished: it is not on main yet. Branch: ${state.branch}.`, ...told, 'This is your work, never a question to the owner. Finish the landing now.', `\n${text}`].filter(Boolean).join(' ') });
+}

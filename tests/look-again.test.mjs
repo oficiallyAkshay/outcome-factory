@@ -192,36 +192,44 @@ test('a part that is other work is stored for the review beside a part that stil
 
 // A look that needs the merge comes after it (live, 2026-12-22): two finished builds stood still for about an hour, each waiting in
 // its build step for a release or a job that could only move once its own change merged, and the merge comes after that step.
-const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
-  { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] };
+const SHIPS = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' },
+  { id: 'land', kind: 'agent', index: '/b.md', session: 'make', when: 'github.unlanded' },
+  { id: 'landed', kind: 'wait', until: 'github.pr.merged', onConflict: 'land' }] };
 const lookWait = (lookIn, reason) => () => { throw Object.assign(new Error('agent waiting'), { kind: 'fatal', waiting: { on: [], condition: LOOK, lookIn, reason, watches: { type: 'process', pid: process.pid } } }); };
-function shipping(answers, { commits = true, proof = false } = {}) {
+function shipping(answers, { commits = true, proof = false, runbook = SHIPS, lands = null } = {}) {
   let t = 1_000_000_000;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'L-1', source: 'local', title: 'The nightly job runs on its new code', body: '## Done when\n- The nightly job runs on the new code', job: 'build', intent: 'open', repo: 'app', ...(proof && { parent: 'O', line: 1 }) });
   if (proof) { db.upsertTicket({ id: 'O', source: 'local', title: 'Outcome', body: '## Done when\n- The count is zero', job: 'review', intent: 'open' }); writeProofs(db, 'O', [{ line: 1, proof: PAGE }]); }
-  const s = { db, told: [], prs: [], bodies: [], ahead: commits, starts: 0, add: ms => (t += ms) };
+  const s = { db, told: [], prs: [], ahead: commits, starts: 0, add: ms => (t += ms) };
+  // Commits main lacks are on the branch while s.ahead. The agent's landing turn opens a pull request for them and merges it.
   const hub = {
-    changed: async () => s.ahead, push: async () => 'pushed',
-    openPr: async ({ body }) => { s.bodies.push(body); s.prs.push({ n: 10 + s.prs.length, merged: false }); return `https://github.com/o/r/pull/${s.prs.at(-1).n}`; },
-    pr: async n => { const p = s.prs.find(x => x.n === n); p.merged = true; s.ahead = false; return { state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }; },
+    changed: async () => s.ahead, findPr: async () => null, localHead: async () => (s.ahead ? 'work' : `h${s.prs.length}`),
+    branchFacts: async () => ({ tip: null, prs: s.prs.map(p => ({ number: p.n, state: 'MERGED', head: p.head })) }),
+    pr: async n => ({ state: 'merged', checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: s.prs.find(x => x.n === n).head }),
   };
+  const land = () => { s.prs.push({ n: 10 + s.prs.length, merged: true, head: `h${s.prs.length + 1}` }); s.ahead = false; return { status: 'done', result: 'landed', met: [{ line: 1, evidence: 'read back' }] }; };
+  s.land = land;
   const adapters = { tracker: local({ db }), githubFor: () => hub,
-    agent: { run: async ({ instructions }) => { s.told.push(instructions.join('\n')); const a = answers[Math.min(s.starts++, answers.length - 1)]; return typeof a === 'function' ? a(s) : { status: 'done', ...(typeof a === 'string' ? { result: a, met: [{ line: 1, evidence: 'read back' }] } : a) }; } } };
+    agent: { run: async ({ step, instructions }) => {
+      if (step.id === 'land') return lands ? lands(s, land) : land();
+      s.told.push(instructions.join('\n'));
+      const a = answers[Math.min(s.starts++, answers.length - 1)];
+      return typeof a === 'function' ? a(s) : { status: 'done', ...(typeof a === 'string' ? { result: a, met: [{ line: 1, evidence: 'read back' }] } : a) };
+    } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'L-1#1', ticket: 'L-1', job: 'build' });
-  s.go = () => runJob(db, { run: 'L-1#1', runbook: SHIPS, ticket: db.ticket('L-1'), code, waits, adapters });
+  s.go = () => runJob(db, { run: 'L-1#1', runbook, ticket: db.ticket('L-1'), code, waits, adapters });
   return s;
 }
 
-test('a build with commits that waits to look again is pushed and merged first, then waits, and the look closes it', async () => {
+test('a build with commits that waits to look again is landed first, then waits, and the look closes it', async () => {
   const s = shipping([lookWait(20, 'the job moves to its new code once this change is merged'), 'The job ran on the new code. Tests: job 3/3.']), { db } = s;
   const res = await s.go();
   assert.equal(res.state, 'waiting', 'the run waits for its look');
   assert.ok(res.look, 'the wait is the look');
   assert.equal(s.prs.length, 1, 'the pull request opened');
   assert.ok(s.prs[0].merged, 'and merged before the wait');
-  assert.doesNotMatch(s.bodies[0], /^Closes /, 'the merge does not close the ticket before its look');
   assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + 20 * 60_000, 'the look is the build\'s own minutes after the merge');
   assert.match(db.entries('L-1', 'note').at(-1).body.text, /merged.*looks again in 20 minutes/i);
   s.add(20 * 60_000 + 1);
@@ -236,7 +244,7 @@ test('a build with no commits that waits to look again waits as before and opens
   const res = await s.go();
   assert.equal(res.state, 'waiting');
   assert.equal(s.prs.length, 0, 'no pull request');
-  assert.ok(!db.step('L-1#1', 'build/push'), 'the run never left its build step');
+  assert.ok(!db.step('L-1#1', 'build/land'), 'the run never left its build step');
   assert.equal(db.waitingStep('L-1#1')?.output.until.at, db.now() + 45 * 60_000);
   s.add(45 * 60_000 + 1);
   assert.equal((await s.go()).state, 'done');
@@ -253,6 +261,50 @@ test('a look after the merge that finds a fault opens a second change on the sam
   assert.equal(s.prs.length, 2, 'a second pull request');
   assert.ok(s.prs[1].merged);
   assert.equal(db.runsOf('L-1').length, 1, 'on the same ticket and run');
+});
+
+// The merge check sends unlanded work back to an agent. The new round's plain "done" once wrote over the look its first round asked for.
+const OLD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'push', kind: 'code', run: 'github.push' },
+  { id: 'pr', kind: 'code', run: 'github.pr.open' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' },
+  { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
+const toLook = async s => { let r = await s.go(); for (let i = 0; i < 4 && r.redo; i++) r = await s.go(); return r; };
+const looksOnce = async (s, minutes) => {
+  const res = await toLook(s);
+  assert.ok(res.look, `the run waits for its look: ${JSON.stringify(res).slice(0, 300)}`);
+  assert.equal(s.prs.length, 1, 'after the merge');
+  assert.equal(s.db.waitingStep('L-1#1')?.output.until.at, s.db.now() + minutes * 60_000);
+  s.add(minutes * 60_000 + 1);
+  assert.equal((await toLook(s)).state, 'done', 'one look, and the ticket is done');
+  assert.equal(s.prs.length, 1);
+};
+test('an older runbook that sends the build back to land its work keeps the look for after the merge', async () => {
+  const s = shipping([lookWait(20, 'the job moves once this is merged'), x => x.land(), 'The job ran on the new code.'], { runbook: OLD });
+  await looksOnce(s, 20);
+  assert.equal(s.starts, 3, 'the build, its landing, its look');
+  assert.match(s.told[2], /Your change is merged\. It is time for look 1/);
+});
+
+test('a look asked for under an engine that kept it on the step alone is kept through the send-back too', async () => {
+  const s = shipping([lookWait(20, 'the job moves once this is merged'), x => x.land(), 'The job ran on the new code.'], { runbook: OLD });
+  assert.equal((await s.go()).redo, 'make');
+  s.db.meta('look-after:L-1#1', null);
+  s.db.setStep('L-1#1', 'build/make', 'done', { status: 'done', lookAfter: { lookIn: 20, reason: 'the job moves', n: 1 } });
+  await looksOnce(s, 20);
+  assert.equal(s.starts, 3);
+});
+
+test('a landing round that asks for its own look after it merged replaces the first look: one look, not two', async () => {
+  const s = shipping([lookWait(20, 'the job moves once this is merged'), x => { x.land(); return lookWait(35, 'the job still runs')(); }, 'The job ran on the new code.'], { runbook: OLD });
+  await looksOnce(s, 35);
+  assert.equal(s.starts, 3);
+});
+
+test('a look the landing step asks for after it merged comes once, though its work is on main by then', async () => {
+  let lands = 0;
+  const s = shipping([lookWait(20, 'the job moves once this is merged')], { lands: (x, land) => { if (lands++) return { status: 'done', result: 'The job ran on the new code.' }; land(); return lookWait(35, 'the job still runs')(); } });
+  await looksOnce(s, 35);
+  assert.equal(lands, 2, 'the landing and its look');
+  assert.equal(s.starts, 1, 'the build step does not look a second time');
 });
 
 test('a build with commits that names only "still runs" as left undone is merged first, and the engine sets the look after it', async () => {
@@ -275,7 +327,6 @@ test('a part of state own is merged, then goes on to that part', async () => {
   const res = await s.go();
   assert.equal(res.state, 'waiting', 'the run waits for the live step');
   assert.ok(s.prs[0].merged, 'merged first');
-  assert.doesNotMatch(s.bodies[0], /^Closes /);
   assert.notEqual(db.ticket('L-1').stage, 'done');
   s.add(LOOK_BASE_MS + 1);
   assert.equal((await s.go()).state, 'done', 'the look after the merge does the live step');

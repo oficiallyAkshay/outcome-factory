@@ -45,8 +45,6 @@ function isNetworkFault(e) {
 export const ARCHIVED_TEXT = /repository was archived|archived so it is read-only/i;
 // GitHub's refusal of a rebase merge for a branch it cannot replay (one that holds a merge commit with resolved conflicts).
 export const NO_REBASE_TEXT = /(can'?t|cannot) be rebased/i;
-// GitHub's refusal of a merge for a pull request still marked a draft.
-export const DRAFT_TEXT = /pull request is still a draft/i;
 // GitHub's refusal of one pull request's merge: its words end with the mutation's name. It is that ticket's own fault, never
 // the server's, so it holds no other run (live, 2026-12-22: "This branch can't be rebased (mergePullRequest)" held every start).
 export const isMergeRefusal = e => /\((mergePullRequest|enablePullRequestAutoMerge)\)/.test(msg(e)) || NO_REBASE_TEXT.test(msg(e));
@@ -85,11 +83,11 @@ export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub 
 // The same for any other write (a merge, a status, an issue): the caps of the limiter hold it, never the queue of new pull requests.
 export const WRITE_PACE_WORDS = 'GitHub writes go out at the engine pace, so GitHub does not refuse them';
 export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS) || msg(e).startsWith(WRITE_PACE_WORDS);
+// The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
+export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 // A refusal's shared wait (src/pr-limit.mjs): every run at the step waits for it, and one tries first.
 export const PR_REFUSAL_WORDS = 'GitHub takes no new pull requests for now';
 export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
-// The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
-export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 const GITHUB_LIMIT_TEXT = /API rate limit|secondary rate limit|was submitted too quickly|temporarily blocked from content creation|GitHub takes no (?:new pull requests|more writes)/i;
 // The words of a token pool command that failed (adapters/github.mjs lender).
 export const POOL_FAULT_TEXT = /^the GitHub token pool command /;

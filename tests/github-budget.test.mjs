@@ -135,12 +135,11 @@ test('a write, a pull request call and the merge methods stay with the login whe
   const { g, calls } = world();
   await g.status({ commit: 'abc', context: 'screen', state: 'success' });
   await g.deleteBranch('b');
-  await g.updateBranch(7);
-  await g.merge(7, { auto: true }).catch(() => {});
+  await g.closePr(7, 'done');
+  await g.rebaseOnly();
   assert.deepEqual(asked(calls, 'statuses/abc'), ['login']);
   assert.deepEqual(asked(calls, '-X DELETE'), ['login']);
-  assert.deepEqual(asked(calls, '-X PUT'), ['login']);
-  assert.deepEqual(asked(calls, 'gh pr update-branch'), []);
+  assert.deepEqual(asked(calls, 'gh pr close 7'), ['login']);
   assert.ok(calls.some(c => c === 'login: gh api repos/o/r'), 'the merge methods were read with the login');
 });
 
@@ -237,20 +236,6 @@ test('with no token lent, a refused GraphQL read is read over REST with the logi
   const { g, calls } = restWorld({ graphqlSpent: true, lent: false });
   assert.equal((await g.pr(7)).state, 'open');
   assert.ok(calls.some(c => c.startsWith('login: gh api repos/o/r/pulls/7')));
-});
-
-test('a green pull request is merged with the GraphQL budget spent, every merge check as before', async () => {
-  const { g, calls } = restWorld({ graphqlSpent: true });
-  assert.equal(await g.merge(7, { method: 'squash' }), 'merged');
-  const put = calls.find(c => c.includes('-X PUT'));
-  assert.match(put, /^login: gh api -X PUT repos\/o\/r\/pulls\/7\/merge -f merge_method=squash -f sha=abc -f commit_title=T \(#7\)/);
-});
-
-test('a branch is brought up to date over REST', async () => {
-  const { g, calls } = restWorld({ graphqlSpent: true });
-  await g.updateBranch(7);
-  assert.ok(calls.some(c => /^login: gh api -X PUT repos\/o\/r\/pulls\/7\/update-branch/.test(c)));
-  assert.equal(calls.filter(c => c.includes('gh pr ')).length, 0);
 });
 
 test('a call GitHub refuses for a spent limit waits, with no try between', async () => {

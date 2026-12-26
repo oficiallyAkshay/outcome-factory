@@ -21,8 +21,7 @@ const world = ({ asks = [PICK] } = {}) => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'T', source: 's', title: 'Change the page', job: 'build', intent: 'open', roles: ['owner-review'] });
   const queue = [...asks];
-  const armed = [];
-  const adapters = { tracker: local({ db }), github: { armMerge: async n => { armed.push(n); return 'armed'; } },
+  const adapters = { tracker: local({ db }), github: {},
     agent: { run: async () => {
       const q = queue.shift();
       if (q) throw Object.assign(new Error('blocked'), { blocked: true, question: structuredClone(q) });
@@ -35,7 +34,9 @@ const world = ({ asks = [PICK] } = {}) => {
   const say = (text, choice = null) => answer(db, 'T', { round: db.openQuestion('T').round, choice, text });
   const mergeAsked = () => !!db.openQuestion('T')?.body.approval;
   const notes = () => db.entries('T', 'note').map(e => e.body.text ?? '').join('\n');
-  return { db, go, say, armed, mergeAsked, notes, adapters, code };
+  // The run is past the look: the work may land.
+  const passed = () => db.step('r', 'build/arm')?.state === 'done';
+  return { db, go, say, passed, mergeAsked, notes, adapters, code };
 };
 
 test('a pick of pictured fixes to merge is his yes: the merge is not asked again', async () => {
@@ -44,7 +45,7 @@ test('a pick of pictured fixes to merge is his yes: the merge is not asked again
   w.say(BOTH);
   const out = await w.go();
   assert.equal(out.state, 'done');
-  assert.deepEqual(w.armed, [7]);
+  assert.equal(w.passed(), true);
   assert.equal(w.mergeAsked(), false);
   assert.match(w.notes(), /your pick on question 1 \(1\. Still picture, 2\. Dark choice\) is your yes/);
 });
@@ -54,7 +55,7 @@ test('a pick of one fix is a yes too', async () => {
   await w.go();
   w.say('2. Dark choice');
   await w.go();
-  assert.deepEqual(w.armed, [7]);
+  assert.equal(w.passed(), true);
 });
 
 const ASKS = {
@@ -71,7 +72,7 @@ for (const [name, { asks, q = PICK, text }] of Object.entries(ASKS)) {
     await w.go();
     if (text) { w.say(text); await w.go(); }
     assert.equal(w.mergeAsked(), true);
-    assert.deepEqual(w.armed, []);
+    assert.equal(w.passed(), false);
   });
 }
 
@@ -92,7 +93,7 @@ test('"none, skip" to more fixes leaves his earlier pick standing', async () => 
   w.say('None. all are broken. Skip');
   await w.go();
   assert.equal(w.mergeAsked(), false);
-  assert.deepEqual(w.armed, [7]);
+  assert.equal(w.passed(), true);
 });
 
 test('the merge is still asked when he wrote a note after the pick', async () => {
@@ -125,7 +126,7 @@ const waiting = async ({ q = PICK, text = BOTH } = {}) => {
   return w;
 };
 
-test('a merge question already open for a pick closes with a note and the run merges, with no answer written for him', async () => {
+test('a merge question already open for a pick closes with a note and the run goes on to land, with no answer written for him', async () => {
   const w = await waiting();
   assert.equal(settleUnneeded(w.db), 1);
   assert.equal(w.db.openQuestion('T'), null);
@@ -135,7 +136,7 @@ test('a merge question already open for a pick closes with a note and the run me
   w.db.moveRun('r', ['waiting'], 'running');
   const out = await w.go();
   assert.equal(out.state, 'done');
-  assert.deepEqual(w.armed, [7]);
+  assert.equal(w.passed(), true);
   assert.equal(settleUnneeded(w.db), 0);
 });
 

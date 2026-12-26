@@ -52,3 +52,9 @@ export const faultFree = (db, id, ctx = null) => {
   ctx.free ??= new Set([...db.kvPrefixed('faultfree:')].filter(([, v]) => v === '1').map(([k]) => k.slice('faultfree:'.length)));
   return ctx.free.has(id);
 };
+
+// Urgent: the ticket's own priority, or that of an outcome above it.
+export const urgentTicket = (db, t) => {
+  for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }
+  return false;
+};

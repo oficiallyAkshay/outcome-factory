@@ -130,9 +130,9 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (x) {
-      if (!existsSync(join(c, '.git', 'rebase-merge')) && !existsSync(join(c, '.git', 'rebase-apply'))) { process.stderr.write(String(x.stderr)); process.exit(1); }
+      if (!existsSync(join(c, '.git', 'MERGE_HEAD'))) { process.stderr.write(String(x.stderr)); process.exit(1); }
       const theirs = g(c, 'rev-parse', 'origin/' + arg('--branch')).trim();
-      g(c, 'rebase', '--abort');
+      g(c, 'merge', '--abort');
       process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
       process.exit(0);
     }
@@ -1263,7 +1263,7 @@ test('a row of failures there: the card and the alarm begin with what the job ru
   assert.match(alarms[0].text, /has taken no job for 1 minute: settled: no answer from the job service/);
 });
 
-test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {
+test('a branch that moved while the job ran: the job merges it in, and the commit already there stays', async () => {
   const w = world(), rig = agentRig(w, 'moved');
   try {
     const out = await rig.go();
@@ -1272,7 +1272,8 @@ test('a branch that moved while the job ran: the job\'s commits land on top of i
     assert.ok(existsSync(join(dir, 'made-there.txt')), 'the job\'s commit is in the run worktree');
     assert.ok(existsSync(join(dir, 'moved.txt')), 'the commit that moved the branch is kept');
     assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', `refs/heads/${out.branch}`).trim());
-    assert.deepEqual(sh(dir, 'log', '--format=%s', '-2').trim().split('\n'), ['work from the other machine', 'a push while the job ran'], 'the job\'s commit sits on top of the moved branch');
+    assert.deepEqual(sh(dir, 'log', '--format=%s', '-1', '--first-parent', 'HEAD^1').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'log', '--format=%s', '-1', 'HEAD^2').trim(), 'a push while the job ran', 'the moved branch is merged in, with no commit written again');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
   } finally { rig.done(); }
 });

@@ -63,10 +63,9 @@ test('an old "do not merge" note is not sent back after a later pick of his', as
   ask(db, 'M', { need: { kind: 'ticket' }, text: 'Merge it?', choices: ['Merge it', 'Do not merge'], suggestion: 'Do not merge', evidence: ['e'], approval: 'merge:M:1' });
   answer(db, 'M', { round: 1, choice: 'Do not merge', text: 'Give me one choice for each fix.' });
   pick(db, 'M', 'One, Two');
-  let armed = 0;
-  const { code } = builtins({ github: { armMerge: async () => { armed++; } } });
-  await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} });
-  assert.equal(armed, 1);
+  const { code } = builtins({ github: {} });
+  assert.equal(await code['github.look']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }), null, 'no question: its agent may merge it');
+  assert.equal(db.openQuestion('M'), null);
 });
 
 test('a clean pick closes the question for its own ticket too, whatever words the next ask uses; words from him reopen it', () => {
@@ -80,10 +79,10 @@ test('a clean pick closes the question for its own ticket too, whatever words th
 
 test('after his pick, findings the agent lists again make no second pick and the change merges', async () => {
   const db = world();
-  const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
-  let armed = 0, runs = 0;
+  const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'arm', kind: 'code', run: 'github.look' }] };
+  let runs = 0;
   const asked = { blocked: true, question: { text: 'Which of the 3 fixes do you approve to merge?', multi: true, choices: ['One', 'Two', 'Three'].map(label => ({ label, description: `${label} is seen.`, image: pic })), suggestion: 'One', evidence: ['e'] } };
-  const adapters = { tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } },
+  const adapters = { tracker: local({ db }), github: {},
     agent: { run: async () => { if (!runs++) throw Object.assign(new Error('blocked'), structuredClone(asked)); return { status: 'done', result: 'For the owner to pick:', findings: [{ title: 'The one fix, in other words' }] }; } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'r', ticket: 'M', job: 'build' });
@@ -94,7 +93,6 @@ test('after his pick, findings the agent lists again make no second pick and the
   const out = await go();
   assert.equal(db.openQuestion('M'), null);
   assert.equal(out.state, 'done');
-  assert.equal(armed, 1);
 });
 
 // OSS-2533 (2026-12-12): he picked look B from three pictures with a note, then answered a follow-up about that look with a
@@ -159,13 +157,12 @@ test('after a pick of pictured looks, words on any other kind of question never 
     answer(db, 'M', { round: db.openQuestion('M').round, choice: q.choices[0].label, text: WORDS });
     const why = `${kind}: "${q.text}"`;
     assert.deepEqual(reviewYes(db, 'M')?.picked, ['B'], why);
-    let armed = 0, asked = null;
-    const { code } = builtins({ tracker: local({ db }), github: { armMerge: async () => { armed++; return 'armed'; } } });
+    let asked = null;
+    const { code } = builtins({ tracker: local({ db }), github: {} });
     db.startRun({ id: 'r', ticket: 'M', job: 'build' });
     db.setPr('r', 7);
-    try { await code['github.pr.arm']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
+    try { await code['github.look']({ db, run: 'r', ticket: db.ticket('M'), outputs: {} }); } catch (e) { asked = e.question?.text ?? String(e.message); }
     assert.equal(asked, null, `${why}: asked ${asked}`);
-    assert.equal(armed, 1, why);
   }
 });
 

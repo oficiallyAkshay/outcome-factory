@@ -90,7 +90,7 @@ A run that ended `cancelled` stores its cause in `withdrawn_by`: `heat`, `order`
 A run's worktree is removed whenever the run ends; its ticket branch (`of/<ticket>` by default) stays while its pull request is open,
 and the next run of the ticket pushes to the same branch, so it updates the same pull request.
 
-A step that fails does not end its run, and only a failure in one of the owner's classes (money, client data, brand, security, accounts, deletion, release, owner) is asked: the step waits on a question, `Try again` or `Drop it` (`{ failure, asked }`, or `{ failure, joins: { ticket, round } }` when the same error already asks on another ticket of the same repository), and the question carries the class the step stored. `Try again` runs the step again with his note; only `Drop it` fails the run and stops the ticket. An agent RESULT of `failed` carries `result` (why), `tried` and `suggestion`. Any other failure, an agent `failed` included, is stored as an entry (`stepfail:<ticket>:<step>:<n>`, with what handled it in `stephandled:<ticket>:<step>:<n>`) and runs again `limits.unknownTries` times (default 3; 0 is no retry), each after a longer wait, with one instruction entry before each try (the try, the last reason, what was tried, what the agent suggested). The tries are counted for the ticket and the step since the step last passed, so a new run, a pause or a restart does not reset them. After the last, one fix ticket is filed (kind `unfinished` for an agent `failed`, titled "Unblock <ticket>: its step could not finish") and the ticket waits on it. A second refusal to rebase is an engine cause too. With no fix to file, a ticket that is itself a fix, or a fix already filed for the step, nothing is asked and no second fix is filed: the step runs again after a wait that doubles (up to a day), and one alarm `engine:stuck:<ticket>:<step>` names the ticket, step and cause until the step passes or the ticket is Canceled or Done. After seven days of such retries with no pass the ticket moves to Backlog with a note, and runs nothing until a person moves it out. A fix ticket that is done, cancelled or failed holds nothing: the blocker comes off and the step runs again. A step the owner refused with Stop on the outbound screen is not retried.
+A step that fails does not end its run, and only a failure in one of the owner's classes (money, client data, brand, security, accounts, deletion, release, owner) is asked: the step waits on a question, `Try again` or `Drop it` (`{ failure, asked }`, or `{ failure, joins: { ticket, round } }` when the same error already asks on another ticket of the same repository), and the question carries the class the step stored. `Try again` runs the step again with his note; only `Drop it` fails the run and stops the ticket. An agent RESULT of `failed` carries `result` (why), `tried` and `suggestion`. Any other failure, an agent `failed` included, is stored as an entry (`stepfail:<ticket>:<step>:<n>`, with what handled it in `stephandled:<ticket>:<step>:<n>`) and runs again `limits.unknownTries` times (default 3; 0 is no retry), each after a longer wait, with one instruction entry before each try (the try, the last reason, what was tried, what the agent suggested). The tries are counted for the ticket and the step since the step last passed, so a new run, a pause or a restart does not reset them. After the last, one fix ticket is filed (kind `unfinished` for an agent `failed`, titled "Unblock <ticket>: its step could not finish") and the ticket waits on it. With no fix to file, a ticket that is itself a fix, or a fix already filed for the step, nothing is asked and no second fix is filed: the step runs again after a wait that doubles (up to a day), and one alarm `engine:stuck:<ticket>:<step>` names the ticket, step and cause until the step passes or the ticket is Canceled or Done. After seven days of such retries with no pass the ticket moves to Backlog with a note, and runs nothing until a person moves it out. A fix ticket that is done, cancelled or failed holds nothing: the blocker comes off and the step runs again. A step the owner refused with Stop on the outbound screen is not retried.
 
 A failed step's output, and the `finding` entry of a failed run, carry `kind`: `transient`, `conflict`, `checks-failed`,
 `billing`, `refused` (a push the remote turned away), `silent` (an agent alive with no output for `adapters.agent.silent` seconds,
@@ -100,14 +100,14 @@ does not fail a wait step: the step stays `waiting` with `{ retryAt, tries, kind
 spending limit). The run stops with no fix round. The first one in a repository asks a question on its ticket (choice
 `Billing fixed`) and adds a `finding` entry keyed `billing:<repo>:<n>`; no ticket of that repository is claimed until
 the question is answered.
-A fix round after failed checks that leaves the pull request's head commit unchanged takes no new agent round: the engine
-re-runs the failed jobs once (`gh run rerun --failed`) and adds a `finding` entry `{ rerun, before, after }` with the pull
-request number and the head before and after the round. The same head failing again takes a fix round.
+The agent that wrote a change lands it: it pushes, opens the pull request, fixes red checks and conflicts, and merges.
+The engine then checks that the work is on main. When it is not, the work goes back to the agent with the state: red checks,
+a conflict, a pull request that is open, closed or missing. A round for checks that only still run is not counted.
 A fix round after failed checks carries the failing log: the last lines of each failed job (`gh run view --log-failed`, at
 most 3 runs and 6000 characters). Checks that still fail once the step's fix rounds (`maxRedo`) are used up are diagnosed
 as an engine cause (`checks-failed`): one fix ticket is filed under the outcome of the ticket that broke (`filing.alarms.under` only when the ticket has no open outcome) and the ticket waits on it, with no question.
-A failed check whose newest run on the base branch's head failed too is red on main, not the branch's fault: it starts no fix round
-and does not hold the merge. A check still running on main, or one with no run there, counts as usual.
+A failed check whose newest run on the base branch's head failed too is red on main, not the branch's fault: the engine does not count it
+against the pull request. A check still running on main, or one with no run there, counts as usual.
 
 ## Outcomes
 
@@ -542,28 +542,27 @@ A question from the outbound screen also holds `screen`: the hash of the exact l
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
 and `Stop` (nothing goes out; the run ends). When the stopped lines are the whole change, or lie only in protected paths its
 ticket names, the question says so and never suggests `Take them out`: it suggests `Send them` when the ticket names the paths,
-else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
+else `Stop`. A branch left with no change after `Take them out` has nothing to land. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
 and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
 and its ticket runs again. An answer stored with an old label keeps its meaning. A stop whose only rule is an added
 credential first goes back to the builder once, with no question: the line has the shape of a credential, so a made-up sample is
 built at run time and a real key is removed. The owner is asked only when the same files stop again; that question names the
 file and the count of lines, says the builder already tried, and for a test or fixture adds `Rewrite the sample` (the builder gets
-the same words again), which it suggests. Before the engine pushes a branch it screens the branch's diff (protected paths,
-an added credential, a private word; removed lines never stop it); before it writes a branch name, a pull
-request title or body, a comment or a ticket's text it screens that text for private words. A private word is never
-asked about: a pull request, a release, a comment and a new ticket for a public place get the generic phrase in its
-place, and a push or a branch name goes back to the build with each file, commit field and word, up to 3 times in a
-run; after the third the engine files a fix ticket in the ticket's outcome and the ticket waits on it. A word only in the
-author or committer of the branch's own commits is cleared by the engine: it sets them to its own identity, with every file
-unchanged, and pushes with a lease; no build runs and no question opens. A send-back for a hit in a commit the branch holds
-runs on the engine machine, since only a rewrite of the branch clears it. A stop with a
-private word and another rule clears the word first and then asks about the other rule alone. An open question that
-only private words raised is closed at engine start, and its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
-ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
+the same words again), which it suggests. The engine pushes no build branch: the agent pushes it, and a pre-push hook of its session runs the screen on the
+branch's diff (protected paths, an added credential, a private word; removed lines never stop it). A stop refuses the push
+and says why, the agent fixes it and pushes again, and no question opens. Only a stop for a protected path alone is the owner's to
+allow: the agent leaves its commits as they are and ends its turn, the engine screens the branch and asks this question, and the
+step waits for the answer. `Send them` starts the agent again, and its hook then passes exactly those lines; after any other answer
+the agent starts again with the answer as its reason, and the push stays refused. A step on another machine has no such hook, so
+its branch is screened when the step ends. Before the engine writes a comment or a ticket's
+text it screens that text for private words. A private word is never asked about: a comment and a new ticket for a public
+place get the generic phrase in its place. An open question that only private words raised is closed at engine start, and
+its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
+ones; a changed line asks again. After `Stop`, lines that the branch still holds end the step as `refused` with the reason. Settings, in the config's
 `screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
 missing, unreadable or empty refuses) and `wordsSources` (the files or folders the list is made from; a list older than
-one of them is stale and refuses, see [screen](reference/screen.md)) and `status` (a commit status context, such as `public-scan`, that the screen posts as `success` on the pushed head once it passed, for a repository rule that requires it; every 10 minutes the engine also screens the head of each open pull request that does not carry it yet, whoever pushed it, and posts `success` when clean or `failure` when the screen stops it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words) and `pictureFolders` (the folders where a new picture or video may be added, a list or an object of lists by repository name with `*` for the rest; a new picture or video anywhere else is refused by its path and never asked about or read, and a changed existing one passes; not set: no folder rule, an empty list: no folder is allowed). `outcome-factory screen history <repo>` names each commit of a repository whose message,
+one of them is stale and refuses, see [screen](reference/screen.md)) and `status` (a commit status context, such as `public-scan`, for a repository rule that requires it: every 10 minutes the engine screens the head of each open pull request that does not carry it yet, whoever pushed it, and posts `success` when clean or `failure` when the screen stops it; not set posts none) and `tracker` (false: the tracker is private, so its comments are not screened for private words) and `pictureFolders` (the folders where a new picture or video may be added, a list or an object of lists by repository name with `*` for the rest; a new picture or video anywhere else is refused by its path and never asked about or read, and a changed existing one passes; not set: no folder rule, an empty list: no folder is allowed). `outcome-factory screen history <repo>` names each commit of a repository whose message,
 added lines or file names hold a private word, before the repository goes public.
 
 A question has `text` and `body`. `text` is the title: one whole question of at most 120 characters, on one line,
@@ -621,7 +620,7 @@ its first heading. Read or save it from `GET /api/blobs/:hash?name=<name>`, whic
 `content-disposition: attachment; filename="<name>"`. A question that names a document that is not there is sent back to the
 agent, and one with fewer than 2 described choices is sent back once. The agent that reads the answer gets the document's text
 with it. An agent whose ticket says no repository change ends its RESULT with `"noChange": true`: no push and no pull
-request follow. A branch that holds commits of its own is a finished build instead: the engine drops `noChange`, takes the newest commit of the branch and goes on to the push.
+request follow. A branch that holds commits of its own is a finished build instead: the engine drops `noChange`, takes the newest commit of the branch and goes on to the landing.
 
 A build whose change can be seen (it says `"seen": true`, or its branch changes a page or style file, a file in a folder of
 views, or a Swift file that holds a view or a window; a tool or a data reader in Swift draws nothing) ends a done with
