@@ -23,7 +23,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
   function lose(repo, r, what) {
     Object.assign(r, { lost: true, suspect: null });
     log(`GitHub messages of ${repo} are missing: ${what}`);
-    db.alarm({ key: ALARM_KEY + slug(repo), text: `GitHub sent no message about ${what} in ${repo}: the engine reads this repository at full speed again until a message comes` });
+    db.alarm({ key: `hook-lost:${slug(repo)}`, text: `GitHub sent no message about ${what} in ${repo}: the engine reads this repository at full speed again until a message comes` });
   }
   return {
     // A signed message. told: { repo, prs, main, others, look } (adapters/github.mjs githubHook heard). Wakes the engine only for
