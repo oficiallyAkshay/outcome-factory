@@ -93,6 +93,16 @@ test('three checks that did not pass stop the build for a person, and a new roun
   assert.equal(w.db.keyed('unknown:').length, 0, 'no timed retry as an unknown fault');
 });
 
+test('a check that could not be made (the release is not installed yet) holds the run and is not sent back', async () => {
+  const w = world({ checks: [{ unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { value: 1, saw: 'prints 0' }] });
+  for (let i = 0; i < 8; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }
+  await w.pass(3);
+  assert.equal(w.calls.make.length, 1, 'the build was never sent back for a check it cannot fix');
+  assert.equal(w.calls.check.length, 5, 'asked again until the release was there');
+  assert.equal(w.db.ticket('T').stage, 'done');
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0);
+});
+
 test('a cancelled ticket needs no check', async () => {
   const w = world();
   await w.pass();
