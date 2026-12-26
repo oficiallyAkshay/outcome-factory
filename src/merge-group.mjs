@@ -7,7 +7,8 @@
 // changed one of its files, as for a single pull request, and then each of its pull requests is merged on the host, one after the other. Red: the group is
 // split in two and each half is checked, until the one that fails is alone; it goes back to its build with the log, the rest merge.
 // A pull request that conflicts with the group is left out and goes on in the usual way (a turn, then an update of its branch).
-import { mergeTurn, waiting } from './merge-turn.mjs';
+import { mergeTurn, waiting, laterAt, raceKey } from './merge-turn.mjs';
+import { sleep } from './time.mjs';
 
 export const GROUP_MAX = 8;
 export const GROUP_HOLD_MS = 15000; // a holder that waits for others to reach their merge looks again after this long
@@ -30,7 +31,7 @@ async function green(hub, w) {
 // failed alone, { on: 'group', check, size } while a group that holds it is checked, or null when it is in no group.
 // `behind`: the repository asks for branches up to date, and this one is not. `clash`: it does not ask, and main changed a file of this one.
 // `mayStart` says whether a new group may be checked now (not on a red main).
-export async function groupTurn(db, hub, run, ticket, { behind, clash = false, mayStart = async () => true, pause = ms => new Promise(ok => setTimeout(ok, ms)) }) {
+export async function groupTurn(db, hub, run, ticket, { behind, clash = false, mayStart = async () => true, pause = sleep }) {
   if (!hub.groupOpen) return null;
   const landed = db.meta(`landed:${run}`);
   if (landed) return { landed };
@@ -48,7 +49,7 @@ export async function groupTurn(db, hub, run, ticket, { behind, clash = false, m
     if (!all.some(w => w.run === run)) all.push({ ...self, urgent: false });
     all.sort((a, b) => (b.urgent - a.urgent) || (a.since - b.since) || String(a.run).localeCompare(String(b.run)));
     const list = [];
-    for (const w of all) { if (list.length >= GROUP_MAX) break; if ((behind || !w.repair) && await green(hub, w)) list.push(w); } // a repair of a red main merges by itself: the others wait for a green main
+    for (const w of all) { if (list.length >= GROUP_MAX) break; if ((behind || !w.repair) && !db.meta(`nogroup:${w.run}`) && await green(hub, w)) list.push(w); } // a repair of a red main merges by itself: the others wait for a green main
     if (list.length < 2) {
       // Another run of the repository may reach its merge in a moment: the holder looks once more before it goes on alone.
       const others = db.tickets().some(x => x.id !== ticket.id && x.repo === ticket.repo && (x.intent ?? 'open') === 'open' && db.runsOf(x.id).some(r => ['running', 'waiting'].includes(r.state) && !list.some(w => w.run === r.id)));
@@ -92,7 +93,17 @@ async function drive(db, hub, key, st, ticket, pause) {
   }
   if (stale) {
     if (sub.group) await hub.groupClose?.(sub.group);
-    const g = await hub.groupOpen(sub.prs);
+    let g;
+    try { g = await hub.groupOpen(sub.prs); }
+    catch (e) {
+      // The push screen refused the group branch (it holds the pull requests' text): no retry clears it. The group is dropped and each pull request goes on alone.
+      if (e?.faultCause !== 'push-screen-refused') throw e;
+      st.runs = st.runs.filter(r => !sub.runs.includes(r));
+      st.queue.shift();
+      for (const r of sub.runs) db.meta(`nogroup:${r}`, 1); // no new group holds it either
+      wake(db, sub.runs);
+      return save();
+    }
     const out = sub.runs.filter((r, i) => g.left.includes(sub.prs[i]));
     st.runs = st.runs.filter(r => !out.includes(r));
     sub.prs = sub.prs.filter((n, i) => !out.includes(sub.runs[i]));
@@ -157,6 +168,7 @@ async function landEach(db, hub, st, sub, ticket, save, pause) {
     for (let left = LAND_TRIES; left > 0; left--) {
       try { await hub.merge(n, { at: sub.group.heads?.[n] }); landed(db, sub.runs[i], n, sub.group.head, sub.group.pr, ticket); done.push(sub.runs[i]); break; }
       catch (e) {
+        if (/base branch was modified/i.test(e?.message) && e.head) laterAt(db, raceKey(sub.runs[i], e.head)); // it goes on the usual way, which asks later
         const passes = e?.kind === 'transient' || e?.rateLimited;
         // Nothing is merged yet and the reason passes by itself (a red main, a spent limit): the whole group waits, and is checked again if main changes its files.
         if (!done.length && passes && (sub.tries = (sub.tries ?? 0) + 1) <= 20) { save(); if (e.rateLimited || e.retryAt) throw e; return; }

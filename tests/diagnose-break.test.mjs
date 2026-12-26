@@ -201,6 +201,7 @@ test('a step that breaks with no cause found runs again 3 times with no question
   assert.equal(more.length, 0, 'one fix ticket');
   assert.match(fix.title, /Fix the engine fault that stopped U-1: unknown/);
   assert.match(fix.body, /broke 4 times and its run record shows no cause/);
+  assert.match(fix.body, /Last error: the agent process ended with no reply/, 'the cause carries the last error, so an alarm built from it is not blind');
   assert.equal(fix.line, 2);
   assert.deepEqual(db.ticket('U-1').blockers, [fix.id], 'the ticket waits on the fix');
   assert.equal(res.state, 'cancelled');

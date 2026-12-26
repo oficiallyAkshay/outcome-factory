@@ -1,5 +1,5 @@
 // A Done-when line's date, a leaf the database can load (the kernel imports only leaves): no engine file is imported here.
-const DAY = 86_400_000;
+import { DAY } from './time.mjs';
 
 // A line's date (ms): an ISO date in its text (the end of that day, UTC), or "within N days" or "within N weeks" from when it was
 // stored, else the day it was stored plus `days`.
