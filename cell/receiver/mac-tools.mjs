@@ -9,8 +9,10 @@ const OWN = ['rust', 'claudeCode', 'playwright', 'gitleaks', 'spillproof', 'pool
 const DIR = { claudeCode: 'claude-code' };
 const MINUTES = 60_000;
 
+// Pool Shark's pin is macPoolshark; an installed version from before that name has it under poolshark, and `back` still reads it.
+const pinOf = (list, key) => key === 'poolshark' ? list.macPoolshark ?? (list.poolshark?.commit ? list.poolshark : null) : list[key];
 /** The listed tools as { key, name, version }. */
-export const ownTools = list => OWN.filter(k => list[k] && (k !== 'rust' || list.rustup?.darwin)).map(key => ({ key, name: DIR[key] ?? key, version: String(list[key].commit ?? list[key].version ?? list[key]) }));
+export const ownTools = list => OWN.filter(k => pinOf(list, k) && (k !== 'rust' || list.rustup?.darwin)).map(key => { const pin = pinOf(list, key); return { key, name: DIR[key] ?? key, version: String(pin.commit ?? pin.version ?? pin) }; });
 const folder = (root, t) => path.join(root, 'tools', t.name, t.version);
 export const installed = (root, t) => fs.existsSync(path.join(folder(root, t), '.ok'));
 

@@ -1,6 +1,6 @@
 // The job service of a cell: a client sends a job, this machine runs it with `poolshark run`, which picks the Claude account.
 //
-//   GET  /health   no auth: { ok, draining, cell }; 503 with `failed` when the cell cannot work
+//   GET  /health   no auth: { ok, draining, cell, poolshark? }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
 //   GET  /version  no auth: { cell, protocol }
 //   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
@@ -89,7 +89,7 @@ export function runArgs(body, dir) {
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one.
  */
-export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = 0,
+export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = 0, poolshark,
 	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], log: logTo = () => {} }) {
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -374,7 +374,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(poolshark ? { poolshark } : {}), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));

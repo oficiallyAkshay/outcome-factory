@@ -1,7 +1,8 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
-// then the service listens. A cell has no private name: the repositories, the token and the keys' names are all variables.
+// a Linux cell installs Pool Shark (./poolshark.mjs), then the service listens. A cell has no private name: the repositories, the token
+// and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
-//   CELL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL
+//   CELL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO (the image sets it)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -12,6 +13,7 @@ import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
+import { installPoolshark } from './poolshark.mjs';
 import { exec, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
@@ -38,6 +40,12 @@ async function main(env = process.env) {
 	writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list'));
 	delete env.CELL_SPILLPROOF_HASHES;
 
+	const tools = toolList();
+	// A Mac has its pinned copy on the PATH already (mac-tools.mjs). npm and the check get a job's environment without the GitHub token.
+	const { GH_TOKEN, ...installEnv } = jobEnv(env);
+	const poolshark = machine ? {} : await installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log });
+	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
+
 	const repos = JSON.parse(env.CELL_REPOS || '{}');
 	const config = {
 		stateDir, scratch, slots: Math.max(1, Number(env.CELL_SLOTS) || 1),
@@ -49,20 +57,19 @@ async function main(env = process.env) {
 	await checkouts.sweep();
 
 	const provider = keyProvider(env);
-	const tools = toolList();
 	let toolsOk = false; // a passing tool check is kept for the life of the process; the disk and the keys are read each time
 	const preflight = async () => {
 		const failed = toolsOk ? [] : await toolFailures({ tools, env, run: exec });
 		toolsOk = !failed.length;
 		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : machine ? (onPath('cswap', env) ? [] : ['no account switcher (cswap)']) : login.accounts ? [] : loginFailures({ env });
-		return [...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
+		return [...(poolshark.failed ?? []), ...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
-	log(`job service listening on ${port}`);
+	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}`);
 	// The first stop signal drains; a second one stops the running jobs.
 	await new Promise(resolve => {
 		let signals = 0;

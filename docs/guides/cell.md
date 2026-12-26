@@ -7,8 +7,8 @@ One job receiver for every machine, kept in `cell/`. A Railway cell runs it from
 | File | What it is |
 | --- | --- |
 | `VERSION` | The cell's own number. It goes up when anything in `cell/` changes, and only then. |
-| `tools.json` | The one list of tool versions: Node, Claude Code, Pool Shark (one commit), the headless browser, Rust, gitleaks, the least free disk. |
-| `Dockerfile` | Tools only. No key, no private name. Public. |
+| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. |
+| `Dockerfile` | Tools only, without Pool Shark. No key, no private name. Public. |
 | `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
 
 ## The version rule
@@ -17,6 +17,21 @@ One job receiver for every machine, kept in `cell/`. A Railway cell runs it from
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
 - A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `{ cell, protocol }`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
 - Going back is naming the old number in the setting.
+
+## Pool Shark at start
+
+Pool Shark releases several times a day, so the image does not hold it. Each Linux cell installs the latest release when it starts, before it opens its port.
+
+- It takes the latest published release of the major version in `tools.json`. It skips a prerelease, a draft, a tag with no release and any other major version.
+- The image names the repository in `CELL_POOLSHARK_REPO`, from the build argument `POOLSHARK_REPO`.
+- It reads GitHub's release pages and the releases feed, never `api.github.com`, whose limit is 60 calls an hour for each address. Each download has a time limit of 15 seconds and one more try.
+- The package is the release's npm package. Its sha512 must match the one npm publishes, and npm must list its provenance. The cell does not check the provenance signature itself.
+- The check is `poolshark --version` and `poolshark self-test`. When the install or the check fails, the cell does the same with the release before it.
+- When both fail, `/health` answers 503 with the reasons and the cell takes no job.
+- `/health` names the version as `poolshark`. The log names it with the seconds the install took: `Pool Shark <version> installed in <n> s`.
+- The copy is in `poolshark-release` under the state folder, which the cell user can write. A restart empties it and installs again.
+
+A Mac does not do this: it installs the pinned commit.
 
 ## Checks
 
