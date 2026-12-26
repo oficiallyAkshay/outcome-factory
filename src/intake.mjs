@@ -34,7 +34,9 @@ export const readBytes = (req, limit = LIMIT) => new Promise((ok, no) => {
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
-export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...secrets } = {}) {
+// names, keeps: which repositories' messages become events, and which finished runs are stored (adapters/github.mjs githubHook).
+// onTold: hears what each signed message says of its repository (src/hook-health.mjs), also of one that becomes no event.
+export function createHooks(db, { tracker, prefix, now = () => Date.now(), onTold = null, names = null, keeps = null, ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = Object.fromEntries(hookSources({ tracker, prefix, ticketFor: ticketOfPull(db, prefix) }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
   return Object.assign(async (req, res, name) => {
@@ -47,10 +49,12 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), ...se
     let body;
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
     let ev;
-    try { ev = s.event(body, { db, headers: req.headers, now }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
+    try { ev = s.event(body, { db, headers: req.headers, now, names, keeps }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
+    const added = ev ? db.addEvent(ev) : false;
+    if (onTold && s.told) try { onTold(s.told(body, { headers: req.headers })); } catch (e) { console.error(`${name} message: ${e.message}`); }
     if (!ev) return reply(res, 202, { ignored: true });
-    return reply(res, 200, { added: db.addEvent(ev), key: ev.key });
+    return reply(res, 200, { added, key: ev.key });
   }, { names: Object.keys(sources) });
 }
 
@@ -72,6 +76,7 @@ export { fault, faultChanged, faultSoon, healed, retired, snapshotPass, RECUR } 
 import { fault, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
+import { sleep } from './time.mjs';
 
 // A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit (owner, 2026-12-19): one
 // alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
@@ -173,7 +178,7 @@ async function tickOnce({ cfg, db, adapters, ctl, hooked = false, faults }, { wa
     };
     let open = PULLS.get(db);
     if (!open) { open = reads().finally(() => { PULLS.delete(db); db.wake?.(); }); PULLS.set(db, open); open.catch(() => {}); }
-    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); let timer; await Promise.race([open, new Promise(ok => { timer = setTimeout(ok, FIRST_PULL_MS); timer.unref?.(); })]).finally(() => clearTimeout(timer)); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
+    if (!FIRST.has(db)) { FIRST.add(db); const t0 = Date.now(); const nap = sleep(FIRST_PULL_MS, { unref: true }); await Promise.race([open, nap]).finally(nap.stop); if (PULLS.has(db)) console.log(new Date().toISOString(), `first pull still running after ${Date.now() - t0} ms: the tick goes on from the stored state`); }
     else await open;
   }
   tickProgress(db);

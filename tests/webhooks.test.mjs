@@ -20,7 +20,7 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
     return new Response(JSON.stringify({ data }), { status: 200 });
   };
   const calls = [], sent = [];
-  const made = await register(cfg, { tracker: linear({ apiKey: 'k', team: 'ENG', fetchImpl }), kernel: { gh: async (args, o) => { calls.push(args); sent.push(JSON.parse(o.input)); return '{}'; } } });
+  const made = await register(cfg, { tracker: linear({ apiKey: 'k', team: 'ENG', fetchImpl }), kernel: { gh: async (args, o) => { if (!o?.input) return '[]'; calls.push(args); sent.push(JSON.parse(o.input)); return '{}'; } } });
   assert.deepEqual(made, ['linear', 'acme/app']);
   const s = secrets(cfg);
   assert.match(s.linear, /^[0-9a-f]{64}$/);
@@ -29,7 +29,22 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
   const input = gql.find(b => /webhookCreate/.test(b.query)).variables.input;
   assert.deepEqual(input, { url: 'https://engine.example.test/hooks/linear', secret: s.linear, teamId: 'team-1', resourceTypes: ['Issue'] });
   assert.deepEqual(calls, [['api', 'repos/acme/app/hooks', '--method', 'POST', '--input', '-']]);
-  assert.deepEqual(sent, [{ name: 'web', config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['pull_request', 'workflow_run', 'release'] }]);
+  assert.deepEqual(sent, [{ name: 'web', active: true, config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'] }]);
+});
+
+test('a second register updates the webhook that is there, and a refused repository stops no other', async () => {
+  const cfg = cfgIn({ webhooks: { githubUrl: 'https://door.example.test' }, adapters: { repos: { no: { github: 'acme/no' }, app: { github: 'acme/app' } } } });
+  const calls = [];
+  const kernel = { gh: async (args, o) => {
+    if (args[1].startsWith('repos/acme/no/')) throw new Error('HTTP 404');
+    if (!o?.input) return JSON.stringify([{ id: 1, config: { url: 'https://else.test' } }, { id: 7, config: { url: 'https://door.example.test/hooks/github' } }]);
+    calls.push(args); return '{}';
+  } };
+  let linear = 0;
+  await assert.rejects(register(cfg, { tracker: { webhook: async () => { linear++; } }, kernel }), /made for acme\/app; not made for acme\/no: HTTP 404/);
+  assert.deepEqual(calls, [['api', 'repos/acme/app/hooks/7', '--method', 'PATCH', '--input', '-']]);
+  assert.equal(linear, 0, 'the GitHub door reaches no Linear webhook');
+  assert.equal(secrets(cfg).linear, undefined, 'so the tracker pull keeps its pace');
 });
 
 test('webhooks register needs webhooks.publicUrl', async () => {

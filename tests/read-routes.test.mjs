@@ -62,7 +62,7 @@ test('the API opened on the database alone, with no controller, answers each rou
   const alone = createApi(db, {});
   const [a, b] = [await listen(engine), await listen(alone)];
   const sample = { '/api/tickets/:id': '/api/tickets/ABC-1', '/api/tickets/:id/lines/:line/proof': '/api/tickets/ABC-1/lines/1/proof', '/api/tickets/:id/why': '/api/tickets/ABC-1/why',
-    '/api/blobs/:hash': `/api/blobs/${'0'.repeat(64)}`, '/api/questions/:ticket/:round/page': '/api/questions/ABC-1/1/page', '/api/questions/:ticket/:round/preview': '/api/questions/ABC-1/1/preview',
+    '/api/blobs/:hash': `/api/blobs/${'0'.repeat(64)}`, '/api/questions/:ticket/chat': '/api/questions/ABC-1/chat', '/api/questions/:ticket/:round/page': '/api/questions/ABC-1/1/page', '/api/questions/:ticket/:round/preview': '/api/questions/ABC-1/1/preview',
     '/api/runs/:id': '/api/runs/none', '/api/streams/:id/layout': '/api/streams/web/layout', '/api/outcomes/:id/lines': '/api/outcomes/ABC-0/lines', '/api/metrics': '/api/metrics?ticket=ABC-1' };
   try {
     await answer(a, '/api/version'); // the engine writes its record before it answers

@@ -15,6 +15,7 @@ import { write, writeKind } from './github-write.mjs';
 import { isRateFault } from './error-kind.mjs';
 import { keptFacts, FACT_DAY } from './kept-facts.mjs';
 import { mainTip } from './main-red.mjs';
+import { sleep } from './time.mjs';
 // The variable itself is read again for every configured repository once its last read is over VAR_MS old, and the time of each read that answered is kept in work.db (`runner-read:<repo>`), where `alarms check runner` reads it.
 export const LABEL = 'railway-ci', VARIABLE = 'CI_RUNNER', WAIT_MS = 3 * 60_000, ELIGIBLE_MS = 60 * 60_000, VAR_MS = 5 * 60_000;
 const REFUSED_HEAD = 'engine:refused:runner-watch:';
@@ -106,7 +107,7 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
   async function settled(repo, id) {
     for (let i = 0; i < 10; i++) {
       if ((await json(`repos/${repo}/actions/runs/${id}`, { fresh: true })).status === 'completed') return;
-      await new Promise(r => setTimeout(r, i ? 2000 : 500));
+      await sleep(i ? 2000 : 500);
     }
   }
 

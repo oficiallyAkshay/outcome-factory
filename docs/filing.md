@@ -113,7 +113,13 @@ for each part ([file](reference/file.md)).
   - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
   - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
   - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
-  - "Never goes wrong" is met by 50 real cases in a row with no fault. Replay recorded cases when live ones are few.
+  - "Never goes wrong" is met by 50 real cases in a row with no fault when the case happens many times a day. Replay recorded cases when live ones are few.
+  - Size the count by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50.
+  - A new proof reads not met on the day it is filed. A proof that counts faults or misses passes when nothing has happened, so count good cases instead.
+  - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
+  - A rare event: when the case is an emergency or needs a stranger, count a harmless planted case that runs on a clock, together with the real ones. Leave out a real case the system could not have acted on. When no case can be planted, count the state that makes the fault possible.
+  - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), or when most of the things it adds up are not measured yet.
+  - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
 
@@ -122,6 +128,8 @@ for each part ([file](reference/file.md)).
   | "yes", the tool has its new name everywhere | No files still use the old name |
   | 0 faults, held for 3 days | 50 pushes in a row leak nothing private |
   | 0, where the command prints failed parts plus stale machines | 4 machines refuse every planted leak |
+  | 0 missed weeks, where no round has run yet | 4 weekly rounds in a row finished on time |
+| 0 unanswered emergencies, where none has happened | 4 planted harmless emergencies in a row answered within 10 minutes |
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
@@ -285,6 +293,10 @@ reads these fields and nothing in the words of `result` (`gate`, `findings`, `le
 sentence such as "Not built:" or "is not done", "still runs" or a ticket id inside a part files nothing, waits for nothing and picks no
 repository. A missing or wrong-typed field goes back to the agent with the shape named, and after two returns the step fails with the
 fault code `result-field`. A run already in flight with an older shape (an entry that is a plain text) is sent back like any wrong shape.
+An entry may add `"skipped":{"ticket","round"}`, the question and round of an answer in which the owner told the ticket to skip that part.
+The engine checks that this answer exists on the ticket, its outcome or a ticket under it, and that the owner gave it: an answer the engine decided
+for him is none. A checked mark files no ticket; the engine writes one note on the ticket and one on its outcome with the part and his words, and the
+line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is filed as any other open part. No word of the part is read.
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
 to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
 A `new` part is sent back once to carry on, and a part it still lists is then filed in its `repo` under the build's parent, on the

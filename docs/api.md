@@ -600,6 +600,8 @@ only its own files). Only a request from the engine machine with no proxy header
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
 A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`GET /api/questions/:ticket/chat` reads the chat of a ticket's questions: one chat across all its rounds, oldest message first, each with `from` (`owner` or `agent`), `text` and `at`. It reads the same after a restart and after a new round opens, and it reads when the question is closed. `POST /api/questions/:ticket/chat` with `{ text }` sends the owner's message to a read-only reply agent that uses the outcome chat's model setting. A message never goes through the answer: it records no answer, starts no round and changes no work. A closed question refuses a new message with 409. When the reply fails, the message stays and reads `status: "failed"`; send it again with `{ retry: "<message id>" }`. An answer sends the chat as it stands to the cell agent, the owner's words marked as his and the reply agent's as advice. A reply that comes after the answer shows in the chat and does not reach the cell agent.
+
 `POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
 the commit, runs the repository's setup (`install`), starts the server on a free port of 127.0.0.1 and answers `ready` with its `url` only when the page answers.
 The state is `starting`, `ready` (with `url`) or `failed` (with `error` and `output`, the last 20 lines of the server's output). A second `POST` returns the running
@@ -943,7 +945,7 @@ Each checks an HMAC SHA-256 of the exact body against its secret (header `linear
 `x-hub-signature-256` for GitHub). `outcome-factory webhooks register` makes both webhooks at `webhooks.publicUrl`
 (config: the public address that reaches this engine) with new secrets, kept owner-only beside the database; the
 environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used when none were registered.
-With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
+With the Linear webhook registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
 reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
 is matched to that ticket.
 A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it. The pull cadence is `pullEverySeconds` (default: the tracker adapter's `pollSeconds`, else 30; minimum 1).
@@ -956,6 +958,8 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | GitHub workflow run completed | `check.finished` | `github:<repo>:run:<id>:<attempt>` |
 | GitHub release published | `release.published` | `github:<repo>:release:<id>` |
 
+GitHub also sends pushes, commit statuses, check runs and the other pull request changes. They become no event; they tell the engine which waiting pull requests to look at ([webhooks](reference/webhooks.md)).
+A finished workflow run is kept only when it is a ticket's, is of the default branch, or a proof waits for the repository's runs. A message of a repository the settings do not name becomes no event.
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
 The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A Linear comment is never read: the webhook asks Linear for issue changes only, and a comment delivery answers `202`. A note the tracker sent before this rule is kept on its ticket and drives nothing.
 A new event wakes the controller at once instead of at the next interval.
