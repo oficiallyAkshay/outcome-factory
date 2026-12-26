@@ -8,7 +8,7 @@ export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
 export const isAway = (db, id) => placeOf(db, id) !== null;
 // Does the run stay on this machine for the rest of its steps? Its reason is kept (stayHere).
-export const staysHere = (db, id) => db.kv(`${STAYWHY}${id}`) !== null;
+export const staysHere = (db, id) => (db.kv?.(`${STAYWHY}${id}`) ?? null) !== null;
 
 // The run leaves the other machine or its burst cell: it holds no place there, and its end is no end on a burst cell (src/burst.mjs).
 export function leaveFar(db, runId) {

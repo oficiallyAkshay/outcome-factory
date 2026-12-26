@@ -8,6 +8,7 @@ import { needsOf } from './needs.mjs';
 import { inputsHash } from './tries.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
 import { SIDE_JOBS } from './job-kinds.mjs';
+import { CLOSED_TICKET } from './stage.mjs';
 
 export const SLOT_CODES = ['starts-next', 'no-ready-ticket', 'none-may-run-here', 'machine-down', 'over-load', 'no-fresh-sheet', 'heat'];
 export const KINDS = { local: ENGINE, remote: OTHER, burst: RAILWAY };
@@ -99,6 +100,6 @@ export function checkUnexplained(db, { read, explain, remote, all = db.tickets()
     const hosts = ready.some(w => { const t = byId.get(w.ticket); return !given.has(w.ticket) && t && !SIDE_JOBS.has(t.job) && mayHost(db, machine, { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, { remote }).ok; });
     if (hosts) { for (const f of x.free) if (f.kind === kind && ['no-ready-ticket', 'none-may-run-here'].includes(f.code)) n++; for (const w of x.waiting) if (w.code === 'slots-full') n++; }
   }
-  if (!all.some(t => t.stage !== 'done' && !['cancelled', 'closed'].includes(t.intent ?? 'open'))) n++;
+  if (!all.some(t => t.stage !== 'done' && !CLOSED_TICKET.includes(t.intent ?? 'open'))) n++;
   return n;
 }
