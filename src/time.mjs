@@ -7,7 +7,10 @@ export const DAY = 24 * HOUR;
 // Resolve after `ms`. `unref` lets the process exit while the timer is pending; `.stop()` clears the timer.
 export function sleep(ms, { unref = false } = {}) {
   let t;
-  const p = new Promise(done => { t = setTimeout(done, ms); if (unref) t.unref?.(); });
-  p.stop = () => clearTimeout(t);
+  let end;
+  const p = new Promise(done => { end = done; t = setTimeout(done, ms); if (unref) t.unref?.(); });
+  p.stop = () => clearTimeout(t); // clears the timer; the promise never settles
+  p.wake = () => { clearTimeout(t); end(); }; // cuts the wait short: the promise resolves now
+
   return p;
 }
