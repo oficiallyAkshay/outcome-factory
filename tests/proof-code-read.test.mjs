@@ -237,6 +237,13 @@ test('a command that gives tar the GNU option --wildcards still reads its source
   assert.equal(got.value, 1, got.reason);
 });
 
+test('on a Mac the GNU tar options are dropped from the command text, so an absolute tar path reads too', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  assert.equal(dropGnuTarOptions("/usr/bin/tar -tf t.tar --wildcards '*.txt' | wc -l", 'darwin'), "/usr/bin/tar -tf t.tar '*.txt' | wc -l");
+  assert.equal(dropGnuTarOptions('tar --no-wildcards -tf t.tar', 'darwin'), 'tar -tf t.tar');
+  assert.equal(dropGnuTarOptions('tar -tf t.tar --wildcards x', 'linux'), 'tar -tf t.tar --wildcards x');
+});
+
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const ctx = defaultContext({ machine: 'engine Mac' });
@@ -252,4 +259,55 @@ test('a command that exits 1 with no output and no error text is counted as none
   const src = (command, select) => ({ readOn: 'engine Mac', source: { type: 'command', command, select } });
   assert.equal((await readByCode(src('exit 1', 'match:x'), ctx)).value, 0);
   assert.match((await readByCode(src('exit 1', 'number'), ctx)).reason, /exited 1 with no output and no error text/);
+});
+
+test('the git shim skips an engine folder that is no repository and reads the managed checkout', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, plain, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'a.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo]), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'a.txt');
+});
+
+test('the git shim reads any managed checkout when the engine has no repository of its own', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), managed = join(base, 'repos'), repo = join(managed, 'other'), home = join(base, 'home');
+  for (const d of [bin, plain, managed, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'b.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'b.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'b.txt');
+});
+
+test('the git shim names the configured repository folders after the engine folders', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir(['/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
+  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+});
+
+test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: only 0 of 214 things left alone have a size yet'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x count' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'source-pending');
 });

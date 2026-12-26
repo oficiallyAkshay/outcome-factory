@@ -150,7 +150,18 @@ test('a version is the same from any root path that holds the same files', () =>
 });
 
 test('only the changes the engine uses have a switch', () => {
-  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes']);
+  assert.deepEqual(CHANGES, ['jobs', 'watcher', 'changes', 'reader']);
   assert.deepEqual(Object.keys(READERS), CHANGES);
   assert.deepEqual(Object.keys(OWN_FILES), CHANGES);
+});
+
+test('readings flagged each stay one by one within 10 seconds; the rest of a burst share a place; old ones go after a day', () => {
+  const { dir, g, tick } = setup(), read = () => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).changes.readings;
+  for (let i = 0; i < 5; i++) g.reading('changes', { ok: true, each: true });
+  assert.equal(read().length, 5);
+  for (let i = 0; i < 3; i++) g.reading('jobs', { ok: true });
+  assert.equal(JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8')).jobs.readings.length, 1);
+  tick(DAY_MS - 1); g.reading('changes', { ok: true, each: true });
+  tick(2); g.reading('changes', { ok: true, each: true });
+  assert.equal(read().length, 2, 'the five older than a day went, the newer stayed');
 });

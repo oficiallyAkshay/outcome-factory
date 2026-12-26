@@ -1,0 +1,1 @@
+A pull request that changes no files no longer stops a run. When the host refuses to arm or merge it with the cause code pr-empty, the engine closes it, deletes its branch and ends the step as a run with no pull request, as main already holds the work. Before, the refusal broke the build step four times and held the ticket with no question answered.

@@ -54,7 +54,7 @@ The five pictures of the benchmark, one file each in [illustrations/](illustrati
 
 ### The kept notes of 0.9, 0.21 to 0.31 and the app
 
-Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps.
+Each kept note after the benchmark has its own picture, drawn to the same rules. Its rewrite in `scripts/note-rewrites.json` names the picture and the walkthrough steps. A control outside the app window (the menu bar) cannot be marked by a step: its note says `Steps: none, <where the control is>`, the sentence says the place, and the note has no walkthrough.
 
 | Note | Picture | Kind | What it shows |
 | -- | -- | -- | -- |

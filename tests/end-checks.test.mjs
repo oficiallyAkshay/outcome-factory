@@ -27,7 +27,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
     'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
@@ -211,6 +211,12 @@ test('gateNoFindings: a failed gate that names no finding fails the step', () =>
   assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c), GO);
 });
 
+test('gateNoFindings: a failed gate whose open work is in leftOut goes on to the undone check, in a redo too', () => {
+  const out = { status: 'done', gate: 'fail', leftOut: [{ part: 'carry on with the merge', state: 'own' }] };
+  assert.deepEqual(entry('gateNoFindings')(mk({ out }).c), GO);
+  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', leftOut: [] } }).c).fail.shape, true);
+});
+
 test('noFindingsNote: a plain "no findings" is noted', () => {
   const { c, db } = mk({ required: 'must', out: { status: 'done', findings: [], result: 'Nothing wrong.' } });
   assert.deepEqual(entry('noFindingsNote')(c), GO);
@@ -310,6 +316,15 @@ test('filingOwed: the same result a second time raises one alarm naming the goal
   const al = db.alarms().filter(x => x.key === 'filing-owed:T-1');
   assert.equal(al.length, 1);
   assert.match(al[0].text, /goal G-1/);
+});
+
+test('filingOwed: a redo of the run opens the send-back once more and raises no alarm', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:1', body: { text: 'y' } });
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make:redo1');
+  assert.equal(db.alarms().filter(x => x.key === 'filing-owed:T-1').length, 0);
 });
 
 test('filingOwed: a result with a filing receipt closes as before', async () => {

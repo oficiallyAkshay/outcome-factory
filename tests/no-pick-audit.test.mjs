@@ -58,7 +58,7 @@ test('a pull request of such a round with no picture merges with no question, an
   assert.equal(db.openQuestion(id), null);
   const notes = db.entries(id, 'note').filter(e => e.key === `no-look:${id}:7`);
   assert.equal(notes.length, 1);
-  assert.match(notes[0].body.text, /No merge question: this audit's text rules that the owner gets no pick, and the change names no picture/);
+  assert.match(notes[0].body.text, /No merge question: the change names no picture of a new look/);
 });
 
 test('a pull request of such a round that changes a look still asks, with its pictures', async () => {

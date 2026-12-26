@@ -14,6 +14,7 @@
 //   Look every: <n> hours           (or minutes; 4 hours when not given)
 import { readFileSync } from 'node:fs';
 import { regroupOnce, groupContext } from './watch.mjs';
+import { refusedProps } from './telemetry.mjs';
 
 export const PLAN = JSON.parse(readFileSync(new URL('./posthog-watch.json', import.meta.url), 'utf8'));
 export const JOB = 'posthog-watch';
@@ -34,7 +35,7 @@ const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
-  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version
+  properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
 ORDER BY timestamp LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
@@ -62,6 +63,32 @@ export function causePlace(r, detectOnly = PLAN.detectOnly) {
 }
 
 const SENDER = { engine_fault: 'Engine', app_fault: 'Mac app' };
+
+// ---- The class of a report ------------------------------------------------------------------------------------------------
+// A report of a version that sends a cause or an origin is classed: its fingerprint takes the cause code (else the error class) with
+// the place. A report from before keeps the old fingerprint, and joins the finding of the first classed report of its place, which
+// names it in `was`, so the finding keeps its state, fix and skip (src/watch.mjs recordFindings).
+const wordOf = v => String(v).toLowerCase().replace(/[^a-z0-9_-]/g, '');
+const classOf = r => (r.cause ? wordOf(r.cause) : r.error_name ? wordOf(r.error_name) : null);
+const isClassed = r => !!(r.origin || r.cause);
+function baseOf(r, detectOnly) {
+  const place = causePlace(r, detectOnly);
+  const stuckOn = r.event === 'engine_fault' && r.kind === 'stuck' && r.step_kind ? `${r.step_kind}${r.step ? `.${r.step}` : ''}` : '';
+  const extra = r.kind === 'connect' && r.connector ? `:${r.connector}` : r.event === 'app_fault' && r.kind === 'onboarding' && r.step ? `:${r.step}` : stuckOn ? `:${stuckOn}` : '';
+  return { place, stuckOn, extra, fp: place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}${stuckOn ? extra : ''}` };
+}
+// The fingerprint of each report row of the kinds that have a place: { of(row) -> fingerprint, was(fingerprint) -> the old one or null }.
+function fingerprints(faults, detectOnly) {
+  const first = new Map();
+  for (const r of faults) {
+    if (!SENDER[r.event] || !r.kind || !isClassed(r)) continue;
+    const b = baseOf(r, detectOnly).fp;
+    if (!first.has(b)) first.set(b, `${b}~${classOf(r) ?? 'none'}`);
+  }
+  const of = r => { const b = baseOf(r, detectOnly).fp; return isClassed(r) ? `${b}~${classOf(r) ?? 'none'}` : first.get(b) ?? b; };
+  const was = new Map([...first].map(([b, f]) => [f, b]));
+  return { of, was: fp => was.get(fp) ?? null };
+}
 const PER_DAY = new Set(['loop', 'stuck']); // one open run reports at each launch: a sighting is an install-day
 
 /**
@@ -83,7 +110,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
   };
 
   // Report kinds; the engine-death symptoms wait for their claim below.
-  const symptoms = [];
+  const symptoms = [], fps = fingerprints(faults, plan.detectOnly);
   for (const r of faults) {
     const sender = SENDER[r.event];
     if (!sender || !r.kind) continue;
@@ -93,10 +120,8 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
       sight(`app_fault:shown:${msg}`, () => ({ kind: 'shown', side: 'app', title: `Mac app shows an error: ${msg}`, cause: null, what: `The Mac app showed the error message of ${msg}${r.file ? ` (${r.file})` : ''}.` }), r);
       continue;
     }
-    const place = causePlace(r, plan.detectOnly);
-    const stuckOn = r.event === 'engine_fault' && r.kind === 'stuck' && r.step_kind ? `${r.step_kind}${r.step ? `.${r.step}` : ''}` : '';
-    const extra = r.kind === 'connect' && r.connector ? `:${r.connector}` : r.event === 'app_fault' && r.kind === 'onboarding' && r.step ? `:${r.step}` : stuckOn ? `:${stuckOn}` : '';
-    const fp = place ? `${r.event}:${r.kind}:${place}${extra}` : `${r.event}:${r.kind}${stuckOn ? extra : ''}`;
+    const { place, stuckOn, extra } = baseOf(r, plan.detectOnly);
+    const fp = fps.of(r);
     sight(fp, () => ({ kind: r.kind, side: r.event === 'app_fault' ? 'app' : 'engine', title: `${sender} ${r.kind}${place ? ` in ${r.function}` : ''}${extra ? ` (${extra.slice(1)})` : ''}`,
       cause: place ? { file: r.file, function: r.function, connector: r.kind === 'connect' ? r.connector : undefined } : null,
       what: `${sender} reported the fault kind ${r.kind}${place ? ` at ${r.file}, function ${r.function}` : r.file ? ` from ${r.file}${r.function ? ` (${r.function})` : ''}, a place that only detects it` : ''}${stuckOn ? `, on ${r.step ? `the job step ${r.step}` : `a step of kind ${r.step_kind}`}${num(r.idle_minutes) != null ? ` with no progress for ${num(r.idle_minutes)} minutes` : ''}` : ''}${r.error_name ? `, error ${r.error_name}${r.error_code ? ` ${r.error_code}` : ''}` : ''}.` }),
@@ -110,8 +135,7 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const nextDeath = symptoms.find(x => x.install === s.install && x.t > s.t && x.kind === s.kind)?.t ?? Infinity;
     const claim = engineReports.find(r => r.install === s.install && r.t > s.t && r.t < nextDeath);
     if (claim) {
-      const place = causePlace(claim, plan.detectOnly);
-      const f = found.get(place ? `engine_fault:${claim.kind}:${place}` : `engine_fault:${claim.kind}`);
+      const f = found.get(fps.of(claim));
       if (f && !s.test) { f.installs.add(s.install); f.claimed = (f.claimed ?? 0) + 1; }
       continue;
     }
@@ -166,8 +190,64 @@ export function findingsOf(faultRows, usageRows, { now = Date.now(), plan = PLAN
     const detail = [`Fault kind: ${f.kind}.`, f.what, `Impact: ${impact.installs} install${impact.installs === 1 ? '' : 's'}, ${impact.events} event${impact.events === 1 ? '' : 's'} in ${plan.days} days${impact.tests ? ` (${impact.tests} test event${impact.tests === 1 ? '' : 's'} left out)` : ''}.`,
       f.claimed ? `It also explains ${f.claimed} engine stop${f.claimed === 1 ? '' : 's'} the Mac app saw.` : null, fix,
       `Repository: ${app ? repos.app : repos.engine}`].filter(Boolean).join('\n');
-    return { fingerprint: f.fingerprint, measure, title: f.title, detail, state: f.state ?? f.testState ?? null, impact };
+    return { fingerprint: f.fingerprint, ...(fps.was(f.fingerprint) ? { was: fps.was(f.fingerprint) } : {}), measure, title: f.title, detail, state: f.state ?? f.testState ?? null, impact };
   }).sort((a, b) => b.measure - a.measure || a.fingerprint.localeCompare(b.fingerprint));
+}
+
+// ---- Bad reports -----------------------------------------------------------------------------------------------------------
+// A message never leaves the engine: this count is the check that one did not. It reads the reports of the last 24 hours, of every
+// version at or after the first one that sent a class or an origin, per sender.
+const cmpVersion = (a, b) => (a === b ? 0 : newer(a, b) === a ? 1 : -1);
+const propsOf = r => { try { const p = typeof r.props === 'string' ? JSON.parse(r.props) : r.props; return p && typeof p === 'object' ? p : null; } catch { return { '?': 1 }; } };
+const NEEDS_CLASS = new Set(['crash', 'uncaught', 'connect']);
+// Why one report is bad, or null.
+export function badReport(r, plan = PLAN) {
+  const props = propsOf(r);
+  if (props && refusedProps(r.event, props, plan.posthogKeys ?? [])) return 'property';
+  const noClass = !r.cause && (!r.error_name || r.error_name === 'other');
+  if (NEEDS_CLASS.has(r.kind) && noClass) return 'class';
+  if (r.kind === 'loop' && r.origin === 'none' && !r.cause) return 'loop-cause';
+  if ((r.kind === 'loop' || r.kind === 'stuck') && r.origin !== 'none' && noClass) return 'class';
+  if (!r.origin || r.origin === 'unplaced') return 'origin';
+  if (r.origin === 'ours' && !r.file) return 'origin';
+  if (r.origin === 'none' && (r.kind === 'crash' || r.kind === 'uncaught')) return 'origin';
+  if (r.file && plan.detectOnly.some(d => d.file === r.file && (!d.function || d.function === r.function))) return 'detect-only';
+  return null;
+}
+const SENDERS = { engine_fault: 'engine', app_fault: 'app' };
+/**
+ * The bad-report count of one look: { count, senders: { engine: { first }, app: { first } } }. `first` is the first version that sent
+ * a class or an origin (null: none has arrived). A report counts once; each finding whose reports hold two class and place pairs adds 1.
+ */
+export function reportCount(faultRows, { now = Date.now(), plan = PLAN } = {}) {
+  const rows = rowsOf(faultRows).filter(r => SENDERS[r.event] && r.kind), senders = {};
+  for (const [ev, name] of Object.entries(SENDERS)) {
+    let first = null;
+    for (const r of rows) if (r.event === ev && isClassed(r) && r.app_version && (!first || cmpVersion(r.app_version, first) < 0)) first = r.app_version;
+    senders[name] = { first };
+  }
+  const from = now - (plan.reports?.hours ?? 24) * HOUR, fps = fingerprints(rows, plan.detectOnly), pairs = new Map();
+  let count = 0;
+  for (const r of rows) {
+    const first = senders[SENDERS[r.event]].first;
+    if (!first || r.t < from || r.t > now || !r.app_version || cmpVersion(r.app_version, first) < 0) continue;
+    if (badReport(r, plan)) count++;
+    if (r.event === 'app_fault' && (r.kind === 'shown' || r.kind === 'engine_crash')) continue;
+    if (!isClassed(r)) continue;
+    const fp = baseOf(r, plan.detectOnly).fp; // the finding the reports had before they took a class
+    (pairs.get(fp) ?? pairs.set(fp, new Set()).get(fp)).add(`${classOf(r) ?? ''}|${r.file ?? ''}#${r.function ?? ''}`);
+  }
+  for (const set of pairs.values()) if (set.size > 1) count++;
+  return { count, senders };
+}
+export const REPORTS_KEY = 'reports:last';
+/** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
+export function reportsNow(db, { plan = PLAN } = {}) {
+  let last = null;
+  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  if (!last) return 1 + Object.keys(SENDERS).length;
+  const stale = db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR;
+  return (last.count ?? 0) + Object.values(last.senders ?? {}).filter(s => !s?.first).length + (stale ? 1 : 0);
 }
 
 // ---- The look ------------------------------------------------------------------------------------------------------------
@@ -213,6 +293,8 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   const days = step.with?.days ?? PLAN.days, q = queries(days), at = { host: step.with?.host ?? PLAN.host, project, key };
   const [faults, usage] = [await hogql(fetchFn, at, q.faults), await hogql(fetchFn, at, q.usage)];
   const seen = findingsOf(faults, usage, { now, plan: { ...PLAN, days } });
+  // Stored only after both reads answered: a failed look keeps the old number and the old time.
+  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(faults, { now }), at: db.now() }));
   const lines = db.lines(ticket.id);
   if (!lines.length) throw fatal('the watcher has no Done-when line to wait on');
   // The questions open from before grouping close first, so their findings count as new reports to group.

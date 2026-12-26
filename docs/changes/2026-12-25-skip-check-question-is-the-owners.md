@@ -1,0 +1,1 @@
+The engine no longer answers a question that asks to skip a commit check, a push check, a hook or a key scan; the run gets it back once with the rule that the check stays on, and only the owner's own words can allow a skip.

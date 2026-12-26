@@ -1,4 +1,5 @@
 // The one maker of GitHub calls (src/github-kernel.mjs) and its socket for job processes (src/github-kernel-socket.mjs).
+import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -105,7 +106,7 @@ test('an app low on calls by its headers is not asked again before the reset', a
   assert.deepEqual(who(calls), ['ghs_one', 'ghs_two']);
 });
 
-test('an app with no access to a repository leaves it to the login for an hour; a real 404 is not remembered', async () => {
+test('an app with no access to a repository leaves it to the login until an engine start or Try again; a real 404 is not remembered', async () => {
   let t = Date.now();
   const { kernel, calls } = world((args, token) => {
     if (args[2].startsWith('repos/o/closed') && token !== 'login') throw fault('404 Not Found', 'Not Found (HTTP 404)');
@@ -122,7 +123,11 @@ test('an app with no access to a repository leaves it to the login for an hour; 
   t += 3_600_001;
   calls.length = 0;
   await kernel.get('repos/o/closed/pulls/3');
-  assert.equal(who(calls)[0], 'ghs_one');
+  assert.equal(who(calls)[0], 'login', 'a refused sign-in is not tried again on a timer');
+  calls.length = 0;
+  await forget({ kvDelete: () => 1, kv: () => null }, 'x', 'y');
+  await kernel.get('repos/o/closed/pulls/4');
+  assert.equal(who(calls)[0], 'ghs_one', 'Try again lets it be tried once');
 });
 
 test('with no pool the login reads; a write is sent once and only with the login', async () => {
@@ -423,4 +428,29 @@ test('20 reads at once with no token in hand ask the pool once and use one token
   const one = createKernel({ run, lend: lender({ lend: ['pool', 'lend'], run }) });
   await Promise.all(Array.from({ length: 20 }, (_, i) => one.get(`repos/o/r/pulls/${i}`)));
   assert.equal(lends, 1);
+});
+
+test('a read with a saved ETag that GitHub answers 500 is asked once more without it', async () => {
+  const sent = [];
+  const says = args => {
+    sent.push(args.some(a => /If-None-Match/.test(a)));
+    if (args.some(a => /If-None-Match/.test(a))) throw fault('500 Internal Server Error', 'unexpected end of JSON input');
+    return answer({ n: 2 }, { etag: '"b"' });
+  };
+  // seed a saved ETag through a first good read
+  let first = true;
+  const w2 = world(args => { if (first) { first = false; return answer({ n: 1 }); } return says(args); });
+  await w2.kernel.get('repos/o/r/commits/main/check-runs');
+  sent.length = 0;
+  const got = await w2.kernel.get('repos/o/r/commits/main/check-runs');
+  assert.deepEqual(got.body, { n: 2 });
+  assert.deepEqual(sent, [true, false]);
+});
+
+test('a read that fails both ways is asked twice and no more, and the fault is GitHub\'s', async () => {
+  let n = 0, first = true;
+  const { kernel } = world(args => { if (first) { first = false; return answer({ n: 1 }); } n++; throw fault('500 Internal Server Error', 'unexpected end of JSON input'); });
+  await kernel.get('repos/o/r/commits/main/check-runs');
+  await assert.rejects(kernel.get('repos/o/r/commits/main/check-runs'), e => e.github === true);
+  assert.equal(n, 2);
 });

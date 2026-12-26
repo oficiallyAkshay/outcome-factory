@@ -115,6 +115,23 @@ test('a check the public scan refused sends the build to make one clean commit, 
   assert.equal(b2.db.entries('S-1', 'instruction').find(x => x.key.startsWith('redo:')).body.rewrites, undefined);
 });
 
+test('a check that failed on formatter diffs tells the build to run the formatter and commit its output', async () => {
+  const { db, run } = board();
+  const prompts = [];
+  let checked = 0;
+  // Live shape: the ci log of a Rust repository whose `cargo fmt --check` step failed (run OSS-5949#1798199701481-55, paths made up).
+  const fmt = () => Object.assign(red(), { failedLog: '== ci\ncargo fmt --check\nDiff in pkg/rust/src/owners/mod.rs:122:\n-pub fn fold(\n+pub fn fold(asks: &[&Ask], item: &Item) -> Result<Answer, OwnerError> {\n##[error]Process completed with exit code 1.' });
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { if (++checked === 1) throw fmt(); return true; } },
+    adapters: { tracker: local({ db }), agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  await drive(db, run, engine);
+  assert.match(prompts[1], /run the formatter of that language over the whole project \(cargo fmt, gofmt, prettier\)/);
+  assert.match(prompts[1], /Diff in pkg/);
+  const b2 = board(), plain = [];
+  let n = 0;
+  await drive(b2.db, b2.run, { ...engine, waits: { merged: () => { if (++n === 1) throw red(); return true; } }, adapters: { ...engine.adapters, agent: { run: async ({ instructions }) => { plain.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } });
+  assert.doesNotMatch(plain[1], /run the formatter/);
+});
+
 test('after the fix rounds run out, the diagnosis files a fix and the ticket waits on it: no "Try again or drop it" question', async () => {
   const { db, run } = board();
   let rounds = 0;
@@ -161,7 +178,7 @@ test('a fix round that rewrites the note reaches the open pull request, so its g
   const fixed = { ...live, note: 'A work stream now shows which outcomes in other streams wait on its work.' };
   const results = [live, fixed];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
@@ -222,7 +239,7 @@ test('a fix round that writes a note the gate refuses goes back to the build bef
     { ...base, result: 'note shortened', note: 'A work stream now shows which outcomes in other streams wait on its work.', steps: goodSteps },
   ];
   const prompts = [];
-  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open' },
+  const flow = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'pr', kind: 'code', run: 'github.pr.open', with: { checkSteps: false } },
     { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 }] };
   const { db, run } = board(flow);
   const engine = { runbooks: { build: flow }, rules, code, waits,
@@ -527,6 +544,17 @@ test('a pack refusal with a count and no line gets a hint to find the lines', ()
   assert.doesNotMatch(failedLogTail('pack\tRun\tplain failure'), /git diff origin/);
 });
 
+// Replay of a run whose pull request failed `cargo test` on a function that no longer exists: a compile error names no test, so the
+// round is told to merge main and build the tests before it reports done.
+test('a compile error in the failing log gets a hint to merge main and build the tests', () => {
+  const log = ['ci\tTest\t2026-12-25T10:00:00.1Z error[E0425]: cannot find function `run_reported` in this scope', 'ci\tTest\t2026-12-25T10:00:00.2Z error: could not compile `demo` (lib test) due to 1 previous error', 'ci\tTest\t2026-12-25T10:00:00.3Z ##[error]Process completed with exit code 101.'].join('\n');
+  const out = failedLogTail(log);
+  assert.match(out, /cannot find function `run_reported`/);
+  assert.match(out, /Merge origin\/main first/);
+  assert.match(out, /cargo test --no-run/);
+  assert.doesNotMatch(failedLogTail('ci\tTest\t2026-12-25T10:00:00Z not ok 1 - plain'), /does not compile/);
+});
+
 // Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
 // test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
 // failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
@@ -565,11 +593,11 @@ test('a linter summary line in a failed log is no failed test, so the fix round 
 test('a branch that falls behind main after its fix rounds is brought up to date once more: no fault, no fix ticket, no question', async () => {
   const { db, run } = board();
   let prompts = 0, round = 0, behind = true, updates = 0, updated = false;
-  const failedTests = [{ name: 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
+  const failedTests = () => [{ name: round >= 2 ? 'another timing-bound test' : 'the live client load (18 connections, 3 change streams) with 1 job running keeps the engine to its counted work in 10 s', file: 'tests/serve-idle-clients.test.mjs' }];
   const engine = { runbooks: { build }, rules,
     waits: { merged: () => {
       if (updated) return true;
-      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests, failedLog: '' }); } },
+      throw Object.assign(new Error('checks failed on pull request 870: gate'), { checksFailed: true, kind: 'checks-failed', pr: 870, head: `h${round}`, failedTests: failedTests(), failedLog: '' }); } },
     adapters: { tracker: local({ db }),
       github: { behindBase: async () => behind, updateBranch: async () => { updates++; behind = false; updated = updates > 1; }, rerunFailed: async () => { if (round >= 2) behind = true; } },
       agent: { run: async () => { prompts++; if (prompts > 1) round++; return { status: 'done', result: 'ok' }; } } } };
@@ -583,4 +611,54 @@ test('a branch that falls behind main after its fix rounds is brought up to date
   assert.equal(updates, 2, 'the branch was brought up to date on the first head and again on the last head');
   assert.equal(db.entries('S-1', 'question').length, 0, 'no question');
   assert.equal(db.tickets().filter(t => /^Fix the engine fault/.test(t.title)).length, 0, 'no fix ticket');
+});
+
+// Replay of live pull requests 1196, 1296 and 1281 (OSS-5955): the same test failed before and after an update, and main kept moving,
+// so each new head earned another update and another rerun, and no agent was sent the failure.
+const named = n => () => Object.assign(new Error('checks failed on pull request 9: gate'), { checksFailed: true, kind: 'checks-failed', pr: 9, head: n.head ?? `h${n.i++}`, failedTests: [{ name: n.test }], failedLog: '' });
+test('a test that fails again after an update goes to its fix round with its name: no second update, no rerun', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'held-card: a held fault that stops every start' };
+  let updates = 0, reruns = 0; const prompts = [];
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { reruns++; } },
+      agent: { run: async ({ instructions }) => { prompts.push(instructions.join('\n')); return { status: 'done', result: 'ok' }; } } } };
+  let res = await executeRun(db, run, engine);
+  assert.equal(res.state, 'waiting'); assert.equal(updates, 1);
+  assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
+  res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make', 'the fix round');
+  assert.equal(updates, 1, 'no second update'); assert.equal(reruns, 0, 'no rerun');
+  assert.ok(db.entries('S-1', 'finding').some(x => x.key.startsWith('catchup:') && x.body.tests.includes(n.test)), 'the names are kept with the update');
+});
+
+test('other tests failing after an update allow a second update, never a third', async () => {
+  const { db, run } = board();
+  const n = { i: 0, test: 'a' }; let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named(n)(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => {} }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const go = async () => { const r = await executeRun(db, run, engine); db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }); return r; };
+  await go(); n.test = 'b'; await go(); assert.equal(updates, 2); n.test = 'c'; n.head = 'last';
+  assert.equal((await go()).redo, undefined, 'the failed jobs run again once, as before'); assert.equal((await go()).redo, 'make'); assert.equal(updates, 2, 'no third update');
+});
+
+test('an update recorded without names goes to its fix round at the next failure', async () => {
+  const { db, run } = board();
+  db.addEntry({ ticket: 'S-1', kind: 'finding', key: `catchup:${run}:build/merged:old`, body: { updated: 9, head: 'old' } });
+  let updates = 0;
+  const engine = { runbooks: { build }, rules, waits: { merged: () => { throw named({ i: 1, test: 'x' })(); } },
+    adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { updates += 10; } }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
+  const res = await executeRun(db, run, engine);
+  assert.equal(res.redo, 'make'); assert.equal(updates, 0);
+});
+
+// Replay of a stopped run (checks-failed, 2 fix rounds): passing tests printed "Error: ... cannot be opened" on stderr before the failing
+// tests, and those lines filled the room for cause lines, so the round got no failing test line.
+test('a passing test that prints an Error line does not crowd out a failing test line in the log tail', () => {
+  const noise = Array.from({ length: 12 }, (_, i) => `test\tRun\tError: the work database /tmp/x/of-outside-${i} cannot be opened (unable to open database file); no snapshot exists`);
+  const fails = ['✖ plan() over 10,000 tickets does not read the database once per ticket (12ms)', '✖ every alarm raise names a family the table lists (3ms)'].map(l => `test\tRun\t${l}`);
+  const tail = Array.from({ length: 60 }, (_, i) => `test\tRun\tok line ${i}`);
+  const out = failedLogTail([...noise, ...fails, ...tail, 'test\tRun\t##[error]Process completed with exit code 1.'].join('\n'));
+  assert.match(out, /✖ plan\(\) over 10,000 tickets/);
+  assert.match(out, /✖ every alarm raise/);
 });

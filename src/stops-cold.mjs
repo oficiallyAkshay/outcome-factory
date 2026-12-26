@@ -3,8 +3,8 @@
 // 1 when the test stop did not start again from its saved work whole in the last 24 hours. With no flag, `stops --hours <n>` prints the table.
 import { handoverWhole, cutSessionOf } from '../adapters/agent/resume.mjs';
 import { selfTestResumed } from './stops-unsaved.mjs';
+import { HOUR } from './time.mjs';
 
-const HOUR = 3_600_000;
 
 // Whether the stopped run of a saved entry left a session on the machine of its stop that no answer ended (adapters/agent/resume.mjs cutSession).
 const cutOnMachine = (sessions, proofs, s) => cutSessionOf(sessions.filter(x => x.ticket === s.ticket), proofs.filter(p => p.ticket === s.ticket), { machine: s.body.machine, runs: [s.body.run] }).length > 0;
