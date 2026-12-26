@@ -29,7 +29,7 @@ test('webhooks register creates the Linear and GitHub webhooks with a secret and
   const input = gql.find(b => /webhookCreate/.test(b.query)).variables.input;
   assert.deepEqual(input, { url: 'https://engine.example.test/hooks/linear', secret: s.linear, teamId: 'team-1', resourceTypes: ['Issue'] });
   assert.deepEqual(calls, [['api', 'repos/acme/app/hooks', '--method', 'POST', '--input', '-']]);
-  assert.deepEqual(sent, [{ name: 'web', active: true, config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'] }]);
+  assert.deepEqual(sent, [{ name: 'web', active: true, config: { url: 'https://engine.example.test/hooks/github', content_type: 'json', secret: s.github }, events: ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_job', 'workflow_run'] }]);
 });
 
 test('a second register updates the webhook that is there, and a refused repository stops no other', async () => {

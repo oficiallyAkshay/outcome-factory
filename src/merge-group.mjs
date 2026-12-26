@@ -7,7 +7,7 @@
 // changed one of its files, as for a single pull request, and then each of its pull requests is merged on the host, one after the other. Red: the group is
 // split in two and each half is checked, until the one that fails is alone; it goes back to its build with the log, the rest merge.
 // A pull request that conflicts with the group is left out and goes on in the usual way (a turn, then an update of its branch).
-import { mergeTurn, waiting } from './merge-turn.mjs';
+import { mergeTurn, waiting, laterAt, raceKey } from './merge-turn.mjs';
 import { sleep } from './time.mjs';
 
 export const GROUP_MAX = 8;
@@ -168,6 +168,7 @@ async function landEach(db, hub, st, sub, ticket, save, pause) {
     for (let left = LAND_TRIES; left > 0; left--) {
       try { await hub.merge(n, { at: sub.group.heads?.[n] }); landed(db, sub.runs[i], n, sub.group.head, sub.group.pr, ticket); done.push(sub.runs[i]); break; }
       catch (e) {
+        if (/base branch was modified/i.test(e?.message) && e.head) laterAt(db, raceKey(sub.runs[i], e.head)); // it goes on the usual way, which asks later
         const passes = e?.kind === 'transient' || e?.rateLimited;
         // Nothing is merged yet and the reason passes by itself (a red main, a spent limit): the whole group waits, and is checked again if main changes its files.
         if (!done.length && passes && (sub.tries = (sub.tries ?? 0) + 1) <= 20) { save(); if (e.rateLimited || e.retryAt) throw e; return; }
