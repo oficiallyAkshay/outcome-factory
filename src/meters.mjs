@@ -227,7 +227,7 @@ export function createMeters({
   async function thermal(m) {
     const read = sources.thermal
       ? await sourced('thermal')
-      : { state: busyReason({ load: m.load.one / m.host.cores, freeRatio: m.memory.free / m.memory.total }, limits) ? 'hot' : 'cool' };
+      : { state: busyReason({ load: m.load.one / m.host.cores, freeRatio: m.memory.free === null ? null : m.memory.free / m.memory.total }, limits) ? 'hot' : 'cool' };
     if (!read.state) return read;
     const t = now();
     const watched = heat && t - heat.seenAt <= WATCH_GAP_MS;
