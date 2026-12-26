@@ -430,3 +430,14 @@ test('a step that fails three times in a row with the same shape fault stops its
   assert.notEqual(res.state, 'failed');
   assert.equal(fixesUnder(db, 'O-1').length, 1, 'the third failure files one engine fix');
 });
+
+test('a merge refused because the pull request stays a draft files an engine fix with its own cause code, and asks no one', async () => {
+  const db = board();
+  const run = start(db, 'R-9');
+  const agent = { run: async () => ({ status: 'done', result: 'ok' }) };
+  const waits = { merged: () => { throw Object.assign(new Error('gh exited 1: GraphQL: Pull Request is still a draft (mergePullRequest)'), { kind: 'refused' }); } };
+  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
+  await executeRun(db, run, engine);
+  assert.equal(db.openQuestion('R-9'), null);
+  assert.ok(db.keyed('fault:').some(e => e.body?.code === 'pr-draft'), 'the record carries the pr-draft code');
+});

@@ -137,7 +137,7 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
 // runs), own (the ticket's own Done when) or new (work this build could not finish, in `repo`). `ticket` names an open ticket that already holds the
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
-const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped, line: x.line } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
 export const STATES = ['running', 'own', 'new', 'live']; // live: src/live-check.mjs
 export function undoneEntries(out, skipped = () => false) {
@@ -145,6 +145,19 @@ export function undoneEntries(out, skipped = () => false) {
   const seen = new Set();
   return listed(out).filter(e => !e.ticket && !e.plan && !skipped(e) && !seen.has(e.part) && seen.add(e.part));
 }
+
+// A done build accounts for each Done-when item of its ticket, by number from 1 (live, 2026-12-26: a build closed done with 5 of 12
+// scans recorded and left nothing in `leftOut`, so nothing was filed for the rest). An item is met when `met` holds { line, evidence }
+// with a word of evidence, and open when a `leftOut` entry names it in `line`; an open item is then handled as any leftOut entry.
+// The engine reads the numbers and never the prose. A ticket with no Done-when list owes none. Returns the numbers still unaccounted.
+export function unaccountedLines(ticket, out) {
+  if (out?.status !== 'done') return [];
+  const n = doneWhenDetail(ticket?.body).length;
+  const met = (Array.isArray(out.met) ? out.met : []).filter(m => m && typeof m === 'object' && String(m.evidence ?? '').trim()).map(m => Number(m.line));
+  const open = listed(out).map(e => Number(e.line));
+  return Array.from({ length: n }, (_, i) => i + 1).filter(i => !met.includes(i) && !open.includes(i));
+}
+export const ACCOUNT_BACK = (ticket, lines) => { const all = doneWhenDetail(ticket?.body); return `Your result gives no word on these Done-when items of the ticket: ${lines.map(i => `${i}. "${String(all[i - 1].text).slice(0, 200)}"`).join('; ')}. Send the whole RESULT line again. Give each item met as {"line": <its number from 1>, "evidence": "<what you read back>"} in "met", or open as an entry of "leftOut" with "line": <its number>, its "state" and "repo" (the engine files or waits on it as any leftOut entry). Build any item you can still build first.`; };
 
 // A part the owner told the ticket to skip (live, 2026-12-25: "skip only the npm publish. do the rest" was listed as left out, filed as
 // a ticket and asked of him again). An entry marks it as `skipped: { ticket, round }`, the answer that said so. The mark counts only

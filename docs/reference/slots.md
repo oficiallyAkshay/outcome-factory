@@ -4,6 +4,7 @@
 outcome-factory slots set <total|other-mac|railway> <n>
 outcome-factory slots check --counts
 outcome-factory slots check --sheets
+outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
 ```
 
@@ -24,3 +25,5 @@ Every command reads `--config <file>` (default `outcome-factory.json` in the cur
 Back to the [README](../../README.md) · [all commands](./)
 
 A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while the command reads that list) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
+
+`slots check --unnamed` prints one number, 0 when every try names its machine and sheet. It adds up the agent steps sent in the last 24 hours (a stored prompt) with no try that names the machine and a sheet hash, the tries whose machine is not the engine Mac, the other Mac or a cell the engine knows, or whose sheet hash the engine did not keep for that machine, the tries of an ended or dead run with no `ended` value, the runs that hold a slot their row does not name, and 1 when no agent step was sent in that time. See [the API](../api.md#runs).

@@ -121,3 +121,16 @@ test('the token is in no log line, no error, no result and no environment but it
   const g2 = world({ mergeAnswer: () => { throw new Error(`gh exited 1: Pull request is not mergeable (mergePullRequest) ${SECRET}`); } });
   await assert.rejects(g2.g.merge(7, { method: 'squash' }), e => { assert.ok(!String(e.message).includes(SECRET)); return true; });
 });
+
+test('a merge refused because the pull request is still a draft marks it ready and asks once more', async () => {
+  let asked = 0;
+  const { g, calls } = world({ mergeAnswer: () => { if (!asked++) throw new Error('gh exited 1: GraphQL: Pull Request is still a draft (mergePullRequest)'); return ''; } });
+  assert.equal(await g.merge(7, { method: 'squash' }), 'merged');
+  assert.equal(calls.filter(c => c.line.startsWith('gh pr ready 7')).length, 1);
+  assert.equal(asked, 2);
+});
+
+test('a pull request that stays a draft after it was marked ready refuses the merge with its own error', async () => {
+  const { g } = world({ mergeAnswer: () => { throw new Error('gh exited 1: GraphQL: Pull Request is still a draft (mergePullRequest)'); } });
+  await assert.rejects(g.merge(7, { method: 'squash' }), e => /still a draft/.test(e.message) && e.kind === 'refused');
+});
