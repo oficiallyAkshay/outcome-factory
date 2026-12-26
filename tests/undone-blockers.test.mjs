@@ -36,3 +36,17 @@ test('a leftover with a build, or whose source is done, is left alone; a link ta
   assert.deepEqual(db.ticket('B-4').blockers ?? [], []);
   assert.deepEqual(db.ticket('B-6').blockers ?? [], []);
 });
+
+test('a leftover under another outcome than its source waits by the outcome link, and a failure on one ticket spares the next', async () => {
+  const { db, add, adapters } = setup();
+  db.upsertTicket({ id: 'O-2', source: 'test', title: 'Other', body: 'Goal\n\n## Done when\n- It works', job: 'review', intent: 'open' });
+  add('B-1', 'Build the desk');
+  add('B-2', 'Build what B-1 left undone: x', { parent: 'O-2' });
+  add('B-3', 'Build what B-1 left undone: y');
+  const real = adapters.tracker.block;
+  adapters.tracker.block = async (b, id) => { if (id === 'B-3') throw new Error('tracker down'); return real(b, id); };
+  assert.deepEqual(await blockUnbuiltLeftovers(db, adapters), ['B-2']);
+  assert.deepEqual(db.ticket('O-2').blockers, ['O-1']);
+  adapters.tracker.block = real;
+  assert.deepEqual(await blockUnbuiltLeftovers(db, adapters), ['B-3']);
+});
