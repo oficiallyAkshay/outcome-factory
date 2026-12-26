@@ -3,6 +3,8 @@
 // (src/engine.mjs, screened). A stop refuses the push and says why, so the agent can fix it. A stop only for a protected path is the
 // owner's to allow: the guard leaves a mark (heldFile), and the engine asks him once the agent ends. His stored yes comes with the
 // settings (`approved`) as the hash of the exact lines, and lets out only those.
+// A fourth word `merge`: adapters/agent/out-guard.mjs reads pushed commits before `gh pr merge` with it. The words and whether the
+// repository is private then come from the settings, so it asks GitHub nothing.
 import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { screened } from './engine.mjs';
@@ -12,9 +14,9 @@ import { heldFile } from './landing-step.mjs';
 import { checkRoots, ownRoot } from './roots.mjs';
 import { remember } from './secrets.mjs';
 
-const [file, remote, url] = process.argv.slice(2);
+const [file, remote, url, act = 'push'] = process.argv.slice(2);
 let tip = null, upstream = null;
-const say = text => { process.stderr.write(`Outcome Factory refused the push: ${text}\n`); process.exit(1); };
+const say = text => { process.stderr.write(`Outcome Factory refused the ${act}: ${text}\n`); process.exit(1); };
 
 try {
   const s = JSON.parse(readFileSync(file, 'utf8'));
@@ -29,11 +31,13 @@ try {
   upstream = s.base ? `${s.remote}/${s.base}` : `${s.remote}/HEAD`;
   try { if (!s.base) upstream = execFileSync('git', ['symbolic-ref', '--short', `refs/remotes/${s.remote}/HEAD`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || upstream; } catch { /* no remote HEAD: origin/HEAD stands */ }
   const hub = github({ repo: s.repo, remote: s.remote, base: s.base });
+  const known = act === 'merge' && s.words;
+  if (known) hub.visibility = async () => (s.words.length ? 'public' : 'private');
   const others = (s.repos ?? []).filter(r => r !== s.repo).map(repo => github({ repo }));
   const { github: screen } = screened({
     github: { ...hub, tip: async a => a.sha, push: async () => {}, status: undefined },
     githubs: [hub, ...others],
-  }, { screen: s.screen, approved: s.approved });
+  }, { screen: s.screen, approved: s.approved, ...(known && { words: s.words.map(w => new RegExp(w, 'i')) }) });
   for (const [, sha, ref] of refs) {
     tip = sha;
     const branch = ref.replace(/^refs\/heads\//, '');

@@ -206,8 +206,9 @@ export function agentWords(screen, ghs, shared) {
 // The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
 // first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
 // A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
+// words: the private words, for a caller that has them already; else the list is read at each call.
 // approved: the hashes of protected lines the owner let out, for a caller with no database (the push guard of an agent's session).
-export function screened(adapters, { screen = {}, db, names, approved = [] } = {}) {
+export function screened(adapters, { screen = {}, db, names, approved = [], words: given } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
     // A stop quotes its lines to the owner: a secret value in one is masked first.
@@ -223,7 +224,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [] } = {
     cleared(db, ticket, stops);
   };
   const closed = async g => (await g.visibility?.()) === 'private'; // the destination repository is private
-  const listed = publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])], names);
+  const listed = given ? async () => given : publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])], names);
   const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
   // The stops of a push or of an open pull request's head: its branch name, then each commit it adds to its base. commit: its head, read first.
