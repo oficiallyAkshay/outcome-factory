@@ -20,6 +20,7 @@ const hook = event => { const s = JSON.parse(fs.readFileSync(process.env.CELL_JO
 const done = result => process.stdout.write(JSON.stringify({ result, lane: 'pool', account: 1, model_run: { main: 'm' } }));
 if (prompt === 'env') done(JSON.stringify(process.env));
 else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSync('left-over', 'x'); done(JSON.stringify({ cwd: process.cwd(), files, args: process.argv.slice(2), env: process.env })); }
+else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
 else if (prompt === 'stubborn') { process.on('SIGTERM', () => {}); fs.writeFileSync(process.env.TMPDIR + '/pid', String(process.pid)); setInterval(() => {}, 1000); }
 else if (prompt === 'steps') {
@@ -59,7 +60,7 @@ async function start(t, over = {}) {
 
 test('health and version need no token; every other route does', async t => {
 	const s = await start(t);
-	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, protocol: 1 });
+	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true });
 	const health = await s.call('/health', undefined, { authorization: '' });
 	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, poolshark: '0.10.6', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
 	const no = await s.call('/repos', undefined, { authorization: 'Bearer wrong' });
@@ -402,6 +403,68 @@ test("a call in the words of Pool Shark's client: sent, read, refused by its sta
 	assert.equal(await held, 'stopped');
 	await using(s, [0, 0]);
 	for (const more of [{ permissionMode: 'plan' }, { address: 'acme/app' }, { repo: 'app' }, { branch: 'work' }, { kind: 'review' }, { timeoutMin: 121 }, { model: '_x' }]) assert.equal((await s.run('x', more)).status, 400, JSON.stringify(more));
+});
+
+test('maxTokens and textOnly of a call reach Pool Shark; a malformed one is refused; a job with a repository is run as before', async t => {
+	const s = await start(t);
+	const args = async more => { const { jobId } = (await s.run('place', more)).json; return JSON.parse((await s.end(jobId)).json.result).args; };
+	const base = ['run', '--kind', 'judgment', '--json', '--caller', 'service', '--timeout', '15'];
+	assert.deepEqual((await args()).slice(0, -1), [...base, '--cwd']);
+	assert.deepEqual((await args({ maxTokens: 900 })).slice(0, -1), [...base, '--max-tokens', '900', '--cwd']);
+	// Pool Shark refuses --text-only with --cwd.
+	assert.deepEqual(await args({ textOnly: true, maxTokens: 900 }), [...base, '--max-tokens', '900', '--text-only']);
+	assert.deepEqual((await args({ ...REPO, textOnly: true, maxTokens: 900 })).slice(0, -1), [...base, '--cwd']);
+	for (const maxTokens of [0, -1, 1.5, '900', null, true, [], 1e300]) assert.match((await s.run('x', { maxTokens })).json.error, /maxTokens must be/, JSON.stringify(maxTokens));
+	for (const textOnly of [false, 'true', 1, null, {}]) {
+		const no = await s.run('x', { textOnly });
+		assert.deepEqual([no.status, no.json.error], [400, 'textOnly must be true when it is given'], JSON.stringify(textOnly));
+	}
+});
+
+test('the answer of a call holds the model, token counts and cost that were printed, and no others', async t => {
+	const s = await start(t);
+	const of = async more => { const { jobId, ...got } = (await s.end((await s.run('spent', more)).json.jobId)).json; return got; };
+	const plain = { lane: null, account: null, exitCode: 0, result: 'r', model: 'claude-x' };
+	assert.deepEqual(await of(), { ...plain, usage: { input_tokens: 12, output_tokens: 0 }, cost: 0.25 });
+	assert.deepEqual(await of(REPO), { ...plain, address: 'acme/app' });
+});
+
+test('a state read with waitMs ends with the job, not at a step, and answers at the end of its time', async t => {
+	const s = await start(t, { slots: 1 });
+	const steps = (await s.run('steps', { steps: true })).json.jobId;
+	while (!(await s.call(`/jobs/${steps}?steps=0`)).json.steps.length) await new Promise(r => setTimeout(r, 20));
+	const over = await s.call(`/jobs/${steps}?steps=0&waitMs=100`);
+	assert.deepEqual([over.status, over.json.status, over.json.held], [202, 'running', true]);
+	assert.ok(over.json.steps.length, 'the steps so far come with it');
+	const from = Date.now(), waits = s.call(`/jobs/${steps}?steps=0&waitMs=20000`);
+	while (!s.service.waiting().ends) await new Promise(r => setTimeout(r, 5));
+	await s.call(`/jobs/${steps}/message`, { text: 'end now' });
+	const got = await waits;
+	assert.deepEqual([got.status, got.json.exitCode], [200, 0]);
+	assert.match(got.json.result, /end now/);
+	assert.ok(Date.now() - from < 15_000, 'answered at the end of the job');
+	assert.equal((await s.call(`/jobs/${steps}?waitMs=20000`)).status, 200, 'a job that has ended is answered at once');
+	assert.equal((await s.call('/jobs/0123456789ab?waitMs=20000')).status, 404);
+});
+
+test('many waiting reads hold no slot, end together at a stop, and one that hung up is let go', async t => {
+	const s = await start(t, { slots: 1, callSlots: 2 });
+	const id = (await s.run('sleep')).json.jobId;
+	await using(s, [0, 1]);
+	const reads = Array.from({ length: 200 }, () => s.call(`/jobs/${id}?waitMs=20000`));
+	const url = `http://127.0.0.1:${s.service.server.address().port}/jobs/${id}?waitMs=20000`;
+	const gone = new AbortController();
+	const left = fetch(url, { signal: gone.signal, headers: { authorization: `Bearer ${TOKEN}` } }).catch(() => 'gone');
+	const ends = async n => { while (s.service.waiting().ends !== n) await new Promise(r => setTimeout(r, 5)); };
+	await ends(201);
+	gone.abort();
+	assert.equal(await left, 'gone');
+	await ends(200);
+	await using(s, [0, 1]);
+	assert.equal((await s.end((await s.run('hello')).json.jobId)).json.result, 'ok hello');
+	assert.equal((await s.call(`/jobs/${id}/cancel`, {})).json.state, 'cancelled');
+	for (const r of await Promise.all(reads)) assert.deepEqual([r.status, r.json.state], [200, 'cancelled']);
+	await using(s, [0, 0]);
 });
 
 test('an ended job is forgotten after 14 days', async t => {

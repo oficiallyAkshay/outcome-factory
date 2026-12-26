@@ -2,12 +2,14 @@
 //
 //   GET  /health   no auth: { ok, draining, cell, poolshark?, slots, callSlots }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
 //                  slots and callSlots: { limit, inUse }; callSlots is null when calls share the slots of the other jobs
-//   GET  /version  no auth: { cell, protocol }
-//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
+//   GET  /version  no auth: { cell, protocol, callOptions, waits: true }, callOptions the options of /run it honours for a call
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words?, maxTokens?, textOnly? }
 //                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
+//                  maxTokens (1 or more) and textOnly (true): for a call only, given to `poolshark run` as --max-tokens and --text-only
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
+//        [?waitMs=<ms>&steps=<n>]        the same, held until the job ends or the time is over; a new step does not end it
 //   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
 //                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
 //   POST /jobs/<id>/message                give its agent a message before its next tool call
@@ -26,6 +28,10 @@ export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
 // Under the client's 30 s request limit: the longest a GET, a cancel or a POST at capacity is held.
 export const HOLD_MAX_MS = 25_000;
+// The longest a GET with waitMs is held.
+export const WAIT_MAX_MS = 20_000;
+// What /run takes for a call beside the fields of every job.
+export const CALL_OPTIONS = Object.freeze(['maxTokens', 'textOnly']);
 const DEFAULT_TIMEOUT_MIN = 15;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
@@ -63,6 +69,12 @@ export function redact(text, values = []) {
 	for (const re of SHAPES) out = out.replace(re, '[redacted]');
 	return out;
 }
+// The token counts and the cost in the record `poolshark run --json` prints, as `usage` and `cost`; what it did not report is left out.
+const TOKEN_COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'];
+function spentOf(rec) {
+	const usage = Object.fromEntries(TOKEN_COUNTS.filter(k => Number.isFinite(rec?.[k])).map(k => [k, rec[k]]));
+	return { ...(Object.keys(usage).length ? { usage } : {}), ...(Number.isFinite(rec?.total_cost_usd) ? { cost: rec.total_cost_usd } : {}) };
+}
 // What the stored answer of a job says of its work; empty when it says nothing.
 const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.nothing ? { nothing: true } : {}), ...(body.unsaved ? { unsaved: body.unsaved } : {}) } : {});
 const sha256 = text => createHash('sha256').update(String(text)).digest();
@@ -75,7 +87,7 @@ export function validBranch(b) {
 // Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
 export function bodyError(body, repos) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
-	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId } = body;
+	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId, maxTokens, textOnly } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
 	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
@@ -83,6 +95,8 @@ export function bodyError(body, repos) {
 	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
 	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
+	if (maxTokens !== undefined && !(Number.isSafeInteger(maxTokens) && maxTokens >= 1)) return refuse(400, 'maxTokens must be a whole number, 1 or more');
+	if (textOnly !== undefined && textOnly !== true) return refuse(400, 'textOnly must be true when it is given');
 	if ((repo === undefined) !== (branch === undefined)) return refuse(400, 'repo and branch go together');
 	if (address !== undefined) {
 		if (!validAddress(address)) return refuse(400, 'address must be the owner/name of a GitHub repository', { code: 'bad-address' });
@@ -97,10 +111,14 @@ export function bodyError(body, repos) {
 	return null;
 }
 
-/** The `poolshark run` arguments of one job in `dir`; the prompt goes on stdin. Without --cwd Pool Shark runs every job in one shared folder. */
+/** The `poolshark run` arguments of one job in `dir`; the prompt goes on stdin. Without --cwd Pool Shark runs every job in one shared folder; it refuses --cwd beside --text-only. */
 export function runArgs(body, dir) {
 	const args = ['run', '--kind', body.kind, '--json', '--caller', body.caller ?? 'service', '--timeout', String(body.timeoutMin ?? DEFAULT_TIMEOUT_MIN)];
 	if (body.model) args.push('--model', body.model);
+	if (body.repo === undefined) {
+		if (body.maxTokens) args.push('--max-tokens', String(body.maxTokens));
+		if (body.textOnly) return [...args, '--text-only'];
+	}
 	args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
 	return args;
 }
@@ -174,13 +192,16 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	});
 	// A freed slot goes straight to the first in the line.
 	const freeSlot = slots => { if (slots.line.length) slots.line[0](true); else slots.inUse--; };
-	// One event or the time limit, whichever comes first.
-	const wait = (set, ms) => new Promise(resolve => {
-		const done = () => { clearTimeout(timer); set.delete(done); resolve(); };
+	// One event, the time limit or the caller of `res` hanging up, whichever comes first.
+	const wait = (set, ms, res) => new Promise(resolve => {
+		const done = () => { clearTimeout(timer); res.off('close', done); set.delete(done); resolve(); };
 		const timer = setTimeout(done, ms);
+		res.on('close', done);
 		set.add(done);
 	});
-	const wake = job => { for (const release of [...job.waiters]) release(); };
+	const release = set => { for (const done of [...set]) done(); };
+	const wake = job => release(job.waiters);
+	const wakeAll = job => { wake(job); release(job.endWaiters); };
 
 	let healthAt = null, healthNow = null;
 	const unhealthy = () => {
@@ -255,7 +276,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				readSteps(job);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = readOutput(id, r, job.secrets);
+			answer = readOutput(id, r, job);
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
@@ -264,7 +285,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 	}
 
-	function readOutput(id, r, secrets) {
+	function readOutput(id, r, { secrets, address }) {
 		let rec = null;
 		try { rec = JSON.parse(String(r.stdout).trim()); } catch { /* a crash prints no JSON */ }
 		const exitCode = r.timedOut || r.aborted ? 1 : (r.code ?? 1);
@@ -272,7 +293,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (!reason && exitCode !== 0) reason = typeof rec?.reason === 'string' ? rec.reason : String(r.stderr).split('\n').filter(Boolean).slice(-5).join(' | ');
 		reason = redact(reason, secrets).slice(0, 600);
 		const model = rec?.model_run ?? rec?.model;
-		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(reason ? { reason } : {}) };
+		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(address ? {} : spentOf(rec)), ...(reason ? { reason } : {}) };
 	}
 
 	// Runs a job to its stored answer. The slot is taken before this is called and freed whatever happens.
@@ -303,7 +324,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		} finally {
 			live.delete(job.id);
 			fs.rmSync(job.dir, { recursive: true, force: true });
-			wake(job);
+			wakeAll(job);
 			freeSlot(job.slots);
 			if (live.size === 0) onIdle?.();
 			prune();
@@ -358,7 +379,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		// The address is settled once, here, and kept in the job's record.
-		const job = { id, slots, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, slots, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), endWaiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		try {
 			stateFolder(dir);
 			write(id, { state: 'queued', address: job.address });
@@ -375,14 +396,16 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 
 	async function getJob(id, url, res, send) {
 		const seconds = Number(url.searchParams.get('hold'));
-		const hold = seconds > 0 ? Math.min(seconds * 1000, holdMs) : 0;
+		// waitMs waits for the end alone, so a job with many steps does not answer its caller at each one.
+		const waitMs = Number(url.searchParams.get('waitMs')), toEnd = waitMs > 0;
+		const hold = toEnd ? Math.min(waitMs, WAIT_MAX_MS) : seconds > 0 ? Math.min(seconds * 1000, holdMs) : 0;
 		const raw = url.searchParams.get('steps');
 		const from = raw !== null && /^\d{1,6}$/.test(raw) ? Number(raw) : null;
 		const steps = list => (from === null || !list ? {} : { steps: list.slice(from) });
 		const until = now() + hold;
 		let job = live.get(id);
-		while (job && !closed && !res.destroyed && until > now() && !(from !== null && job.steps.length > from)) {
-			await wait(job.waiters, until - now());
+		while (job && !closed && !res.destroyed && until > now() && (toEnd || !(from !== null && job.steps.length > from))) {
+			await wait(toEnd ? job.endWaiters : job.waiters, until - now(), res);
 			job = live.get(id);
 		}
 		if (job) return send({ status: 202, body: { jobId: id, ...(job.address && { address: job.address }), status: job.state, ...(hold ? { held: true } : {}), ...steps(job.steps) } });
@@ -403,7 +426,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				// Held until the job has ended and its work is saved and pushed. Every cancel reads the same stored answer.
 				const seconds = Number(url.searchParams.get('hold') ?? NaN);
 				const until = now() + (seconds >= 0 ? Math.min(seconds * 1000, holdMs) : holdMs);
-				while (live.has(id) && !closed && !res.destroyed && until > now()) await wait(job.waiters, until - now());
+				while (live.has(id) && !closed && !res.destroyed && until > now()) await wait(job.waiters, until - now(), res);
 			}
 			const rec = live.has(id) ? null : read(id);
 			return send({ status: 200, body: { jobId: id, state, ...(rec?.state === 'done' ? keptOf(rec.body) : {}) } });
@@ -444,7 +467,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const failed = await unhealthy();
 			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(poolshark ? { poolshark } : {}), ...limits(), ...(failed.length ? { failed } : {}) } });
 		}
-		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION } });
+		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION, callOptions: CALL_OPTIONS, waits: true } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
@@ -482,9 +505,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const stopAll = () => { for (const job of live.values()) job.ac.abort(); };
 	const close = () => new Promise(resolve => {
 		closed = true;
-		for (const job of live.values()) wake(job);
+		for (const job of live.values()) wakeAll(job);
 		server.close(resolve);
 		server.closeIdleConnections();
 	});
-	return { server, drain, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0 }) };
+	return { server, drain, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0, ends: [...live.values()].reduce((n, job) => n + job.endWaiters.size, 0) }) };
 }

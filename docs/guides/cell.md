@@ -15,7 +15,7 @@ One job receiver for every machine, kept in `cell/`. A Railway cell runs it from
 
 - The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
-- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `{ cell, protocol }`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
+- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `cell` and `protocol`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
 - Going back is naming the old number in the setting.
 
 ## Pool Shark at start
@@ -69,6 +69,18 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
 - A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
 
+### Options, answer and waits of a call
+
+`GET /version` says what a receiver can do: `callOptions: ["maxTokens", "textOnly"]` and `waits: true`. An older receiver names neither.
+
+- `maxTokens` (a whole number, 1 or more) goes to `poolshark run` as `--max-tokens`, and `textOnly: true` as `--text-only`. Any other value gets a 400. Pool Shark has its own highest number of tokens: a call over it fails with Pool Shark's words.
+- Pool Shark decides what the two do. Version 0.10.6 gives the token limit only to a call that a key pays for. On a Claude login it has no effect, and `--text-only` does not take the program's tools away.
+- Pool Shark takes no folder beside `--text-only`. Such a call runs in Pool Shark's own folder for jobs with no folder, not in one of its own.
+- A job with a repository does not use the two options. It runs as it does without them.
+- The answer of a call holds `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`) and `cost` in US dollars. What Pool Shark did not report is left out.
+- `GET /jobs/<id>?waitMs=<ms>` answers as soon as the job ends, else at the end of that time, at most 20000. A new step does not end the wait. A waiting read holds no slot and ends when its caller hangs up. It works for every job.
+- `POST /jobs/<id>/cancel` stops a call.
+
 ### Calls from Pool Shark's client
 
 `poolshark run --kind <kind> -- "<prompt>"` with a `remote` setting sends a call. The prompt may be an argument, standard input or both.
@@ -81,12 +93,14 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 | `--provider openai`, `--credit-only` | Never sent: they use the keys of the caller's machine only. |
 | `--timeout` over 120, a kind other than `mechanical` or `judgment` | Refused. |
 | `--model` with an id that does not start with a letter or a digit, or is over 64 characters | The receiver refuses it with a 400, and the exit code is 1. |
-| `--max-tokens`, `--caller`, `--text-only`, `--batchable`, `--batch-timeout` | Taken, but the client does not send them. The answer has no token limit, and the call keeps its tools. |
+| `--max-tokens`, `--text-only` | A client that reads `callOptions` sends them. Version 0.10.6 takes them but does not send them. |
+| `--caller`, `--batchable`, `--batch-timeout` | Taken, but the client does not send them. |
 
 - The exit code is 0 for an answer, 1 for a failed call, 3 when no machine took it and 5 when the caller was stopped after the send.
-- In the `--json` answer, `model_run`, the token counts and the cost are `null`: the client does not read them from a receiver.
-- The client asks for the answer every 20 seconds, so a short call ends for its caller up to 20 seconds late.
-- A stop of the caller does not stop the call. It keeps its slot until it ends, or until `poolshark cancel <job-id>`.
+- Version 0.10.6 of the client does not read `usage`, `cost` or `waits`:
+  - In its `--json` answer, `model_run`, the token counts and the cost are `null`.
+  - It asks for the answer every 20 seconds, so a short call ends for its caller up to 20 seconds late.
+- With that version, a stop of the caller does not stop the call. It keeps its slot until it ends, or until `poolshark cancel <job-id>`.
 
 ## Logins from the key source
 
