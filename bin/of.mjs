@@ -57,7 +57,7 @@ import { reportsMissing } from '../src/report.mjs';
 import { raiseInstructionAlarms, checkInstructions } from '../src/instructions.mjs';
 import { privateWords, screenHistory, screenState } from '../src/screen.mjs';
 import { exec, runTree } from '../adapters/exec.mjs';
-import { checkBrowser, reapBrowser } from '../src/signed-in-browser.mjs';
+import { checkBrowser, reapBrowser, tabCloser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
@@ -604,7 +604,8 @@ const commands = {
     const engineCpu = () => { const at = Date.now(), u = process.cpuUsage(), us = u.user + u.system; const pct = at > lastCpu.at ? Math.round((us - lastCpu.us) / 10 / (at - lastCpu.at) * 10) / 10 : undefined; lastCpu = { at, us }; return pct; };
     const memoryLog = () => { try { logMemory(logFile(b.cfg.db), reading(readMemory({ serve: process.pid }), Date.now(), engineCpu())); } catch (e) { console.error(`memory log: ${e.message}`); } };
     sched.interval(memoryLog, MEMORY_EVERY_MS).unref();
-    sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } }, 60_000).unref(); // the browser the engine started, once no run has used it for a while
+    const closeTabs = tabCloser(() => b.cfg.adapters?.agent?.browser);
+    sched.interval(() => { try { reapBrowser(b.cfg.adapters?.agent?.browser); } catch (e) { console.error(`browser: ${e.message}`); } closeTabs(); }, 60_000).unref(); // the browser the engine started: ended once no run has used it for a while, and the tabs jobs left open closed
     const watch = {};
     sched.interval(() => watchTick(b.db, b.cfg.policy.recheck, watch), 30_000).unref(); // a tick chain that hangs raises an alarm of its own
     sched.interval(() => { try { faults.watch(b.db, b.cfg).catch(() => {}); } catch (e) { console.error(`fault watch: ${e.message}`); } }, 60_000).unref(); // loop, stuck run, idle engine
