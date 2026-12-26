@@ -106,6 +106,7 @@ function standIn(checkouts) {
   function route(method, url, token) {
     const [path, query = ''] = url.split('?'), q = new URLSearchParams(query);
     if (path === 'user') return [200, { login: 'o' }];
+    if (path.startsWith('user/memberships/orgs')) return [200, []];
     const m = /^repos\/(o\/r\d+)(?:\/(.*))?$/.exec(path), r = m && repos.find(x => x.slug === m[1]), rest = m?.[2] ?? '';
     const none = [404, { message: 'Not Found' }];
     if (!r) return null;
