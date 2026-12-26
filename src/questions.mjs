@@ -3,7 +3,7 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
-import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET } from './stage.mjs';
+import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET, CLOSED_STAGE } from './stage.mjs';
 import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { chatLines } from './question-chat.mjs';
@@ -549,7 +549,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
   const why = endedFor(db, t, q, need, view) ?? (need.kind === 'ticket' || need.kind === 'step' ? premiseEnded(db, ticket, q)?.why ?? null : null);
   if (!why) return null;
   const others = holdsOf(db, ticket, q.round).filter(x => x !== ticket);
-  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !['done', 'stopped'].includes(o.stage); }) ? null : why;
+  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !CLOSED_STAGE.includes(o.stage); }) ? null : why;
 }
 
 const TICK_MS = 60_000;

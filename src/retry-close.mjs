@@ -7,13 +7,14 @@
 import { ownerClass, OWNER_STOP, handledSince, recordHandled, retryText } from './step-fails.mjs';
 import { time } from './until.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { CLOSED_TICKET } from './stage.mjs';
 
 export const RULE_SINCE = 'retry-rule-since', POST = 'retry-post:', CLOSED = 'retry-closed:';
 const WHY = 'the engine retries this by rule now';
 
 const asksRetry = f => !!f && !ownerClass(f.class) && !OWNER_STOP.test(String(f.error ?? ''));
 const target = o => (o?.joins ? { ticket: o.joins.ticket, round: o.joins.round } : null);
-const live = (db, id) => !['cancelled', 'closed'].includes(db.ticket(id)?.intent);
+const live = (db, id) => !CLOSED_TICKET.includes(db.ticket(id)?.intent);
 const closedByRule = (db, t, round) => db.kv(`${CLOSED}${t}:${round}`) !== null;
 
 export function closeFailureAsks(db, policy = DEFAULT_POLICY) {

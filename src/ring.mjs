@@ -1,6 +1,7 @@
+import { CLOSED_STAGE } from './stage.mjs';
 // Rings of outcomes: a link that would make outcomes wait on each other. A leaf, so the router, the API and child filing can all use it.
 // Finished and cancelled tickets hold nothing (the router's settled).
-const settled = t => ['done', 'stopped'].includes(t.stage);
+const settled = t => CLOSED_STAGE.includes(t.stage);
 
 // The outcomes that would wait on each other if `waiter` were blocked by `blocker`, as { outcomes, path }, or null. Links are
 // between tickets, but a wait holds whole outcomes (owner, 2026-12-18: an outcome blocked by a second one, while a ticket under the

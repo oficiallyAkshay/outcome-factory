@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, FINISHED_RUN, CLOSED_STAGE, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
@@ -1120,7 +1120,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed, closedBlockers=excluded.closedBlockers, created=excluded.created`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m, m.parent ? api.ticket(m.parent) : null)) /* a ticket whose text asks the owner is his to review, however it was filed; an audit ruled no pick is not */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []), created);
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
-      if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
+      if (o && !CLOSED_STAGE.includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
       for (const move of moved) move();
@@ -1222,7 +1222,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
     // Open tickets per repository: a reload may not drop a repository that still has one (src/config.mjs droppedRepos).
-    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN ('done','stopped') GROUP BY repo`).all().map(r => [r.repo, r.n])),
+    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN (${sqlList(CLOSED_STAGE)}) GROUP BY repo`).all().map(r => [r.repo, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: it derives the stage and stores it when it differs, with a stage entry the tracker push reads.
     refreshStage(id, facts = stageFacts(reads, [id]).get(id)) {
@@ -1368,7 +1368,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
         for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
-        if (!['done', 'stopped'].includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
+        if (!CLOSED_STAGE.includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
         // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged, and
         // the title names each of their keys (one key alone would tie the ticket back to that one line on the next read).
         const keys = list.map(n => api.lines(o).find(l => l.line === n)?.key).filter(Boolean), key = list.length === 1 ? keys[0] : null;
@@ -1828,7 +1828,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       .all(...ENDED_RUN).map(r => [r.ticket, r.at]))),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
-      WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
+      WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN (${sqlList(FINISHED_RUN)}) ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
     openRuns: () => st(runsInSql(OPEN_RUN)).all(...OPEN_RUN),
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
     interruptSteps(run) {
@@ -1863,7 +1863,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
-      if (moved && ['done', 'failed', 'cancelled'].includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
+      if (moved && FINISHED_RUN.includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
       // Every cut is written, with its cause.
       if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
       if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);
