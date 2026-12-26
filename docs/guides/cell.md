@@ -43,7 +43,7 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 
 ## On a Mac
 
-`node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Node, Rust, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
+`node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Rust is one of them; Node, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
 
 - `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.

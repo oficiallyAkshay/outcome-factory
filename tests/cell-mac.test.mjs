@@ -10,7 +10,7 @@ import { createMac, checkSettings, serve, serviceEnv } from '../cell/mac.mjs';
 
 const SECRETS = { connect: 'connect-secret-value', CELL_TOKEN: 'service-secret-value', LOGIN: 'login-secret-value' };
 const ARCHIVE = 'a stand-in archive';
-const TOOLS = { node: '22', rust: '1.0.0', claudeCode: '2.0.0', playwright: '1.0.0', gitleaks: { version: '8.0.0', darwin: { arm64: createHash('sha256').update(ARCHIVE).digest('hex') } }, poolshark: { commit: 'aaa' }, spillproof: { commit: 'bbb' } };
+const TOOLS = { node: '22', rust: '1.0.0', rustup: { version: '1.0.0', darwin: { arm64: createHash('sha256').update(ARCHIVE).digest('hex') } }, claudeCode: '2.0.0', playwright: '1.0.0', gitleaks: { version: '8.0.0', darwin: { arm64: createHash('sha256').update(ARCHIVE).digest('hex') } }, poolshark: { commit: 'aaa' }, spillproof: { commit: 'bbb' } };
 const SETTINGS = { connectHost: 'http://keys.invalid', vault: 'v1', keychainService: 'cell-connect', toolRepos: { poolshark: 'example/poolshark', spillproof: 'example/spillproof' } };
 
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -48,6 +48,7 @@ function world(t) {
 			w.versions[path.join(dir, 'node_modules', '.bin', bin)] = version;
 		}
 		if (cmd === 'curl') put(args[2], ARCHIVE);
+		if (base_ === 'rustup-init') put(path.join(opts.env.RUSTUP_HOME, 'toolchains', 'x', 'bin', 'cargo'), '');
 		if (cmd === 'tar') { put(path.join(args[3], 'gitleaks'), ''); w.versions[path.join(args[3], 'gitleaks')] = path.basename(args[3]); }
 		if (base_ === 'playwright-core' && args[0] === 'install') put(path.join(opts.env.PLAYWRIGHT_BROWSERS_PATH, 'x', 'chrome-headless-shell'), '');
 		if (cmd === 'git' && args[2] === 'checkout') put(path.join(args[1], 'package.json'), JSON.stringify({ bin: { poolshark: 'run.mjs', spillproof: 'run.mjs' } }));
@@ -73,7 +74,7 @@ test('install copies a version, installs its own tools inside root and loads its
 	assert.match(plist, /<key>KeepAlive<\/key><true\/>/);
 	assert.match(plist, /<key>ExitTimeOut<\/key><integer>7500<\/integer>/);
 	const status = await w.mac.status();
-	assert.deepEqual(status, { version: out.version, healthy: true, idle: true, slots: 3, tools: { 'claude-code': '2.0.0', playwright: '1.0.0', gitleaks: '8.0.0', spillproof: 'bbb', poolshark: 'aaa' }, previous: null });
+	assert.deepEqual(status, { version: out.version, healthy: true, idle: true, slots: 3, tools: { rust: '1.0.0', 'claude-code': '2.0.0', playwright: '1.0.0', gitleaks: '8.0.0', spillproof: 'bbb', poolshark: 'aaa' }, previous: null });
 	// Whatever a tool step writes to is under root: its folders, npm's cache, the browsers.
 	for (const c of w.calls.filter(c => ['npm', 'curl', 'tar'].includes(c.cmd) || (c.cmd === 'git' && c.args[0] !== '--version'))) {
 		for (const a of c.args.filter(a => path.isAbsolute(a))) assert.ok(a.startsWith(w.root), a);
