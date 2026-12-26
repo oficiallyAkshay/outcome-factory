@@ -61,3 +61,16 @@ test('POST /api/window-times adds the jobs running when the sender gives none', 
     assert.equal((await post([row('draw', 7, { title: 'x' })])).status, 400);
   } finally { srv.close(); }
 });
+
+test('failed reads and rows of another writer never push real rows out of the file', () => {
+  const f = join(dir(), 'w.jsonl');
+  const legacy = Array.from({ length: 50 }, (_, i) => JSON.stringify({ ts: i, kind: 'read', ms: 2, ok: false, jobs: 11 }));
+  writeFileSync(f, legacy.join('\n') + '\n');
+  record(f, [row('save', 1), row('draw', 2)]);
+  const bad = Array.from({ length: 1000 }, (_, i) => row('read', 10 + i, { ms: 2, ok: false }));
+  for (let i = 0; i < 5; i++) record(f, bad);
+  const rows = lines(f);
+  assert.equal(rows.filter(r => r.ts !== undefined).length, 0);
+  assert.equal(rows.filter(r => !r.ok).length, 200);
+  assert.deepEqual(rows.filter(r => r.kind === 'save' || r.kind === 'draw').map(r => r.kind), ['save', 'draw']);
+});
