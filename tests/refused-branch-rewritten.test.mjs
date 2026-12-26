@@ -14,7 +14,7 @@ import { raise, settleChoice } from '../src/questions.mjs';
 import { engineAct, engineActs } from '../src/choice-rules.mjs';
 import { placeRun, rewriteDue, burstOk } from '../src/place.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const WORD = 'zebracorn';
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2, with: { branch: 'of/W-1' } }] };
@@ -55,7 +55,7 @@ test('a hit in the text of an earlier commit sends the step to a local cell, nev
   const sent = db.entries('W-1', 'instruction').find(e => e.key.startsWith('screen-words:'));
   assert.equal(sent.body.rewrites, true, 'the send-back is marked as a rewrite of the branch');
   assert.match(sent.body.text, /commit aaaaaaa file docs\/guide\.md/);
-  assert.equal(db.kv(`${PLACE}${run}`), STAYS, 'the run leaves the other machine and stays here');
+  assert.notEqual(db.kv(`${STAYWHY}${run}`), null, 'the run leaves the other machine and stays here');
   assert.equal(rewriteDue(db, 'W-1'), true);
   assert.equal(db.entries('W-1', 'question').length, 0);
   // A new run of the ticket, while no build took the instruction: a local cell, though the other machine and a burst cell are free.
@@ -131,7 +131,7 @@ test('a build that asks the engine to reset its branch gets the question back on
   assert.ok(db.moveRun(run, [db.run(run).state], 'running'));
   const res = await executeRun(db, run, opts);
   assert.equal(res.state, 'done', JSON.stringify(res));
-  assert.deepEqual(places, ['remote', STAYS], 'the second try runs here');
+  assert.deepEqual(places, ['remote', null], 'the second try runs here');
   assert.match(told[1], /asks the engine to act on the branch, and no answer makes the engine do that/);
   assert.match(told[1], /"The engine resets the branch"/);
   assert.equal(db.entries('W-1', 'question').length, 0, 'no question is stored');

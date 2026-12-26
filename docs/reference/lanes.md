@@ -68,7 +68,7 @@ A last look at the live system is no need: a build ships its code, ends done and
 
 Each answer adds a name that its machine lacks, so a ticket never goes back to a machine that could not run it. A need that no place has holds the ticket, and its card says `waits: it needs desktop-app: no machine has desktop-app`. It starts when a list names it. A need that only a full place has says that too. A desktop app or more time than a cell allows are such names (`desktop-app`, `long-run`, `more-cores`): add them to the list of the machine that has them.
 
-`outcome-factory slots holds` lists each held ticket with its need and full reason ([slots](slots.md)). Holds that an earlier version wrote stay as they are until the next step of their ticket starts.
+`outcome-factory slots holds` lists each held ticket with its need and full reason ([slots](slots.md)). Nothing is stored for a hold: the sheets of the machines and the tries of a ticket decide at each call, and the setting `adapters.agent.remoteSlots.has` is not read (a settings file that holds it loads, with one alarm). The marks `here:`, `heremeta:`, `heretry:`, `versions:` and `nocell:` are deleted at start; `outcome-factory slots check --old-marks` prints how many marks or stale tries remain (0 is the aim).
 
 `adapters.agent.burst` lets Railway cells run beside the other machine whenever a ticket waits for a slot:
 
