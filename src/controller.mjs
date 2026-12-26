@@ -106,9 +106,9 @@ export const WITHDRAWN_ALARM = 5;
 export { THIS_MACHINE };
 // A job's wrapper holds about 100 MB each, 8 or more at once (OSS-6183): V8's young generation grows to 16 MB per half by default and its
 // collector runs helper threads, each with its own stacks. One small half and one thread keep the wrapper near the size of its code.
-// The wrapper only waits on agents and writes records, so it needs no optimizing compiler and no V8 worker pool: both together hold
-// about 9 MB less per wrapper (measured on a wrapper with its runner loaded, 76 MB to 67 MB).
-export const JOB_FLAGS = ['--max-semi-space-size=1', '--single-threaded-gc', '--lite-mode', '--v8-pool-size=0'];
+// The wrapper only waits on agents and writes records, so it needs no V8 worker pool. (Never --lite-mode: it switches WebAssembly off,
+// and fetch needs it, so a job's first request would fail.)
+export const JOB_FLAGS = ['--max-semi-space-size=1', '--single-threaded-gc', '--v8-pool-size=0'];
 export const jobArgs = (script, rest) => ['--disable-warning=ExperimentalWarning', ...JOB_FLAGS, script, ...rest];
 export const OTHER_MACHINE = 'the other machine';
 
