@@ -31,7 +31,6 @@ import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadli
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
 import { passGate } from './pass-gate.mjs';
-import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
@@ -987,7 +986,6 @@ export function createController(db0, cfg) {
     // A watcher in a work stream that is off asks nothing: its look falls due when the stream comes back on.
     // A ring of outcomes already on the board at start (one made before links were checked) is one question that names the link to remove.
     await gap('looks');
-    try { const n = await blockUnbuiltLeftovers(db, adapters); if (n.length) log(`${n.length} left-over tickets now wait for their source: ${n.join(', ')}`); } catch (e) { log(`left-over tickets not linked: ${e.message ?? e}`); }
     if (!ringsRead) { ringsRead = true; try { askRing(); } catch (e) { log(`outcome rings not checked: ${e.message ?? e}`); } }
     // A look that waits only for a slot is not late: the run found no free slot (its mark), so there is nothing to ask the owner. The
     // question comes only when a slot was free and the look still did not start (live, 2026-12-24).

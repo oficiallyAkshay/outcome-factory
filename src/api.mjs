@@ -52,6 +52,7 @@ import { removeLineProof } from './proof-remove.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
+import { buildRefusal } from './build-findings.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -300,6 +301,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!c) return;
     noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
     throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
+  };
+  // A new ticket or outcome from the agent of a build is refused (src/build-findings.mjs buildRefusal): the reviews file.
+  const noBuildFiles = async req => {
+    const c = await caller(req).catch(() => null), why = c && buildRefusal(db, c.run, tracker?.parentJob ?? outcomeJob);
+    if (why) throw httpError(403, why);
   };
   const phoneCall = async fn => {
     if (!configFile) throw httpError(409, 'no config file');
@@ -1061,7 +1067,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // through fileChild, all of it, with a receipt. 422: the check's faults, nothing written. 502: the tracker failed part way; the
     // same plan sent again finishes it.
     { method: 'POST', path: '/api/filing', handler: async ({ req, res }) => {
-      const r = await door(await body(req));
+      const plan = await body(req);
+      await noBuildFiles(req);
+      const r = await door(plan);
       json(res, r.status === 'refused' ? 422 : r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, faults: r.faults, notes: r.notes, receipt: r.receipt });
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
@@ -1158,6 +1166,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
       const b = await body(req);
+      await noBuildFiles(req);
       const hk = req.headers['idempotency-key'];
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
@@ -1322,6 +1331,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         if (own && !['ui', 'cli', 'local'].includes(own.source)) throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
         // With an outside tracker connected, a new ticket is filed in it through the one ticket door, never made here.
         if (!own && db.tracker()) throw httpError(409, `${p.id} is not in ${db.tracker()}, and this door makes no ticket while it is connected: file it through POST /api/filing`, { code: 'not_in_tracker' });
+        if (!own) await noBuildFiles(req);
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');

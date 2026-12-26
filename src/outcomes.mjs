@@ -2,6 +2,8 @@
 // ticket, a round review): work holds the review, a gate never does and closes with its outcome.
 import { isGate, settled } from './router.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
+import { lineReviewKey } from './job-kinds.mjs';
+export { lineReviewKey };
 import { ruling } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { nextId } from '../adapters/tracker/local.mjs';
@@ -164,7 +166,6 @@ export function capDecision(db, outcomeId) {
 // The rounds that wrote work, after the last "Go on" at the cap. A line review (a `linereview:<run>` note) and the whole review
 // each have their own count: line n counts only the line reviews that wrote work for line n; the whole review (line null) counts
 // only whole reviews.
-export const lineReviewKey = run => `linereview:${run}`;
 export function reviewRounds(db, outcomeId, run, line = null) {
   const cap = db.entries(outcomeId, 'question').filter(q => q.body?.cap).at(-1);
   const answered = cap && capDecision(db, outcomeId) === 'Go on';
