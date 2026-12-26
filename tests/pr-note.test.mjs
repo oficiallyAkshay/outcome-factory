@@ -285,10 +285,10 @@ test('after the send-backs are spent, a note that a cut mends but that still has
   const db = open();
   db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Add export' });
   db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
-  for (const n of [1, 2]) db.addEntry({ ticket: 'T-2', kind: 'instruction', key: `redo:T-2#1:make:${n}`, body: { text: 'again' } });
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-2', kind: 'instruction', key: `redo:T-2#1:build/pr:${n}`, body: { text: 'again' } });
   let body;
   const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/13'; } } });
-  await code['github.pr.open']({ db, run: 'T-2#1', ticket: db.ticket('T-2'), step: { id: 'pr' },
+  await code['github.pr.open']({ db, run: 'T-2#1', key: 'T-2#1:build/pr', ticket: db.ticket('T-2'), step: { id: 'pr' },
     outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV. It opens in any spreadsheet.' } } });
   assert.match(body, /\nNo note: /);
   assert.equal(noteGap(body), null, 'the gate takes it as a change only a developer feels');
