@@ -6,10 +6,11 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { RateLimited } from './github-kernel.mjs';
 import { writeKind } from './github-write.mjs';
+import { sleep } from './time.mjs';
 
 export const SOCKET_ENV = 'OF_GITHUB_SOCKET';
 const MAX_PATH = 100, MAX_REQUEST = 32 * 1024 * 1024;
-const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw'];
+const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw', 'shared'];
 const FIELDS = ['message', 'name', 'out', 'err', 'status', 'kind', 'rateLimited', 'retryAt', 'github', 'timedOut', 'code', 'signIn', 'lentTried', 'conflict', 'faultCause'];
 const uid = () => process.getuid?.() ?? 0;
 const shortDir = () => `/tmp/of-gh-${uid()}`;
@@ -127,7 +128,7 @@ export function createKernelClient(socketPath, { wait = 60_000, now = Date.now, 
       if (got.reply && !got.reply.notStarted) return got.reply;
       if (got.lost && got.sent && !again) throw away('it closed before it answered, so the write may have been made');
       if (now() >= until) throw away(got.lost ?? 'it is stopping');
-      await new Promise(ok => setTimeout(ok, pause));
+      await sleep(pause);
     }
   }
   const request = async (body, opts, again) => {

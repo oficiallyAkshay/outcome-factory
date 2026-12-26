@@ -14,7 +14,7 @@ import { isGate } from './router.mjs';
 import { ended, hasReview } from './board-facts.mjs';
 import { doneWhenDetail, deriveKey, titleKeys } from './stage.mjs';
 import { readAfter, afterFault } from './after.mjs';
-import { proofsFaults } from './proof-write.mjs';
+import { proofsFaults, reasonsFaults } from './proof-write.mjs';
 
 export const AUDIT_PREFERENCE = {
   source: 'audit-pick', shape: 'per-repo',
@@ -139,6 +139,12 @@ export function planErrors(plan, { root = true, machines, repoInfo } = {}) {
     if (node.proofs?.length) {
       if (!node.children?.length) errors.push(`${at}: proofs are given on an outcome head (a node with children), never on a ticket`);
       else for (const f of proofsFaults(node.proofs, (node.lines ?? []).length || 1, { machines, repoInfo, standard: true })) errors.push(`${at}.${f}`);
+    }
+    // A head's reasons ({ line, reason }) meet the same check as the filing door's. A line with neither a proof nor a reason is filed
+    // all the same (no weekly round stops); the receipt on the outcome names it (src/outcome-file.mjs).
+    if (node.reasons?.length) {
+      if (!node.children?.length) errors.push(`${at}: reasons are given on an outcome head (a node with children), never on a ticket`);
+      else for (const f of reasonsFaults(node.reasons, (node.lines ?? []).length || 1)) errors.push(`${at}.${f}`);
     }
     // A new head's After rows name its own lines by key, with no ring (an added line on a reused outcome may name a line it already has).
     if (node.children?.length && !node.reuse) for (const f of afterFaults(node.lines ?? [])) errors.push(`${at}.lines[${f.i}]: the After row cannot stand: ${f.why}`);
@@ -412,4 +418,32 @@ export function pendingByHolder(db) {
     out.get(holder).push(b);
   }
   return out;
+}
+
+// ---- A picked finding is filed once, with its repository and its full text ---------------------------------------------------
+// The picked findings a ticket of the board already covers, key to ticket id (any depth, beside or under a holder): a pick the plan or the
+// fallback filed is never filed again by the other.
+export function coveredKeys(db) {
+  const keys = new Map();
+  for (const t of db.tickets()) for (const e of db.entries(t.id, 'covers')) for (const k of e.body?.keys ?? []) if (!keys.has(String(k))) keys.set(String(k), t.id);
+  return keys;
+}
+// A plan for picked findings, made whole from the picks it covers: a ticket with no repository takes the one repository its picks
+// name (when they agree), and its body and Done-when keep each pick's text (impact, fix and evidence) and its done lines.
+export function wholePlan(plan, findings) {
+  const by = new Map(findings.map(f => [String(f.key), f]));
+  const walk = n => {
+    const got = (n.covers ?? []).map(k => by.get(String(k))).filter(Boolean);
+    const out = { ...n };
+    if (!out.repo) { const repos = [...new Set(got.map(f => f.repo).filter(Boolean))]; if (repos.length === 1) out.repo = repos[0]; }
+    if (Array.isArray(n.children) && n.children.length) { out.children = n.children.map(walk); return out; }
+    if (got.length) {
+      const body = text(out.body);
+      const more = got.map(f => text(f.body)).filter(t => t && !body.includes(t));
+      if (more.length) out.body = [body, ...more].filter(Boolean).join('\n\n');
+      if (!out.done?.length) { const done = [...new Set(got.flatMap(f => f.done ?? []))]; if (done.length) out.done = done; }
+    }
+    return out;
+  };
+  return walk(plan);
 }

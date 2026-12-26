@@ -5,13 +5,16 @@
 //     the prompt on stdin, the agent's answer on stdout. It works in its own fresh checkout of <branch> and pushes only that branch:
 //     a brief that names a push to any other branch is a call it does not accept.
 //     Exit 0: done. Exit 2, 3 or 10: the job was not taken (a call the command does not accept, no room or no reach, a refusal).
-//     Exit 2 is the same answer to the same call: the step runs on this machine and the ticket's later runs stay here.
+//     Exit 2 is the same answer to the same call: the step runs on this machine, and the ticket's later runs may go there.
 //     Any other code: the job failed.
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
 //     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
+//     --address <owner/name>: the repository's GitHub address, which the machine clones. Only the cell client gets it (takesAddress,
+//     src/burst.mjs). A command that refuses it gets the same job again without it, as for --steps.
 //   <cmd...> cancel <id>
-//     stops that job on the other machine.
+//     stops that job on the other machine. Its answer, or that of `status <id>`, says "saved <commit>" or "nothing to save" once the
+//     job has ended. OF_WAIT_MS in its environment is how long the engine waits for the answer.
 //   <cmd...> sheet [--host <address>]
 //     prints one JSON line: what that machine can host, the fields of checkSheet (src/needs.mjs): os, repos (the names the command
 //     uses), minutes, browser, board, rewrite, vault, build. --host names a burst cell, as for run. A command that does not know
@@ -23,7 +26,9 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { mask } from '../../src/secrets.mjs';
+import { guardedReader, mask, remember } from '../../src/secrets.mjs';
+import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
+import { hasOf, repoNeedsOf, lacking, PLACES } from '../../src/needs.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
@@ -31,14 +36,15 @@ import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
 export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = why the run stays here (./cells.mjs stayHere); the card shows it
+export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
-export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: the ticket's runs take no Railway cell until it is finished, and the other machine is still tried (src/place.mjs burstOk)
-export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
+export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: an old hold, written by earlier versions only (./here.mjs)
+export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: an old hold, written by earlier versions only (./here.mjs)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
 // started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
@@ -85,7 +91,45 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+}
+
+// Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
+// A machine whose command takes an address (takesAddress) may get every repository of `repos` (adapters.repos) with a GitHub address:
+// the machine's GitHub token is the only limit, and the settings' own list is not read. Any other command keeps that list
+// (remoteSlots.repos), since it has its own. byAddress says which rule each side has.
+export function reachOf(far, repos, burst) {
+  if (!far || !repos) return far;
+  const byAddress = { other: takesAddress(far.cmd), cells: takesAddress(cellCmd(burst, far.cmd)) };
+  const known = Object.keys(repos).filter(k => addressOf(repos[k]?.github)), { home, ...rest } = far;
+  return { ...rest, repos: byAddress.other ? known : far.repos, cellRepos: byAddress.cells ? known : far.repos, byAddress, repoNeeds: repoNeedsOf(far, repos), ...(home && (!byAddress.other || known.includes(home)) && { home }) };
+}
+
+// The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
+// remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
+// CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
+// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
+async function keychainToken({ service, account }, run) {
+  // A failed read gives its command's words only, never its output.
+  const out = await run('/usr/bin/security', ['find-generic-password', '-s', service, '-a', account, '-w'], { timeout: 30_000 })
+    .catch(e => { throw Object.assign(new Error(`Keychain read refused: ${service} / ${account}: ${mask(String(e.message ?? e)).slice(0, 200)}`), { kind: 'fatal' }); });
+  const token = String(out).replace(/\r?\n$/, '');
+  if (token.length < 4) throw Object.assign(new Error(`Keychain read refused: ${service} / ${account} gave a value too short to mask`), { kind: 'fatal' });
+  remember(token);
+  return token;
+}
+export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
+  let set;
+  return async (far, ref_ = null) => {
+    set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
+    const ref = set.railway?.cellToken;
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
+    let token = ref && CELL_TOKENS.get(burst);
+    if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));
+    return { cmd: kind === 'image' ? [process.execPath, CELL_CLIENT] : set.cmd ?? far.cmd, env: { ...process.env, ...(token && { CELL_TOKEN: token }) }, own: kind === 'image' || !!set.cmd };
+  };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -104,14 +148,19 @@ function guardOf(g = LOAD_GUARD) {
   return Object.keys(out).length ? { guard: out } : {};
 }
 
-// How the agent there says the step needs this machine: the engine then runs it here and asks nobody.
-const needsHere = ' When the step needs an app, a sign-in or a file that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
+// How the agent of a step says what this place lacks: the engine then runs the step at a place that has it and asks nobody. The names are
+// those of the settings; '' for a step on this machine when no other place has more.
+export function needsNote(far, place) {
+  const has = far?.has ?? hasOf(), more = [...new Set(Object.keys(PLACES).filter(p => p !== place).flatMap(p => has[p]))].filter(n => lacking({ has }, place, [n]).length && !n.startsWith('repo:'));
+  if (place === 'here' && !more.length) return '';
+  return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
+    'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
+    'Use a name from the list when one fits. Else give a short new name, such as "board-data" (live data of the board), "desktop-app" (an app to build or open) or "long-run" (more time than the limit). ' +
+    'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
+}
 
-// A remote run gets neither OF_BROWSER_CDP nor OF_BROWSER_ERROR: say why in plain words (the same cause browserCause reads).
-const NO_BROWSER_THERE = 'This machine has no signed-in browser: the signed-in browser is on the engine machine only. A step that needs it (a sign-in page, an app checked signed in) ends blocked with "needs": "engine", never a question to the owner.\n';
-
-// A run with no repository of its own pushes nothing, so no picture comes back from it: a step that needs one runs here.
-const NO_PICTURES = 'A picture does not come back from this machine: when the step needs a screenshot, end blocked with "needs": "engine" as above.\n';
+// A run with no repository of its own pushes nothing, so no picture comes back from it.
+const NO_PICTURES = 'A picture does not come back from this machine: when the step needs a screenshot, end blocked with "needs": ["pictures"] as above.\n';
 
 // What the agent on the other machine must know: its checkout is not the engine's, so only what it pushes comes back.
 // Its RESULT line names its last commit: the engine checks that the branch it fetches back holds it (adapters/agent/cli.mjs).
@@ -172,13 +221,13 @@ export async function dropUnfinished(git, dir, from, { remote = 'origin', branch
   return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
 export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = (branch, minutes = 0) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}${needsHere}\n${NO_BROWSER_THERE}${picturesNote(branch)}`;
+export const remoteNote = (branch, minutes = 0, needs = needsNote(null, 'other')) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}\n${needs}${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 // What a build reads when the engine sends its step there again: its earlier job ended done with no "commit" field and the branch
 // did not move, so the engine cannot tell a build with nothing to add from one whose work never left that machine (./cli.mjs farHeld).
 export const commitNote = branch => `\nAn earlier job of this step ended done with no "commit" field in its RESULT line, and the branch ${branch} holds no new commit. The checkout of that job is gone: what it did not push is lost. Look at the branch as it is now. Do only what the ticket still lacks there, then commit and push it. End with "commit" in your RESULT line: the full id of your last commit, or null when the branch already holds all the work and you made no commit.`;
-export const homeNote = () => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.${needsHere}\n${NO_BROWSER_THERE}${NO_PICTURES}`;
+export const homeNote = (needs = needsNote(null, 'other')) => `\nYou run on another machine, in a checkout that is not yours to change: commit nothing and push nothing there. Your answer is the text you write, ending with the RESULT line.\n${needs}${NO_PICTURES}`;
 
 // ---- Pictures --------------------------------------------------------------------------------------------------------------
 // A picture the RESULT names (a build's screenshots, the picture of a choice or a finding) and a report it names (a file of .report/)
@@ -243,7 +292,7 @@ setInterval(() => {
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }) };
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
@@ -259,7 +308,7 @@ export function jobAsk({ cmd, verb, id, cwd, env = process.env, spawner = spawn,
     const end = v => { clearTimeout(timer); resolve(v); };
     try {
       const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: { ...clean, OF_WAIT_MS: String(waitMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
       timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
       c.stdout.on('data', d => { out += d; });
       c.on('error', () => end(null));
@@ -291,9 +340,6 @@ export async function stopJob({ cmd, id, cwd, env, spawner, waitMs = 60_000 }) {
   const text = `${c.out}\n${s?.out ?? ''}`;
   return { answered: true, state, saved: jobSaved(text), text: text.trim().slice(0, 400) };
 }
-// A mark kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
-// repository it names, or null for any other mark. The service may learn the repository later, so such a mark is not for good.
-export const repoMarkOf = text => /^its job runner refused the step \((\S+?): .*repo must be one of/i.exec(String(text ?? ''))?.[1] ?? null;
 // The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
 // no answer, a failure, an empty list or no answer in time, so the marks stay.
 export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
@@ -327,17 +373,7 @@ export function jobSheet({ cmd, host, cwd, env = process.env, spawner = spawn, w
     } catch { end(null); }
   });
 }
-// Drops each such mark whose repository is on the service's list now, so the ticket's next run may go out. Returns the tickets freed.
-export function releaseRepoMarks(db, repos) {
-  if (!Array.isArray(repos)) return [];
-  const freed = [];
-  for (const k of db.kvKeys(HERE)) {
-    const repo = repoMarkOf(db.kv(k));
-    if (repo && repos.includes(repo)) { db.kvDelete(k); freed.push(k.slice(HERE.length)); }
-  }
-  return freed;
-}
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -346,14 +382,14 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
     // The values of the items the repository allows go to the job command in its environment, never in its arguments or the prompt;
     // the arguments name only the variables. A command that does not know the flag refuses the job, and the step runs here.
     const secretNames = Object.keys(secrets ?? {});
-    const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, '--branch', branch, '--timeout', String(minutes),
+    const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, ...(address ? ['--address', address] : []), '--branch', branch, '--timeout', String(minutes),
       ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : []), ...(secretNames.length ? ['--secret-env', secretNames.join(',')] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries({ ...env, ...secrets }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
@@ -380,7 +416,8 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
-    if (child.pid) { unwatch = watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
+    // guarded: the command holds a token in its environment, which the shared watcher does not have: the step's own guard cancels.
+    if (child.pid) { unwatch = guarded ? null : watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
@@ -410,9 +447,8 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
       if (code === 0) return settle(resolve, out);
       // A job the service refused (exit 1 with its words): its reason is the service's own line, not the command's lane line before it.
       const rejected = code === 1 && told.find(l => REJECTED.test(l))?.slice(0, 600);
-      // The card shows the first 120 characters (src/router.mjs waitWhy), and the service's line may list every repository it holds
-      // first: the repository and where the step goes come before it.
-      if (rejected) return settle(reject, Object.assign(new Error(`the other machine took no job for the repository ${repo}, so the step runs on this machine: ${rejected}`), { remoteDown: true, reason: rejected, refused: `${repo}: ${rejected}` }));
+      // The card gives the refusal's own words and nothing else: a refusal is a fault of the command or of the brief.
+      if (rejected) return settle(reject, Object.assign(new Error(`the job was refused: ${rejected}`), { remoteDown: true, reason: rejected, refused: rejected }));
       // Exit 2: the command does not accept this call (a brief it refuses): the same call is refused again, so it is not tried again.
       if (NOT_TAKEN.has(code)) return settle(reject, Object.assign(new Error(`the other machine took no job, so it runs here: ${said || 'no reason given'}`), { remoteDown: true, reason: said || 'no reason given', ...(NO_ROOM.test(said) && { noRoom: true }), ...(code === 2 && { refused: said || 'the command does not accept the call' }) }));
       // Every failure of a job there is marked remote, whatever its exit code or words: it holds this ticket alone, never every new

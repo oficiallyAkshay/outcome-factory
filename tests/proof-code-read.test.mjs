@@ -237,6 +237,13 @@ test('a command that gives tar the GNU option --wildcards still reads its source
   assert.equal(got.value, 1, got.reason);
 });
 
+test('on a Mac the GNU tar options are dropped from the command text, so an absolute tar path reads too', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  assert.equal(dropGnuTarOptions("/usr/bin/tar -tf t.tar --wildcards '*.txt' | wc -l", 'darwin'), "/usr/bin/tar -tf t.tar '*.txt' | wc -l");
+  assert.equal(dropGnuTarOptions('tar --no-wildcards -tf t.tar', 'darwin'), 'tar -tf t.tar');
+  assert.equal(dropGnuTarOptions('tar -tf t.tar --wildcards x', 'linux'), 'tar -tf t.tar --wildcards x');
+});
+
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const ctx = defaultContext({ machine: 'engine Mac' });
@@ -286,4 +293,21 @@ test('the git shim reads any managed checkout when the engine has no repository 
   writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
   const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'b.txt');
+});
+
+test('the git shim names the configured repository folders after the engine folders', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir(['/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
+  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+});
+
+test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: only 0 of 214 things left alone have a size yet'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x count' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'source-pending');
 });

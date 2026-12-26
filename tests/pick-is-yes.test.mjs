@@ -26,7 +26,7 @@ const world = ({ asks = [PICK] } = {}) => {
     agent: { run: async () => {
       const q = queue.shift();
       if (q) throw Object.assign(new Error('blocked'), { blocked: true, question: structuredClone(q) });
-      return { status: 'done', result: 'x' };
+      return { status: 'done', result: 'The page header shows a new colour.', attachments: ['look.png'] };
     } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });

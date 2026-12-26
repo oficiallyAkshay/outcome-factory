@@ -26,7 +26,7 @@ export function linear({
   apiKey = process.env.LINEAR_API_KEY, team, fetchImpl = fetch, jobLabels = {}, defaultJob = 'build', designJob = null, gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(),
   parentJob = 'review', // the job a parent ticket runs (the outcome review), so every outcome is reviewable
   outcomeFrom = 'project', // 'project' | 'parent' | 'team': where a ticket's outcome comes from; a conductor (parent) is one goal
-  states = {}, pushFrom = 'now', repos = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
+  states = {}, pushFrom = 'now', repos = null, repoInfo = null, skipTitles = [], // repos: the known repo names, a ticket outside them is not work here; skipTitles: never built
   teamRepos = {}, readKey = null, run, // teamRepos by team key: the repository of a ticket with no repo: label; readKey { column }: the Pool Shark keys for reads
   outcomes = null, // the outcome ids this install works; set, only those, new top-level outcomes and their child tickets are read
 } = {}) {
@@ -85,7 +85,7 @@ export function linear({
       return { team: key, labels: names };
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
-    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', setsPriority: true, stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
@@ -93,7 +93,7 @@ export function linear({
       const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
       const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
-        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, parentJob });
+        teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, repoInfo, parentJob });
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
         ...(i.description != null ? { body: String(i.description).slice(0, 100_000) } : {}) /* the schema's cap; real descriptions run past it */,
         parent: i.parent?.identifier ?? null, blockers, closedBlockers, labels,

@@ -94,3 +94,16 @@ test('the third heat stop of a ticket in an hour raises one alarm with the times
   assert.equal((alarms[0].text.match(/\d{4}-\d\d-\d\dT/g) ?? []).length, 3, 'the alarm names the three times');
   free(); await ctl.settle();
 });
+
+test('the ticket with the most heat stops in the hour stops last, and its alarm clears when the stops age out', async () => {
+  const { db, ctl, say, free, stopped } = factory(ids(1, 2, 3));
+  await ctl.tick();
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-1', kind: 'stopped', key: `stopped:e${n}`, body: { run: `e${n}`, reason: 'heat', on: ['this machine'] } });
+  db.addEntry({ ticket: 'T-2', kind: 'stopped', key: 'stopped:e3', body: { run: 'e3', reason: 'heat', on: ['this machine'] } });
+  await spell(ctl, say, 0, 120_000, 30_000);
+  assert.deepEqual(stopped(), ['T-3'], 'T-3 has no stop in the hour, T-1 has two and T-2 one');
+  db.alarm({ key: 'heat:T-9', ticket: 'T-9', text: 'old' });
+  say('hot', 150_000); await ctl.tick();
+  assert.equal(db.alarms().some(a => a.key === 'heat:T-9'), false, 'a heat alarm of a ticket with fewer than 3 stops in the hour recovers');
+  free(); await ctl.settle();
+});

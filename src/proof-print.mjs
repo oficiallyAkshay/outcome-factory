@@ -4,8 +4,8 @@
 import { createHash } from 'node:crypto';
 import { READERS } from './proof-code-read.mjs';
 import { backoff } from './until.mjs';
+import { DAY } from './time.mjs';
 
-const DAY = 86_400_000;
 export const PRINT = 'proofprint:';
 export const RETRY_BASE = 5 * 60_000, RETRY_MAX = 6 * 3_600_000;
 // A JSON key that holds a time, a run id or an identity that moves on each run, never the state the source shows.

@@ -197,3 +197,24 @@ test('the planner drops a new judged-text proof with a number target and says wh
   assert.equal(out.proofs, undefined);
   assert.match(out.refused.join(), /judged-text source takes the target "yes"/);
 });
+
+test('a review plan stores a reason on a line, names a line with neither, and refuses a bad reason', async () => {
+  const { fileTree } = await import('../src/outcome-file.mjs');
+  const mk = (reasons) => ({ title: 'Disk work', lines: ['Page renders\nThe page shows.', 'Disk stays free\nThe disk holds.'], proofs: [], ...(reasons ? { reasons } : {}), children: [{ key: 'a', title: 'A', body: 'b', done: ['d'], repo: 'r' }] });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'C-1', source: 's', title: 'Conductor', body: 'Goal.\n\n## Done when\n- It holds\n', job: 'review', intent: 'open' });
+  const ad = { tracker: local({ db }) };
+  const ok = mk([{ line: 1, reason: 'A test of the page shows it.' }]);
+  assert.deepEqual(planErrors(ok), []);
+  const r = await fileTree(db, ad, {}, { key: 'k1', parent: 'C-1', source: 'C-1', plan: ok });
+  const { reasonsOf } = await import('../src/proof-write.mjs');
+  assert.deepEqual([...reasonsOf(db, r.head).values()], ['A test of the page shows it.']);
+  const note = db.entries(r.head, 'note').find(e => e.key === `bare:${r.head}`);
+  assert.match(note.body.text, /line 2 \("Disk stays free"\)/);
+  assert.doesNotMatch(note.body.text, /line 1/);
+  const both = await fileTree(db, ad, {}, { key: 'k2', parent: 'C-1', source: 'C-1', plan: { ...mk([{ line: 1, reason: 'x' }, { line: 2, reason: 'y' }]), title: 'Other work' } });
+  assert.equal(db.entries(both.head, 'note').some(e => e.key.startsWith('bare:')), false);
+  assert.match(planErrors(mk([{ line: 9, reason: 'x' }])).join(), /not a Done-when line/);
+  assert.match(planErrors(mk([{ line: 1, reason: ' ' }])).join(), /empty reason/);
+  assert.match(planErrors(mk([{ line: 1, reason: 'x'.repeat(201) }])).join(), /longer than 200/);
+});

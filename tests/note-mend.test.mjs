@@ -87,6 +87,16 @@ test('a title of 7 words and a sentence of 28 words are cut after the send-backs
   assert.deepEqual(db.keyed(`unknown:${run}:`), []);
 });
 
+// A control outside the app window has no step to mark: the result says "none, <place>" and the engine writes it as the line.
+test('a build whose steps say "none, in the menu bar" opens its pull request with that Steps line and the gate passes it', async () => {
+  const note = 'Try again from the menu bar when a run stops.';
+  const { db, run, opened, go } = board(() => ({ ...feature, note, steps: 'none, in the menu bar' }));
+  const res = await go();
+  assert.equal(res.state, 'done', JSON.stringify(res));
+  assert.equal(noteOf(opened[0].body).steps, 'none, in the menu bar');
+  assert.equal(noteGap(opened[0].body), null);
+});
+
 // OSS-5588: a walkthrough with a step on no control and a step that asks with no until failed the gate after two fix rounds.
 const proof = { ...feature, title: 'See a proof\'s next check', note: 'A proof card now shows how often the proof runs.', steps: [
   { target: '.oc-card', text: 'Open a proof card from the board.' },
