@@ -72,3 +72,36 @@ test('latestRelease reads through an annotated tag', async () => {
   const kernel = { gh: async args => JSON.stringify(args[1].endsWith('/releases/latest') ? { tag_name: 'v1' } : args[1].includes('/git/ref/tags/') ? { object: { type: 'tag', sha: OLD } } : { object: { sha: NEW } }) };
   assert.deepEqual(await latestRelease(kernel), { tag: 'v1', sha: NEW });
 });
+
+test('a repository whose write fails gets an alarm with the reason, and the others are still moved', async () => {
+  const db = open(':memory:');
+  const kernel = {
+    get: async () => ({ body: { login: 'o' } }),
+    gh: async args => {
+      const p = args[1];
+      if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+      if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+      return JSON.stringify([{ nameWithOwner: 'o/Bad' }, { nameWithOwner: 'o/Good' }]);
+    },
+  };
+  let bad = true; const logs = [];
+  const pin = async (slug, r, k, limiter) => {
+    if (slug === 'o/Bad' && bad) throw new Error('GitHub write api.put did not take a turn\nmore');
+    return 'opened';
+  };
+  const out = await watchPins(db, { kernel, pin, log: m => logs.push(m) });
+  assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'] });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /could not be moved: GitHub write api.put did not take a turn$/);
+  assert.ok(logs.some(m => /o\/Bad/.test(m)));
+  bad = false; await watchPins(db, { kernel, pin, log() {} });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
+  bad = true; await watchPins(db, { kernel, pin, log() {} });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
+});
+
+test('pinOne sends each write through the limiter turn', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const kinds = [];
+  const limiter = { hold: kind => { kinds.push(kind); return null; }, settle: () => null };
+  assert.equal(await pinOne('o/R', rel, f.kernel, limiter), 'opened');
+  assert.deepEqual(kinds, ['api.post', 'api.put', 'api.post']);
+});
