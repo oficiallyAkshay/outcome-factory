@@ -1606,3 +1606,135 @@ test('the notes for the other machine do not tell the agent to manage its temp f
     assert.doesNotMatch(note, /TMPDIR|mktemp|rm -rf/, 'the job service owns the folder');
   }
 });
+
+// OSS-4727: the tries. Each send of one agent step to one machine is one row, with the machine, the sheet, the needs and how it ended.
+const sheetsFor = (db, machines) => { for (const m of machines) db.sheetPut({ machine: m, hash: `h-${m.replace(/\W/g, '')}`, body: JSON.stringify({ os: 'linux', repos: ['r', 'none'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' }), sent: true }); };
+
+test('a try names the machine, the sheet, the needs, its start and its end on each of the three machine kinds, and the run holds the machine of its last try', async () => {
+  const kinds = [['engine Mac', null], ['other Mac', 'remote'], ['cell:cell-1', 'burst:cell-1']];
+  for (const [machine, place] of kinds) {
+    const w = world(), rig = agentRig(w, 'ok');
+    try {
+      sheetsFor(rig.db, ['engine Mac', 'other Mac', 'cell:cell-1']);
+      rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+      if (place) rig.db.kv(`${PLACE}T-1#1`, place); else rig.db.kvDelete(`${PLACE}T-1#1`);
+      rig.wait(5);
+      const out = await rig.go();
+      assert.equal(out.status, 'done', machine);
+      const [t, ...rest] = rig.db.triesOf('T-1#1');
+      assert.equal(rest.length, 0, `${machine}: one send is one try`);
+      assert.deepEqual([t.machine, t.step, t.n, t.ticket, t.ended, t.reach], [machine, 's1', 1, 'T-1', 'done', null]);
+      assert.equal(t.sheet, `h-${machine.replace(/\W/g, '')}`, `${machine}: the sheet hash the engine kept for it`);
+      assert.deepEqual(t.needs, [], 'the needs of the step, as needsOf names them: none for a plain ticket');
+      assert.ok(t.start > 0 && t.end >= t.start, `${machine}: start and end`);
+      assert.match(t.inputs, /^[0-9a-f]{16}$/);
+      assert.equal(rig.db.run('T-1#1').machine, machine);
+      assert.equal(rig.db.kv(`${PLACE}T-1#1`), place, `${machine}: the slot is the same as before`);
+    } finally { rig.done(); }
+  }
+});
+
+test('a try ends lacked only for what its machine lacks: a blocked needs-engine answer is lacked for the ticket; a cancel, a restart and an account limit are not', async () => {
+  const ends = {};
+  const w = world(), needs = agentRig(w, 'needs');
+  try { await needs.go().catch(() => null); ends.needs = needs.db.triesOf('T-1#1').at(-1); } finally { needs.done(); }
+  const w2 = world(), cancelled = agentRig(w2, 'hang');
+  try {
+    const stop = new AbortController();
+    const going = cancelled.agent.run({ db: cancelled.db, run: 'T-1#1', step: { id: 's1' }, ticket: cancelled.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
+    assert.ok(await until(() => w2.said().some(l => l.startsWith('run '))));
+    assert.equal(cancelled.db.triesOf('T-1#1').at(-1).ended, null, 'open while the call runs');
+    // An engine restart closes the open try.
+    assert.equal(cancelled.db.triesRestart(), 1);
+    ends.restart = cancelled.db.triesOf('T-1#1').at(-1);
+    stop.abort(); await going;
+    assert.equal(cancelled.db.triesOf('T-1#1').at(-1).ended, 'restart', 'the first end stands');
+  } finally { cancelled.done(); }
+  const w3 = world(), stopped = agentRig(w3, 'hang');
+  try {
+    const stop = new AbortController();
+    const going = stopped.agent.run({ db: stopped.db, run: 'T-1#1', step: { id: 's1' }, ticket: stopped.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
+    assert.ok(await until(() => w3.said().some(l => l.startsWith('run '))));
+    stop.abort(); await going;
+    ends.cancel = stopped.db.triesOf('T-1#1').at(-1);
+  } finally { stopped.done(); }
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build', lane: 'x', owner: 'me' }));
+  const limit = cliAgent({ run: async () => { throw Object.assign(new Error('Claude usage limit reached'), { kind: 'transient' }); }, output: 'text' });
+  await limit.run({ db, run: 'T-2#1', step: { id: 's1' }, ticket: db.ticket('T-2'), outputs: {} }).catch(() => null);
+  ends.limit = db.triesOf('T-2#1').at(-1);
+  assert.deepEqual([ends.needs.ended, ends.needs.reach, ends.needs.machine], ['lacked', 'ticket', 'other Mac']);
+  assert.deepEqual([ends.cancel.ended, ends.restart.ended, ends.limit.ended], ['cancelled', 'restart', 'failed']);
+  for (const k of ['cancel', 'restart', 'limit']) assert.equal(ends[k].reach, null, k);
+});
+
+test('a try cannot be written with a slot kind for a machine, a reach with no lack, or a lack with no reach', () => {
+  const db = open(':memory:');
+  const base = { run: 'R#1', step: 's', ticket: 'T', needs: { repo: 'r' } };
+  assert.throws(() => db.tryOpen({ ...base, machine: 'railway' }), /constraint/i);
+  assert.throws(() => db.tryOpen({ ...base, machine: 'cell:' }), /constraint/i);
+  const id = db.tryOpen({ ...base, machine: 'engine Mac' });
+  assert.throws(() => db.tryEnd(id, 'asleep'), /constraint/i);
+  assert.throws(() => db.tryEnd(id, 'lacked', 'why', null), /constraint/i);
+  assert.equal(db.tryEnd(id, 'done', 'x', 'run'), true, 'a reach given to a done end is dropped');
+  assert.equal(db.triesOf('R#1')[0].reach, null);
+});
+
+test('the place and goes rows of live runs move into the run row, the rows of ended runs go, and a start that stops halfway copies again to the same result', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const file = join(tmp(), 'board.db');
+  const first = open(file);
+  for (const id of ['A', 'B', 'C', 'D']) { first.upsertTicket({ id, source: 'test', job: 'build', title: id }); assert.ok(first.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' })); }
+  first.moveRun('D#1', ['running'], 'cancelled');
+  first.close();
+  // The rows of the old shape: each in the intake table, the new columns gone.
+  const raw = new DatabaseSync(file);
+  raw.exec('ALTER TABLE runs DROP COLUMN slot; ALTER TABLE runs DROP COLUMN machine; DROP TABLE tries');
+  const put = (n, v) => raw.prepare('INSERT INTO intake (name,value) VALUES (?,?)').run(n, v);
+  put('place:A#1', 'remote'); put('place:B#1', 'burst:cell-1'); put('cell:goes:C#1', '1700000000000'); put('place:D#1', 'remote'); put('cell:goes:D#1', '1'); put('place:GONE#1', 'remote');
+  raw.close();
+  for (let i = 0; i < 2; i++) {
+    const db = open(file);
+    assert.equal(db.kv('place:A#1'), 'remote', 'a live run keeps its slot');
+    assert.equal(db.kv('place:B#1'), 'burst:cell-1');
+    assert.equal(db.kv('cell:goes:C#1'), '1');
+    assert.equal(db.kv('place:C#1'), null, 'a run that goes on and has no place is local');
+    assert.equal(db.run('C#1').slot, 'local+goes');
+    assert.equal(db.run('D#1').slot, null, 'an ended run keeps no slot');
+    assert.deepEqual(db.kvKeys('place:'), ['place:A#1', 'place:B#1']);
+    assert.deepEqual(db.kvKeys('cell:goes:'), ['cell:goes:C#1']);
+    assert.equal(db.slotRowsLeft(), 0, 'no row is left in the intake table');
+    db.close(); // the second open finds the shape whole and changes nothing
+  }
+  const db = open(file);
+  assert.equal(db.kvDelete('place:A#1'), true);
+  assert.equal(db.run('A#1').slot, null);
+  assert.equal(db.kvDelete('place:A#1'), false);
+  db.close();
+});
+
+test('slots check --unnamed counts a step sent with no named try, a try of an unknown machine, an open try of a dead run, and a missing send', async () => {
+  const { checkUnnamed } = await import('../src/tries.mjs');
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  assert.equal(checkUnnamed(db), 1, 'no agent step was sent in the last 24 hours');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('T-1#1', 's1', { prompt: 'p' });
+  assert.equal(checkUnnamed(db), 1, 'a prompt was stored and no try names the machine and the sheet');
+  sheetsFor(db, ['engine Mac']);
+  const id = db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
+  assert.equal(checkUnnamed(db), 0, 'the step has a named try');
+  db.tryEnd(id, 'done');
+  assert.equal(checkUnnamed(db), 0);
+  db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'cell:gone', sheet: 'h-x' });
+  assert.equal(checkUnnamed(db), 1, 'a try of a cell the engine does not know, with a sheet it did not keep: counted once');
+  assert.equal(checkUnnamed(db, { cells: [{ id: 'gone' }] }), 1, 'the unkept sheet still counts');
+  db.moveRun('T-1#1', ['running'], 'cancelled');
+  assert.equal(checkUnnamed(db), 2, 'an open try of an ended run');
+  db.triesRestart();
+  assert.equal(checkUnnamed(db), 1);
+  t += 25 * 3_600_000;
+  assert.equal(checkUnnamed(db), 1, 'a day later no step was sent in the last 24 hours');
+});

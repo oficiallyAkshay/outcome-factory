@@ -127,6 +127,11 @@ const FROM_V030 = `${Object.entries(ADDED).flatMap(([t, cols]) => cols.map(c => 
 // wording a reader sees for a question (question_views: the entry is the decision record and never changes; its plain text, choices
 // and suggestion are one row per ticket and round, laid over the entry by every reader). Each part is added only when missing, so a
 // fresh climb and a database that an earlier build already extended both come out the same.
+export const GOING = '+goes';
+export const splitSlot = slot => { const s = slot ?? '', going = s.endsWith(GOING), place = going ? s.slice(0, -GOING.length) : s; return { place: place === 'local' ? '' : place, going }; };
+export const joinSlot = (place, going) => (place || going ? `${place || 'local'}${going ? GOING : ''}` : null);
+// The two kinds of row that live in runs.slot: [kind, run id] for a name of the intake table, else null.
+const slotKey = name => (name.startsWith('place:') ? ['place', name.slice(6)] : name.startsWith('cell:goes:') ? ['goes', name.slice(10)] : null);
 function addExtras(db) {
   const has = (t, c) => db.prepare(`PRAGMA table_info(${t})`).all().some(x => x.name === c);
   if (!has('tickets', 'signed')) db.exec('ALTER TABLE tickets ADD COLUMN signed INTEGER NOT NULL DEFAULT 0');
@@ -147,6 +152,33 @@ function addExtras(db) {
   if (!has('runs', 'withdrawn_by')) db.exec('ALTER TABLE runs ADD COLUMN withdrawn_by TEXT');
   // The slot counts (src/slot-counts.mjs): one row for each change of the machine total, the other Mac count or the Railway count.
   db.exec(`CREATE TABLE IF NOT EXISTS slot_counts (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, name TEXT NOT NULL, old INTEGER, new INTEGER NOT NULL, source TEXT NOT NULL)`);
+  // The slot a run holds now (`slot`: local, remote, burst:<cell>, the stays value or empty; a run that went on into work and has no
+  // job yet adds GOING) and the machine of its last try (`machine`). The rows `place:<run>` and `cell:goes:<run>` of the intake table
+  // moved here: each row of a live run is copied, then deleted, row by row, so a start that stops halfway copies again to the same result.
+  if (!has('runs', 'slot')) db.exec('ALTER TABLE runs ADD COLUMN slot TEXT');
+  if (!has('runs', 'machine')) db.exec('ALTER TABLE runs ADD COLUMN machine TEXT');
+  if (db.prepare(`SELECT 1 FROM sqlite_master WHERE name='intake'`).get()) {
+    for (const row of db.prepare(`SELECT name, value FROM intake WHERE substr(name,1,6)='place:' OR substr(name,1,10)='cell:goes:'`).all()) {
+      const goes = row.name.startsWith('cell:goes:'), id = row.name.slice(goes ? 10 : 6), run = db.prepare('SELECT state, slot FROM runs WHERE id=?').get(id);
+      if (run && OPEN_RUN.includes(run.state)) {
+        const cur = splitSlot(run.slot);
+        db.prepare('UPDATE runs SET slot=? WHERE id=?').run(joinSlot(goes ? cur.place : row.value, goes ? true : cur.going), id);
+      }
+      db.prepare('DELETE FROM intake WHERE name=?').run(row.name);
+    }
+  }
+  // Each send of one agent step to one machine (src/tries.mjs). The machine is a name the engine knows, never a slot kind; `lacked`
+  // carries its reach, and no other end does. The needs are JSON from needsOf (src/needs.mjs).
+  db.exec(`CREATE TABLE IF NOT EXISTS tries (id INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, step TEXT NOT NULL, n INTEGER NOT NULL, ticket TEXT,
+    machine TEXT NOT NULL CHECK (machine IN ('engine Mac','other Mac') OR (substr(machine,1,5)='cell:' AND length(machine)>5)),
+    sheet TEXT, needs TEXT CHECK (needs IS NULL OR json_valid(needs)), inputs TEXT, start INTEGER NOT NULL, "end" INTEGER,
+    ended TEXT CHECK (ended IS NULL OR ended IN ('done','failed','lacked','cancelled','restart')), why TEXT,
+    reach TEXT CHECK (reach IS NULL OR reach IN ('ticket','run')),
+    CHECK ((ended IS 'lacked') = (reach IS NOT NULL)))`);
+  // The history of refusals (src/may-host.mjs): one row for each ticket, machine and reason; its last time moves at most once an hour. Nothing reads it to decide.
+  db.exec(`CREATE TABLE IF NOT EXISTS slot_refusals (ticket TEXT NOT NULL, machine TEXT NOT NULL, reason TEXT NOT NULL, step TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (ticket, machine, reason))`);
+  db.exec('CREATE INDEX IF NOT EXISTS tries_run ON tries (run, step, n)');
+  db.exec('CREATE INDEX IF NOT EXISTS tries_open ON tries (ended) WHERE ended IS NULL');
   // The sheets of the machines (src/sheets.mjs): one row for each machine and hash of the needs fields and build; the same hash moves `at`.
   db.exec(`CREATE TABLE IF NOT EXISTS machine_sheets (id INTEGER PRIMARY KEY AUTOINCREMENT, machine TEXT NOT NULL, hash TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL, at INTEGER NOT NULL)`);
   // What the run was started on (src/inputs.mjs, src/restart-gate.mjs): `inputs` is taken when the run ends (and moved by the engine's own later
@@ -1733,6 +1765,33 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
     },
     runInputs: run => st('SELECT step, role, hash, at FROM run_inputs WHERE run=? ORDER BY rowid').all(run),
+    // The tries (src/tries.mjs): one row for each send of one agent step to one machine. tryOpen gives the try its number among the
+    // step's tries and puts the machine on the run; tryEnd closes an open try once (the first end stands).
+    tryOpen({ run, step, ticket = null, machine, sheet = null, needs = null, inputs = null }) {
+      return api.tx(() => {
+        const n = (st('SELECT max(n) AS n FROM tries WHERE run=? AND step=?').get(run, step)?.n ?? 0) + 1;
+        const id = Number(st('INSERT INTO tries (run,step,n,ticket,machine,sheet,needs,inputs,start) VALUES (?,?,?,?,?,?,?,?,?)').run(run, step, n, ticket, machine, sheet, needs == null ? null : JSON.stringify(needs), inputs, now()).lastInsertRowid);
+        st('UPDATE runs SET machine=? WHERE id=?').run(machine, run);
+        return id;
+      });
+    },
+    tryEnd: (id, ended, why = null, reach = null) => st('UPDATE tries SET "end"=?, ended=?, why=?, reach=? WHERE id=? AND ended IS NULL').run(now(), ended, why == null ? null : String(why).slice(0, 600), ended === 'lacked' ? reach : null, id).changes === 1,
+    // One refusal of a slot (src/may-host.mjs): a new row, or the last time of the row moved when an hour has passed.
+    refusalNote({ ticket, machine, reason, step = null }) {
+      const at = now(), r = String(reason).slice(0, 300);
+      return st('INSERT INTO slot_refusals (ticket,machine,reason,step,first,last) VALUES (?,?,?,?,?,?) ON CONFLICT(ticket,machine,reason) DO UPDATE SET last=excluded.last, step=excluded.step WHERE excluded.last - slot_refusals.last >= 3600000').run(ticket, machine, r, step, at, at).changes === 1;
+    },
+    refusalRows: () => st('SELECT ticket, machine, reason, step, first, last FROM slot_refusals ORDER BY first, ticket').all(),
+    // An engine start: every open try ends `restart`.
+    triesRestart: () => st(`UPDATE tries SET "end"=?, ended='restart', why='the engine restarted' WHERE ended IS NULL`).run(now()).changes,
+    triesOf: run => st('SELECT id, run, step, n, ticket, machine, sheet, needs, inputs, start, "end", ended, why, reach FROM tries WHERE run=? ORDER BY id').all(run).map(t => ({ ...t, needs: t.needs == null ? null : JSON.parse(t.needs) })),
+    // The tries of a ticket and step that ended `lacked` (src/may-host.mjs).
+    lackedTries: (ticket, step) => (step == null ? st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND ended='lacked'").all(ticket) : st("SELECT id, run, step, ticket, machine, sheet, inputs, why, reach FROM tries WHERE ticket=? AND step=? AND ended='lacked'").all(ticket, step)),
+    // The rows `slots check --unnamed` counts (src/tries.mjs).
+    triesSince: since => st('SELECT t.id, t.run, t.step, t.machine, t.sheet, t.ended, t.start, r.state AS runState FROM tries t LEFT JOIN runs r ON r.id=t.run WHERE t.start>=? OR t.ended IS NULL').all(since),
+    sentSteps: since => st(`SELECT DISTINCT run, step FROM run_inputs WHERE role='prompt' AND at>=?`).all(since),
+    slotRowsLeft: () => st("SELECT count(*) AS n FROM intake WHERE substr(name,1,6)='place:' OR substr(name,1,10)='cell:goes:'").get().n,
+    slotRuns: () => st('SELECT id, state, slot FROM runs WHERE slot IS NOT NULL').all(),
     // The agent steps with an index file of the runs started since `since` (they recorded their rules), each with the hash of the last
     // record of what their instruction text held (role 'instructions'), or null (src/instructions.mjs, `instructions check`).
     instructionSteps: since => st(`SELECT i."run", i.step, (SELECT hash FROM run_inputs x WHERE x."run"=i."run" AND x.step=i.step AND x.role='instructions' ORDER BY rowid DESC LIMIT 1) AS record
@@ -1930,8 +1989,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+<<<<<<< HEAD
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+=======
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'triesSince', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+>>>>>>> origin/main
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
@@ -2069,6 +2133,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
       .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
     kv(name, value) {
+      const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
+      if (row) {
+        const cur = splitSlot(row.slot);
+        if (value === undefined) return sk[0] === 'place' ? cur.place || null : cur.going ? '1' : null;
+        const next = sk[0] === 'place' ? joinSlot(String(value), cur.going) : joinSlot(cur.place, true);
+        st('UPDATE runs SET slot=? WHERE id=?').run(next, sk[1]);
+        return value;
+      }
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
@@ -2092,11 +2164,30 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st('DELETE FROM machine_sheets WHERE at<?').run(t - 30 * 86_400_000);
     },
     slotAdd: ({ name, old, value, source }) => { st('INSERT INTO slot_counts (at,name,old,new,source) VALUES (?,?,?,?,?)').run(now(), name, old ?? null, value, source); },
-    kvDelete: name => st('DELETE FROM intake WHERE name=?').run(name).changes === 1,
-    kvKeys: prefix => under('name', prefix, 'name').map(x => x.name),
+    kvDelete(name) {
+      const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
+      if (row) {
+        const cur = splitSlot(row.slot), next = sk[0] === 'place' ? joinSlot('', cur.going) : joinSlot(cur.place, false);
+        if (next === (row.slot ?? null) || (sk[0] === 'place' ? !cur.place : !cur.going)) return false;
+        st('UPDATE runs SET slot=? WHERE id=?').run(next, sk[1]);
+        return true;
+      }
+      return st('DELETE FROM intake WHERE name=?').run(name).changes === 1;
+    },
+    kvKeys: prefix => [...api.kvPrefixed(prefix).keys()].sort((a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b))),
     // The names and values under a prefix in one read: Map name -> value, in the order the names were first stored (+rowid keeps the
-    // read on the names' index).
-    kvPrefixed: prefix => new Map(under('name, value', prefix, '+rowid').map(x => [x.name, x.value])),
+    // read on the names' index). The place and goes rows are read from runs.slot.
+    kvPrefixed(prefix) {
+      const out = new Map(under('name, value', prefix, '+rowid').map(x => [x.name, x.value]));
+      if ('place:'.startsWith(prefix) || prefix.startsWith('place:') || 'cell:goes:'.startsWith(prefix) || prefix.startsWith('cell:goes:')) {
+        for (const r of st('SELECT id, slot FROM runs WHERE slot IS NOT NULL').all()) {
+          const cur = splitSlot(r.slot);
+          if (cur.place && `place:${r.id}`.startsWith(prefix)) out.set(`place:${r.id}`, cur.place);
+          if (cur.going && `cell:goes:${r.id}`.startsWith(prefix)) out.set(`cell:goes:${r.id}`, '1');
+        }
+      }
+      return out;
+    },
     meta(name, value) {
       if (value === undefined) return st('SELECT value FROM meta WHERE key=?').get(name)?.value ?? null;
       if (value === null) st('DELETE FROM meta WHERE key=?').run(name);
