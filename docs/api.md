@@ -118,7 +118,9 @@ tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
 (the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
 review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
-A line with a proof is read by its proof check, never by a review. A review that has standing work on a clock (a series
+A line with a proof is read by its proof check, never judged by a review. When its own tickets are finished and one of them
+reported a missing part (or its proof is not met), a line review runs that only files for it: the line is in `gaps` of the
+review's `lines` item, and `judge` may then be empty. A review that has standing work on a clock (a series
 that files its next round) gives that line `look`, the minutes to its next look: the engine starts the review again then,
 at most 24 hours after each look, until a look gives `"look": 0`.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
@@ -872,6 +874,14 @@ or a value that is no model name answers 400 and writes nothing. The change appl
 restart; a step that runs keeps its model. The same change in the config file (`adapters.agent.models`, `adapters.agent.model`)
 is live too.
 
+`POST /api/lanes/:id` with `{ "name": "The public app" }` sets the name people read for a work stream, in the config as the optional `name` of its
+`lanes` entry. It writes that field alone: the id, the `stream:<id>` labels, layouts, slots, mode and place in the order stay. The engine
+trims the name; an empty name clears it and the name made from the id comes back (`app-public` reads "App Public"). The catch-all stream can
+be renamed too; a pool has no name. A name over 40 characters, with a line break, or one another work stream already reads as (case ignored,
+names made from an id included) answers 400 with the reason and writes nothing. `GET /api/lanes`, `GET /api/filing` (`streams`),
+`GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
+A rename applies with no restart and sends the `config` message.
+
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
@@ -917,6 +927,8 @@ outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the
   first ticket of the plan and what it waits on. 502 when the tracker fails part way, with the receipt so far and `error`: send
   the same plan again and it files the rest with no copy. 409 when the engine has no tracker.
+- A call from the agent of a build answers 403 and files nothing, unless its ticket's Done when says that it files tickets or it is an
+  audit. The engine knows the build by its run id. `POST /api/goals` and a `ticket.upsert` for a new ticket refuse it too.
 
 ## Lessons
 

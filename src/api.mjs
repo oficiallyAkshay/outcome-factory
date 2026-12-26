@@ -17,7 +17,7 @@ import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
 import { setBlockers } from './old-links.mjs';
-import { layoutOf, listed, modeOf, MODES } from './lanes.mjs';
+import { layoutOf, listed, modeOf, nameOf, MODES } from './lanes.mjs';
 import { readLayout, writeItem } from './layout.mjs';
 import { retryRefused } from './refused-call.mjs';
 import { createHooks, trackerHealth, readRaw, readBytes } from './intake.mjs';
@@ -30,7 +30,7 @@ import { integrations, roles, choose } from './integrations.mjs';
 import { httpError } from './http-error.mjs';
 import { record as recordWindowTimes } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
-import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setModelChoices, modelsOf, saveStates } from './config.mjs';
+import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
@@ -53,6 +53,7 @@ import { removeLineProof } from './proof-remove.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
+import { buildRefusal } from './build-findings.mjs';
 import { callerOf, noteRunnerChange, runnerChanges, SESSION_REFUSAL } from './caller.mjs';
 import { fileFiling, planTeam, streamTeam } from './filing-door.mjs';
 import { servedPage } from './page-source.mjs';
@@ -302,6 +303,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     noteRunnerChange(db, { what, by: `build session ${c.run}`, to, refused: true }, log);
     throw httpError(403, SESSION_REFUSAL, { code: 'build_session' });
   };
+  // A new ticket or outcome from the agent of a build is refused (src/build-findings.mjs buildRefusal): the reviews file.
+  const noBuildFiles = async req => {
+    const c = await caller(req).catch(() => null), why = c && buildRefusal(db, c.run, tracker?.parentJob ?? outcomeJob);
+    if (why) throw httpError(403, why);
+  };
   const phoneCall = async fn => {
     if (!configFile) throw httpError(409, 'no config file');
     try { return await fn({ run: tailscaleRun ?? phone.tailscale(), file: configFile, enginePort: server.address()?.port }); }
@@ -319,7 +325,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   };
   const laneView = () => {
     const used = usage(db, L, placeCtx().B);
-    return { key: L.key, total: L.total, cap: L.cap, heat: heatView(), lanes: listed(L.lanes, order).map(l => ({ id: l.id, values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
+    return { key: L.key, total: L.total, cap: L.cap, heat: heatView(), lanes: listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), values: l.catchAll ? [] : [...(l.values ?? [])], slots: l.slots, used: used[l.id] ?? 0, mode: modeOf(l), ...(l.catchAll ? { catchAll: true } : {}) })),
       pools: L.pools.map(p => ({ id: p.id, jobs: [...p.jobs], slots: p.slots, used: used[p.id] ?? 0, mode: modeOf(p) })) };
   };
   const headTest = () => {
@@ -1047,7 +1053,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       let read = { team: team ?? null, labels: null };
       try { if (tracker?.labels) read = await tracker.labels(team); }
       catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
-      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines),
+      json(res, 200, { ...read, repos: Object.keys(repos ?? {}), key: L.key, streams: listed(L.lanes, order).filter(l => !l.catchAll).map(l => ({ id: l.id, name: nameOf(l), values: [...(l.values ?? [])] })), machines: withEngine(rules.filing?.machines),
         open: openHeads() });
     } },
     // Is the outcome fully filed (src/filing-check.mjs)? Its faults and notes, judged on the board as the scheduler places it now.
@@ -1063,7 +1069,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // through fileChild, all of it, with a receipt. 422: the check's faults, nothing written. 502: the tracker failed part way; the
     // same plan sent again finishes it.
     { method: 'POST', path: '/api/filing', handler: async ({ req, res }) => {
-      const r = await door(await body(req));
+      const plan = await body(req);
+      await noBuildFiles(req);
+      const r = await door(plan);
       json(res, r.status === 'refused' ? 422 : r.status === 'partial' ? 502 : 200, { ok: r.status === 'filed', status: r.status, faults: r.faults, notes: r.notes, receipt: r.receipt });
     } },
     { method: 'PUT', path: '/api/lanes', handler: async ({ req, res }) => {
@@ -1082,14 +1090,16 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, laneView());
     } },
     { method: 'POST', path: '/api/lanes/:id', handler: async ({ params, req, res }) => {
-      const { mode, slots } = await body(req);
-      if (mode === undefined && slots === undefined) throw httpError(400, 'send mode, slots or both');
+      const { mode, slots, name } = await body(req);
+      if (mode === undefined && slots === undefined && name === undefined) throw httpError(400, 'send mode, slots, name or any of them');
       if (mode !== undefined && !MODES.includes(mode)) throw httpError(400, `mode must be one of ${MODES.join(', ')}`);
       if (slots !== undefined) await fromApp(req, `lane slots of ${params.id}`, slots);
       const lane = [...L.lanes, ...L.pools].find(l => l.id === params.id);
       if (!lane) throw httpError(404, 'no lane or pool');
       if (!configFile) throw httpError(409, 'no config file');
       // The config reload brings the same to the scheduler; the answer shows it now.
+      if (name !== undefined && !L.lanes.some(l => l.id === params.id)) throw httpError(400, 'only a work stream has a name, not a pool');
+      if (name !== undefined) { const set = setLaneName(configFile, params.id, name); L.lanes.find(l => l.id === params.id).name = set ?? undefined; }
       if (slots !== undefined) L = setLaneSlots(configFile, params.id, slots);
       if (mode !== undefined) [...L.lanes, ...L.pools].find(l => l.id === params.id).mode = setLaneMode(configFile, params.id, mode).mode;
       placeMemo = null; // the mode is changed in place, so the memo's layout key does not see it
@@ -1160,6 +1170,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     { method: 'POST', path: '/api/goals', handler: async ({ req, res }) => {
       const b = await body(req);
+      await noBuildFiles(req);
       const hk = req.headers['idempotency-key'];
       const ck = typeof b.key === 'string' && b.key ? b.key : typeof hk === 'string' && hk ? hk : null;
       const evKey = ck ? `goal:key:${ck}` : null;
@@ -1324,6 +1335,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         if (own && !['ui', 'cli', 'local'].includes(own.source)) throw httpError(409, `${p.id} is owned by ${own.source}`, { code: 'ticket_owned' });
         // With an outside tracker connected, a new ticket is filed in it through the one ticket door, never made here.
         if (!own && db.tracker()) throw httpError(409, `${p.id} is not in ${db.tracker()}, and this door makes no ticket while it is connected: file it through POST /api/filing`, { code: 'not_in_tracker' });
+        if (!own) await noBuildFiles(req);
       }
       if (ev.type === 'note' && (typeof p?.text !== 'string' || typeof ev.ticket !== 'string' || !ev.ticket)) throw httpError(400, 'a note needs a text and a ticket');
       if (ev.type === 'note' && !db.ticket(ev.ticket)) throw httpError(404, 'no ticket');
@@ -1381,7 +1393,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
       const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };
       const before = (a, b) => urgent.has(b.id) - urgent.has(a.id) || (rank[route(b)] ?? 0) - (rank[route(a)] ?? 0) || turn(a, b);
-      const lanes = listed(L.lanes, order).map(l => ({ id: l.id, slots: l.slots, off: modeOf(l) === 'off' }));
+      const lanes = listed(L.lanes, order).map(l => ({ id: l.id, name: nameOf(l), slots: l.slots, off: modeOf(l) === 'off' }));
       const p = throughputPlan(all, { asking: new Set(db.openQuestionIds()), lanes, pools: L.pools, total: L.total, route, streamOf, before, used: usage(db, L, B), hours });
       const finished = new Map(db.raw.prepare(`SELECT ticket, job, max(ended) ended FROM runs WHERE state='done' AND ended IS NOT NULL GROUP BY ticket`).all().map(r => [r.ticket, r]));
       ctx.throughput = { p, rates, pace: throughputPace(all, finished, at, hours) };
@@ -1399,7 +1411,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const group = ms => ({ ms, avg_ms: ms.length ? Math.round(ms.reduce((a, b) => a + b, 0) / ms.length) : null });
     return {
       stages,
-      lanes: [...listed(L.lanes, order), ...L.pools].map(l => ({ id: l.id, used: used[l.id] ?? 0, slots: l.slots })),
+      lanes: [...listed(L.lanes, order), ...L.pools].map(l => ({ id: l.id, ...(L.lanes.includes(l) && { name: nameOf(l) }), used: used[l.id] ?? 0, slots: l.slots })),
       // The slots of this Mac and the other machine, and Railway's as `burst`: the busy cells GET /api/cells shows, side jobs aside.
       slots: slotsView(),
       capacity_until: capacityUntil(),
