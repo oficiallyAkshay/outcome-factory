@@ -39,7 +39,7 @@ export function record(meta, row, log = m => console.error(m)) {
   catch (e) { try { log(`outbound log not written (${row.call ?? meta.call}): ${e?.message ?? e}`); } catch {} return false; }
 }
 const lastState = (db, call, target) => {
-  try { return db.outboundLogs({ call }).filter(r => r.target === String(target) && ['refused', 'good'].includes(r.event)).at(-1)?.event ?? null; } catch { return null; }
+  try { return db.outboundLast(call, target); } catch { return null; }
 };
 
 // An answer read: `status` is the HTTP status; `limited` marks a rate or write limit; `named` says the caller reads a thing the settings name.
