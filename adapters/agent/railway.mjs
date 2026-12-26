@@ -443,10 +443,15 @@ async function cellPass(db, burst, { api, say, upMs }) {
     return same.get(`${a} ${b}`);
   };
   const img = json(db, IMAGE, {}), latest = await api.head(false).catch(() => null), target = latest && latest === img.bad ? img.good : latest;
-  for (const c of all().filter(c => c.state === 'up' || c.state === 'starting')) {
-    const older = api.takes ? !api.takes(c.ref, img.good) : await differs(c.ref, img.good), behind = await differs(c.ref, target);
-    if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
+  const seen = [];
+  for (const c of all().filter(c => c.state === 'up' || c.state === 'starting')) seen.push({ c, older: api.takes ? !api.takes(c.ref, img.good) : await differs(c.ref, img.good), behind: await differs(c.ref, target) });
+  // Room for the first cell on a newer version. With every place taken and work always waiting, a cell that ends its job got the next one
+  // before it was seen idle, so no cell on the newer version ever started and none counted as older (live, 2026-12-25). So one cell
+  // takes no new run: the one already chosen, else a free one.
+  if (seen.length && seen.length >= Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)) && seen.every(x => x.behind && !x.older)) {
+    (seen.find(x => x.c.older) ?? seen.find(x => !runOn.has(x.c.id)) ?? seen[0]).older = true;
   }
+  for (const { c, older, behind } of seen) if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
