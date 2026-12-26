@@ -96,7 +96,7 @@ export const SEEN_BACK = (lacks, { files = [], refused, mayDecline } = {}) => `Y
 
 // The last send-back for pictures: a fresh try of the step that does only this. Past it the run ends as an engine fault, never a question.
 export const SEEN_TRIES = 3, SEEN_ERROR = 'the build changes something the owner sees and ended without its pictures after every send-back';
-export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)}`;
+export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)} When this machine cannot take them (a desktop app, no browser), do not wait for another one: give each as {"part":"<the screen, and what it must show>","state":"live"} in "leftOut", and the engine checks it on its own machine after the merge.`;
 
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];
