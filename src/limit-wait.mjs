@@ -4,7 +4,8 @@
 // when the record has a gap: an ask older than the hour a turn lasts that never went out (its run was lost), or a turn of the
 // window from before the first ask was recorded.
 export const NO_NUMBER = 999;
-const HOUR = 3_600_000, KIND = 'pr.new', SERVICE = 'github';
+import { HOUR } from './time.mjs';
+const KIND = 'pr.new', SERVICE = 'github';
 
 export function githubWait(db, { hours = 6, least = 180, now = db.now() } = {}) {
   const since = now - hours * HOUR;

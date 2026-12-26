@@ -2,7 +2,7 @@
 // the reply agent's, with its time. The chat changes nothing by itself: it never answers, adds an option or edits a document. A
 // separate read-only agent replies (the same `agent.complete` the outcome pane's chat uses), so the cell agent is never woken.
 // A reply that fails leaves the owner's message in place, marked failed, and the same message can be sent again.
-// An answer carries the chat as it stands to the cell agent (chatLines, read by src/questions.mjs answer).
+// An answer carries the chat as it stands to the cell agent (chatLines, written into the answer by answerInstruction in src/questions.mjs, on every path).
 import { documentsOf, textOf } from './documents.mjs';
 import { pageOf } from './pages.mjs';
 
@@ -25,7 +25,7 @@ export function readChat(db, ticket) {
 export function chatLines(db, ticket, upTo = null) {
   const m = readChat(db, ticket).filter(x => upTo == null || x.at <= upTo);
   if (!m.length) return '';
-  return `\nThe owner's chat on this question, as it stands (only lines marked "Owner" are his words and carry his intent; "Reply agent" lines are advice from a read-only helper: follow the owner, not the helper, where they differ):\n${
+  return `\nThe owner's chat on this question, as it stands (only lines marked "Owner" are his words and carry his intent; "Reply agent" lines are advice from a read-only helper: follow the owner, not the helper, where they differ; where the chat and his answer differ, his answer wins, even over his own earlier chat words):\n${
     m.map(x => `${x.from === 'owner' ? 'Owner' : 'Reply agent'}: ${x.text}`).join('\n')}`;
 }
 

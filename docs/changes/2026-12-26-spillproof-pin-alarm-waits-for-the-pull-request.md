@@ -1,0 +1,1 @@
+The Spillproof pin alarm no longer rises when a pin pull request has just opened or is under two hours old, so a new release stops raising an alarm for every public repository that then clears itself when the pull requests merge. An older open pull request or a missing step still raises it.

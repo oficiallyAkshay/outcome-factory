@@ -259,3 +259,17 @@ test('survey reads and writes nothing', async () => {
   assert.equal(b.fixes().length, 0);
   fault(b.db, 'tick', new Error('boom')); healed(b.db, 'tick');
 });
+
+test('after a finished fix, recoveries of alarms raised before the restart file nothing; those raised after it do', async () => {
+  const b = board();
+  for (let i = 0; i < 3; i++) raise(b, 'leak:a'), raise(b, 'leak:b'), raise(b, 'leak:c');
+  const [first] = await b.run();
+  b.db.setIntent(first, 'closed');
+  await b.run();
+  b.boot = b.at() + 10; b.tick(100);
+  for (const k of ['leak:a', 'leak:b', 'leak:c']) b.db.clearAlarm(k); // the old code's alarms, cleared by the new code
+  b.tick(100);
+  assert.deepEqual(await b.run(), [], 'three clears of alarms raised before the restart are no recovery');
+  for (const k of ['leak:a', 'leak:b', 'leak:c']) { raise(b, k); b.tick(10); b.db.clearAlarm(k); b.tick(10); }
+  assert.equal((await b.run()).length, 1, 'three episodes raised and recovered after the restart count');
+});

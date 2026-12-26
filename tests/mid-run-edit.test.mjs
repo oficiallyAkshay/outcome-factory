@@ -14,7 +14,7 @@ function setup({ during = () => {}, tracker } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'B-1', source: 'test', title: 'Fix the desk', body: BODY, job: 'build', intent: 'open' });
   const calls = [];
-  const agent = { run: async a => { calls.push(a); if (calls.length === 1) during(db); return { status: 'done', result: `Built it, call ${calls.length}.` }; } };
+  const agent = { run: async a => { calls.push(a); if (calls.length === 1) during(db); return { status: 'done', result: `Built it, call ${calls.length}.`, met: [1, 2].map(line => ({ line, evidence: 'read back' })) }; } };
   const go = () => { db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' }); return runJob(db, { run: 'B-1#1', runbook: BUILD, ticket: db.ticket('B-1'), adapters: { agent, ...(tracker && { tracker }) }, code: { report: () => 'reported' } }); };
   return { db, go, calls };
 }

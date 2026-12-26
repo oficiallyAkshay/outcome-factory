@@ -120,14 +120,6 @@ export function stepFaults(steps) {
   return out;
 }
 
-// A walkthrough mended once the send-backs are spent: a step on no control of the app goes, and a step that asks for an action gets
-// "click" when its target is a control the app reports a click on, else goes. [] when no step is left.
-export function mendSteps(steps) {
-  let controls = [];
-  try { controls = JSON.parse(designFile('app-actions.json')).actions.map(a => a.control); } catch { /* none */ }
-  return steps.filter(s => known(s.target)).flatMap(s => !s.until && asks(s.text) ? (controls.includes(s.target) ? [{ ...s, until: 'click' }] : []) : [s]);
-}
-
 // A step that waits for an action the app does not report (docs/design/app-actions.json), by the listed selectors: the note check
 // would fail it on the gate, so it goes back to the build with the note. Null when every wait is listed (or the list cannot be read).
 function unreported(steps) {

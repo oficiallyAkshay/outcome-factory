@@ -27,7 +27,7 @@ import { proveLines } from './proof-watch.mjs';
 import { meets, valueOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
-import { recheckOn, ticketsUnder } from './proof-look.mjs';
+import { recheckOn, ticketsUnder, ownFixes } from './proof-look.mjs';
 import { spent, triggerOf, nextClock, MAX_GAP } from './proof-schedule.mjs';
 
 export const WHY_INDEX = 'index/proof-why.md';
@@ -235,6 +235,10 @@ async function fileWork(db, adapters, outcome, run, l, r, t, reason, covered = n
   const gapKey = gap ? same(gap).slice(0, 120) : null;
   const open = (gapKey ? null : openProofTicket(db, outcome, l)) ?? openUnder(db, outcome, l).find(x => same(x.title) === same(t.title))?.id;
   if (open) { note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${open} is still open under the line, so nothing more is filed.`); return { filed: null, open }; }
+  // A ticket that took the line after the count (a review filed it for this gap) is one the pick never read: the line has its work. The
+  // proof check's own fixes are left to the two checks around this one.
+  const read = Array.isArray(r.open) ? new Set([...r.open.map(x => x.id), ...ownFixes(db)]) : null, since = read && openUnder(db, outcome, l).find(x => !read.has(x.id))?.id;
+  if (since) { note(db, outcome, run, l, `Line ${l.line} is red (${r.reason}): ${reason}. ${since} was filed under the line after this check read its open tickets, so nothing more is filed.`); return { filed: null, open: since }; }
   const had = coveredBy(db, outcome, { title: t.title, covered }), on = had ? linkLine(db, outcome, had, l.line) : null;
   if (on) {
     recheckOn(db, outcome, l);

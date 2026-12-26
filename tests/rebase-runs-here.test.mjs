@@ -6,14 +6,15 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { cellView, placeRun, rewriteDue } from '../src/place.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { landingFault, LAND } from '../src/landing.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 2, repos: ['x'] }), total = 3; // 2 remote cells, 1 local cell
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
 
 // The agent says where each of its steps runs, as the real adapter reads it (adapters/agent/cli.mjs): the run's place at that time.
-// `breaks`: what the merge wait throws the first time it reads each ticket's pull request.
+// `breaks`: what stands in the way of the landing (src/landing.mjs) the first time it reads each ticket's pull request.
 function rig(breaks, github) {
   let t = 1000;
   const db = open(':memory:', { now: () => ++t });
@@ -28,7 +29,7 @@ function rig(breaks, github) {
   const waits = { merged: async ({ ticket }) => {
     if (ticket.id === 'L-1' || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('the branch conflicts with main'), breaks);
+    throw landingFault({ on: breaks, pr: 4, p: { head: 'h1', checks: { failing: ['gate'], pending: [] } }, branch: 'of/r-1' }, { text: LAND({ branch: 'of/r-1' }), free: true });
   } };
   const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: total }], slots: total, runbooks: { build }, adapters: { agent, ...(github && { github }) }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: l => logs.push(l) });
   const cellsNow = () => { const v = cellView(db, { remote, total }); return { local: v.local.filter(Boolean).map(c => c.ticket), remote: v.remote.filter(Boolean).map(c => c.ticket) }; };
@@ -37,7 +38,7 @@ function rig(breaks, github) {
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
 
 test('a conflict in a repository that allows rebase merges only is settled by a merge of main too: the run keeps its place on the other machine', async () => {
-  const w = rig({ conflict: true }, { rebaseOnly: async () => true });
+  const w = rig('conflict', { rebaseOnly: async () => true });
   w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
@@ -56,7 +57,7 @@ test('a conflict in a repository that allows rebase merges only is settled by a 
 });
 
 test('a conflict with main is settled by a merge of main: no rewrite mark, so the build runs on the other machine while this machine has 0 free local cells', async () => {
-  const w = rig({ conflict: true });
+  const w = rig('conflict');
   w.db.upsertTicket(T('L-1', 'other')); // holds the one local cell for the whole test
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
@@ -76,7 +77,7 @@ test('a conflict with main is settled by a merge of main: no rewrite mark, so th
 });
 
 test('a build sent back for failed checks does not rewrite its branch: it keeps its place on the other machine', async () => {
-  const w = rig({ checksFailed: true });
+  const w = rig('red');
   w.db.upsertTicket(T('R-1', 'x'));
   await w.ctl.tick();
   assert.ok(await until(() => w.db.runsIn('waiting').some(r => r.ticket === 'R-1')), 'the failed checks send the build back');
@@ -86,7 +87,7 @@ test('a build sent back for failed checks does not rewrite its branch: it keeps 
   await w.ctl.tick();
   assert.ok(await until(() => w.db.run(run).state === 'done'), w.logs.join('\n'));
   assert.deepEqual(w.ran, ['R-1 there', 'R-1 there'], 'both builds ran on the other machine');
-  assert.ok(w.told.some(i => /checks failed/.test(i)));
+  assert.ok(w.told.some(i => /checks of pull request 4 failed: gate/.test(i)));
   await w.ctl.settle();
 });
 
@@ -107,13 +108,13 @@ test('a run that stays here after a refused push of a rewritten branch takes a l
   const run = 'R-1#1';
   assert.ok(w.db.startRun({ id: run, ticket: 'R-1', job: 'build', lane: 'm', ttl: 60_000, runbook: build }));
   // As the adapter leaves it (adapters/agent/cli.mjs): the place says it stays, and the step waits out a fault of the other machine.
-  w.db.kv(`${PLACE}${run}`, STAYS);
+  w.db.kv(`${STAYWHY}${run}`, 'it stays on this machine');
   w.db.setStep(run, 'build/make', 'waiting', { retryAt: w.db.now(), tries: 1, faults: 1, kind: 'transient', remote: true, error: 'the push of the other machine to the branch of/R-1 was refused: the job rewrote the branch', until: { kind: 'time', at: w.db.now() } });
   assert.ok(w.db.moveRun(run, ['running'], 'waiting'));
   await w.ctl.tick();
   assert.ok(await until(() => w.ran.length === 1), w.logs.join('\n'));
   assert.deepEqual(w.ran, ['R-1 here']);
-  assert.equal(w.db.kv(`${PLACE}${run}`), STAYS);
+  assert.notEqual(w.db.kv(`${STAYWHY}${run}`), null);
   assert.ok(w.logs.some(l => l.startsWith(`${run} resumes from waiting local`)), w.logs.join('\n'));
   await w.ctl.settle();
 });

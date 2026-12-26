@@ -1,6 +1,6 @@
 // What many runs ask about one main is asked of GitHub once (adapters/github.mjs commitOf and the reads marked `shared`,
 // src/github-kernel.mjs): a commit's files are kept in the database, a fact about main is shared for a minute, a page of main with no
-// run of the required check is kept for its newest commit, and the read before a merge takes nothing that was kept. After a restart
+// run of the required check is kept for its newest commit. After a restart
 // the waits that are over go on spread over time (src/controller.mjs spreadRestart).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,29 +53,6 @@ test('two processes that ask the same main fact in one minute make one call; a l
   await kernel.gh(['api', '-X', 'DELETE', 'repos/o/r/git/refs/heads/x']);
   await kernel.get('repos/o/r', { shared: true });
   assert.equal(calls, 5);
-});
-
-test('the read before a merge is never from what was kept', async () => {
-  const head = hex(7), seen = [];
-  let conclusion = 'success';
-  const run = async (cmd, args) => {
-    if (cmd === 'git') return args[0] === 'rev-parse' ? `${head}\n` : '';
-    const path = args.find(a => a.startsWith('repos/'));
-    if (/\/pulls\/7$/.test(path)) return reply({ number: 7, state: 'open', title: 't', head: { sha: head, ref: 'b', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } }, changed_files: 1, mergeable: true, mergeable_state: 'clean' });
-    if (path.includes('/check-runs')) return reply({ check_runs: [{ id: 1, name: 'gate', status: 'completed', conclusion: path.includes(head) ? conclusion : 'success' }] });
-    if (path.includes('/status?')) return reply([]);
-    return reply(path === 'repos/o/r' ? { default_branch: 'main' } : []);
-  };
-  const real = createKernel({ run, log: () => {} });
-  const kernel = { gh: (args, o) => { seen.push({ path: args.find(a => a.startsWith('repos/')), o }); return real.gh(args, o); } };
-  const hub = github({ repo: 'o/r', requiredCheck: 'gate', run, kernel });
-  await hub.pr(7);
-  conclusion = 'failure';
-  seen.length = 0;
-  await assert.rejects(hub.merge(7, { method: 'squash' }), /checks of .* are/);
-  const own = seen.filter(c => c.path && (/\/pulls\/7$/.test(c.path) || c.path.includes(head)));
-  assert.ok(own.some(c => c.path.includes('/check-runs')) && own.some(c => c.path.endsWith('/pulls/7')));
-  assert.ok(own.every(c => c.o.fresh && !c.o.shared), 'the head and its checks are read fresh');
 });
 
 test('a page of main with no run of the required check is kept for its newest commit until main moves', async () => {

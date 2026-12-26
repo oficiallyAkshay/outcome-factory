@@ -365,6 +365,18 @@ test('a stated gap files one ticket while an earlier fix is open, and the same g
   assert.match(notes(db).join('\n'), /already holds this gap/);
 });
 
+test('a review that filed for the line after the count read its open tickets leaves nothing for the why step to file', async () => {
+  const db = gapWorld();
+  db.upsertTicket({ id: 'G-f', source: 's', intent: 'closed' });
+  const red = [{ line: 1, state: 'not met', reason: 'x', source: 'desk', open: [] }];
+  db.upsertTicket({ id: 'G-r', source: 's', job: 'build', intent: 'open', parent: 'G', line: 1, title: 'Store the reads' });
+  const why = { why: [{ line: 1, pick: 'work', reason: 'no reads are kept', ticket: { title: 'Keep a record of each view', body: 'None is kept.' } }] };
+  const { explained } = await explainRed(db, 'G#1', db.ticket('G'), { count: { red }, why }, { tracker: local({ db }) }, {}, 0);
+  assert.equal(explained[0].filed, null);
+  assert.deepEqual(work(db).filter(t => t.stage !== 'done').map(t => t.id), ['G-r'], 'one ticket serves the line');
+  assert.match(notes(db).join('\n'), /G-r was filed under the line after this check/);
+});
+
 test('the why prompt and the ticket body carry one shared sentence and never say the proof locks until the ticket is done', async () => {
   const { readFileSync } = await import('node:fs');
   const md = readFileSync(new URL('../template/index/proof-why.md', import.meta.url), 'utf8');

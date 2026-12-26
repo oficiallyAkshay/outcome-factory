@@ -125,9 +125,10 @@ export function tickProgress(db) { try { db.meta('tick', db.now()); } catch {} }
 export function tickAge(db) { const at = Number(db.meta('tick') ?? 0); return at ? db.now() - at : null; }
 // A watch that fires much later than its beat means the process was suspended (a sleeping Mac) or blocked, which is no hung tick:
 // the clock then restarts at the wake, so the tick has one whole limit to finish. A hang keeps the beat and still alarms.
-export function watchTick(db, limit, watch = {}, beat = 30_000) {
+// The first beat of a new watch is a start too: the stored tick mark is from before the engine stopped, so the downtime is no hung tick.
+export function watchTick(db, limit, watch = { at: 0 }, beat = 30_000) {
   const now = db.now();
-  if (watch.at != null && now - watch.at > 3 * beat) watch.woke = now;
+  if (watch.at == null || (watch.at && now - watch.at > 3 * beat)) watch.woke = now;
   watch.at = now;
   let age = tickAge(db);
   if (age != null && watch.woke != null) age = Math.min(age, now - watch.woke);

@@ -1,17 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { github } from '../adapters/github.mjs';
+import { github, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';
 import { kindOf } from '../src/runner.mjs';
 
 const timedOut = () => Object.assign(new Error('gh timed out after 120000 ms'), { timedOut: true });
+useKernel(createKernel);
+
 const guard = { before: async () => {}, exhausted() {} };
 
 test('a timed-out gh or git call is a transient fault, not a fatal stop', async () => {
   assert.equal(errorKind(timedOut()), 'transient');
   assert.equal(kindOf(timedOut()), 'transient');
   const gh = github({ repo: 'o/r', run: async () => { throw timedOut(); }, guard });
-  await assert.rejects(gh.armMerge(1), e => e.kind === 'transient');
+  await assert.rejects(gh.closePr(1, 'x'), e => e.kind === 'transient');
 });
 
 test('gh and git calls get a short default timeout, a push a longer one', async () => {

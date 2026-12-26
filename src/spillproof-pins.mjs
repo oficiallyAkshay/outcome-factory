@@ -3,10 +3,12 @@
 // gets an alarm line instead, since the step goes into its existing required check by hand. The alarm, keyed
 // spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
 import { listOwned } from './clonometer-check.mjs';
+import { write, writeKind } from './github-write.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
 export const pinAlarmKey = slug => `spillproof-pin:${String(slug).toLowerCase()}`;
+export const PIN_GRACE_MS = 2 * 3_600_000;
 const STEP = new RegExp(`(uses:[ \\t]*${ORG}/spillproof@)([0-9a-f]{40})([^\\n]*)`, "gi");
 
 // The latest release as { tag, sha }, the sha being the commit of its tag; null when none is published.
@@ -27,10 +29,13 @@ export function repin(text, { tag, sha }) {
 }
 export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
 
-// One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'open' (one is already
-// there), 'missing' (no step) or 'failed'.
-export async function pinOne(slug, rel, kernel) {
+const why = e => String(e?.message ?? e ?? 'unknown').split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
+
+// One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'pending' (a fresh one is already there), 'open' (an old one is there), 'missing' (no step) or 'failed'.
+export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   const gh = (args, o) => kernel.gh(args, { timeout: 60_000, own: true, ...o });
+  // A write takes its turn from the limiter; the kernel refuses one that does not (src/github-write.mjs).
+  const send = (args, key) => write(limiter, writeKind('gh', args), `spillproof-pin:${slug}:${key}`, () => gh(args), { paced: false });
   const api = async (p, ...more) => JSON.parse(await gh(['api', p, ...more]));
   const info = await api(`repos/${slug}`), base = info.default_branch ?? 'main';
   const files = await api(`repos/${slug}/contents/.github/workflows?ref=${encodeURIComponent(base)}`).catch(e => { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return []; throw e; });
@@ -46,35 +51,63 @@ export async function pinOne(slug, rel, kernel) {
   if (!edits.length) return 'current';
   const branch = `spillproof-${rel.tag}`;
   const had = JSON.parse(await gh(['api', `repos/${slug}/pulls?state=open&head=${slug.split('/')[0]}:${branch}`]));
-  if (had.length) return 'open';
+  // A pin pull request younger than the grace is on its way to merge: it is no fault, so it raises no alarm (every release made all repositories behind at once).
+  // Nothing else merges a pin pull request (the first ones sat 7 hours with green checks), so each is armed to merge itself once its checks pass.
+  const arm = async number => {
+    if (!Number.isInteger(number)) return;
+    const merge = extra => send(['pr', 'merge', String(number), '-R', slug, '--rebase', ...extra], `merge:${number}:${extra.length}`);
+    // A repository that refuses auto-merge (no required check: "clean status"; or the setting is off: "not allowed") merges the pull request now,
+    // but only when GitHub reads it as clean, so a red or pending one is never merged here.
+    try { await merge(['--auto']); } catch (e) {
+      const clean = /clean status/i.test(String(e?.message ?? e)) || (await gh(['pr', 'view', String(number), '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus === 'CLEAN', () => false));
+      // A merge that fails is never silent: its reason goes to the caller, which words it in the alarm (a green pull request that stays open names why).
+      if (clean) await merge([]).catch(e2 => failed(why(e2)));
+      else failed(`${why(e)}; GitHub does not read it as clean`);
+    }
+  };
+  if (had.length) {
+    await arm(had[0].number).catch(e => failed(why(e)));
+    return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
+  }
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
-  await gh(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`]).catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
-  for (const e of edits) await gh(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`]);
-  await gh(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`]);
+  await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
+  for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
+  const pr = await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
+  await arm(Number(JSON.parse(pr || '{}').number)).catch(e => failed(why(e)));
   return 'opened';
 }
 
 // The hourly step: reads the latest release once, then each public repository, opening pin pull requests for those behind and
-// raising or clearing one alarm line each. A read that fails leaves that repository's alarm as it was. Returns { opened, behind }.
-export async function watchPins(db, { kernel, pin = pinOne } = {}) {
+// raising or clearing one alarm line each. A repository that fails raises an alarm with its reason (an alarm it has stays); the next good pass clears it. Returns { opened, behind }.
+export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => console.error(m) } = {}) {
   const out = { opened: [], behind: [] };
   let rel, slugs, whole;
   try {
     rel = await latestRelease(kernel);
-    const list = rel && await listOwned(kernel);
-    if (!list) return out;
+    if (!rel) { log('spillproof pins: no release could be read'); return out; }
+    const list = await listOwned(kernel);
+    if (!list) { log('spillproof pins: the repository list has no owner login'); return out; }
     ({ slugs, whole } = list);
-  } catch { return out; }
+  } catch (e) { log(`spillproof pins: the release or the list could not be read: ${why(e)}`); return out; }
   const seen = new Set();
   for (const slug of slugs) {
     if (seen.has(slug.toLowerCase()) || slug.toLowerCase() === SPILLPROOF.toLowerCase()) continue;
     seen.add(slug.toLowerCase());
-    let state;
-    try { state = await pin(slug, rel, kernel); } catch { continue; }
+    let state, unmerged = '';
+    try { state = await pin(slug, rel, kernel, limiter, r => { unmerged = r; }); }
+    catch (e) {
+      // A repository that fails keeps the alarm it has (it may be behind); with none, it gets one that names the reason.
+      const reason = why(e);
+      log(`spillproof pins: ${slug} could not be moved: ${reason}`);
+      if (!db.alarms().some(a => a.key === pinAlarmKey(slug))) db.alarm({ key: pinAlarmKey(slug), text: `${slug}: its Spillproof step could not be moved: ${reason}` });
+      continue;
+    }
     if (state === 'current') { db.clearAlarm(pinAlarmKey(slug)); continue; }
     out.behind.push(slug);
     if (state === 'opened') out.opened.push(slug);
-    db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}`}` });
+    // A pull request just opened or still fresh is the step working: it raises nothing, and an alarm it already has stays until the pin is current.
+    if (state === 'opened' || state === 'pending') continue;
+    db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}${unmerged ? ` (its pin pull request did not merge: ${unmerged})` : ''}`}` });
   }
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
   return out;

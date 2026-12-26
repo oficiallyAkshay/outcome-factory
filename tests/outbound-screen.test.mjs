@@ -4,7 +4,6 @@ import { mkdtempSync, writeFileSync, rmSync, mkdirSync, symlinkSync, utimesSync 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
 import { runJob } from '../src/runner.mjs';
 import { answer, takeNote } from '../src/questions.mjs';
@@ -15,8 +14,6 @@ import { linear } from '../adapters/tracker/linear.mjs';
 
 
 
-// The steps over adapters that carry the engine's outbound screen.
-const wire = (adapters, screen, db) => builtins(screened(adapters, { screen, db }), { screen });
 const dir = () => mkdtempSync(join(tmpdir(), 'of-screen-'));
 const wordsFile = (...w) => { const f = join(dir(), 'words.txt'); writeFileSync(f, ['# private words', ...w].join('\n')); return f; };
 const diffOf = (path, lines) => [`diff --git a/${path} b/${path}`, `--- a/${path}`, `+++ b/${path}`, '@@ -1 +1 @@', ...lines].join('\n');
@@ -25,10 +22,9 @@ const hubWith = (diff, known = []) => {
   const pushed = [];
   return { pushed, diff: async () => diff, named: async h => known.includes(h), push: async a => { pushed.push(a.branch); return a.branch; }, openPr: async () => 'https://github.com/o/r/pull/1' };
 };
-const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1' } = {}) => {
-  const { code } = wire({ github: hub }, screen, db);
-  return code['github.push']({ db, ticket: { id: 'T-1' }, outputs: {}, step: { branch } });
-};
+// A push through the outbound screen, for a ticket it can ask the owner on.
+const push = async (hub, screen = {}, { db = open(':memory:'), branch = 'of/T-1' } = {}) =>
+  screened({ github: hub }, { screen, db }).github.push({ branch, ticket: 'T-1' });
 const stopOf = async p => { try { await p; } catch (e) { return e; } assert.fail('the screen let it through'); };
 
 test('outbound-screen-protected-path-stops-the-push', async () => {

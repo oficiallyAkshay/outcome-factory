@@ -10,3 +10,5 @@ const having = field => new Set(Object.keys(KINDS).filter(k => KINDS[k][field]))
 export const SIDE_JOBS = having('side'), OWN_CLOCK = having('ownClock');
 export const kindNeeds = id => (Object.hasOwn(KINDS, id) ? KINDS[id].needs ?? [] : []);
 export const SIDE_LIMIT = SCHEMAS.config.properties.sideJobs.default; // the setting `sideJobs` when none is given
+// The note a line review leaves on its outcome (src/steps.mjs): a run with none was a review of the whole outcome.
+export const lineReviewKey = run => `linereview:${run}`;

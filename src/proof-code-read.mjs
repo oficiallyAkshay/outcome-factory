@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
 import { http } from '../adapters/outbound.mjs';
 import { processKernel, asksWho } from './github-process.mjs';
-import { OPTION_REFUSED } from './option-refused.mjs';
+import { OPTION_REFUSED, SOURCE_PENDING } from './option-refused.mjs';
 import { selectFault, selectValue } from './proof-select.mjs';
 
 // The text of each source type, as the selector reads it. `ctx`: run (gh), fetch, read, shell, slug (a repository name to owner/name),
@@ -75,24 +75,29 @@ exec "$real" "$@"
 // The command runs from the home folder, so `node tests/x.mjs` or `node bin/of.mjs` cannot find its script there and node ends with a module-not-found
 // error. The shim looks for a relative script that is missing in the current folder in the engine's folders, and runs the first it finds.
 export const NODE_SHIM = (node, roots) => `#!/bin/sh
-seen=0; skip=0
+seen=0; skip=0; test=0
+find_in_roots() {
+  [ -e "$1" ] && return 0
+  for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
+    if [ -e "$d/$1" ]; then found="$d/$1"; return 0; fi
+  done
+  return 1
+}
 for a in "$@"; do shift
+  found="$a"
   if [ $seen = 0 ]; then
     if [ $skip = 1 ]; then skip=0
     else case "$a" in
       -e|-p|--eval|--print|-i|--interactive) seen=1 ;;
-      -r|--require|--import|--loader|--experimental-loader) skip=1 ;;
+      --test) test=1 ;;
+      -r|--require|--import|--loader|--experimental-loader|--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout) skip=1 ;;
       -*) ;;
       /*|~*) seen=1 ;;
-      *) seen=1
-         if [ ! -e "$a" ]; then
-           for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
-             if [ -e "$d/$a" ]; then a="$d/$a"; break; fi
-           done
-         fi ;;
+      *) [ $test = 0 ] && seen=1
+         find_in_roots "$a" ;;
     esac; fi
   fi
-  set -- "$@" "$a"
+  set -- "$@" "$found"
 done
 exec '${node.replace(/'/g, `'\\''`)}' "$@"
 `;
@@ -116,12 +121,22 @@ export function ownCommandDir(checkouts = []) {
 // The shim only sees a `tar` found on the PATH: a command that calls /usr/bin/tar, bsdtar or tar through env or xargs by another route still hits
 // bsdtar's refusal. On a Mac the option is dropped from the command text itself too (bsdtar matches patterns as wildcards already).
 // Only the option and the blanks before it go: every other run of blanks stays, as the indent of a script piped into an interpreter is code.
-export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/[ \t]*(?<![^\s])--(?:no-)?wildcards(?=\s|$)/g, '') : command;
+export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/(?<=\S)[ \t]+--(?:no-)?wildcards(?=\s|$)|(?<=^[ \t]*)--(?:no-)?wildcards(?=\s|$)/gm, '') : command;
 
 // A command kept in a tracker body can come back with markdown escapes on its brackets (`k\[1\]`). Only a script that then fails with a
 // Python syntax error is run again without them, so a command that really holds `\[` (a grep pattern) is read as written.
 export const unescapeMarkdown = command => command.replace(/\\([[\]])/g, '$1');
 const SCRIPT_SYNTAX = /(?:SyntaxError|IndentationError)/;
+// A script piped in by heredoc can come back with its block bodies flush with their header (the tracker drops indents). Python names the header's
+// line (line 1 is the first line after the heredoc opener) and the body line that failed: that one body line gets four spaces, once per failure.
+export function indentLostBody(command, err) {
+  const m = /expected an indented block after [^\n]*? on line (\d+)/.exec(String(err));
+  const lines = command.split('\n'), open = lines.findIndex(l => /<<-?\s*['"]?\w+['"]?/.test(l));
+  const at = m && open >= 0 ? open + Number(m[1]) + 1 : -1;
+  if (at < 0 || at >= lines.length) return null;
+  lines[at] = `    ${lines[at]}`;
+  return lines.join('\n');
+}
 
 export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
@@ -130,14 +145,19 @@ export const defaultContext = (extra = {}) => ({
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
   shell: command => {
     const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
-    return run(command).catch(e => unescapeMarkdown(command) !== command && SCRIPT_SYNTAX.test(String(e?.err ?? '')) ? run(unescapeMarkdown(command)) : Promise.reject(e))
+    // A script that fails with a syntax error is run again after each repair that applies, up to five times: the brackets first, then one lost indent.
+    const again = (c, e, n = 0) => {
+      const next = SCRIPT_SYNTAX.test(String(e?.err ?? '')) && n < 5 ? (unescapeMarkdown(c) !== c ? unescapeMarkdown(c) : indentLostBody(c, e.err)) : null;
+      return next ? run(next).catch(e2 => again(next, e2, n + 1)) : Promise.reject(e);
+    };
+    return run(command).catch(e => again(command, e))
     .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; });
   },
   ...extra,
 });
 
-// A tool that refuses to count until its measuring has finished says so ("only 0 of 214 things have a size yet"): that is a wait, not a fault.
-const PENDING = /\bonly \d+ of \d+\b[^\n]*\byet\b/i;
+// The error text keeps only the last 500 characters of stderr, which drop the line that names a missing module: it leads the reason.
+const moduleLine = e => { const m = /Cannot find module '[^'\n]*'/.exec(String(e?.err ?? '')); return m ? `${m[0]}; ` : ''; };
 
 // The check-in of one due proof by code: { value } when its source gave the number, else { unread: reason }. Never starts an agent.
 export async function readByCode(p, ctx) {
@@ -148,6 +168,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
 }

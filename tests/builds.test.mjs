@@ -396,59 +396,6 @@ test('a billing refusal stops new claims for its repository and tells once, with
   assert.equal(isReady(db, db.ticket('T-2')), true);
 });
 
-test('the first failure on a head no fix round has touched re-runs the failed jobs once; a fix round that leaves the head unchanged does not run them again', async () => {
-  const db = open(':memory:');
-  let rounds = 0, head = 'aaa';
-  const reruns = [];
-  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { rerunFailed: async n => reruns.push(n) } };
-  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
-  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head }); } };
-  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  // The first failure: the failed jobs run again, with no agent round after the build.
-  const first = await go();
-  assert.equal(rounds, 1);
-  assert.equal(first.state, 'waiting');
-  assert.equal(first.redo, undefined);
-  assert.deepEqual(reruns, [4]);
-  assert.deepEqual(db.entries('T-1', 'finding').map(f => f.body), [{ rerun: 4, after: 'aaa' }]);
-  // Once only: the same head failing again takes a fix round.
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-  // The fix round ends and the head did not change: no second rerun, an ordinary fix round.
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-  // A round that changes the head is an ordinary fix round.
-  head = 'bbb';
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-});
-
-test('a red check on a branch behind main brings the branch up to date once before any fix round', async () => {
-  const db = open(':memory:');
-  let rounds = 0, behind = true;
-  const updated = [];
-  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { behindBase: async () => behind, updateBranch: async n => updated.push(n), rerunFailed: async () => {} } };
-  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
-  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head: 'aaa' }); } };
-  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  const first = await go();
-  assert.equal(first.state, 'waiting');
-  assert.equal(first.redo, undefined, 'no fix round yet');
-  assert.deepEqual(updated, [4]);
-  assert.equal(rounds, 1, 'only the build step ran');
-  // Once only for the head: the same head failing again runs its failed jobs once (an untouched head), then takes its fix round.
-  assert.equal((await go()).redo, undefined, 'the failed jobs run again first');
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(updated, [4]);
-  // A branch that is not behind is not updated: its failed jobs run again, then it takes the fix round.
-  const db2 = open(':memory:');
-  behind = false;
-  const second = () => runJob(db2, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  assert.equal((await second()).redo, undefined);
-  assert.equal((await second()).redo, 'build');
-  assert.deepEqual(updated, [4]);
-});
-
 test('a capacity pause lists no claim or wait deadline that its early return cannot settle, so the engine does not spin', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
@@ -535,22 +482,3 @@ test('a build worktree commits as the board, never as the identity of the machin
   assert.equal(execFileSync('git', ['-C', again, 'config', 'user.name']).toString().trim(), 'Outcome Factory');
 });
 
-test('a pull request closed without merging sends the run back to its build once, with no fault and no question to the owner', async () => {
-  const db = open(':memory:');
-  let rounds = 0;
-  const adapters = { agent: { run: async () => { rounds++; return 'built'; } } };
-  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 1 }] };
-  const waits = { c: () => { throw Object.assign(new Error('pull request 9 closed without merging'), { kind: 'fatal', faultCause: 'pr-closed', closed: true }); } };
-  db.upsertTicket({ id: 'T-1', title: 'T-1', source: 'local', job: 'build', intent: 'open', repo: 'app' });
-  db.setStep('r1', 'b/build', 'done', 'built');
-  const res = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
-  assert.notEqual(res.state, 'failed', 'the first close is no fault');
-  assert.equal(db.openQuestion('T-1'), null, 'nothing is asked of the owner');
-  const sent = db.entries('T-1', 'instruction');
-  assert.equal(sent.length, 1);
-  assert.match(sent[0].body.text, /closed without merging/);
-  // The redo rounds spent: pr-closed stops the run with its own cause.
-  db.setStep('r1', 'b/build', 'done', 'built');
-  const again = await runJob(db, { run: 'r1', runbook, ticket: db.ticket('T-1'), waits, adapters });
-  assert.equal(again.state, 'failed');
-});

@@ -5,6 +5,7 @@
 // each write under a key made from the plan's key, so the same plan sent again files nothing twice, and a write that fails part way
 // is finished, with no copy, by the next run of the same plan. A plan with `into` (an open outcome's id) in place of `outcome` adds its
 // tickets to that outcome under the same rules: the outcome's Chat tab files through it (src/chat.mjs).
+import { shownOf } from './lanes.mjs';
 import { createHash } from 'node:crypto';
 import { REPAIR_ROLE } from './main-red.mjs';
 import { checkFiling } from './filing-check.mjs';
@@ -184,8 +185,8 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // the plan files there on purpose (`allowOff`, `outcome-factory file --allow-off`).
   const homeStream = streamOf(outcome);
   if (homeStream?.mode === 'off' && !p.allowOff) {
-    const live = streams.filter(l => l.mode !== 'off').map(l => l.id);
-    fault(p.into ?? PLAN_OUTCOME, 'stream-off', `work stream ${homeStream.id} is off: nothing filed there would run. Live work streams: ${live.length ? live.join(', ') : 'none'}. Name one of them, or file there on purpose with allowOff (outcome-factory file --allow-off)`);
+    const live = streams.filter(l => l.mode !== 'off').map(shownOf);
+    fault(p.into ?? PLAN_OUTCOME, 'stream-off', `work stream ${shownOf(homeStream)} is off: nothing filed there would run. Live work streams: ${live.length ? live.join(', ') : 'none'}. Name one of them, or file there on purpose with allowOff (outcome-factory file --allow-off)`);
   }
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);

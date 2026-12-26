@@ -1,7 +1,8 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
-import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
+import { approvalKey, protectedOnly, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
+import { LAND_MARK } from './landing-step.mjs';
 import { PUSH_TRIES } from './policy.mjs';
 import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET, CLOSED_STAGE } from './stage.mjs';
 import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
@@ -750,9 +751,11 @@ export function answeredAsks(db, ticket) {
 // A choice with words of his own: the words outrank the button (owner, 2026-12-20: he pressed "Approve as shown" and wrote that the
 // pictures were the same and asked for correct ones). A build that reads only the button builds what he refused.
 const own = (choice, text) => !!choice && !!String(text ?? '').trim() && String(text).trim().toLowerCase() !== String(choice).trim().toLowerCase();
-export const answerInstruction = (question, choice, text) =>
+// The one writer of the answer instruction: the answer, then the chat of the ticket whose question was answered (db and chatTicket).
+export const answerInstruction = (question, choice, text, db = null, chatTicket = null) =>
   `You asked: ${question ?? ''}\nThe owner answered: ${[choice, text].filter(Boolean).join(': ')}` +
-  (own(choice, text) ? `\nHe pressed "${choice}" and wrote words of his own. Where his words ask for something other than that choice (a redo, a change, new pictures), do what his words say, not the button.` : '');
+  (own(choice, text) ? `\nHe pressed "${choice}" and wrote words of his own. Where his words ask for something other than that choice (a redo, a change, new pictures), do what his words say, not the button.` : '') +
+  (db && chatTicket ? chatLines(db, chatTicket) : '');
 
 export function answer(db, ticket, { round, choice = null, text = '', note }) {
   const added = db.tx(() => {
@@ -762,7 +765,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) + chatLines(db, ticket) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text, db, ticket) } });
     db.refreshStage(ticket);
     return true;
   });
@@ -933,8 +936,30 @@ export function cleared(db, ticket, stops) {
   const body = [`The outbound screen stopped it: ${reason}.`, ...(why ? [why] : []), ...earlier, ...all.slice(0, 5), ...(all.length > 5 ? [`And ${all.length - 5} more.`] : [])].join('\n');
   const choices = whole ? WHOLE_CHOICES : asked ? ASKED_CHOICES : SCREEN_CHOICES;
   const suggestion = sensitive ? REMOVE : asked ? APPROVE : whole ? REFUSE : REMOVE;
-  if (protectedOnly(stops)) db.addEntry({ ticket, kind: 'note', key: `screen-paths:${ticket}:${key}`, body: { text: keyPaths(stops).join('\n') } });
+  if (protectedOnly(stops)) db.addEntry({ ticket, kind: 'note', key: `screen-paths:${ticket}:${key}`, body: { text: keyPaths(stops).join('\n'), read: { exact: exactKey(stops) } } });
   throw Object.assign(new Error(`outbound screen stopped: ${reason}`), { blocked: true, question: { text: 'Let this change go out?', body, choices, screen: key, class: 'security', suggestion, evidence: `the screen's rules that stopped it: ${reason}${why ? `. ${why}` : ''}` } });
+}
+
+// The owner's yes for a protected path, as the push guard of an agent's session compares it (src/agent-push.mjs): the hash of the exact
+// lines of each question he answered "Send them". It comes only from a stored question and its stored answer, never from an agent.
+const exactKey = stops => approvalKey(stops.map(s => ({ ...s, lines: s.lines.map(({ pushed, ...l }) => l) })));
+const yesOf = (db, note) => {
+  const [ticket, key] = note.key.slice('screen-paths:'.length).split(/:(?=[^:]*$)/);
+  return ruling(db, ticket, db.entries(ticket, 'question').findLast(e => e.body?.screen === key), GO)?.go ? note.body.read?.exact ?? key : null;
+};
+export const protectedYes = (db, ticket) => db.keyed(`screen-paths:${ticket}:`).map(e => yesOf(db, e)).filter(Boolean);
+// The same for an open pull request, whose ticket is the one its branch belongs to (isBranch).
+export const letOut = (db, stops, isBranch) => protectedOnly(stops) && db.keyed('screen-paths:').some(e => isBranch(e.ticket) && yesOf(db, e) === exactKey(stops));
+
+// What the agent is told of his answer to a refused push of protected paths.
+export function pushAnswer(db, ticket, round) {
+  const r = ruling(db, ticket, db.entries(ticket, 'question').find(e => e.round === round), GO), a = db.entries(ticket, 'answer').find(e => e.round === round);
+  if (!r) return null;
+  const said = `The owner answered${r.choice ? ` "${r.choice}"` : ''}${a?.body?.text && a.body.text !== r.choice ? ` and wrote: ${a.body.text}` : ''} on the protected paths of your change.`;
+  // Only his pick tells the agent to take the lines out: his words alone are passed on as he wrote them (as in `cleared`).
+  const told = TAKE_OUT.includes(r.choice) ? 'Take them out of every commit (squash the branch into one commit without them).' : r.words ? 'Do what he wrote.' : 'Do not push them again.';
+  return r.go ? `${said} Exactly these lines may go out now, so do not change them. ${LAND_MARK}: push, open the pull request and merge it.`
+    : `${said} They do not go out: the push stays refused while a commit of the branch holds them. ${told} When the rest of the work stands without them, land it. When it does not, end failed with his answer as the reason.`;
 }
 
 // What each answer does to the ticket when the stopped lines are all of its change, or lines its ticket asks for.
@@ -944,7 +969,6 @@ const WHOLE_CHOICES = [
   { label: REFUSE, description: 'Nothing goes out. The run ends and the ticket stops, not done.' },
 ];
 const ASKED_CHOICES = [WHOLE_CHOICES[0], { label: REMOVE, description: 'The agent deletes these lines and sends the rest. The ticket asks for them, so it is not met.' }, WHOLE_CHOICES[2]];
-const protectedOnly = stops => stops.length > 0 && stops.every(s => s.rule === 'protected');
 // The ticket asks for a change to every stopped path when its text names each one, by its path or its file name.
 const asksFor = (t, paths) => {
   const text = `${t?.title ?? ''}\n${t?.body ?? ''}`;

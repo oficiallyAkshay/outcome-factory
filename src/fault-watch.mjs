@@ -22,8 +22,8 @@ import { VERSION } from './update.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ended } from './board-facts.mjs';
 import { holdReason } from './router.mjs';
+import { DAY } from './time.mjs';
 
-const DAY = 86_400_000;
 export const CLOSE_REASONS = ['reverted', 'duplicate', 'cancelled-by-owner', 'unconfirmed'];
 export const WATCHING = 'Watching that the fault stays gone';
 export const UNCONFIRMED = 'Unconfirmed: the broken step did not run';
@@ -38,6 +38,8 @@ const put = (db, key, ticket, text, read) => db.addEntry({ ticket, kind: 'note',
 export const faultFixes = db => [...new Set([...db.keyed('diagnose:').filter(e => e.kind === 'made' && e.body?.id).map(e => e.body.id), ...watchFixIds(db)])];
 // An engine fault fix (a `made` entry keyed diagnose:) or the fix of a watcher's finding: both stay open after their merge and watch.
 export const isFaultFix = (db, id) => !!id && (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === id) || isWatchFix(db, id));
+// The answer that names the test of a fault fix: the newest that has one (a step that only landed gives none), else the newest done.
+export const testAnswer = answers => answers.findLast(v => v?.faultTest) ?? answers.findLast(v => v?.status === 'done') ?? {};
 // The typed records of the faults a fix was filed or joined for.
 export const recordsOf = (db, fix) => db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix === fix);
 

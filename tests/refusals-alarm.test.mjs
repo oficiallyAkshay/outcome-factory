@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { farLost, farWorked } from '../adapters/agent/cells.mjs';
-import { HERE, PLACE, STAYWHY, remoteOf } from '../adapters/agent/remote.mjs';
+import { PLACE, STAYWHY, remoteOf } from '../adapters/agent/remote.mjs';
 import { placeRun } from '../src/place.mjs';
 import { needRow } from '../src/needs.mjs';
 import { ALARM_CLASSES } from '../src/alarm-classes.mjs';
@@ -28,7 +28,6 @@ test('a refusal keeps its own words, never names the repository as missing, and 
   assert.equal(e.message, 'the call has no branch');
   assert.equal(w.db.kv(`${STAYWHY}T-1#1`), 'its job was refused: the call has no branch');
   assert.doesNotMatch(w.db.kv(`${STAYWHY}T-1#1`), /desk/);
-  assert.deepEqual([w.db.kv(`${HERE}T-1`), needRow(w.db, 'T-1')], [null, null]);
   assert.equal(placeRun(w.db, w.db.ticket('T-1'), { remote, total: 12 }), 'remote', 'its next run goes there again');
   assert.deepEqual(w.alarms(), []);
 });

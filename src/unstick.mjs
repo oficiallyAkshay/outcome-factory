@@ -19,7 +19,7 @@
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
 import { OPEN_RUN, CLOSED_TICKET } from './stage.mjs';
 import { unservedLines, ENGINE_ROLE } from './filing-check.mjs';
-import { modeOf, streamOf, withStream } from './lanes.mjs';
+import { modeOf, shownOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody, settleUnneeded } from './questions.mjs';
 import { openCause, joinHold, labelsOf } from './cause.mjs';
 import { holdsOf } from './holds.mjs';
@@ -345,10 +345,10 @@ function applyAnswers(db, L, adapters, rules, todo) {
     // failed write is tried again on the next pass. Any other answer keeps it waiting.
     // A stream named in his answer becomes the outcome's stream:<id> label (written to the tracker by streamLabels).
     if (what === 'stream') {
-      const stream = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id))?.id, t = db.ticket(e.ticket);
+      const picked = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id)), stream = picked?.id, t = db.ticket(e.ticket);
       if (stream && t) db.tx(() => {
         db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
-        db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${stream} work stream by the owner's answer.` } });
+        db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${shownOf(picked)} work stream by the owner's answer.` } });
       });
       mark();
       continue;

@@ -10,7 +10,7 @@ Cells are off until you add them to the settings. You need a Railway account, 1P
 2. Give the service its variables, and the size each cell gets (2 vCPU and 8 GB):
    - `CELL_TOKEN`: a long random value that you make. The engine shows it to each cell.
    - `CELL_CLAUDE_TOKENS`: the value that `claude setup-token` prints. For several logins, put a comma between them.
-   - `GH_TOKEN`: a GitHub token that can read and push to your repositories.
+   - `GH_TOKEN`: a GitHub token that can read and push to your repositories, and open and merge their pull requests. A job lands its own work.
 3. Put two values in a 1Password vault: the same `CELL_TOKEN`, and a Railway API token of your account or workspace (a project token does not work).
 4. Add this to `adapters` in your `outcome-factory.json`, with your own ids and names:
 

@@ -1,5 +1,5 @@
 // Opens a work stream for a new repository in one step (`outcome-factory open-stream <name>`, docs/filing.md): seeds the repository
-// from seed/, sets auto-merge and branch protection on the gate, clones it where the engine keeps repositories, makes the repo: and
+// from seed/, sets branch protection on the gate, clones it where the engine keeps repositories, makes the repo: and
 // stream: labels in the tracker team, and adds the repository, its lane and its remote-cell entry to the config. Each step reads
 // what is there first and adds only what is missing, so a second run changes nothing and no step removes anything. What a person
 // or another repository must still do comes back as `todo`.
@@ -91,11 +91,6 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     row('seed', 'done', `${add.join(', ')} pushed to ${branch}`);
   });
 
-  await step('auto-merge', async () => {
-    if ((await gh(['api', `repos/${slug}`, '--jq', '.allow_auto_merge'])).trim() === 'true') return row('auto-merge', 'already', 'on');
-    await gh(['api', '-X', 'PATCH', `repos/${slug}`, '-F', 'allow_auto_merge=true']);
-    row('auto-merge', 'done', 'on');
-  });
   // Protection is made only when the branch has none; a branch with its own rules gets the gate added and loses nothing.
   await step('protection', async () => {
     const api = `repos/${slug}/branches/${branch}/protection`;
