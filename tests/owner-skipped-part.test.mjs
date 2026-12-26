@@ -1,9 +1,10 @@
-// A part the owner told a ticket to skip is not filed again as work left undone (src/build-findings.mjs skipAnswer, recordSkips).
+// A part the owner told a ticket to skip is no open part (src/build-findings.mjs skipAnswer, recordSkips).
 // Live, 2026-12-25: "skip only the npm publish. do the rest" was listed in leftOut, filed as a ticket, and asked of him again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
+import { missingOf } from '../src/build-findings.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -46,20 +47,22 @@ test('the line that needs the skipped part reads skipped by the owner, never met
   assert.equal(db.lines('O-1').find(x => x.line === 1).settled ?? null, null, 'another line is untouched');
 });
 
-test('a mark that names no answer still files the ticket', async () => {
+test('a mark that names no answer leaves the part open for the review', async () => {
   for (const skipped of [{ ticket: 'B-1', round: 9 }, { ticket: 'X-9', round: 1 }, {}, 'yes']) {
     const { db, go, filed } = setup({ part: PART, state: 'new', repo: 'pkg', skipped });
     assert.equal((await go()).state, 'done');
-    assert.equal(filed().length, 1, JSON.stringify(skipped));
+    assert.equal(missingOf(db, 'B-1').missing.length, 1, JSON.stringify(skipped));
+    assert.equal(filed().length, 0);
     assert.equal(notes(db, 'B-1').length, 0);
     assert.equal(db.lines('O-1').find(x => x.line === 2).settled ?? null, null);
   }
 });
 
-test('a mark that names an answer the engine decided still files the ticket', async () => {
+test('a mark that names an answer the engine decided leaves the part open for the review', async () => {
   const { db, go, filed } = setup({ part: PART, state: 'new', repo: 'pkg', skipped: { ticket: 'B-1', round: 1 } }, { engineDecided: true });
   assert.equal((await go()).state, 'done');
-  assert.equal(filed().length, 1);
+  assert.equal(missingOf(db, 'B-1').missing.length, 1);
+  assert.equal(filed().length, 0);
   assert.equal(notes(db, 'O-1').length, 0);
 });
 

@@ -185,7 +185,9 @@ Say the work is filed only from a receipt with every row `done`. A row `not done
 A build that runs on a remote or Railway cell has no `outcome-factory` command. When its ticket asks for filing, the build gives
 the plan in its RESULT line as `"filing"`, in the same shape as the plan file above, and ends done. Before the build ends, the
 engine checks the plan with the same rules and files it on the engine machine, then puts the receipt (each ticket, its line, what
-was refused and why) in the build's result. A plan with a fault files nothing and goes back to the same build with the reason,
+was refused and why) in the build's result. It takes a plan only from a ticket whose own job is to file: its Done when says it
+files tickets, or it is an audit that files its own findings. Any other build's plan goes back once with the reason that the reviews
+file, and is dropped when it comes again. A plan with a fault files nothing and goes back to the same build with the reason,
 once for each reason, as a review's plan does. A plan with no `outcome.parent` and no `into`, from a build that sits under an
 outcome, is filed under that outcome. The plan is filed once for each run: the same run giving its plan twice files nothing
 twice and gets the same receipt. A build that has the command runs it, as above.
@@ -294,7 +296,7 @@ change, the open tickets beside it that it is linked to move with it, a note on 
 `waits` fates refuse an outcome link with that outcome at either end.
 
 A build that ends done always gives a `leftOut` list; an empty list says nothing is left. Each entry is `{"part", "state", "repo"}`.
-`state` is `running` (something still runs), `own` (the build's own Done when) or `new` (separate work: `repo` is required). The engine
+`state` is `running` (something still runs), `own` (the build's own Done when) or `new` (work the build could not finish: `repo` is required). The engine
 reads these fields and nothing in the words of `result` (`gate`, `findings`, `leftOut`, with `needsOwner` on each finding): a
 sentence such as "Not built:" or "is not done", "still runs" or a ticket id inside a part files nothing, waits for nothing and picks no
 repository. A missing or wrong-typed field goes back to the agent with the shape named, and after two returns the step fails with the
@@ -302,17 +304,19 @@ fault code `result-field`. A run already in flight with an older shape (an entry
 An entry may add `"skipped":{"ticket","round"}`, the question and round of an answer in which the owner told the ticket to skip that part.
 The engine checks that this answer exists on the ticket, its outcome or a ticket under it, and that the owner gave it: an answer the engine decided
 for him is none. A checked mark files no ticket; the engine writes one note on the ticket and one on its outcome with the part and his words, and the
-line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is filed as any other open part. No word of the part is read.
+line the ticket serves reads "skipped" by the owner, never met. An entry whose mark names no such answer is an open part like any other. No word of the part is read.
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
 to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
-A `new` part is sent back once to carry on, and a part it still lists is then filed in its `repo` under the build's parent, on the
-build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. The parts
-one build leaves open in one repository share one such ticket, one Done-when line each, up to `filing.leftoverParts` (1 to 5,
-default 3; 1 files one ticket for each part). A later end of the same build adds to that ticket only while it is open, not held,
-has no run, has room and waits for the build, and the build is not done. In a long chain of left-over tickets a part goes into an
-unstarted ticket of the chain only when that ticket is of the part's repository. An entry
-that an open ticket already holds is `{"part", "ticket"}` and is not filed. A `new` part whose text equals the build's title or one
-of its Done-when lines exactly is never filed: a ticket never files itself. For a `running` or `own` part the build is asked once to
+A build files no ticket. A `new` part is sent back once to finish it now. A part the build still lists after that is stored on its
+ticket as one record, `{ missing: [{ part, state, repo }], findings }`, and the build ends; its done comment names each part. The
+findings of a result whose `gate` is `fail` that are not the owner's call go into the same record. The review of the outcome reads
+the record and files the fewest tickets that cover it. A ticket has no review when it has no parent, or its parent is closed or is no
+outcome with a review of its own. Its `new` parts and those findings are then its own work, so the ticket stays open and looks again, as for
+an `own` part. After 5 looks with the same parts open and nothing committed, the step ends with the fault code `stuck`: the engine files one
+fix for it or raises one alarm, and asks nothing. A `filing` plan from a build whose ticket does not file tickets goes back once; when it
+comes again, nothing is filed and its titles are stored as missing parts. The same build is refused at `outcome-factory file` and the API. The setting `filing.leftoverParts` does nothing now; a config that has it still loads. An entry
+that an open ticket already holds is `{"part", "ticket"}` and is not recorded. A `new` part whose text equals the build's title or one
+of its Done-when lines exactly is the ticket itself: the ticket stays open. For a `running` or `own` part the build is asked once to
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
 part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
@@ -324,6 +328,13 @@ A review's findings are filed once, by its plan: the engine files nothing from a
 its `leftOut` field with no ticket for it is sent back once to add the ticket, with its line and its repository. An entry is held by
 the ticket of its plan it numbers (`{"part", "plan"}`, from 1) or the open ticket it names (`{"part", "ticket"}`); shared words hold
 nothing. A part still left out after that is noted on the outcome. A review that asks or waits is not sent back.
+
+A review files the fewest tickets that cover the whole gap, one for each root cause. When two tickets of its plan serve one line in one
+repository, the second gives `separate`: the reason it cannot be one ticket with the first. A ticket whose title or Done when equals
+one already closed under the outcome gives `again`: what is different this time. A plan without them is sent back once; the reasons
+stand at the top of the filed ticket. A line with a proof is never judged by the review, but the review files for it: when the tickets of
+such a line are finished and one of them reported a missing part, or the proof is not met, the review runs with that line in `gaps`.
+Each finish starts one such look. The why step of the proof check files nothing for a line that got a ticket after it read the line's open tickets.
 
 An edit of a ticket's text or an owner comment on it while its build runs reaches the build before it ends. When a build step ends
 done, the engine reads the ticket from the tracker again. A changed text (line keys aside) or a comment written during the step sends

@@ -138,6 +138,12 @@ test('a config names one tracker team or a list of teams', () => {
   assert.deepEqual(errs('config', { ...base, adapters: { tracker: { kind: 'linear', team: ['A', 'B'] } } }), []);
 });
 
+test('config: filing.leftoverParts, which nothing reads now, still loads', () => {
+  const config = JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8'));
+  config.filing = { ...config.filing, leftoverParts: 5 };
+  assert.deepEqual(validate('config', config), []);
+});
+
 test('config: the documented update and cors keys load and reach the loaded config', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-cfg-'));
   const file = join(dir, 'outcome-factory.json');

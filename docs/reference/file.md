@@ -62,6 +62,8 @@ first ticket OF-41 waits on nothing
 
 A build on a cell with no command gives the same plan in its RESULT line as `"filing"` and the engine files it ([filing](../filing.md)).
 
+A build that the engine runs is refused, unless its ticket's Done when says that it files tickets or it is an audit: nothing is filed, and the review of the outcome files what is missing.
+
 Needs a serving engine (`outcome-factory serve`). See [filing](../filing.md) for how to write the outcome and its tickets.
 
 Back to the [README](../../README.md) · [all commands](./)

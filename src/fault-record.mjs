@@ -39,6 +39,7 @@ export const RAISED = {
   'saved-commit-missing': 'The saved commit of a run is on neither the local branch nor the remote one, so the run does not start',
   'filing-owed': 'A build ended done with tickets owed and none filed, again after its send-back',
   'gate-no-findings': 'A build said its gate failed and named no finding to ask or file',
+  'stuck': 'The ticket looked again and again at the same open part of its own and made no progress',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';

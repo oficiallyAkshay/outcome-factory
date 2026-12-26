@@ -176,22 +176,6 @@ function items(rows) {
   return out;
 }
 
-// The text with `- <line>` as its last Done-when line, after that item's own rows (a section below the list stays below it). A text
-// with no such list gets one.
-export function addLine(body, line) {
-  const rows = String(body ?? '').split('\n');
-  const it = items(rows).at(-1);
-  if (!it) {
-    const head = rows.findIndex(l => /^\s*(#+\s*)?done when\b/i.test(l));
-    if (head >= 0) rows.splice(head + 1, 0, `- ${line}`);
-    return head >= 0 ? rows.join('\n') : `${String(body ?? '').replace(/\s*$/, '')}\n\n## Done when\n- ${line}\n`;
-  }
-  let end = it.i + 1;
-  while (end < rows.length && /^\s+\S/.test(rows[end]) && !/^\s*[-*]\s/.test(rows[end])) end++;
-  rows.splice(end, 0, `- ${line}`);
-  return rows.join('\n');
-}
-
 // The text with Done-when line `line` ticked (or, with `on` false, unticked), when that line still reads `text` and its
 // checkbox changes; else null. Nothing else in the text changes.
 export function tickLine(body, line, text, on = true) {
