@@ -81,7 +81,8 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     const first = once.find(x => x.exact), redo = first && redos.find(r => r.at > first.at);
     // A redo that was given its own send-back of this kind (its key carries `:redo<n>`, src/end-checks.mjs) did not find it used up: its fault is another one.
     const again = redo && once.some(x => x.kind === first.kind && !x.exact && x.at > redo.at);
-    if (redo && !again) {
+    // An answer with no RESULT line, or one that is not JSON, is the agent's own wrong shape: no send-back of the run was used up by it.
+    if (redo && !again && !isShapeFault(text)) {
       const step = sid.split('/').at(-1);
       const screens = db.runInputs(run).filter(i => i.step === step && i.role === 'screens').length;
       return { where: 'engine', kind: `once-only:${first.kind}`, cause: `The ${first.kind} send-back is given once in a run. It was used in an earlier round of this run, and then a redo ran the build again ("${redo.text.slice(0, 120)}"). The same fault in the redo found the send-back used up, so the run stopped${screens ? `, though the build gave its screenshots ${screens} time${screens > 1 ? 's' : ''} earlier in this run` : ''}.` };

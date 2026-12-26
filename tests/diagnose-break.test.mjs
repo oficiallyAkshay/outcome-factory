@@ -363,8 +363,11 @@ test('a redo given its own undone send-back that ends with no RESULT line is not
   add('S-9', `undone:${run}:build/make:redo1`);
   const fault = { sid: 'build/make', error: 'agent gave no RESULT line', kind: 'fatal', shape: true };
   assert.equal(diagnose(db, { ticket: 'S-9', run, ...fault }).kind, 'result-shape');
+  // Replay of the stopped run: the send-back was used, a redo ran the build again, and the redo's answer had no RESULT line.
   const used = start(db, 'S-10');
   add('S-10', `undone:${used}:build/make`);
   add('S-10', `redo:${used}:build/merged:1`);
-  assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault }).kind, 'once-only:undone');
+  assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault }).kind, 'result-shape');
+  // A shape fault that is not a bare answer fault still names the used-up send-back.
+  assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault, error: 'the agent waits and names no ticket to wait for' }).kind, 'once-only:undone');
 });
