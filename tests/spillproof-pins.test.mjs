@@ -134,3 +134,25 @@ test('a repository that refuses auto-merge as clean has its pin pull request mer
   await pinOne('o/R', rel, f.kernel);
   assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
 });
+
+test('a repository that does not allow auto-merge has its green pin pull request merged now', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+    if (args[0] === 'pr' && args[1] === 'view') { f.calls.push(args); return JSON.stringify({ mergeStateStatus: 'CLEAN' }); }
+    return inner(args);
+  };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
+});
+
+test('a repository that does not allow auto-merge keeps a pin pull request whose checks are not green', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+    if (args[0] === 'pr' && args[1] === 'view') { f.calls.push(args); return JSON.stringify({ mergeStateStatus: 'BLOCKED' }); }
+    return inner(args);
+  };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(!f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
+});

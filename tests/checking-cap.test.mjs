@@ -1,9 +1,10 @@
 // Runs that only re-check a wait start a job process each. One merge woke about 60 of them at once and filled the memory, so at most
-// MAX_CHECKING of them run together; the rest stay in line and start as one ends. The holder of the merge turn goes first.
+// MAX_CHECKING of them run together; the rest stay in line and start as one ends. A repair of a red main goes first.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController, LOOKS_AT_ONCE as MAX_CHECKING } from '../src/controller.mjs';
+import { REPAIR_ROLE } from '../src/main-red.mjs';
 
 const lanes = [{ id: 'main', catchAll: true, slots: 80 }];
 const turn = async c => { await c.tick(); await c.settle(); };
@@ -26,7 +27,9 @@ function world(count) {
   db.upsertTicket({ id: 'W-1', source: 'test', job: 'work', outcome: 'W-1', intent: 'open', repo: 'r' });
   db.upsertTicket({ id: 'B-1', source: 'test', job: 'other', outcome: 'B-1', intent: 'open', repo: 'r' });
   const c = createController(db, { lanes, slots: 80, runbooks, code, waits: { 'test.check': check }, adapters: {} });
-  return { db, c, state, later: ms => { t += ms; }, settle: async () => { for (let i = 0; i < 4; i++) await turn(c); } };
+  // The pull request of each waiting ticket says that it merged: each wait ends at its own event.
+  const wake = () => { for (let i = 1; i <= count; i++) db.addEvent({ key: `e${i}`, source: 'engine', type: 'pr.merged', ticket: `A-${i}`, payload: { number: i } }, { handled: true }); };
+  return { db, c, state, wake, later: ms => { t += ms; }, settle: async () => { for (let i = 0; i < 4; i++) await turn(c); } };
 }
 
 test('one event wakes 60 waiting runs and never more than the cap check together, all 60 are checked', async () => {
@@ -34,8 +37,8 @@ test('one event wakes 60 waiting runs and never more than the cap check together
   await w.settle();
   for (let i = 1; i <= 60; i++) w.db.kv(`woke:A-${i}`, '1');
   let release; w.state.gate = new Promise(ok => { release = ok; });
-  w.db.addEvent({ key: 'e', source: 'engine', type: 'pr.merged', ticket: 'B-1', payload: { number: 1 } }, { handled: true });
   w.later(60_000);
+  w.wake();
   for (let i = 0; i < 3; i++) { await w.c.tick(); await new Promise(ok => setTimeout(ok, 20)); } // settle would wait for the held checks
   assert.equal(w.state.now, MAX_CHECKING);
   release();
@@ -44,19 +47,18 @@ test('one event wakes 60 waiting runs and never more than the cap check together
   assert.equal(new Set(w.state.order).size, 60);
 });
 
-test('the run with the merge turn is checked first, and a run going back into a slot starts while the line is full', async () => {
+test('a repair of a red main is checked first, and a run going back into a slot starts while the line is full', async () => {
   const w = world(30);
   await w.settle();
   assert.equal(w.state.tries, 1, 'the work step failed once and waits');
   for (let i = 1; i <= 30; i++) w.db.kv(`woke:A-${i}`, '1');
-  const holder = w.db.runsOf('A-30')[0].id;
-  w.db.meta('turn:r', JSON.stringify({ run: holder, at: w.db.now() }));
+  w.db.upsertTicket({ id: 'A-30', source: 'test', roles: [REPAIR_ROLE] });
   let release; w.state.gate = new Promise(ok => { release = ok; });
-  w.db.addEvent({ key: 'e', source: 'engine', type: 'pr.merged', ticket: 'B-1', payload: { number: 1 } }, { handled: true });
   w.later(120_000);
+  w.wake();
   for (let i = 0; i < 3; i++) { await w.c.tick(); await new Promise(ok => setTimeout(ok, 20)); }
   assert.equal(w.state.now, MAX_CHECKING, 'the line is full');
-  assert.equal(w.state.order[0], 'A-30', 'the holder of the turn is checked first');
+  assert.equal(w.state.order[0], 'A-30', 'the repair is checked first');
   assert.equal(w.state.tries, 2, 'the run going back to work started with the line full');
   release();
 });

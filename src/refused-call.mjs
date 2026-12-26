@@ -37,7 +37,7 @@ export function retryRefused(db, key) {
 }
 // The closing row of a call that is no longer made: its last refusal in the log is closed.
 function close(db, name, target) {
-  try { if (db.outboundLogs({ call: name }).filter(r => r.target === target && ['refused', 'good'].includes(r.event)).at(-1)?.event === 'refused') db.outboundLog({ call: name, target, event: 'good', why: 'call stopped' }); } catch {}
+  try { if (db.outboundLast(name, target) === 'refused') db.outboundLog({ call: name, target, event: 'good', why: 'call stopped' }); } catch {}
 }
 // A target taken out of the settings has no refusal: its alarm and its stored inputs go.
 export function pruneRefused(db, name, targets) {

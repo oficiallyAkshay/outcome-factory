@@ -37,7 +37,7 @@ The plan is JSON:
   each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
   it by default, and a window gives its reason. A proof with a missing field, a source whose fields are not filled, a `readOn`
   machine that is not `engine Mac` and not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
-- A ticket of the plan may carry `"role": "main-repair"` (the only role a plan ticket may take). The engine then reads it as the repair of a red main: it goes first in the line of its repository, and the red main record names it and files no second repair ticket.
+- A ticket of the plan may carry `"role": "main-repair"` (the only role a plan ticket may take). The engine then reads it as the repair of a red main: the red main record names it and files no second repair ticket.
 - A ticket of the plan may carry `"priority"`: `urgent`, `high`, `medium` or `low`. It is set in the write that makes the ticket. Any other value is a fault that names the four, and nothing is filed. A tracker with no priority of its own files the ticket, and the receipt line says `priority <value> not set`. Run the same plan again and a priority changed since stays.
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.

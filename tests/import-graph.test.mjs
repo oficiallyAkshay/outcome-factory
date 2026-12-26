@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const files = d => readdirSync(join(root, d), { withFileTypes: true }).flatMap(e => (e.isDirectory() ? files(join(d, e.name)) : /\.mjs$/.test(e.name) ? [join(d, e.name)] : []));
-const all = ['src', 'adapters', 'bin'].flatMap(files);
+// The guard of an agent's git and gh is one file for the engine and for a cell, which holds no engine code.
+const all = [...['src', 'adapters', 'bin'].flatMap(files), 'cell/receiver/outgoing.mjs'];
 const IMPORT = /(?:\bimport\s+(?:[^'"]*?\sfrom\s+)?|\bexport\s+[^'"]*?\sfrom\s+|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g;
 const graph = new Map(all.map(f => [f, [...readFileSync(join(root, f), 'utf8').matchAll(IMPORT)].map(m => relative(root, resolve(root, dirname(f), m[1])))]));
 const leaf = f => graph.get(f)?.every(leaf) ?? false;

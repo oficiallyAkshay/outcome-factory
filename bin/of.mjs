@@ -153,7 +153,7 @@ async function bootOne(cfg, check) {
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
   const hooks = secrets(cfg); // webhook secrets from `webhooks register`; with the tracker's set, its pull is a slow fallback
-  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the merge look and the poll
+  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the look at main and the poll
   const machine = createMeters({ config: cfg.meters, guard: cfg.guard, base: dirname(resolve(o.config)) }); // one meter reader for the API and the controller
   b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks?.linear, repos, setRepos, lend, kernel, machine };
   restartNeeded(db, []); // a start applies every key
@@ -568,9 +568,10 @@ const commands = {
     const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
-    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
+    let clonometerUnread = 0; // reads the last pass could not make; the next pass comes after 15 minutes, not an hour
+    const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(async () => { clonometerUnread = (await watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) })).unread?.length ?? 0; });
     // The same hourly job: a public repository whose Spillproof step pins an older release gets a pin pull request (src/spillproof-pins.mjs).
-    const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel, limiter: writeLimiter(b.db) }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
+    const clonometerJob = async () => { await clonometerOne(); await watchPins(b.db, { kernel: b.kernel, limiter: writeLimiter(b.db) }).catch(e => console.error(`spillproof pins: ${e.message}`)); return clonometerUnread === 0; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
@@ -608,7 +609,7 @@ const commands = {
       gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
-      clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerJob) },
+      clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },

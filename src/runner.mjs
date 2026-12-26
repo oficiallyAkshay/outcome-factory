@@ -7,21 +7,21 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
-import { keep, pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
+import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
-import { aboutLook, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
+import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
 import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
-import { settleGenerated, commitOnMain, branchFor } from '../adapters/agent/worktree.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { landingText, landsLater, landerOf, landingWait, waitMinutes, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { billingHold, billingKey, inNoStream } from './router.mjs';
-import { MERGE_TEXT } from './error-kind.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 import { classify, isAgentTimeout, isLocalFault, isRateFault, isServerFault, isStopFault, isTrackerLimit } from './error-kind.mjs';
 import { askFailure, failureAnswer, holdFailure, heldFailure } from './failure.mjs';
@@ -36,10 +36,9 @@ import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
 import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict, sameFails, SAME_SHAPE_FAILS } from './step-fails.mjs';
-import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
+import { diagnose, fileFix, retryTag, retryInstruction, shapeCause } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
-import { laterAt } from './merge-turn.mjs';
 import { QUIET, farRuns, quietUntil, quietFault, quietCame } from './quiet-wait.mjs';
 import { lookThing, readersOf, NO_THING, PAST_TIME } from './moot.mjs';
 import { LOOK, lookMs, lookUntil, lookCame, LOOK_BACK, timeOnly, TIME_BACK, BACKGROUND_MAX_MS, namesOwner, OWNER_BACK, ownerQuestion } from './look-again.mjs';
@@ -55,15 +54,6 @@ export { mergeTargets };
 const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml', '.pdf': 'application/pdf', '.txt': 'text/plain' };
 const typeOf = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 // The question a pick makes when its repository is not in the config.
-// The local test scope of every fix round the engine sends back (failed checks, a conflict, a diagnosed rebase): at most the tests
-// of the files the round changed. The required CI check runs the whole suite on the push, so a developer machine never runs it.
-// The public scan reads the patch of every commit of the branch: a refusal in an earlier commit stays after a fix commit on top, so a fix round that only adds commits never clears it.
-export const SCAN_REFUSED = /spillproof ci: refused:/;
-// A format check prints the lines it would change (rustfmt: "Diff in <file>:<line>:", gofmt: "diff -u", prettier: "[warn] <file>"); the tool, not a hand edit, makes them right.
-export const FORMAT_FAILED = /^Diff in \S+:\d+:|^diff -u |^\[warn\] \S+\.\w+$|Code style issues found/m;
-export const FORMAT_TEXT = 'A format check failed: run the formatter of that language over the whole project (cargo fmt, gofmt, prettier) and commit what it changes, so every file the check names is rewritten by the tool, never by hand.';
-export const SCAN_SQUASH = 'The public scan refused a line that an earlier commit of this branch added. The scan reads every commit of the branch, so a new commit on top never clears it. Write the refused text another way in the files, then make the branch one commit of the same tree: merge origin/main, git reset --soft to the base, git commit, and push it with git push --force-with-lease: the branch on the remote still holds the refused commit, so a plain push is refused, and merging that old head back into the branch brings the refused commit back into the scan, so never do that. Check with git log -p main..HEAD, not only git diff main.';
-export const SCOPED_TESTS = 'Run each test file that covers a file you changed (the test files of the files you changed), each by path. Never run the full test command, a whole test folder or the whole suite: CI runs it on the push.';
 
 const repoQuestion = ({ title, repo, known = [] }, again = false) => ({
   need: { kind: 'ticket' },
@@ -212,16 +202,31 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
     const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
-    // An agent step with `when` starts its agent only when that code check says yes; else it is done with nothing to give.
-    if (step.when) {
+    // The agent before it landed the change as far as its checks: the run waits for them at the check of the landing, with no agent.
+    if (!scope && step.kind === 'agent' && onlyLands(step) && landWait(db, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+    // A step with `when` runs only when that code check says yes; else it is done with nothing to give.
+    // A step in its look again passed that check before it waited: its work may be on main by now, and the look still comes.
+    if (step.when && !inLook(db, ticket.id, run, sid, prior)) {
       const go = code[step.when];
       if (!go) throw new Error(`no code step: ${step.when}`);
-      if (!(await go(ctx))) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
+      // A landing the check just sent back is not on main: that check read GitHub a moment ago, and it is not asked again.
+      const sent = prior?.state === 'redo' && onlyLands(step) && !!db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`))?.body?.landing;
+      let due = sent;
+      if (!sent) try { due = await go(ctx); }
+      catch (e) {
+        // A read that faults is held on this step like any fault of it; what a waiting step already waits for stays beside the new time.
+        if (isLocalFault(e)) throw e;
+        if (kindOf(e) !== 'transient' || !transientLeft(prior, policy, e)) return failStep(db, run, sid, e, rules.classes);
+        const r = holdTransient(db, { run, sid, prior, e, policy });
+        if (prior?.state === 'waiting') db.setStep(run, sid, 'waiting', { ...prior.output, ...db.step(run, sid).output });
+        return r;
+      }
+      if (!due && !owesTest(db, ticket.id, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     }
     if (step.kind === 'wait') {
       const r = await waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope, waits, adapters, rules, policy });
       if (r) return r;
-      outputs[step.id] = true; continue;
+      outputs[step.id] = db.step(run, sid)?.output ?? true; continue;
     }
     // A step that ended with findings waits for the owner's picks: the answer files them, then the step ends with its own output.
     if (prior?.state === 'waiting' && prior.output?.picks) {
@@ -241,7 +246,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     if (step.kind !== 'workflow' && db.ticket(ticket.id)) db.refreshStage(ticket.id);
     if (prior?.state === 'waiting' && prior.output?.asked) {
       const a = db.entries(ticket.id, 'answer').find(x => x.round === prior.output.asked);
-      if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text, db, ticket.id) } });
+      const told = a && prior.output.push ? pushAnswer(db, ticket.id, a.round) : null;
+      if (told) {
+        // A no needs the unpushed commits written again, which only this machine allows.
+        const no = !told.includes(LAND_MARK);
+        if (no) stayHere(db, run, REWRITE_WHY);
+        giveInstructions(db, ticket.id, run, sid, [`answer:${ticket.id}:${a.round}`]); // these words stand for the plain answer
+        db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `push-answer:${ticket.id}:${a.round}`, body: { text: told, ...sessionOf(db, ticket.id, run, step.id), ...(no && { rewrites: true }) } });
+      } else if (a) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${prior.output.asked}`, body: { text: answerInstruction(prior.output.question, a.body?.choice, a.body?.text, db, ticket.id) } });
     }
     // A blocked step that joined another ticket's question (the same missing browser) takes that answer as its own instruction.
     const joined = prior?.state === 'waiting' && !prior.output?.failure ? prior.output?.joins : null;
@@ -270,16 +282,17 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const l = { n: (look?.n ?? 0) + 1, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), ...(background && { background: true }), ...(alone && { alone }) }, ms = Math.min(lookMs(minutes, l.n), background ? BACKGROUND_MAX_MS : Infinity);
       db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${l.n}`, body: { text: `Waits to look again in ${Math.round(ms / 60_000)} minutes${l.reason ? `: ${l.reason}` : ''}. It holds no slot while it waits, and nothing is filed.${background ? ' Its background work keeps its machine up until then.' : ''}` } });
       db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
+      if (!scope) db.meta(lookKey(run), ''); // this look takes the place of one kept for after the merge
       return { state: 'waiting', step: sid, look: l };
     };
     // A look while the branch holds commits not on main comes after the merge (live, 2026-12-22: two finished builds stood still for
     // about an hour, each waiting here for what only its own merge could bring, and the merge comes after this step). The step ends
-    // done with the look marked, the run goes on through push, checks and merge, and then waits (lookAfterMerge below).
-    const pushLater = runbook.steps.slice(runbook.steps.indexOf(step) + 1).find(x => x.run === 'github.push');
+    // done with the look marked, the run goes on through the landing, and then waits (lookAfterMerge below).
+    const pushLater = landsLater(runbook, step);
     // A wait that cannot come after a merge (nested run, no push step after this one, or a branch that cannot be read now) says so on the
     // ticket when it can see work on the branch: no ticket waits on its own unmerged work without a plain reason (OSS-4364).
     const mergesFirst = async o => {
-      const probe = pushLater ?? runbook.steps.find(x => x.run === 'github.push');
+      const probe = pushLater ?? runbook.steps.find(x => x.run === 'github.push') ?? landingWait(runbook);
       const moved = probe ? await branchMoved(adapters, db.ticket(ticket.id) ?? ticket, o ?? {}, probe) : null;
       if (!scope && pushLater && moved === true) return true;
       if (moved === true || (moved === null && probe)) {
@@ -289,7 +302,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return false;
     };
     const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
-    let tries = 0;
+    let tries = 0, lands = false; // lands: the agent of this start was told to land its work
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
     const heldKey = `pick-pictures:${at}`;
@@ -326,7 +339,8 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       db.startedStep(run, sid, why);
       why = 'send-back';
       try {
-        let out, live = null, since = null;
+        let out, live = null, since = null, landing = null;
+        lands = false;
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
@@ -356,7 +370,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // An outcome review has no repository of its own: its run package then holds no recent merges.
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
-          const ownMs = adapters.agent.limitMs?.(step);
+          // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
+          landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix), minutes: waitMinutes(adapters.agent, step) });
+          if (landing) endLandWait(db, run); // the agent goes on: what the engine waited for is over
+          const does = landing?.startsWith(LAND_MARK) ? { ...step, lands: true } : step;
+          lands = does.lands === true;
+          const ownMs = adapters.agent.limitMs?.(does);
           const agentLimit = Number.isFinite(ownMs) ? ownMs : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
           // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
@@ -369,7 +388,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
-          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step, index: step.index, ticket: live, run, outputs, instructions, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
+          try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
           catch (err) { threw = err; }
           const baseNow = baseAt ? await Promise.resolve(hub.baseHead()).catch(() => baseAt) : baseAt;
           const own = baseNow !== baseAt && hub?.directPaths?.length ? await Promise.resolve(dirOf().then(d => d && hub.ownCommits?.(d, baseAt))).catch(() => []) ?? [] : [];
@@ -379,6 +398,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
             const text = `the base branch moved during agent step ${step.id} without a merged pull request (${baseAt} to ${baseNow ?? 'deleted'}): ${stray.slice(0, 5).join(', ')}${way}`;
             db.alarm({ key: `base-moved:${run}:${sid}`, ticket: ticket.id, text });
             return failStep(db, run, sid, Object.assign(new Error(text), { kind: 'fatal', faultCause: 'base-moved', notThrown: true }), rules.classes);
+          }
+          // The guard refused the push of a landing for a protected path: the owner is asked, and the agent starts again with his answer.
+          if (does.lands && (!threw || threw.waiting || threw.blocked || threw.failed)) {
+            const asked = await askPush(db, { run, sid, step, ticket, runbook, adapters, rules, hub, proof: (out ?? threw)?.proof });
+            if (asked) return asked;
           }
           if (threw) throw threw;
           for (const text of Array.isArray(out?.lessons) ? out.lessons : []) if (typeof text === 'string' && text.trim())
@@ -393,12 +417,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (res.state !== 'done') return res;
           out = res.outputs;
         }
-        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, live, since, heldKey, refuse, dirOf, held, askPicks, look, lookLater, mergesFirst, lookAfter, capOutput };
+        const c = { db, run, sid, at, step, runbook, ticket, adapters, rules, cap, out, outputs, landing, live, since, heldKey, refuse, dirOf, held, askPicks, look, lookLater, mergesFirst, lookAfter, capOutput };
         const walked = await walkEndChecks(c);
         if (walked.again) continue;
         if (walked.fail) return failStep(db, run, sid, walked.fail, rules.classes);
         if (walked.end) return walked.end;
-        db.setStep(run, sid, 'done', c.out);
+        db.tx(() => { db.setStep(run, sid, 'done', c.out); keepLook(db, run, step.id, c.out); });
         outputs[step.id] = c.out;
         break;
       } catch (e) {
@@ -446,6 +470,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           }
           if (!(await mergesFirst(e.waiting))) return lookLater(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, e.waiting.background === true, watch.thing);
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), lookAfter: lookAfter(watch.ms ? watch.ms / 60_000 : Number(e.waiting.lookIn), e.waiting.reason, watch.thing) };
+          db.tx(() => { db.setStep(run, sid, 'done', o); keepLook(db, run, step.id, o); }); outputs[step.id] = o;
+          break;
+        }
+        // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish. One whose session
+        // can go on here (`resumes`, the agent adapter) is started again only when GitHub says that something ended (src/landing.mjs).
+        if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
+          const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
+          if (e.waiting.resumes && lands) holdLanding(db, run);
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
@@ -580,10 +612,6 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
           && refuse(`fail-lacks:${at}${redoTag()}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
-        if (kindOf(e) === 'transient' && step.kind === 'code') {
-          const held = await holdMerge(db, { run, sid, ticket, e, adapters });
-          if (held) return held;
-        }
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -594,8 +622,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           if (back) return back;
         }
         // A fault that already names its cause (a private word the build kept after its send-backs) is diagnosed at once: no retry, no redo.
-        // So is a branch GitHub cannot rebase: no retry clears it, and its one send-back is the diagnosed one.
-        if (e?.final || e?.noRebase) return failStep(db, run, sid, e, rules.classes);
+        if (e?.final) return failStep(db, run, sid, e, rules.classes);
         if (tries++ < (step.retries ?? 0)) { why = 'retry'; continue; }
         if (step.kind === 'code' && step.onFail) {
           const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onFail, fault: e?.reask ? faultKey(e.message) : null,
@@ -622,6 +649,21 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
   if (live?.fail) return failStep(db, run, live.step, new Error(live.fail), rules.classes);
   return live ?? { state: 'done', outputs };
+}
+
+// The question of a push that waits on the owner for a protected path (src/engine.mjs askProtected), as the waiting result of the step.
+// Null: nothing waits on him. The lines he refused and the branch still holds end the step; lines he had taken out go back once more.
+async function askPush(db, { run, sid, step, ticket, runbook, adapters, rules, hub, proof }) {
+  if (!hub?.askProtected || !rules.screen?.protected?.length || !(await adapters.agent.heldPush?.({ run, ticket }))) return null;
+  const later = landsLater(runbook, step);
+  try { await hub.askProtected({ ticket: ticket.id, branch: later?.branch ?? branchFor(ticket.id, adapters.agent.branchPrefix), base: later?.base, cwd: later?.cwd }); return null; }
+  catch (e) {
+    noteProof(db, ticket, `${run}:${step.id}`, proof); // his answer goes to this session
+    if (!e?.blocked) throw Object.assign(e, e?.faultCause === 'diff-unreadable' ? { kind: 'transient' } : e?.sendBack || kindOf(e) === 'transient' ? {} : { final: true });
+    const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...e.question }, adapters, rules);
+    db.setStep(run, sid, 'waiting', { asked: round, push: true, question: e.question.text, error: e.message, until: question(ticket.id, round) });
+    return { state: 'waiting', step: sid, asked: round };
+  }
 }
 
 // The pull request of this run when it is still open: { n, hub }, else null. A read that fails counts as not open.
@@ -683,24 +725,21 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     try { return await reactToWait(e); }
     catch (e2) {
       if (isLocalFault(e2)) throw e2;
-      try { db.kvDelete?.(`mlook:sig:${run}`); } catch {}
       return holdTransient(db, { run, sid, prior, e: e2, policy });
     }
   }
   // What the wait last read (ctx.said: its pull request and what it waits for) stays on the step for the explainer.
   // ctx.soon (ms): the next named deadline of the wait, for an end no event and no change of the pull request says.
   if (!met) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: ctx.until ?? event(check.wake, { at: ctx.soon > 0 ? db.now() + ctx.soon : null }) }); return { state: 'waiting', step: sid }; }
-  db.setStep(run, sid, 'done', true);
+  db.setStep(run, sid, 'done', met); // true, or what the check gave: the address of the merged pull request, or no change
   return null;
 
   async function reactToWait(e) {
     if (isLocalFault(e)) throw e; // a locked or full database or disk: the job ends, the claim lapses, the run starts again
     // A short fault (network, a 5xx, a GraphQL error, a rate limit) never fails a wait: the step waits and
     // checks again after a backoff that grows with each fault in a row.
-    // One exception: a merge refused for its own checks is a wait on those, never a timed retry.
     if (kindOf(e) === 'transient') {
-      const held = check.wake?.includes('pr.merged') && await holdMerge(db, { run, sid, ticket, e, adapters });
-      return held || (transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes));
+      return transientLeft(prior, policy, e) ? holdTransient(db, { run, sid, prior, e, policy }) : failStep(db, run, sid, e, rules.classes);
     }
     // A billing refusal is no fault of the branch: no agent round. One question per repository tells the owner once;
     // its finding entry is the hold.
@@ -726,92 +765,12 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
       }
       return failStep(db, run, sid, e, rules.classes);
     }
-    // A conflict only in generated files (lock files, changelogs) is settled here, with no session: the wait checks again.
-    // Where only rebase merges are allowed it rebases, so the branch never holds a merge commit GitHub refuses; a merge commit the
-    // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
-    const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
-    const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
-    let screened = null; // the push screen refused the engine's own push: no conflict is left to settle, the build must change its text
-    if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
-      rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
-      merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
-      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { if (err?.faultCause === 'push-screen-refused') screened = err; const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
-    if (screened) {
-      const to = step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id;
-      const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: screened.sendBack, owner: screened.ownerKey });
-      return back || failStep(db, run, sid, screened, rules.classes);
-    }
-    // A branch GitHub cannot rebase, in a repository that takes only rebase merges: the engine makes its one commit on main itself,
-    // with no agent step and no slot. Once for each head; what it cannot do (a conflict, a branch that moved) goes to the build.
-    if (e?.noRebase && e.head && !db.entrySeq(`own-commit:${run}:${e.head}`)) {
-      const dir = await Promise.resolve(adapters.agent?.dir?.({ run, ticket })).catch(() => null), branch = branchFor(ticket.id, adapters.agent?.branchPrefix);
-      const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${e.head}`, body: { run, step: sid, ...body } });
-      if (dir && await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)) {
-        const made = await commitOnMain({ cwd: dir, timeout: policy.pushTimeout, branch, head: e.head, title: e.title, base: rules.agentBase, remote: rules.agentRemote,
-          push: ({ lease } = {}) => hub().push({ branch, cwd: dir, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) })
-          .catch(err => { note({ error: String(err?.message ?? err) }); return null; });
-        if (made) { note({ same: made.same }); return holdTransient(db, { run, sid, prior, e: Object.assign(new Error(`the engine made one commit of the branch on the newest main${made.same ? '' : ' (main was merged in first)'}`), { retryAt: db.now() + 30_000 }), policy }); }
-        if (made === false) note({ error: 'not made: the branch moved since the check, or main conflicts' });
-      } else note({ error: 'no checkout, or not a rebase-only repository' });
-    }
-    // A red check on a branch that lacks the newest main is run again on the branch brought up to date, once for each head,
-    // before any fix round: a test that main has fixed since (a timing flake) cannot be cured by a round on this branch (OSS-4744); main can fix it after the first update, so each failing head earns its own.
-    // An update that fails (a conflict) goes on to the fix round, which resolves it.
-    // A test that failed before an update of this run and fails again is the branch's own: it goes to its fix round at once, with no
-    // more update and no rerun (OSS-5955: each update makes a new head, so "once for each head" never ended while main moved). Only other
-    // tests: two updates in a run; no test named in the log: one. An update recorded with no names (before names were kept) counts as that one.
-    const failedNames = (e?.failedTests ?? []).map(t => t?.name).filter(Boolean);
-    const updates = e?.checksFailed ? db.entries(ticket.id, 'finding').filter(x => x.key.startsWith(`catchup:${run}:${sid}:`)) : [];
-    const seen = new Set(updates.flatMap(x => x.body?.tests ?? []));
-    const ownFault = updates.length > 0 && (updates.some(x => !Array.isArray(x.body?.tests)) || failedNames.some(n => seen.has(n)));
-    if (e?.checksFailed && e.head && e.pr && !ownFault && updates.length < (failedNames.length ? 2 : 1)) {
-      const gh = adapters.githubFor?.(ticket) ?? adapters.github, key = `catchup:${run}:${sid}:${e.head}`;
-      if (!db.entrySeq(key) && await Promise.resolve(gh?.behindBase?.(e.pr)).catch(() => false)) {
-        const moved = await Promise.resolve(gh.updateBranch?.(e.pr)).then(() => true, () => false);
-        if (moved) {
-          db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { updated: e.pr, head: e.head, tests: failedNames } });
-          db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
-          return { state: 'waiting', step: sid };
-        }
-      }
-    }
-    // The first failure on a head no fix round has touched, or a fix round that left the head as it was, runs the failed jobs
-    // again, once, instead of a new agent round (a flaky job, or a fault outside the branch: OSS-4733 spent its fix rounds on a
-    // timing-sensitive test that main had fixed). The heads before and after are recorded.
-    if (e?.checksFailed && e.head) {
-      const rounds = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
-      const before = rounds.at(-1)?.body.head;
-      const key = `rerun:${run}:${sid}:${e.head}`;
-      const untouched = rounds.length === 0 && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
-      // The head the last fix round made fails once the rounds are spent: that failure runs again once before the engine files a
-      // fault, since a timing-sensitive test of another change can fail the third head alone (OSS-4722, pull request 868).
-      const spent = rounds.filter(x => !x.body?.conflict && !x.key.includes(':retry:')).length >= (step.maxRedo ?? 2) && typeof (adapters.githubFor?.(ticket) ?? adapters.github)?.rerunFailed === 'function';
-      if ((before === e.head || untouched || spent) && !ownFault && !db.entrySeq(key)) {
-        await (adapters.githubFor?.(ticket) ?? adapters.github).rerunFailed(e.pr);
-        db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { rerun: e.pr, before, after: e.head } });
-        db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, said: { pr: e.pr, on: 'checks' } } : {}), until: event(check.wake) });
-        return { state: 'waiting', step: sid };
-      }
-    }
-    // A pull request closed without merging (by hand, or by a stray sweep) is no question and no engine fault: the build runs again
-    // on its branch and the push opens a new pull request, up to the step's redo rounds. Once they are spent, pr-closed stops the run.
-    if (e?.closed && step.onConflict) {
-      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, text: `The pull request of this run was closed without merging, so its work did not land. Check that the branch still holds the work the ticket asks for, fix what is missing, commit and push it: the engine opens a new pull request. This is your work, never a question to the owner. ${String(e.message ?? e)}` });
-      if (r) return r;
-    }
-    // A conflict is routine build work, never the owner's (OSS-3451): it has its own CONFLICT_ROUNDS resolve rounds, apart from
-    // the check redos, so a run that spent its check redos still resolves a conflict with main.
-    if ((e?.conflict || e?.checksFailed) && step.onConflict) {
-      // A conflict with main is settled by a merge of origin/main into the branch: a plain push, so the build runs on any machine
-      // (the job service on the other machines refuses a force push). A repository that allows rebase merges alone gets the same text:
-      // the engine makes the one commit of the merged branch itself before the merge (own-commit above).
-      const r = redo(db, { run, runbook, ticket, step, sid, scope, to: step.onConflict, head: e.head, conflict: !!e.conflict, rewrites: (!e.conflict && SCAN_REFUSED.test(String(e.failedLog ?? ''))),
-        // The checks text names the failing tests when the logs showed them. A fix round runs those and the tests of the
-        // files it changes, never the full suite: on a developer machine the local full run was a main source of heat, and
-        // the required CI check runs the whole suite on the push (owner, 2026-12-07; supersedes the full-suite rule of 2026-12-10).
-        text: e.conflict
-          ? `The pull request conflicts with main: other pull requests merged while this one ran. ${MERGE_TEXT} and resolve each conflict so both sides keep their intent: read the ticket of the pull request that changed the other side. ${SCOPED_TESTS} Fix what fails before you commit. A conflict is your work, never a question to the owner. Only when the two tickets want opposite behavior, end blocked with one question that names both tickets and the choice in plain words. ${String(e.message ?? e)}`
-          : `The pull request's checks failed. ${(e.failedTests ?? []).length ? `These tests failed in CI: ${e.failedTests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}. ` : ''}CI tests this branch together with the newest main, so a test that main changed can fail there and pass on a branch that lacks main: ${MERGE_TEXT} before you read the failing logs, and fix the cause in the merged tree. Run the failing tests first, by path. ${SCOPED_TESTS} Do not report done while one of them fails. Commit when they pass. ${SCAN_REFUSED.test(String(e.failedLog ?? '')) ? `${SCAN_SQUASH} ` : ''}${FORMAT_FAILED.test(String(e.failedLog ?? '')) ? `${FORMAT_TEXT} ` : ''}${String(e.message ?? e)}${e.failedLog ? `\nThe failing log, the last lines of each failed job:\n${e.failedLog}` : ''}` });
+    // The work is not on main yet (src/landing.mjs landingFault): its agent goes on with it at once, in its own session when that session
+    // is on this machine. A runbook with no agent to send it to waits for whoever merges it.
+    if (e?.landing || e?.sendBack) {
+      const to = landerOf(runbook, step)?.id;
+      if (!to && e.landing) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
+      const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, rewrites: !!e.rewrites });
       if (r) return r;
     }
     return failStep(db, run, sid, e, rules.classes);
@@ -1056,13 +1015,30 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
   return { state: 'waiting', step: sid, asked: round };
 }
 
+// The look for after the merge is kept on the run too, not only on the step that asked: a send-back to land the work runs that step
+// again and writes over its output. The last look asked for counts. '' says it came, or that a look before the merge took its place;
+// no value is a run whose step asked under an engine that kept it on the output alone.
+const lookKey = run => `look-after:${run}`;
+const keepLook = (db, run, step, out) => { if (out?.lookAfter) db.meta(lookKey(run), JSON.stringify({ ...out.lookAfter, step })); };
+function keptLook(db, run, runbook, outputOf) {
+  const kept = db.meta(lookKey(run));
+  if (kept !== null) return kept ? JSON.parse(kept) : null;
+  const step = runbook.steps.find(s => s.kind === 'agent' && outputOf(s.id)?.lookAfter);
+  return step ? { ...outputOf(step.id).lookAfter, step: step.id } : null;
+}
+// Is this step in its look: it waits for one, or was cut off or held by a short fault after it was told to look?
+const inLook = (db, ticket, run, sid, prior) => ['waiting', 'running'].includes(prior?.state)
+  && !!(prior.output?.look || db.entries(ticket, 'instruction').some(x => x.key.startsWith(`look:${run}:${sid}:`)));
+
 // The look a build asked for while its branch held commits (lookAfter on its step's output) comes once the run has merged them: the
 // build step waits for it, and the steps after it run again from the look. A look that finds it right ends done with no commit, so
 // nothing is pushed; one that finds a fault commits a fix, and that goes out as a second change on the same ticket and run.
 function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
-  const step = runbook.steps.find(s => s.kind === 'agent' && outputs[s.id]?.lookAfter);
+  const kept = keptLook(db, run, runbook, id => outputs[id]), step = kept && runbook.steps.find(s => s.id === kept.step);
   if (!step) return null;
-  const { lookIn, reason, n, thing } = outputs[step.id].lookAfter, sid = `${runbook.id}/${step.id}`;
+  const { lookIn, reason, thing } = kept, sid = `${runbook.id}/${step.id}`;
+  // A look number is used once in a run: the note and the word to the agent are keyed by it.
+  const n = Math.max(kept.n, db.entries(ticket.id, 'note').filter(x => x.key.startsWith(`looks-again:${run}:${sid}:`)).length + 1);
   // Only time must pass and the line's proof reads the number: the merge ends the ticket, no look is set.
   if (timeOnly(db, db.ticket(ticket.id) ?? ticket, { thing })) return null;
   const l = { n, reason, merged: true }, ms = lookMs(lookIn, n);
@@ -1070,9 +1046,16 @@ function lookAfterMerge(db, { run, runbook, ticket, outputs }) {
     for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${runbook.id}/${s.id}`, 'redo'); // a done step moves only to redo
     db.addEntry({ ticket: ticket.id, kind: 'note', key: `looks-again:${run}:${sid}:${n}`, body: { text: `The change is merged. Looks again in ${Math.round(ms / 60_000)} minutes${reason ? `: ${reason}` : ''}. It holds no slot while it waits.` } });
     db.setStep(run, sid, 'waiting', { look: l, ...(thing ? { thing } : {}), until: lookUntil(db, ms) });
+    db.meta(lookKey(run), '');
   });
   return { state: 'waiting', step: sid, look: l };
 }
+
+// A send-back for the test of a merged fault fix that no agent has read yet: the merge does not settle it, so a step for unlanded work runs.
+const owesTest = (db, ticket, run) => {
+  const all = db.entries(ticket, 'instruction'), given = new Set(all.map(x => x.body?.given).filter(Boolean));
+  return all.some(x => x.body?.landing === 'test' && x.key.startsWith(`redo:${run}:`) && !given.has(x.key));
+};
 
 // The agent session of a step's last answer in this run, as an instruction's `session` field: the send-back resumes it.
 
@@ -1080,26 +1063,19 @@ function sessionOf(db, ticket, run, step) {
   const session = db.entries(ticket, 'proof').findLast(x => x.key.startsWith(`proof:${run}:${step}:`))?.body?.sessionId;
   return typeof session === 'string' && session ? { session } : {};
 }
+// The same for the step a send-back goes to: one that goes on in an earlier step's session (`session`) and has none yet takes that one.
+const sessionTo = (db, ticket, run, runbook, to) => {
+  const own = sessionOf(db, ticket, run, to), from = runbook.steps.find(s => s.id === to)?.session;
+  return own.session || !from ? own : sessionOf(db, ticket, run, from);
+};
 
 
 // An outage (the network or the service is down) and a rate limit or a reset time the error names are no count: the step
 // keeps waiting, with the capped back-off, until it ends.
-const charged = e => !(isServerFault(e) || isRateFault(e) || e?.rateLimited || e?.retryAt || e?.notGreen); // a merge held for its own checks is a wait, never a spent try
+const charged = e => !(isServerFault(e) || isRateFault(e) || e?.rateLimited || e?.retryAt);
 
 function transientLeft(prior, policy = {}, e) {
   return !charged(e) || (prior?.state === 'waiting' ? prior.output?.tries ?? 0 : 0) < (policy.transientTries ?? DEFAULT_POLICY.transientTries) - 1;
-}
-
-// A merge the adapter refused for its own checks (notGreen) waits like a merge wait: the engine's look wakes it
-// (src/controller.mjs mergeLookTick). Null when this is no such refusal.
-async function holdMerge(db, { run, sid, ticket, e, adapters }) {
-  const pr = e?.notGreen && db.pr(run);
-  if (!pr) return null;
-  // A refusal for checks can pass with no change of the pull request (a run not started yet): tried again, later each time.
-  const at = laterAt(db, `notgreen:${run}:${e.head ?? pr}`) || null;
-  const wake = ['pr.merged', 'check.finished'];
-  db.setStep(run, sid, 'waiting', { wake, said: { pr, on: 'checks', why: String(e.message ?? e) }, until: event(wake, { at }) });
-  return { state: 'waiting', step: sid };
 }
 
 // The step waits out a short fault: the controller resumes the run once retryAt has passed. `faults` grows the back-off
@@ -1109,22 +1085,8 @@ export function holdTransient(db, { run, sid, prior, e, policy = {} }) {
   const faults = (was.faults ?? was.tries ?? 0) + (e?.lacks ? 0 : 1), tries = (was.tries ?? 0) + (charged(e) ? 1 : 0);
   const retryAt = heldAt(e, `${run}:${sid}`) ?? db.now() + backoff(faults, policy.stepBackoff, policy.stepBackoffMax);
   if (e?.browserDown) fault(db, 'browser', e); // the signed-in browser did not start: an alarm and a retry, never a question to the owner
-  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(e?.notGreen && { notGreen: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
+  db.setStep(run, sid, 'waiting', { retryAt, tries, faults, kind: 'transient', error: String(e?.message ?? e), ...(e?.claudeAuth && { auth: true }), ...(e?.claudeCredit && { credit: true }), ...(e?.remote && { remote: true }), ...(isTrackerLimit(e) && { tracker: true }), ...(isAgentTimeout(e) && { agentTimeout: true }), until: time(retryAt) });
   return { state: 'waiting', step: sid, retryAt, kind: 'transient' };
-}
-
-// The resolve rounds a pull request that conflicts with main gets in a run (merge or rebase main, resolve, checks, push) before the
-// break is diagnosed (src/diagnose.mjs): never a question to the owner by itself.
-export const CONFLICT_ROUNDS = 3;
-// How often a conflict that outlives its rounds and its diagnosed send-back is held and given fresh rounds before an engine fix is filed.
-export const CONFLICT_HOLDS = 3;
-// A conflict whose rounds keep pushing a new head is main moving faster than the build resolves, not a build that cannot resolve it
-// (OSS-4724): it is held on up to this many times while each round moved the head.
-export const CONFLICT_HOLDS_MOVING = 12;
-// True when the last two conflict rounds of the step found the branch at different heads: the build pushed in between.
-function movingConflict(db, ticket, run, sid) {
-  const heads = db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`) && x.body?.conflict && x.body.head).map(x => x.body.head);
-  return heads.length >= 2 && heads.at(-1) !== heads.at(-2);
 }
 
 function failStep(db, run, sid, e, classes) {
@@ -1146,72 +1108,39 @@ function failStep(db, run, sid, e, classes) {
 // fault: the kind of a shape fault a code step sends back for (faultKey). Each kind has its own maxRedo, so a review that fixed one
 // fault is sent back once more for a different one, not held for the owner (OSS-2423, 2026-12-12); all kinds together stop at three times
 // maxRedo. A redo with no fault counts toward every kind.
-// rewrites: the instruction makes the build rewrite its branch (a rebase on main, one commit on top of main, an amend or squash of
+// landing: what the check of the landing found (src/landing.mjs); free: its checks only still run.
+// rewrites: the instruction makes the build rewrite its branch (one commit on top of main, an amend or squash of
 // a commit the outbound screen refused: src/questions.mjs cleared), which needs a force
 // push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs stayHere): the job service there refuses
 // every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
 // instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, conflict = false, rewrites = false }) {
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, rewrites = false }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
-  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own. Conflict rounds
-  // and the other redos are counted apart: CONFLICT_ROUNDS for one, maxRedo for the other.
-  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => !!x.body?.conflict === conflict);
-  const max = conflict ? CONFLICT_ROUNDS : step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
-  if (target < 0 || (owner ? db.entrySeq(owner) : same >= max || since.length >= max * 3)) return null;
+  // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own. The rounds of the landing
+  // are counted by themselves, so what a run spent under an older runbook never holds it back; a round for checks that only still run
+  // is not counted.
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => (landing ? x.body?.landing && !x.body.free : !x.body?.landing && !x.body?.conflict));
+  const max = step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
+  if (target < 0 || (owner ? db.entrySeq(owner) : !free && (same >= max || since.length >= max * 3))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(conflict ? { conflict } : {}), ...(rewrites ? { rewrites } : {}), ...(rewrites && conflict ? { rebase: true } : {}), ...(fault ? { fault, ...sessionOf(db, ticket.id, run, to) } : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
+    if (!scope) { const l = keptLook(db, run, runbook, id => db.step(run, `${runbook.id}/${id}`)?.output); if (l) keepLook(db, run, l.step, { lookAfter: l }); }
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
     if (rewrites) stayHere(db, run, REWRITE_WHY);
   });
   return { state: 'waiting', step: sid, redo: to };
 }
 
-// What a build sent back for a branch GitHub cannot rebase does: the same change as one commit on top of the newest main.
-const ONE_COMMIT = 'Make this branch one commit on top of the newest main with the same change, and push it: git fetch origin; merge origin/main into the branch and resolve any conflict so both sides keep their intent; then git reset --soft origin/main, make one commit, and git push --force-with-lease. Never merge main into the branch after that.';
-
-// The engine acts on a diagnosed cause: a known fix (a conflicting branch is rebased by the build, once a run) sends the run back to
-// its build with the cause named; an engine cause, and a known fix that did not hold, files a fix ticket that the ticket waits on.
+// The engine acts on a diagnosed cause: it files a fix ticket that the ticket waits on.
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
-async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, adapters, rules) {
+async function actOn(db, { ticket, run, sid, error, found, failed }, adapters, rules) {
   if (found.where === 'owner') return null;
   if (found.where === 'verdict') return holdFailure(db, { ticket, run, sid, error, failed }, found.cause, db, adapters);
   if (found.where === 'archived') return holdArchived(db, { ticket, run, sid, error });
-  if (found.where === 'rebase') {
-    const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
-    const to = step && (step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id);
-    // A conflict is settled by a merge of main on any machine, as the onConflict path does, also where only rebase merges are allowed.
-    const noRebase = found.kind === 'no-rebase';
-    const back = to && redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: !noRebase, rewrites: noRebase, owner: noRebase ? (found.owner ?? noRebaseKey(run)) : `diagnosed:${run}:${sid}:${found.kind}`,
-      text: noRebase ? `The step "${step.id}" broke. Cause: ${found.cause}. ${ONE_COMMIT} ${SCOPED_TESTS} Fix what fails before you push.`
-        : `The step "${step.id}" broke. Cause: ${found.cause}. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.` });
-    if (back) { recordHandled(db, { ticket, sid }, 'send-back', { run }); return back; }
-    if (found.kind === 'no-rebase') return null; // no build to send it to: the owner is asked, with the cause
-    // A pull request that still conflicts after the send-back is no engine fault: main moved on while the build resolved. The step is
-    // held for a growing wait and gets fresh resolve rounds, CONFLICT_HOLDS times, before it files a fix (OSS-4702, pull request 855).
-    if (found.kind === 'update-conflict' && /^merge conflict on pull request \d+/i.test(String(error ?? '')) && step && to && (() => { const held = handledSince(db, ticket, sid, 'conflict-hold').length; return held < CONFLICT_HOLDS || (held < CONFLICT_HOLDS_MOVING && movingConflict(db, ticket, run, sid)); })()) {
-      const n = recordHandled(db, { ticket, sid }, 'conflict-hold', { run });
-      const retryAt = db.now() + backoff(n);
-      db.addEntry({ ticket, kind: 'instruction', key: `redo:${run}:${sid}:retry:conflict${n}`, body: { text: `Main moved on while the branch was resolved, and the pull request conflicts again. ${MERGE_TEXT} and resolve the conflicts. ${SCOPED_TESTS} Fix what fails before you commit.`, conflict: true } });
-      db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n, error: String(error ?? ''), until: time(retryAt) });
-      return { state: 'waiting', step: sid, retryAt, kind: 'retry' };
-    }
-    // A branch that still does not build on main after the send-back is main moving on while the build merged: it is sent back with fresh
-    // rounds, CONFLICT_HOLDS times, each after a growing wait, before an engine fix is filed (OSS-4943, run record of OSS-4927).
-    if (found.kind === 'not-on-main' && to) {
-      const held = handledSince(db, ticket, sid, 'not-on-main-hold').length;
-      if (held < CONFLICT_HOLDS) {
-        const n = recordHandled(db, { ticket, sid }, 'not-on-main-hold', { run });
-        const again = redo(db, { run, runbook, ticket: db.ticket(ticket), step, sid, to, conflict: true, owner: `diagnosed:${run}:${sid}:not-on-main:${n}`,
-          text: `The step "${step.id}" broke again: main moved on while the branch was brought up to date. Fetch origin first. ${MERGE_TEXT} and resolve the conflicts, then push at once. ${SCOPED_TESTS} Fix what fails before you commit.` });
-        if (again) return again;
-      }
-    }
-    found ={ ...found, where: 'engine', cause: `${found.cause}. The build was sent back once to rebase, and the branch still conflicts.` };
-  }
   const fix = await fileFix(db, { ticket, run, sid, error, found, failed }, adapters, rules);
   return fix ? { state: 'withdrawn', step: sid, on: [fix], by: 'fix' } : null;
 }

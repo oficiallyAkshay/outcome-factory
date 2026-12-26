@@ -134,3 +134,19 @@ test('organizations that cannot be read leave their alarms, and the user\'s own 
   assert.deepEqual(await watchClonometer(db, [], { kernel, make }), ['o/Mine']);
   assert.equal(db.alarmed(alarmKey('own/Moved')).count, 1);
 });
+
+test('a facts read or a list that fails is reported as unread, so the caller reads again soon; alarms stand', async () => {
+  const db = open(':memory:');
+  let fails = true, listFails = false;
+  const run = async (cmd, args) => { if (args[0] === 'api') return 'o\n'; if (listFails) throw new Error('GitHub API rate limit low'); return JSON.stringify([{ nameWithOwner: 'o/A' }]); };
+  const make = slug => ({ slug, counterFacts: async () => { if (fails) throw new Error('GitHub API rate limit low'); return pub({ workflows: [] }); } });
+  const r = await watchClonometer(db, [], { kernel: kernelOf(run), make });
+  assert.deepEqual([...r], []);
+  assert.equal(r.unread.length, 1);
+  assert.match(r.unread[0], /^o\/A: .*rate limit/);
+  assert.equal(db.alarms().length, 0);
+  fails = false;
+  assert.equal((await watchClonometer(db, [], { kernel: kernelOf(run), make })).unread.length, 0);
+  listFails = true;
+  assert.equal((await watchClonometer(db, [], { kernel: kernelOf(run), make })).unread.length, 1);
+});

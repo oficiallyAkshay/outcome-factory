@@ -59,9 +59,9 @@ function actionOf(args, kind) {
     : /\/pulls([/?]|$)/.test(path) ? 'pr' : /\/(commits|compare|rules|branches|git)([/?]|$)/.test(path) ? 'main' : 'api';
 }
 
-// lend, lendMerge: the lenders of adapters/github.mjs (one for the process). keepDir: the folder of the kept answers (none: memory).
+// lend: the lender of adapters/github.mjs (one for the process). keepDir: the folder of the kept answers (none: memory).
 // db: where the counts are kept, when there is one.
-export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, now = Date.now, log = m => console.log(m), floor = 100, callMs = 120_000, grace } = {}) {
+export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.now, log = m => console.log(m), floor = 100, callMs = 120_000, grace } = {}) {
   const store = answerStore(keepDir, { now });
   const flights = new Map(); // one read in hand for each question
   // A fact about main that many runs ask at once (opts.shared): its answer, for SHARE_MS at most, for every caller of this kernel, so
@@ -82,10 +82,9 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   // A refusal of the lent sign-in is kept until the engine starts again, the settings change or Try again (src/refused-call.mjs), never on a timer.
   onRelease(() => { noAccess.clear(); gone.clear(); });
   const refused = new Map(); // lent sign-in GitHub answered 401 -> the end of its lease: no call is made with it before then
-  // The two lenders, each with its own fault and alarm. broken: it failed or lent a refused token; also at the start, so an alarm left
+  // The lender, with its fault and alarm. broken: it failed or lent a refused token; also at the start, so an alarm left
   // by the last engine is cleared. until: not asked again before then, because GitHub refused what it lent.
   const reads = { lend, pool: 'pool', what: 'the GitHub token pool', so: 'reads wait', broken: true, until: 0 };
-  const merges = { lend: lendMerge, pool: 'merge-pool', what: 'the GitHub token pool for merges', so: 'the login merges', broken: true, until: 0 };
 
   // ----- counts -----
   let pending = {}, pendingB = {}, timer = null, hour = null;
@@ -186,7 +185,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const get = !kind && top === 'api' && path !== 'graphql' && path !== 'rate_limit' && !whole && !rest.some(a => FIELD.test(a));
     const keep = get && !path.includes('{');
     const fixed = keep && isFixed(path);
-    const sign = signOf(lent), who = fixed ? 'fixed' : sign, signIn = lent ? (o.merge ? 'merge' : 'lent') : 'login';
+    const sign = signOf(lent), who = fixed ? 'fixed' : sign, signIn = lent ? 'lent' : 'login';
     const entry = keep ? store.get(key) : null;
     const last = entry && Object.values(entry.by).sort((a, b) => b.at - a.at)[0];
     const was = bare ? null : entry?.by[who] ?? (isShared(path) && last?.etag ? last : null);
@@ -370,34 +369,12 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     throw wait();
   }
 
-  // A merge, an armed or disarmed auto-merge and a branch update go with the merge token. No token, a token refused for access, a
-  // spent one, or a change of a workflow file (the app may not) goes on with the login. A refusal of the merge itself is the answer.
-  async function merging(args, o, how) {
-    for (let tries = 0; tries < 2 && !o.workflows; tries++) {
-      const lent = await borrow(merges).catch(() => null); // a pool that failed has its alarm; the login merges
-      if (!lent?.token || held(signOf(lent))) break;
-      if (low(signOf(lent), budgetOf(args))) { lent.low?.(); break; }
-      try { return await lentCall(merges, args, o, lent, how); }
-      catch (e) {
-        if (e?.rateLimit) { if (!e.paused) lent.spent?.(e.spentUntil); break; }
-        const text = String(e?.message ?? e);
-        if (!NOT_THIS_TOKEN.test(text)) { if (e && typeof e === 'object' && !e.kind) e.kind = classify(e); throw e; }
-        // A token GitHub no longer takes is dropped and a fresh one asked, once. When that one is refused too, the login merges.
-        if (badToken(e)) { if (!tries) continue; refusedFault(merges); }
-        try { o.onNote?.('merge-no-access'); } catch {}
-        break;
-      }
-    }
-    return loginCall(args, o, how);
-  }
-
   async function call(args, o) {
     if (!Array.isArray(args) || !args.every(a => typeof a === 'string') || !COMMANDS.has(args[0]) || args.some(a => NEVER.test(a) || (args[0] === 'api' && /^[a-z]+:\/\//i.test(a))))
       throw Object.assign(new Error(`gh ${String(args?.[0] ?? '')} is not a command the engine runs`), { kind: 'fatal' });
     const kind = writeKind('gh', args);
     const key = !kind && args[0] === 'api' ? JSON.stringify([args, pathOf(args).includes('{') ? o.cwd ?? '' : '']) : null;
     const how = { action: o.action ?? actionOf(args, kind), kind, key };
-    if (o.merge) { try { return await merging(args, o, how); } finally { forget(); } }
     if (kind) { forget(); try { return await loginCall(args, o, how); } finally { forget(); } } // a read asked after a write is a new one
     const flight = JSON.stringify([args, o.repo ?? '', o.cwd ?? '', !!o.own, o.input ?? '']);
     const share = !!o.shared && !o.fresh; // opts.fresh (the reads a merge is decided by) never takes a kept answer
@@ -416,8 +393,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   }
 
   return {
-    // The same argument lists as `gh`, without --repo (opts.repo adds it). opts.merge: the merge token; opts.workflows: the change
-    // holds a workflow file; opts.own: the answer depends on who asks, so the login; opts.fresh: join no read already in hand and take no
+    // The same argument lists as `gh`, without --repo (opts.repo adds it). opts.own: the answer depends on who asks, so the login; opts.fresh: join no read already in hand and take no
     // kept answer; opts.shared: a fact about main, whose answer may be SHARE_MS old.
     async gh(args, opts = {}) { return (await call(args, opts)).text; },
     // A REST read: { status, body, etag, changed }. body is the parsed JSON, or the text with raw. status 304: GitHub said the kept

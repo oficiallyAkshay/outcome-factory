@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 import { unaccountedLines, missingOf } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -53,4 +54,23 @@ test('a ticket with no Done-when list ends as before', async () => {
   const { go, calls } = setup([{ result: 'Built.', leftOut: [] }], 'Just do it');
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(calls(), 1);
+});
+
+test('the step that only lands the work owes no second account of the items', async () => {
+  const db = open(':memory:'), told = [];
+  db.upsertTicket({ id: 'B-1', source: 'test', title: 'Record the scans', body: BODY, job: 'build', intent: 'open', repo: 'desk' });
+  const met = [{ line: 1, evidence: '12 of 12 scans listed' }, { line: 2, evidence: 'clean-up log read back' }];
+  const adapters = { tracker: local({ db }), agent: { run: async ({ step }) => { told.push(step.id); return { status: 'done', result: 'ok', leftOut: [], ...(step.id === 'make' && { met }) }; } } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'land', kind: 'agent', index: 'i.md', session: 'make', when: 'github.unlanded' }] };
+  db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' });
+  const res = await runJob(db, { run: 'B-1#1', runbook, ticket: db.ticket('B-1'), adapters, code: { 'github.unlanded': async () => true } });
+  assert.equal(res.state, 'done', res.error);
+  assert.deepEqual(told, ['make', 'land']);
+});
+
+test('the RESULT line keeps the account: met and the line of an open part reach the engine', () => {
+  const met = [{ line: 1, evidence: 'read back' }], leftOut = [{ part: 'The clean-up has not started', line: 2, state: 'own' }];
+  const out = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'ok', met, leftOut })}`, { build: true });
+  assert.deepEqual([out.met, out.leftOut], [met, leftOut]);
+  assert.deepEqual(unaccountedLines({ body: BODY }, out), []);
 });

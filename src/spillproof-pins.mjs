@@ -54,8 +54,12 @@ export async function pinOne(slug, rel, kernel, limiter) {
   const arm = async number => {
     if (!Number.isInteger(number)) return;
     const merge = extra => send(['pr', 'merge', String(number), '-R', slug, '--rebase', ...extra], `merge:${number}:${extra.length}`);
-    // A repository with no required check refuses auto-merge as already clean: that one merges now.
-    try { await merge(['--auto']); } catch (e) { if (/clean status/i.test(String(e?.message ?? e))) await merge([]).catch(() => {}); }
+    // A repository that refuses auto-merge (no required check: "clean status"; or the setting is off: "not allowed") merges the pull request now,
+    // but only when GitHub reads it as clean, so a red or pending one is never merged here.
+    try { await merge(['--auto']); } catch (e) {
+      const clean = /clean status/i.test(String(e?.message ?? e)) || (await gh(['pr', 'view', String(number), '-R', slug, '--json', 'mergeStateStatus']).then(r => JSON.parse(r).mergeStateStatus === 'CLEAN', () => false));
+      if (clean) await merge([]).catch(() => {});
+    }
   };
   if (had.length) {
     await arm(had[0].number).catch(() => {});
