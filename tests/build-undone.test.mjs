@@ -1,13 +1,12 @@
-// A build whose `leftOut` list names part of its Done when as open never closes Done with that part on no ticket (src/build-findings.mjs
-// undoneEntries, fileUndone): it goes back once to carry on, and a part it still names is filed under the same parent, on the build's
-// line, and linked from the build's result before it closes. The engine reads the list and never the prose of the result.
+// A build whose `leftOut` list names part of its Done when as open files nothing (src/build-findings.mjs undoneEntries, recordMissing): it
+// goes back once to finish it, and a part it still names is stored on its ticket for the review of its outcome. A ticket under no
+// open outcome has no review, so it stays open for the part. The engine reads the list and never the prose of the result.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
-import { doneWhenDetail } from '../src/stage.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { undoneEntries, sameLine } from '../src/build-findings.mjs';
+import { undoneEntries, sameLine, missingOf } from '../src/build-findings.mjs';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
 import { parseResult, isShapeFault } from '../adapters/agent/result.mjs';
 import { LOOK_BACK } from '../src/look-again.mjs';
@@ -29,31 +28,53 @@ function setup(results) {
   const adapters = { agent: { run: async () => { const r = results[Math.min(n++, results.length - 1)]; return typeof r === 'string' ? { status: 'done', result: r } : { status: 'done', ...r }; } }, tracker: local({ db }) };
   const go = id => { db.startRun({ id, ticket: 'B-1', job: 'build' }); return runJob(db, { run: id, runbook: BUILD, ticket: db.ticket('B-1'), adapters, code: { report: () => 'reported' } }); };
   const filed = () => db.children('O-1').filter(t => t.id !== 'B-1');
-  return { db, go, filed, calls: () => n };
+  return { db, go, filed, calls: () => n, left: () => missingOf(db, 'B-1').missing };
 }
 
-for (const [name, result, part] of [['the desk walk', WALK, /findings page, the second reviewer's walk and the full design review/], ['the pool and phone queue', POOL, /exporter progress, Export now and preview badges/]]) {
-  test(`${name}: a done result whose leftOut names an undone part goes back once, then files it under the same parent and links it before it closes`, async () => {
-    const { db, go, filed, calls } = setup([result]);
+for (const [name, result] of [['the desk walk', WALK], ['the pool and phone queue', POOL]]) {
+  test(`${name}: a done result whose leftOut names an undone part goes back once, then the part is stored for the review and no ticket is filed`, async () => {
+    const { db, go, filed, calls, left } = setup([result]);
     const res = await go('B-1#1');
     assert.equal(res.state, 'done', res.error);
-    assert.equal(calls(), 2, 'sent back once to carry on');
-    const kids = filed();
-    assert.equal(kids.length, 1, 'one ticket for the undone part');
-    assert.match(kids[0].title, part);
-    assert.equal(kids[0].parent, 'O-1', 'under the same parent');
-    assert.equal(kids[0].line, 2, 'on the build\'s line');
-    assert.equal(kids[0].repo, 'desk');
-    assert.match(kids[0].body, /Left undone by B-1/);
-    const out = db.runSteps('B-1#1').find(s => s.output?.undoneFiled)?.output;
-    assert.ok(out, 'the build\'s result names the filed ticket');
-    assert.deepEqual(out.undoneFiled, [kids[0].id]);
-    assert.match(out.result, new RegExp(`Filed the parts left undone: ${kids[0].id}`));
-    // A second run of the same report files nothing again.
-    assert.equal((await go('B-1#2')).state, 'done');
-    assert.equal(filed().length, 1);
+    assert.equal(calls(), 2, 'sent back once to finish it');
+    assert.match(db.entries('B-1', 'instruction')[0].body.text, /Finish them now.*no ticket is filed for it/);
+    assert.deepEqual(filed(), [], 'a build files nothing');
+    assert.deepEqual(left(), result.leftOut, 'the record holds the part, its state and its repository');
+    assert.match(db.runSteps('B-1#1')[0].output.result, /Not finished, reported to the review of O-1: /);
+    // A later run that leaves nothing takes the part off the record.
+    const again = setup([result, result, 'Built the rest.']);
+    await again.go('B-1#1'); await again.go('B-1#2');
+    assert.deepEqual(again.left(), []);
   });
 }
+
+test('a ticket under no open outcome has no review: its missing part keeps it open and files nothing', async () => {
+  for (const change of [db => db.upsertTicket({ id: 'B-1', source: 'test', parent: null }), db => db.upsertTicket({ id: 'O-1', source: 'test', intent: 'closed' })]) {
+    const { db, go, filed, left, calls } = setup([POOL]);
+    change(db);
+    const res = await go('B-1#1');
+    assert.equal(res.state, 'waiting', 'it stays open and looks again');
+    assert.equal(calls(), 2);
+    assert.match(db.entries('B-1', 'instruction')[0].body.text, /under no open outcome, so no review reads what it leaves open/);
+    assert.deepEqual(left(), []);
+    assert.deepEqual(filed(), []);
+  }
+});
+
+test('a missing part names a repository of the engine: a GitHub name takes its key, an unknown name the repository of the build', async () => {
+  const { missingPart } = await import('../src/build-findings.mjs');
+  const known = { repos: ['engine', 'app'], repoInfo: { engine: { github: 'someone/factory' }, app: { github: 'someone/app' } }, own: 'app' };
+  assert.equal(missingPart({ part: 'the rest', state: 'new', repo: 'factory' }, known).repo, 'engine');
+  assert.equal(missingPart({ part: 'the rest', state: 'new', repo: 'ghost' }, known).repo, 'app');
+});
+
+test('the card of a ticket an earlier engine filed for a part left undone says when its source stopped', async () => {
+  const { explainer } = await import('../src/router.mjs'), { layoutOf } = await import('../src/lanes.mjs');
+  const { db } = setup([]);
+  db.upsertTicket({ id: 'B-2', source: 'test', title: 'Build what B-1 left undone: the badge', parent: 'O-1', job: 'build', intent: 'open', repo: 'desk', line: 2, blockers: ['B-1'] });
+  db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' }); db.moveRun('B-1#1', ['running'], 'failed'); db.refreshStage('B-1');
+  assert.match(explainer(db, layoutOf([{ id: 'all', catchAll: true, slots: 1 }]))(db.ticket('B-2')), /B-1 \(stopped\): B-1 stopped without being done, so this ticket does not start by itself/);
+});
 
 test('a build that carries on and builds the part closes with nothing filed', async () => {
   const { go, filed, calls } = setup([WALK, 'Built the findings page, the second reviewer\'s walk and the full design review. Tests: 12/12.']);
@@ -61,19 +82,6 @@ test('a build that carries on and builds the part closes with nothing filed', as
   assert.equal(calls(), 2);
   assert.equal(filed().length, 0);
 });
-
-test('the build does not close while the undone part cannot be filed', async () => {
-  const { db, go, filed } = setup([POOL]);
-  const tracker = local({ db });
-  const res = await (async () => {
-    db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' });
-    return runJob(db, { run: 'B-1#1', runbook: BUILD, ticket: db.ticket('B-1'), code: { report: () => 'r' },
-      adapters: { agent: { run: async () => ({ status: 'done', ...POOL }) }, tracker: { ...tracker, create: async () => { throw Object.assign(new Error('tracker down'), { kind: 'fatal' }); } } } });
-  })();
-  assert.notEqual(res.state, 'done');
-  assert.equal(filed().length, 0);
-});
-
 
 const RUN = [{ part: 'the export job still runs', state: 'running' }];
 const part = (p, state = 'new', repo = 'desk') => ({ part: p, state, ...(repo && { repo }) });
@@ -91,20 +99,17 @@ test('undone entries are read from the leftOut list only; a held or empty one is
 test('words that say the opposite of the fields decide none of the four things', async () => {
   // 1. Is a part left: the list says nothing is left; the words say a part is not done.
   assert.deepEqual(undoneEntries({ status: 'done', result: 'The live load is not done and a part is not built yet.', leftOut: [] }), []);
-  // 2. Does it still run: state new, though the words say it still runs. It is filed, and nothing waits.
-  // 3. Is it the ticket's own: state new, words that echo the Done when. It is filed, and nothing waits.
+  // 2. Does it still run: state new, though the words say it still runs. It is recorded, and nothing waits.
+  // 3. Is it the ticket's own: state new, words that echo the Done when. It is recorded, and nothing waits.
   // 4. Which repository: the part names a ticket of another repository; the repo field decides.
-  const { db, go, filed } = setup([{ result: 'Everything is done and nothing still runs.', leftOut: [
+  const { db, go, left } = setup([{ result: 'Everything is done and nothing still runs.', leftOut: [
     part('the archive export still runs on the job service'),
     part('the desk runs end to end for the phone queue posts'),
     part('the badge that T-7 shows', 'new', 'phone')] }]);
   db.upsertTicket({ id: 'T-7', source: 'test', title: 'The desk page', parent: 'O-1', job: 'build', intent: 'closed', repo: 'desk', line: 1 });
   const res = await go('B-1#1');
   assert.equal(res.state, 'done', res.error);
-  const kids = filed().filter(t => t.id !== 'T-7');
-  assert.equal(kids.length, 2, 'all three are new work: the two of one repository share a ticket');
-  assert.deepEqual(kids.map(k => k.repo).sort(), ['desk', 'phone'], 'the repo field, never the ticket id in the words');
-  assert.equal(doneWhenDetail(kids.find(k => k.repo === 'desk').body).length, 2);
+  assert.deepEqual(left().map(m => [m.state, m.repo]), [['new', 'desk'], ['new', 'desk'], ['new', 'phone']], 'the fields, never the ticket id in the words');
   // The opposite way: state running with words that say it is done, state own with words that say it is new work.
   const s2 = setup([{ result: 'The job ended and the page is new work.', leftOut: [{ part: 'the export job has ended', state: 'running' }, { part: 'a brand new page for another team', state: 'own' }] }]);
   const r2 = await s2.go('B-1#1');

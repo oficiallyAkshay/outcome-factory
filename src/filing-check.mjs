@@ -231,6 +231,11 @@ const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+fil
 const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
 export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
 
+// Is filing this ticket's own job? One of its Done-when lines says it files tickets or an outcome, with or without a ruling first. Only
+// such a build may give a filing plan (src/end-checks.mjs filePlan): every other gap is the review's to file.
+const FILES_WORK = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\b(?:tickets?|outcomes?)\b|\b(?:tickets?|outcomes?)\b[^.\n]{0,40}\b(?:is|are) filed\b/i;
+export const filesTickets = ticket => owesFiling(ticket) || doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return FILES_WORK.test(t) && !NOT_OWED.test(t); });
+
 // A line whose text says no ticket builds it is left out of the unserved list.
 const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
 

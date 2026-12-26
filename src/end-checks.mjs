@@ -20,10 +20,10 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, filedBefore, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, recordMissing, missingPart, missingFinding } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
-import { owesFiling, unservedLines } from './filing-check.mjs';
+import { owesFiling, filesTickets, unservedLines } from './filing-check.mjs';
 
 export const GO = Object.freeze({ go: true });
 export const back = (key, text, more = {}) => ({ back: { key, text, ...more } });
@@ -310,7 +310,7 @@ function requiredEnd(c) {
 }
 
 // A report whose "gate" field says fail never closes with its findings dropped: after the send-back above, one with no findings fails the step.
-// A report that names its open work in `leftOut` drops nothing: the undone check files, or waits for, each part (the same rule as gateAgree).
+// A report that names its open work in `leftOut` drops nothing: the undone check records, or waits for, each part (the same rule as gateAgree).
 function gateNoFindings(c) {
   return bareGateFail(c) && !declaresNoFindings(c.out) && !undoneEntries(c.out).length ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true, faultCause: 'gate-no-findings' })) : GO;
 }
@@ -321,13 +321,13 @@ function noFindingsNote(c) {
   return GO;
 }
 
-// A build whose report names part of its Done when as not done never closes with that part on no ticket: it goes back once to
-// carry on, and a part still named after that is filed under the same parent and linked before the build closes. Parts of one
-// repository share a ticket (config filing.leftoverParts).
-// A review step files nothing here: its plan is the one place that files its findings, and the step that applies it
+// A build whose report names part of its Done when as not done goes back once to finish it. A part still named after that is
+// stored on the ticket (src/build-findings.mjs recordMissing) and the build ends: a build files no ticket, and the review of its
+// outcome files what is missing. A ticket under no open outcome has no review, so its missing part is its own and it stays open.
+// A review step records nothing here: its plan is the one place that files its findings, and the step that applies it
 // (outcome.apply, src/steps.mjs) sends back a review whose plan leaves an open part out.
-// A part that says only that something still runs, or the same as the ticket's own Done when, is never filed: the ticket
-// waits and looks again later (src/look-again.mjs), so a ticket filed from a part left undone never files that part again.
+// A part that says only that something still runs, or the same as the ticket's own Done when, keeps the ticket open: it
+// waits and looks again later (src/look-again.mjs).
 async function undoneBack(c) {
   const reviews = laterSteps(c).some(x => x.run === 'outcome.apply');
   const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews;
@@ -336,23 +336,25 @@ async function undoneBack(c) {
   // A last live check is no undone part: the proof check of this ticket makes it after the merge (src/live-check.mjs).
   const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)).filter(e => e.state !== 'live') : [];
   const copy = e => e.state === 'new' && sameLine(self, e.part);
-  // The state field decides: running waits, own waits, new is filed in its repo. A new part that equals the ticket's title or a Done-when line is the ticket itself.
+  // The state field decides: running waits, own waits, new goes to the review. A new part that equals the ticket's title or a Done-when line is the ticket itself.
+  const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(e => e.state === 'new' && !copy(e));
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
-  c.undone = { self, skips, runs, own, parts: all.filter(e => e.state === 'new' && !copy(e)) };
+  const alone = judged ? [] : added.map(e => e.part);
+  c.undone = { self, mine, skips, runs, own: [...own, ...alone], parts: judged ? added : [] };
   if (!all.length) return GO;
   const held = await hold(c);
-  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part), filedBefore(c.db, self.id)), (runs.length || own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self))].filter(Boolean).join(' ');
+  const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || c.undone.own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self), alone)].filter(Boolean).join(' ');
   // Each redo of this run (a conflict or failed checks sends the build again) opens the send-back once more: it was used up by an
   // earlier round, and the redo's own undone part is a new fault. Redos are bounded, so the send-backs are too.
   const redos = redosOf(c.db, c.ticket.id, c.run);
   return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 
-async function undoneFile(c) {
-  const { self, skips = [], runs, own, parts } = c.undone;
+async function undoneKeep(c) {
+  const { self, mine, skips = [], runs, own, parts } = c.undone;
   if (skips.length) recordSkips(c.db, self, skips);
-  const filed = parts.length ? await fileUndone(c.db, c.adapters, self, parts, c.rules?.filing?.leftoverParts) : [];
-  if (filed.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Filed the parts left undone: ${filed.map(f => `${f.id} (${f.part.slice(0, 120)})`).join('; ')}.`.trim(), undoneFiled: [...new Set(filed.map(f => f.id))] };
+  if (mine && c.out?.status === 'done') recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: parts.map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo })) });
+  if (parts.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Not finished, reported to the review of ${self.parent}: ${parts.map(e => e.part.slice(0, 120)).join('; ')}.`.trim() };
   if (!runs.length && !own.length) return GO;
   // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
   if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
@@ -366,9 +368,19 @@ async function undoneFile(c) {
 // so the same run giving its plan twice files once and gets the same receipt. A plan with a fault files nothing and goes back to the
 // agent with the reason, once for each reason.
 const FILING_FAULT = text => `The engine refused your filing plan and filed nothing: ${text}. Send the whole RESULT line again with the plan corrected (docs/filing.md).`;
+// A build files a plan only when that is its ticket's own job: its Done when says it files, or it is an audit that files its own findings.
+// Any other plan goes back once, and is dropped when it comes again: the reviews file, so one gap never gets tickets from two places.
+const NOT_YOURS = 'The engine did not file your "filing" plan: this ticket\'s Done when does not say that it files tickets, and a build files none. The reviews file: the review of the outcome reads what you report and files the fewest tickets that cover it. Finish the work of this ticket now. Put work you cannot finish in "leftOut" (one entry each, {"part", "state":"new", "repo"}) and leave "filing" out. Send the whole RESULT line again.';
 async function filePlan(c) {
   if (!doneAgent(c) || c.out.filing === undefined) return GO;
   const { filing: plan, ...rest } = c.out, self = nowTicket(c);
+  if (c.runbook?.id !== 'audit' && !filesTickets(self) && !noPick(self, self.parent ? c.db.ticket(self.parent) : null)) {
+    const key = `filing-not-owed:${c.at}${redoTag(c)}`;
+    if (!c.db.entries(c.ticket.id, 'instruction').some(x => x.key === key)) return back(key, NOT_YOURS);
+    note(c, `filing-dropped:${c.run}:${c.sid}`, 'The build gave a filing plan again. Its ticket does not file tickets, so the engine filed nothing from it: the review of the outcome files what is missing.');
+    c.out = rest;
+    return GO;
+  }
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
   if (typeof c.adapters.door !== 'function') return fail(fatal('the build gave a filing plan, and this engine has no ticket door to file it', { faultCause: 'no-filing-door', notThrown: true }));
   const own = { ...plan, key: `${self.id}:${c.run}:${planKey(plan)}` };
@@ -390,10 +402,10 @@ async function filePlan(c) {
 
 // A ticket whose Done when owes filing (it files tickets after a ruling) never closes done with no tickets filed: the end holds a
 // filing receipt (filePlan above) or the result goes back once with that reason. The same fault again raises one alarm that names
-// the goal and its lines no ticket serves, and the step fails. A done that leaves a part in `leftOut` is the undone check's.
+// the goal and its lines no ticket serves, and the step fails.
 const FILING_OWED = 'This ticket owes tickets: its Done when says it files them. Your result gave no filing plan and the engine filed nothing, so nothing serves the lines that wait for them. Send the whole RESULT line again with a "filing" plan (docs/filing.md), or with "status" blocked if the owner has not ruled yet.';
 async function filingOwed(c) {
-  if (!doneAgent(c) || c.required || c.found?.length || c.out.filingReceipt || c.out.undoneFiled || !owesFiling(nowTicket(c))) return GO;
+  if (!doneAgent(c) || c.required || c.found?.length || c.out.filingReceipt || !owesFiling(nowTicket(c))) return GO;
   const self = nowTicket(c), goal = self.parent ? c.db.ticket(self.parent) : null;
   const lines = goal ? unservedLines(c.db.lines(goal.id), c.db.children(goal.id)) : [];
   const key = `filing-owed:${c.at}${redoTag(c)}`;
@@ -428,7 +440,7 @@ async function noPickFindings(c) {
   try { roles = (await c.adapters?.tracker?.roles?.(c.ticket.id)) ?? []; } catch { /* a role read that fails leaves the ruling as it is */ }
   if (roles.includes('audit-pick') || roles.includes('owner-review')) return GO;
   const ordinary = c.found.filter(f => !needsOwner(f));
-  if (ordinary.length && !c.out.filingReceipt && !c.out.undoneFiled)
+  if (ordinary.length && !c.out.filingReceipt)
     return back(`no-pick-file:${c.at}`, NO_PICK_BACK, { otherwise: fatal(`the findings of a ticket ruled no pick came back unfiled: ${ordinary.map(f => f.key).join(', ')}`, { shape: true }) });
   c.ruled = true;
   c.found = c.found.filter(needsOwner);
@@ -496,21 +508,22 @@ async function askPick(c) {
 }
 
 // A build's findings that are no pick are never dropped: each one the owner must rule on is asked on its own, and each other
-// one is filed on the build's line, before the build closes (src/build-findings.mjs). Only a report whose gate failed, or a
-// finding left to the owner, files: any other findings list stays a note, so a filed ticket that lists findings again never
-// files tickets of its own without end.
+// one is stored on the ticket for the review of its outcome, before the build closes (src/build-findings.mjs). Only a report whose
+// gate failed, or a finding left to the owner, does so: any other findings list stays in the report.
 async function buildFindings(c) {
   if (c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner))) return GO;
   const dir = c.found.some(f => f.image || f.images?.length) ? await c.dirOf() : null;
   // The audit runbook files its own fixes: of its findings only those that are the owner's call are asked here, never one filed twice.
-  const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found;
-  const { asked, filed } = await askBuildFindings(c.db, c.adapters, c.rules, nowTicket(c), dropCode(own).list.map(f => pictured(c.db, dir, f)));
-  if (c.out && typeof c.out === 'object') c.out = { ...c.out, ...(asked.length ? { asked } : {}), ...(filed.length ? { filed } : {}) };
+  const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found, self = nowTicket(c);
+  const { asked } = await askBuildFindings(c.db, c.adapters, c.rules, self, dropCode(own).list.map(f => pictured(c.db, dir, f)));
+  const rest = own.filter(f => !needsOwner(f)).map(f => missingFinding(f, self.repo));
+  if (rest.length) recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: (c.undone?.parts ?? []).map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo })), findings: rest });
+  if (asked.length && c.out && typeof c.out === 'object') c.out = { ...c.out, asked };
   return GO;
 }
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
-  gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
+  gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },

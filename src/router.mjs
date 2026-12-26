@@ -17,6 +17,7 @@ import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
+import { missingOf } from './build-findings.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 
 export { signOf };
@@ -105,9 +106,10 @@ export function holdReason(db, t, ctx) {
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
   const n = kids.filter(k => openKid(k, asked)).length;
+  const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line whose finished work left a gap: its review starts now
   // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
   const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
-  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
+  if (n && !gaps && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
@@ -115,7 +117,7 @@ export function holdReason(db, t, ctx) {
   const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
   if (fixes) return { code: 'fixes', ...fixes };
   // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
-  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
+  const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
   if (watch) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
@@ -202,6 +204,34 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
     return all.length > 1 && mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
   }).map(l => l.line);
 }
+
+// The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
+// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
+// The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
+// note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
+// Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'] }].
+export const GAPS = 'gaps:';
+export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
+  const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
+  if (!lines.length) return [];
+  const work = kids.filter(k => !isGate(k)), looks = db.entries(t.id, 'note').filter(e => e.key.startsWith(GAPS)).flatMap(e => e.body.looked ?? []);
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
+  return lines.flatMap(l => {
+    const mine = work.filter(k => [k.line].flat().includes(l.line));
+    if (!mine.length || mine.some(k => openKid(k, asked))) return [];
+    const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
+    const at = k => `${k.id}@${doneAt(k)}`, fresh = mine.filter(k => !seen.has(at(k)));
+    const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
+    const red = (l.mark?.state === 'not met' || l.state === 'not met') && (fresh.length > 0 || past.at(-1)?.why !== 'red');
+    if (!said.length && !red) return [];
+    return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at) }];
+  });
+}
+
+// Whether the gaps alone start this review: no line is ready for a judgment, and other work is open or the lines only watch. Such a
+// run is a line review with no line to judge, never the whole review.
+export const gapsOnly = (db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) =>
+  kids.some(k => openKid(k, asked)) || watchHold(db, t.id, db.lines(t.id)) !== null;
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
 // when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the

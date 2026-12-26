@@ -6,7 +6,7 @@ import { existsSync } from 'node:fs';
 // The built-in code steps and wait checks that runbooks name. A config may add its own module of steps.
 import { exec } from '../adapters/exec.mjs';
 import { takenOutBack, raise, titled as split, titleFaults, readingFaults, ASK_TITLE, titleBody, ruling, sendBack, answeredAsks, pickedYes, reviewYes, approvedLook, pickedBefore, asksWhichFixes } from './questions.mjs';
-import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK } from './build-findings.mjs';
+import { askChildFindings, unaskedFindings, leftOutParts, OPEN_BACK, missingOf } from './build-findings.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { recordFault } from './fault-record.mjs';
 import { raiseMergeStuck, clearMergeStuck } from './step-fails.mjs';
@@ -36,7 +36,7 @@ import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, p
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { recordPull } from './pull-record.mjs';
 import { continuedPr } from './continue-pr.mjs';
-import { finishedLines } from './router.mjs';
+import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { isFaultFix, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
@@ -332,6 +332,27 @@ export function builtins(adapters, rules = {}) {
       const alarmed = t => { const a = db.alarms(t.id); return a.length ? { ...t, alarms: a } : t; };
       const own = db.alarms(ticket.id);
       let room = REPORT_ROOM;
+      const kids = db.children(ticket.id), over = kids.filter(t => t.kind !== 'gate' && CLOSED_STAGE.includes(t.stage)), told = new Map(over.map(t => [t.id, {}]));
+      const take = (s, max) => { const text = String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, Math.max(0, Math.min(max, room))); room -= text.length; return text; };
+      // What each finished child left open, its result and how its earlier attempts ended: what the review files from. The newest child
+      // first, the open parts of every child before any result; the results take at most half of the room, so the reports keep theirs.
+      const newest = [...over].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+      for (const t of newest) {
+        const { missing, findings } = missingOf(db, t.id), at = told.get(t.id);
+        const parts = missing.map(m => ({ ...m, part: take(m.part, 600) })).filter(m => m.part), found = findings.map(({ title, text, repo }) => ({ title: take(title, 200), text: take(text, 600), repo })).filter(f => f.title);
+        if (parts.length) at.missing = parts;
+        if (found.length) at.findings = found;
+      }
+      const keepRoom = room / 2;
+      for (const t of newest) {
+        if (room <= keepRoom) break;
+        const runs = db.runsOf(t.id), last = runs.findLast(r => r.state === 'done'), at = told.get(t.id);
+        const said = last && db.runSteps(last.id).map(s => s.output?.result).filter(x => typeof x === 'string' && x.trim()).at(-1);
+        const result = take(said, 600);
+        const attempts = runs.filter(r => r.state === 'failed').slice(-3).map(r => ({ run: r.id, reason: take(db.runSteps(r.id).findLast(s => s.state === 'failed')?.output?.error ?? r.end_reason ?? 'no reason was kept', 300) })).filter(a => a.reason);
+        if (result) at.result = result;
+        if (attempts.length) at.attempts = attempts;
+      }
       // A child that wrote a report carries it here, so the review can put the whole result to the owner as one report.
       const reported = t => {
         const made = db.runsOf(t.id).flatMap(r => db.runInputs(r.id)).filter(i => i.role === 'documents').at(-1);
@@ -349,11 +370,14 @@ export function builtins(adapters, rules = {}) {
       const answers = ownerAnswers(db, ticket.id).slice(-40);
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
+      // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
+      const gaps = gapLines(db, ticket).map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
+      const lineOnly = judge.length > 0 || (gaps.length > 0 && gapsOnly(db, ticket));
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
       const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
       // A fixed finding with no `fixedIn` has no fix that anything holds: the proof counts it as a problem, never as fixed.
       const unfixed = db.findings(ticket.id).filter(f => f.state === 'fixed' && !f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix ?? null }));
-      // A child whose report says Gate FAIL with findings nobody asked: the apply step asks or files them (src/build-findings.mjs).
+      // A child whose report says Gate FAIL with findings of the owner nobody asked: the apply step asks them (src/build-findings.mjs).
       const unaskedOf = t => { const f = t.kind === 'gate' ? [] : unaskedFindings(db, t.id); return f.length ? { unasked: f.map(x => x.title || x.key) } : {}; };
       // A child's last pull request and the kind it was marked with, so the review can check the kind against the change.
       const pulled = t => {
@@ -361,9 +385,9 @@ export function builtins(adapters, rules = {}) {
         return r ? { pull: { number: db.pr(r.id), kind: db.meta(`kind:${r.id}`) ?? null } } : {};
       };
       // `created` is when the child was made (the stored creation time, never a later sync): a rule that counts days from a ticket reads it.
-      return [...db.children(ticket.id).map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...reported(t), ...unaskedOf(t) })),
+      return [...kids.map(t => alarmed({ id: t.id, title: t.title, stage: t.stage, kind: t.kind, created: iso(t.created), line: t.line ?? null, ...(t.tie ? { tie: t.tie } : {}), blockers: t.blockers, ...pulled(t), ...told.get(t.id), ...reported(t), ...unaskedOf(t) })),
         ...(own.length ? [{ id: ticket.id, kind: 'outcome', alarms: own }] : []),
-        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(judge.length ? { judge } : {}), ...(fixes.length ? { fixes } : {}), ...(unfixed.length ? { problems: unfixed.map(u => `${u.fingerprint} is fixed with no fixedIn${u.ticket ? ` (fix ${u.ticket})` : ''}: no merged change holds it`) } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
+        ...(lines.length ? [{ id: ticket.id, kind: 'lines', database: db.file ? `file:${db.file}?mode=ro` : null, lines, ...(lineOnly ? { judge } : {}), ...(gaps.length ? { gaps } : {}), ...(fixes.length ? { fixes } : {}), ...(unfixed.length ? { problems: unfixed.map(u => `${u.fingerprint} is fixed with no fixedIn${u.ticket ? ` (fix ${u.ticket})` : ''}: no merged change holds it`) } : {}), ...(answers.length ? { answers } : {}), ...(lastAudit(db, ticket.id) ? { audit: lastAudit(db, ticket.id) } : {}) }] : [])];
     }),
     // What the review's agent needs to decide a filing shape: the preferences that apply, the open outcomes it may extend, the
     // configured repos, and the owner's picked findings that wait for a shape (src/filing.mjs).
@@ -379,8 +403,9 @@ export function builtins(adapters, rules = {}) {
     'proofs.explain': data(({ db, run, ticket, outputs }) => explainRed(db, run, ticket, outputs, adapters, rules, PROOF_SENDS)),
     'outcome.filing': reads(({ db, ticket, step }) => ({ ...filingContext(db, rules, ticket, { parentJob: adapters.tracker?.parentJob ?? 'review' }), ...(step.only ? { only: true } : {}) })),
     // Any fault in applying a review sends the review back with review words, never the build's "fix it and commit".
-    // A child's findings left unasked (Gate FAIL in its report) are asked or filed first: never closed with the outcome (src/build-findings.mjs).
+    // A child's findings left unasked (Gate FAIL in its report) are asked first: never closed with the outcome (src/build-findings.mjs).
     'outcome.apply': data(async ({ db, run, ticket, outputs, step }) => (await askChildFindings(db, adapters, rules, ticket.id), applyReview(db, run, ticket, outputs, adapters, rules, { rounds: step.rounds ?? rules.policy?.reviewRounds ?? REVIEW_ROUNDS, redo: !!step.onFail })
+      .then(done => { lookedAtGaps(db, run, ticket.id, outputs, done); return done; })
       .catch(e => { throw e?.reask ? e : Object.assign(e instanceof Error ? e : new Error(String(e)), { reask: reviewRedo(e) }); }))),
     // The PostHog watcher's look (src/posthog-watch.mjs): its answer is an outcome review that waits, read by outcome.apply.
     'posthog.look': ({ db, ticket, step }) => posthogLook({ db, ticket, step, adapters, fetchFn: adapters.fetch }),
@@ -672,11 +697,23 @@ export function builtins(adapters, rules = {}) {
   return { code, waits };
 }
 
-// The lines a line review judges (the `judge` list of the children step's lines item), or null for a whole review.
+// The lines a line review judges (the `judge` list of the children step's lines item), or null for a whole review. The list is empty
+// when only proof lines with a gap started the run: it judges nothing and files for them (`gaps`).
+const linesItem = outputs => (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines');
+const gapsOf = outputs => { const g = linesItem(outputs)?.gaps; return Array.isArray(g) ? g : []; };
 const lineReviewOf = outputs => {
-  const j = (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines')?.judge;
-  return Array.isArray(j) && j.length ? new Set(j) : null;
+  const j = linesItem(outputs)?.judge;
+  return Array.isArray(j) && (j.length || gapsOf(outputs).length) ? new Set(j) : null;
 };
+// The gaps this review looked at, so one finish starts one look (src/router.mjs gapLines). A review that asked the owner, or that
+// filed nothing because the tree changed while it ran, looks again.
+function lookedAtGaps(db, run, outcome, outputs, done) {
+  const gaps = gapsOf(outputs);
+  if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => e.key === `stale:${run}`)) return;
+  const lines = db.lines(outcome);
+  db.addEntry({ ticket: outcome, kind: 'note', key: `${GAPS}${run}`, body: { text: `Looked at the open work of line${gaps.length > 1 ? 's' : ''} ${gaps.map(g => g.line).join(', ')}, which the proof check reads.`,
+    looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, finished: g.finished })) } });
+}
 
 // The completion audit (template/index/review.md): the groups a whole review checks before it may say met on merged work.
 const AUDIT_GROUPS = ['works', 'trusted', 'finished', 'lean', 'holds'];
@@ -694,7 +731,7 @@ const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.k
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
-const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered'];
+const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered', 'separate', 'again'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
 // A review's question that bundles its choices, or that the owner has settled, goes back to the review step (src/choice-rules.mjs);
@@ -771,20 +808,22 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // for the proof check (one was refused "did not judge line 3" on every try, 2026-12-22).
   const named = only ? null : lineReviewOf(outputs);
   const part = named && new Set([...named].filter(n => !proven.has(n)));
-  if (named && !part.size) {
+  // The proof lines with a gap: this run files for them and never judges them.
+  const gaps = new Set(only ? [] : gapsOf(outputs).map(g => g.line));
+  if (named && !part.size && !gaps.size) {
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${named.size > 1 ? 's' : ''} ${[...named].join(', ')}: each has a proof, so the proof check reads ${named.size > 1 ? 'them' : 'it'}.` } });
     return { verdict: 'proof', lines: [], keepOpen: true };
   }
   if (part) {
     const missed = [...part].filter(n => !(r.lines ?? []).some(l => l?.line === n));
     if (missed.length) throw reask(`the line review did not judge line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}`, `This is a line review: judge only line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}, and give a result for each. Send the whole RESULT line again.`);
-    r = { ...r, lines: r.lines.filter(l => part.has(l.line)) };
+    r = { ...r, lines: (r.lines ?? []).filter(l => part.has(l.line)) };
     // A ticket for another line of the outcome is kept: the review found work there, and sending it back only to drop it cost a
     // run each time (OSS-2261 was sent back 6 times in 12 hours, 2026-12-12). Only a line the outcome does not have goes back.
     const real = new Set(db.lines(ticket.id).map(l => l.line));
     const off = (r.tickets ?? []).filter(t => ![t.line].flat().some(n => part.has(n) || real.has(n)));
     if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
-    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.` } });
+    db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: [part.size && `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.`, gaps.size && `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.`].filter(Boolean).join(' ') } });
   }
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
   // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
@@ -854,7 +893,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const last = db.checkIns(ticket.id, l.line).map(checkInOf).filter(c => c?.kind === 'value').at(-1);
     return !last || !meets(s.proof.target, valueOf(s.proof.target, last.value));
   };
-  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l)).map(l => l.line));
+  const waiting = judged.filter(l => l.state === 'wait'), atWait = new Set(waiting.filter(l => !short(l) && !gaps.has(l.line)).map(l => l.line));
   const onWait = t => { const ls = [t.line].flat().filter(Number.isInteger); return ls.length > 0 && ls.every(n => atWait.has(n)); };
   if (waiting.length && ['met', 'more', 'wait'].includes(r.verdict)) {
     const tickets = (r.tickets ?? []).filter(t => !onWait(t));
@@ -1060,7 +1099,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // The owner refused more rounds: write no ticket, and end the run done so the outcome does not start the review again.
   if (!made && capDecision(db, ticket.id) === 'Stop') return { verdict: 'stopped' };
   // The round cap: a line review counts per line, for the lines its new tickets serve; the whole review has its own count.
-  const served = part ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(n => part.has(n))))] : [null];
+  const served = part ? [...new Set(r.tickets.flatMap(t => [t.line].flat().filter(n => part.has(n) || gaps.has(n))))] : [null];
   const worn = served.filter(n => reviewRounds(db, ticket.id, run, n) >= rounds);
   if (!made && worn.length) {
     const next = r.tickets.map(t => t.title).filter(Boolean).slice(0, 5).join('; ');
@@ -1110,6 +1149,9 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (bare.length) throw reask(`${bare.length} new ticket${bare.length > 1 ? 's name' : ' names'} no repository`,
       `This outcome has no repository of its own, so each ticket you file needs "repo". Ticket${bare.length > 1 ? 's' : ''} ${bare.map(([, n]) => n).join(', ')} ${bare.length > 1 ? 'have' : 'has'} none. Give each one "repo", one of: ${rules.repos.join(', ')}. Split a ticket that needs two.`);
   }
+  // The fewest tickets that cover the gap: a plan that splits one line in one repository, or repeats closed work, with no word on why goes back once.
+  const doubts = redo && !db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)) ? [...splitFaults(kept, ticket.repo), ...repeatFaults(kept, db.children(ticket.id))] : [];
+  if (doubts.length) throw reask(`the plan has more tickets than the gap needs: ${doubts.map(d => d.short).join('; ')}`, `${doubts.map(d => d.text).join(' ')} File the fewest tickets that cover the whole gap: one for each root cause. Send the whole RESULT line again.`);
   // A ticket blocked by work of an outcome that already waits on this one would make the two wait on each other (src/ring.mjs): the
   // step belongs to that later outcome, with the Done-when line it serves (2026-12-19: a review kept filing it here
   // until the lines were rewritten by hand). Sent back once; on the second miss the engine files it there itself.
@@ -1148,7 +1190,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     }
     const moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
-    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: t.body ?? null, blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
+    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: withReasons(t), blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
@@ -1162,6 +1204,32 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   return { verdict: 'more', made: ids, keepOpen: true };
 }
+
+// The tickets of a plan that serve one line in one repository beside an earlier one of the plan, with no `separate`: the reason they
+// cannot be one ticket. A ticket the engine wrote, a gate and one an open ticket covers are left out.
+function splitFaults(tickets, lent = null) {
+  const first = new Map(), out = [];
+  for (const [i, t] of tickets.entries()) {
+    if (t.kind === 'gate' || t.auto || t.covered || t.line == null) continue;
+    const at = [t.line].flat().map(n => `${t.outcome ?? ''}|${t.repo ?? lent ?? ''}|${n}`), hit = at.find(k => first.has(k));
+    for (const k of at) if (!first.has(k)) first.set(k, i);
+    if (hit && !said(t.separate)) out.push({ short: `tickets ${first.get(hit) + 1} and ${i + 1} serve one line in one repository`,
+      text: `Tickets ${first.get(hit) + 1} and ${i + 1} ("${String(t.title).slice(0, 80)}") serve line ${hit.split('|').pop()} in one repository. Make them one ticket, or give ticket ${i + 1} "separate": the reason its work must be on its own.` });
+  }
+  return out;
+}
+// The tickets of a plan whose title or Done when equals one already closed under the outcome, with no `again`: what is different now.
+function repeatFaults(tickets, kids) {
+  const flat = s => withKey(s, null).toLowerCase().replace(/[.;]+$/, '').trim(), done = b => doneWhenDetail(b).map(l => flat(l.text)).sort().join('\n');
+  const over = kids.filter(k => k.kind !== 'gate' && ended(k));
+  return tickets.flatMap((t, i) => {
+    if (t.kind === 'gate' || t.auto || t.covered || said(t.again)) return [];
+    const old = over.find(k => (flat(t.title) && flat(k.title) === flat(t.title)) || (done(t.body) && done(k.body) === done(t.body)));
+    return old ? [{ short: `ticket ${i + 1} repeats ${old.id}`, text: `Ticket ${i + 1} ("${String(t.title).slice(0, 80)}") has the title or the Done when of ${old.id}, which is already closed under this outcome. Read how it ended, then leave this ticket out or give it "again": what is different this time.` }] : [];
+  });
+}
+// A filed ticket's text, with the two reasons of the plan above it, so its build and the next review read them.
+const withReasons = t => [said(t.again) && `What is different this time: ${t.again.trim()}`, said(t.separate) && `Why this is a ticket of its own: ${t.separate.trim()}`, t.body].filter(Boolean).join('\n\n') || null;
 
 // The later outcome a review's ticket belongs to: the one that holds a blocker it names, when that outcome already waits on this one
 // (src/ring.mjs ringOf). Null when no blocker rings, or the ring runs through this outcome's own tree.

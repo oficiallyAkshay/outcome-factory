@@ -1,16 +1,18 @@
 // A build's findings never close with it (live, 2026-12-20: a design review ended Done with "Gate: FAIL", three findings marked the
-// owner's call, and none was asked or filed). Each finding that needs the owner becomes one question of its own, on a gate ticket
-// beside the build, on the build's line; each other finding becomes a build ticket there. The finding key keeps both to one each: a
-// second run, or the outcome review that finds them unasked in a child's report, asks and files nothing again.
+// owner's call, and none was asked). Each finding that needs the owner becomes one question of its own, on a gate ticket beside the
+// build, on the build's line; the finding key keeps it to one: a second run, or the outcome review that finds it unasked in a child's
+// report, asks nothing again. A build files no ticket: each other finding, and each part it could not finish, is stored on the build's
+// ticket as one record (recordMissing), and the review of its outcome files the fewest tickets that cover them.
 import { fileChild, knownRepo } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
-import { doneWhenDetail, addLine, keyless, CLOSED_STAGE } from './stage.mjs';
+import { doneWhenDetail } from './stage.mjs';
+import { isOpenOutcome } from './board-facts.mjs';
 import { ownerAnswers } from './watch.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
-const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
+const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the gate ticket's (entry keys are unique)
 // A result gives the state of its gate in one field: "gate": "pass" or "gate": "fail". The engine reads that field and nothing in the
 // prose. A result with no "gate" field is a run that started before the field existed: it ends as it is.
 export const GATE_BACK = 'Your result has "gate": "fail" and gives no "findings" list. Give "findings": one entry for each item that is still open, with "needsOwner": true on each one that is the owner\'s call. Leave out what this run finished: an item that is built, fixed or added is no finding. Send the whole RESULT line again with "gate" and "findings" as fields.';
@@ -58,17 +60,12 @@ const holderOf = (db, ticket) => (ticket.parent && db.ticket(ticket.parent) ? ti
 const lineOf = ticket => [ticket.line].flat().find(x => Number.isInteger(x) && x >= 1) ?? null;
 const doneOf = f => (f.done?.length ? f.done : [`${labelOf(f)}: done`]);
 
-// Ask or file each finding of `ticket`'s build once. found: findings as src/picks.mjs findingsOf reads them, pictures kept
-// (src/pictures.mjs pictured). Returns { asked: [gate ids], filed: [ticket ids] }. A post that fails throws: the build does not close.
+// Ask each finding of `ticket`'s build that needs the owner once. found: findings as src/picks.mjs findingsOf reads them, pictures kept
+// (src/pictures.mjs pictured). Returns { asked: [gate ids] }. A post that fails throws: the build does not close.
 export async function askBuildFindings(db, adapters, rules, ticket, found) {
-  const holder = holderOf(db, ticket), line = lineOf(ticket), asked = [], filed = [];
-  for (const f of found) {
+  const holder = holderOf(db, ticket), line = lineOf(ticket), asked = [];
+  for (const f of found.filter(needsOwner)) {
     const key = `${ASKED}${ticket.id}:${f.key}`, made = `${MADE}${ticket.id}:${f.key}`, label = labelOf(f);
-    if (!needsOwner(f)) {
-      filed.push(await fileChild(db, adapters, holder, { key: made, title: label, line, repo: f.repo ?? ticket.repo ?? null,
-        body: `${f.text}\n\nFound by ${ticket.id}.\n\n## Done when\n${doneOf(f).map(d => `- ${d}`).join('\n')}` }));
-      continue;
-    }
     const gate = await fileChild(db, adapters, holder, { key: made, title: `Your call: ${label}`.slice(0, 200), kind: 'gate', line, body: `${f.text}\n\nFound by ${ticket.id}.` });
     if (!db.entries(gate, 'question').length) {
       const plain = plainOf(f, label) || label;
@@ -85,16 +82,16 @@ export async function askBuildFindings(db, adapters, rules, ticket, found) {
     db.addEntry({ ticket: ticket.id, kind: 'buildask', key, body: { text: `Asked the owner about "${label}" on ${gate}.`, ask: gate, holder, line, finding: f } });
     asked.push(gate);
   }
-  return { asked, filed };
+  return { asked };
 }
 
-// The findings a finished build left unasked: those of its last done run's agent output when its report says Gate FAIL and a
-// finding has no record of being asked or filed. The outcome review reads them (src/steps.mjs outcome.children).
+// The findings a finished build left unasked: those of its last done run's agent output that need the owner, when its report says Gate
+// FAIL and no question was asked. The outcome review reads them (src/steps.mjs outcome.children).
 export function unaskedFindings(db, id) {
   const run = db.runsOf(id).filter(r => r.state === 'done').at(-1);
   const out = run && db.runSteps(run.id).map(s => s.output).find(o => o && typeof o === 'object' && Array.isArray(o.findings));
   if (!out || !gateFailed(out)) return [];
-  return findingsOf(out).filter(f => !db.entrySeq(`${ASKED}${id}:${f.key}`) && !db.entrySeq(`${MADE}${id}:${f.key}`));
+  return findingsOf(out).filter(f => needsOwner(f) && !db.entrySeq(`${ASKED}${id}:${f.key}`) && !db.entrySeq(`${MADE}${id}:${f.key}`));
 }
 
 // The owner's answers on build findings: Fix it files one build ticket on the build's line, Keep it as it is files nothing; the gate
@@ -121,15 +118,14 @@ async function fileAnswers(db, adapters, owed) {
   }
 }
 
-// The outcome review's share: each child of the outcome whose report says Gate FAIL and left findings unasked has them asked or
-// filed now, the same way its build would. Returns the count asked and filed.
+// The outcome review's share: each child of the outcome whose report says Gate FAIL and left findings of the owner unasked has them
+// asked now, the same way its build would. Returns the count asked.
 export async function askChildFindings(db, adapters, rules, outcome) {
   let n = 0;
   for (const c of db.children(outcome)) {
     const found = c.kind === 'gate' ? [] : unaskedFindings(db, c.id);
     if (!found.length) continue;
-    const { asked, filed } = await askBuildFindings(db, adapters, rules, c, found);
-    n += asked.length + filed.length;
+    n += (await askBuildFindings(db, adapters, rules, c, found)).asked.length;
   }
   return n;
 }
@@ -137,7 +133,7 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // A build that closes Done while it leaves part of its Done when open puts that part in its `leftOut` list, one entry each (live,
 // 2026-12-20: a build closed Done with "not built" parts on no ticket). The engine reads that list and nothing in the prose of
 // `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
-// runs), own (the ticket's own Done when) or new (separate work, filed in `repo`). `ticket` names an open ticket that already holds the
+// runs), own (the ticket's own Done when) or new (work this build could not finish, in `repo`). `ticket` names an open ticket that already holds the
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
 const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
@@ -190,95 +186,42 @@ export function leftOutParts(r) {
   const plan = [...(r.verdict === 'more' ? r.tickets ?? [] : []), ...(r.verdict === 'files' ? (r.files ?? []).flatMap(leavesOf) : [])];
   return listed(r).filter(e => !e.ticket && !(Number.isInteger(e.plan) && e.plan >= 1 && e.plan <= plan.length)).map(e => e.part);
 }
-export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add a ticket for each part to "tickets" with verdict more, each with its "line" and its "repo" (the repository it changes). A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
+export const OPEN_BACK = parts => `Your "leftOut" list names these parts as open, and your plan has no ticket for them: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. The engine files nothing from a review's summary text: your plan is the one place that files its findings. Add to "tickets", with verdict more, the fewest tickets that cover them: one for each root cause, each with its "line" and its "repo" (the repository it changes). One ticket may hold several parts. A part that is no missing work (it waits on a date, on the owner or on another line, or an open ticket already holds it) is no open part: leave it out of "leftOut", or give it as {"part", "ticket": "<the open ticket that holds it>"}. A part that a ticket of your plan holds is {"part", "plan": <that ticket's number in your plan, from 1>}. Send the whole RESULT line again.`;
 
-// A new part whose text equals the ticket's title or one of its Done-when lines exactly is a copy of the ticket: filed, it would file
-// itself again at each end (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
-const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /;
+// A new part whose text equals the ticket's title or one of its Done-when lines exactly is the ticket itself: it stays open for it
+// (live, 2026-12-22: three tickets in a row for one long job). The state decides the rest, never the words.
+const FILED_TITLE = /^Build what \S+ left undone(?: \([^)]*\))?: /; // a ticket an earlier engine filed for a part left undone
 const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.;]+$/, '').trim();
 export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-// The tickets this ticket's builds already filed for parts left undone (id, part, state): a build ends more than once, and the agent may
-// word the same part differently each time. The engine never compares words: the send-back lists them and the agent names the same work.
-export function filedBefore(db, ticketId) {
-  return db.entries(ticketId, 'note').filter(e => e.key?.startsWith(`undone-filed:${ticketId}:`)).map(e => {
-    const id = e.key.slice(`undone-filed:${ticketId}:`.length).split(':')[0];
-    return { id, part: String(e.body?.text ?? '').replace(/^(?:Filed \S+ for the part left undone|Added to \S+ the part left undone): /, ''), state: db.ticket(id)?.stage ?? 'unknown' };
-  }).filter((f, i, all) => all.findIndex(g => g.id === f.id && g.part === f.part) === i);
-}
-export const UNDONE_BACK = (parts, before = []) => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.${before.length ? ` This ticket already filed: ${before.map(f => `${f.id} (${f.state}): "${f.part.slice(0, 200)}"`).join('; ')}. On each entry that is the same work as one of these, add "ticket": "<its id>" and the engine files nothing for it; this holds for a ticket that is stopped or cancelled too. An entry you still give as new is filed.` : ''}`;
+export const UNDONE_BACK = parts => `Your "leftOut" list names these parts as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Finish them now, in this ticket. What you cannot finish stays in "leftOut" (one entry each, with its "repo") when you end done again: the engine reports it to the review of the outcome, and no ticket is filed for it.`;
 
-// Files the undone parts of `ticket`'s build under its parent, on its line, in tickets that name the build; the build's result then
-// names each ticket, so its done comment links them. Once per part (the key, or its note). A filing that fails throws: the build does not close.
-// Each new part is filed in the repository its entry names (`repo`): no other field and no word of it chooses one.
-export const UNDONE_TITLE = /^Build what (\S+) left undone/;
-export const sourceOf = t => UNDONE_TITLE.exec(t?.title ?? '')?.[1] ?? null;
-// The leftover tickets above `ticket` (itself first when it is one), by their source link; the last one's source is the root.
-function chainUp(db, ticket) {
-  const up = [], seen = new Set();
-  for (let t = ticket; t && !seen.has(t.id) && sourceOf(t); t = db.ticket(sourceOf(t))) { seen.add(t.id); up.push(t); }
-  return up;
-}
-export const CHAIN_MAX = 3;
-// A chain's third leftover is not filed while another leftover of the chain has no build yet: its open parts go into the newest such one
-// as Done-when lines. One whose build began or ended never takes a part: its pull request would merge without it, and the part be lost.
-// A ticket of another repository never takes it either.
-function chainTarget(db, ticket, repo) {
-  const up = chainUp(db, ticket);
-  if (up.length < CHAIN_MAX - 1) return null;
-  const root = sourceOf(up.at(-1)), inChain = t => { const u = chainUp(db, t); return u.length && sourceOf(u.at(-1)) === root; };
-  return db.tickets().filter(t => t.id !== ticket.id && unstarted(db, t) && sameRepo(t, repo) && inChain(t))
-    .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || (b.id > a.id ? 1 : -1))[0] ?? null;
-}
-const unstarted = (db, t) => !CLOSED_STAGE.includes(t.stage) && !db.runsOf(t.id).length;
-const sameRepo = (t, repo) => (t.repo ?? null) === (repo ?? null);
-// A part as a tracker may give it back: a line key, a backslash before a mark, the case and a last full stop are no difference.
-const asLine = s => flat(keyless(String(s ?? '').replace(/\\(?=[^a-z0-9\s])/gi, '')));
-const holds = (t, part) => doneWhenDetail(t.body).some(l => asLine(l.text) === asLine(part));
-export const PARTS_MAX = 3;
-// The parts one build leaves open in one repository share a follow-up ticket, up to `max` Done-when lines (config filing.leftoverParts).
-// It takes a part only while it is open, not held, has no run, is this build's own follow-up and still waits for it. One that already
-// holds the part takes it whatever its count: a retry after its text was written adds nothing.
-export function joinTarget(db, ticket, repo, max = PARTS_MAX, part = '') {
-  if (db.ticket(ticket.id)?.stage === 'done') return null;
-  const mine = db.tickets().filter(t => sourceOf(t) === ticket.id && (t.intent ?? 'open') === 'open' && unstarted(db, t) && sameRepo(t, repo) && (t.blockers ?? []).includes(ticket.id))
-    .sort((a, b) => (a.created ?? 0) - (b.created ?? 0) || a.id.localeCompare(b.id, 'en', { numeric: true }));
-  return mine.find(t => holds(t, part)) ?? mine.find(t => max > 1 && doneWhenDetail(t.body).length < max) ?? null;
-}
-// Writes `part` into the ticket `id` as one more Done-when line, on the tracker first; a ticket that holds it is left as it is.
-async function addPart(db, adapters, id, part) {
-  const cur = db.ticket(id);
-  if (holds(cur, part)) return;
-  const next = addLine(cur.body, part);
-  await adapters.tracker?.updateBody?.(id, next);
-  if (db.ticket(id)?.body !== next) db.upsertTicket({ id, source: cur.source, body: next }, { by: 'engine' });
-}
-const WAITS = id => `Waits for ${id}: it starts once ${id} is merged and done. If ${id} stops without being done, this ticket says so here and does not start by itself.`;
+// Whether a review will read what this ticket left open: it sits under an open outcome. With none, nobody files its missing part, so
+// the part is the ticket's own and the ticket stays open (src/end-checks.mjs undoneBack).
+export const reviewed = (db, ticket, parentJob = 'review') => !!ticket?.parent && isOpenOutcome(db, db.ticket(ticket.parent), parentJob);
 
-export async function fileUndone(db, adapters, ticket, entries, max = PARTS_MAX) {
-  const holder = holderOf(db, ticket), line = lineOf(ticket), filed = [], prefix = `undone-filed:${ticket.id}:`;
-  for (const { part, repo } of entries) {
-    const slug = slugOf(part), key = `undone:${ticket.id}:${slug}`;
-    const note = (id, text, at = `${id}:${slug}`) => db.addEntry({ ticket: ticket.id, kind: 'note', key: `${prefix}${at}`, body: { text: `${text}: ${part}` } });
-    const filedNote = id => note(id, `Filed ${id} for the part left undone`, id);
-    // The record comes first, so a retry never files a part twice.
-    const made = db.entries(holder, 'made').find(e => e.key === key)?.body.id;
-    if (made) { filedNote(made); filed.push({ id: made, part }); continue; }
-    const noted = db.entries(ticket.id, 'note').find(e => e.key?.startsWith(prefix) && e.key.endsWith(`:${slug}`) && e.body.text.endsWith(`: ${part}`));
-    if (noted) { filed.push({ id: noted.key.slice(prefix.length).split(':')[0], part }); continue; }
-    const into = knownRepo(repo, adapters.repos, adapters.repoInfo, ticket.repo);
-    const chain = chainTarget(db, ticket, into), target = chain ?? joinTarget(db, ticket, into, max, part);
-    if (target) {
-      await addPart(db, adapters, target.id, part);
-      note(target.id, chain ? `The chain of left-over tickets is long: the part went into ${target.id} as a Done when line, and no new ticket was filed` : `Added to ${target.id} the part left undone`);
-      filed.push({ id: target.id, part });
-      continue;
-    }
-    const id = await fileChild(db, adapters, holder, { key, title: `Build what ${ticket.id} left undone: ${part}`.slice(0, 200), line, repo: into, blockers: [ticket.id],
-      body: `${ticket.id} closed with these parts, listed under Done when, not built.\n\nLeft undone by ${ticket.id} (${ticket.title ?? ''}).\n\n${WAITS(ticket.id)}\n\n## Done when\n- ${part}` });
-    filedNote(id);
-    filed.push({ id, part });
-  }
-  return filed;
+// What a build did not finish, stored on its ticket for the review of its outcome: a note whose body holds
+// { missing: [{ part, state, repo }], findings: [{ key, title, text, repo }] }. Each agent step of a run has its own record, and the newest
+// one of a step counts. A step that leaves nothing writes an empty record only over an earlier one, so a finished part is not reported again.
+const MISSING = 'missing:', NOTHING = Object.freeze({ missing: [], findings: [] });
+const cutText = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
+export const missingPart = ({ part, state, repo }, { repos, repoInfo, own = null } = {}) => ({ part: cutText(part, 1000), state, repo: knownRepo(repo, repos, repoInfo, own) });
+export const missingFinding = (f, own = null) => ({ key: f.key, title: cutText(labelOf(f), 200), text: cutText(f.text, 2000), repo: f.repo ?? own });
+const recordsOf = (db, id) => db.entries(id, 'note').filter(e => e.key?.startsWith(MISSING) && e.body?.run);
+export function recordMissing(db, id, { run, step }, { missing = [], findings = [] }) {
+  const all = recordsOf(db, id), last = all.filter(e => e.body.run === run && e.body.step === step).at(-1)?.body, had = missingOf(db, id);
+  const empty = !missing.length && !findings.length;
+  if (empty && !had.missing.length && !had.findings.length) return false;
+  if (last && JSON.stringify([last.missing, last.findings]) === JSON.stringify([missing, findings])) return false;
+  const said = [...missing.map(m => m.part), ...findings.map(f => f.title)];
+  return !!db.addEntry({ ticket: id, kind: 'note', key: `${MISSING}${id}:${run}:${all.length + 1}`,
+    body: { text: empty ? 'Nothing is left open now.' : `Left open, for the review of the outcome: ${said.join('; ')}`.slice(0, 1500), run, step, missing, findings } });
+}
+// The record of the ticket's last run that wrote one: { missing, findings }, each step's newest, with the key of the newest entry (`at`).
+export function missingOf(db, id) {
+  const all = recordsOf(db, id), last = all.at(-1);
+  if (!last) return { ...NOTHING, at: null };
+  const steps = new Map(all.filter(e => e.body.run === last.body.run).map(e => [e.body.step, e.body]));
+  return { missing: [...steps.values()].flatMap(b => b.missing ?? []), findings: [...steps.values()].flatMap(b => b.findings ?? []), at: last.key };
 }

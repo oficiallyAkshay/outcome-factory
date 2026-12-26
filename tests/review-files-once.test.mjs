@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { leftOutParts } from '../src/build-findings.mjs';
+import { leftOutParts, missingOf } from '../src/build-findings.mjs';
 
 const REVIEW = { id: 'review', steps: [
   { id: 'children', kind: 'code', run: 'outcome.children' },
@@ -74,7 +74,7 @@ test('a review that still leaves the part out after going back once is not sent 
   assert.match(db.entries('G', 'note').find(e => e.key === 'open-part:G#1')?.body.text ?? '', /dead poll path/);
 });
 
-test('a build that leaves a part undone still files it', async () => {
+test('a build that leaves a part undone files nothing: the part waits for the review', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'G', source: 's', title: 'The desk retries', job: 'review', intent: 'open', body: '## Done when\n- a retry survives a restart' });
   db.upsertTicket({ id: 'B', source: 's', title: 'Count the retries', parent: 'G', job: 'build', intent: 'open', repo: 'desk', line: 1 });
@@ -84,10 +84,8 @@ test('a build that leaves a part undone still files it', async () => {
   const res = await runJob(db, { run: 'B#1', runbook: BUILD, ticket: db.ticket('B'), adapters, code: { report: () => 'reported' } });
   assert.equal(res.state, 'done', res.error);
   assert.equal(n, 2, 'sent back once to carry on');
-  const kids = db.children('G').filter(t => t.id !== 'B');
-  assert.equal(kids.length, 1);
-  assert.match(kids[0].title, /left undone: the dead poll path/);
-  assert.equal(kids[0].repo, 'desk');
+  assert.deepEqual(db.children('G').map(t => t.id), ['B']);
+  assert.deepEqual(missingOf(db, 'B').missing, [{ part: 'the dead poll path is still called', state: 'new', repo: 'desk' }]);
 });
 
 test('a part is held by the plan ticket its entry numbers or the open ticket it names, never by shared words; a review that asks or waits has none left out', () => {

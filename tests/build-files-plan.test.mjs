@@ -22,7 +22,7 @@ const plan = (o = {}) => ({
 
 function setup() {
   const db = open();
-  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Audit the thing', body: 'Audit.', job: 'build', intent: 'open', repo: 'r' });
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Audit the thing', body: 'Audit.\n\n## Done when\n- The fixes are filed as tickets', job: 'build', intent: 'open', repo: 'r' });
   db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
   const srv = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {} });
   const sent = [];
@@ -68,6 +68,20 @@ test('the same run gives its plan twice and the tickets are filed once, with the
   assert.equal(db.tickets().length, before);
   assert.equal(heads(db).length, 1);
   assert.equal(second.out.result, first.out.result);
+});
+
+test('a plan from a build whose ticket does not file goes back once with the reason, and is dropped when it comes again', async () => {
+  const { db, mk } = setup();
+  db.upsertTicket({ id: 'T-1', source: 'test', body: 'Build it.\n\n## Done when\n- The page loads' });
+  const a = await filePlan(mk({ filing: plan() }));
+  assert.match(a.back.text, /The reviews file/);
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: a.back.key, body: { text: a.back.text } });
+  const c = mk({ filing: plan() });
+  c.sid = 'build/make';
+  assert.deepEqual(await filePlan(c), GO);
+  assert.equal(c.out.filing, undefined);
+  assert.equal(db.tickets().length, 1, 'nothing is filed');
+  assert.match(db.entries('T-1', 'note').at(-1).body.text, /filed nothing/);
 });
 
 test('a result with no plan is left as it is, and a walk of the list ends done', async () => {
