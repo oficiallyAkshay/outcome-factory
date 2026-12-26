@@ -86,9 +86,12 @@ export function browserCause({ text = '', body = '', evidence = null } = {}) {
 // A blocked answer from a run on another machine that is about a missing signed-in browser or a sign-in page: the engine runs the
 // step again on its own machine and asks nobody. Any other blocked answer is a question as before.
 const MISSING = /signed[- ]in (chrome|browser|profile)|sign-?in page|OF_BROWSER_(CDP|ERROR)|browser[^.]{0,40}(is |was )?not (set up|available|attached)|no browser (is )?(set up|available)/i;
+// A step that lacks only a headless browser needs no sign-in: that is no need of the engine machine's browser.
+const NAMES_SIGN_IN = /signed[- ]in|sign-?in page|OF_BROWSER_(CDP|ERROR)/i;
 export function needsEngineBrowser(r = {}) {
   if (r.status !== 'blocked') return false;
   const all = [r.result, r.body, r.suggestion, ...[].concat(r.evidence ?? [])].map(x => (typeof x === 'string' ? x : JSON.stringify(x ?? ''))).join('\n');
+  if (/\bheadless\b/i.test(all) && !NAMES_SIGN_IN.test(all)) return false;
   return browserCause({ text: all }) !== null || MISSING.test(all.replace(/\s+/g, ' '));
 }
 
@@ -257,6 +260,3 @@ export function tabCloser(browserNow, { log = m => console.error(m), ...deps } =
     finally { busy = false; }
   };
 }
-
-// A step that came back from a Linux cell saying it lacks a Mac (to build or open the Mac app): the other Mac may still have it.
-export const macLack = text => /\b(?:mac(?:os)?|xcode|xcodebuild|swift)\b/i.test(String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<?\bhttps?:\/\/[^\s>)]+>?/gi, ' '));

@@ -1,7 +1,7 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
 import { markHere } from './here.mjs';
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND, lacksRepo } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -25,8 +25,10 @@ export function leaveFar(db, runId) {
 export const MOVED = 'cell:moved:'; // cell:moved:<run id> = when the run moved to this machine and has not been given a local cell
 export const movedHere = (db, runId) => db.kv(`${MOVED}${runId}`) !== null;
 // why: the true reason, kept for the card (src/router.mjs slotWhy); none given keeps the one an earlier mark of the run holds.
-export function stayHere(db, runId, why = null) {
+// bound: no other machine can go on with the run either, so it is not placed away again while no local slot is free: it waits for one.
+export function stayHere(db, runId, why = null, { bound = false } = {}) {
   if (!isAway(db, runId)) return false;
+  if (bound) db.kv(`${BOUND}${runId}`, '1');
   leaveFar(db, runId);
   db.kv(`${PLACE}${runId}`, STAYS);
   if (why) db.kv(`${STAYWHY}${runId}`, String(why).slice(0, 500));
@@ -174,10 +176,18 @@ export function cellGone(db, runId) {
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
 // place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
 // that did not take the job is not used again. A refused call (exit 2) keeps the ticket here (HERE) and holds nothing else.
-export function farLost(db, runId, e, downSec, ticketId = null) {
+// A machine that lacks the repository holds no ticket: this one run stays here (bound), so it never goes round between machines, and
+// the ticket's next run is placed as any other. onlyCell: the repository runs on a Railway cell alone (remoteSlots.railwayOnly), so its
+// run never stays here: a refused call counts as a try there, and the step fails with the reason once its tries are used.
+export function farLost(db, runId, e, downSec, ticketId = null, { onlyCell = false } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
   db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
+  const lacks = lost === null && lacksRepo(e?.refused);
+  // A cell that got no address and answers from its own list runs an older list: the cell is the fault (oldCell below).
+  const listed = lacks && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
+  if (e?.refused && lost === null && onlyCell && !listed) { leaveFar(db, runId); return Object.assign(new Error(`the Railway cell refused the job, and its repository runs nowhere else: ${e.reason ?? e.message}`), { kind: 'transient', remote: true }); }
+  if (lacks && !listed) { stayHere(db, runId, `the other machine lacks its repository (${e.refused})`, { bound: true }); return Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() }); }
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
   // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
@@ -186,7 +196,7 @@ export function farLost(db, runId, e, downSec, ticketId = null) {
   // The logins have no room: every Railway cell is on hold, not this one (src/burst.mjs noRoomHold). The cell is sound, so it is not
   // marked dead, and no job goes to Railway nor a new cell starts until the hold ends.
   const noRoom = lost === null && at.startsWith('burst:') && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
-  const oldCell = !noRoom && e?.refused && lost === null && at.startsWith('burst:') && /repo must be one of/i.test(String(e.refused)) ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
+  const oldCell = listed ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
     db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));

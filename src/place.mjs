@@ -1,14 +1,14 @@
 // Where a new run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs): the other
-// machine, a burst cell, this one, or nowhere yet. A ticket of a repository the settings list goes to the other machine while it has a free
-// remote slot, and so does a run with no repository when the settings name a home repository; when those slots are full a ticket of a
-// listed repository takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
+// machine, a burst cell, this one, or nowhere yet. A ticket goes to the other machine while it has a free remote slot and may take the
+// ticket's repository (adapters/agent/remote.mjs reachOf), and so does a run with no repository when the settings name a home repository;
+// when those slots are full it takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, cancelled } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, optionalFlagIn } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, BOUND, optionalFlagIn } from '../adapters/agent/remote.mjs';
 import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
-import { macSeen, engineBound } from './seen-build.mjs';
+import { signedInSeen } from './seen-build.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { liftMark, keptHere, pinnedHere, HEREMETA, HERETRY } from '../adapters/agent/here.mjs';
@@ -54,7 +54,7 @@ export function cells(db) {
   }
   const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
   dropMarks(db);
-  for (const key of db.kvKeys(MOVED)) if (!KEPT.includes(db.run(key.slice(MOVED.length))?.state)) db.kvDelete(key);
+  for (const mark of [MOVED, BOUND]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
     if (open.has(id)) { if (db.kv(key) !== STAYS) far.add(id); }
@@ -88,12 +88,14 @@ export const railwayOnly = (remote, ticket) => !!ticket?.repo && !!remote?.railw
 
 // May this ticket run on the other machine's kind of cell at all: no side job, not held here, no agent step longer than the
 // longest job that machine takes (that step runs here, so a far cell would be held for nothing), and no step that rewrites its branch.
-const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !engineBound(ticket?.body);
-// A ticket that may take a burst cell: its repository is in remoteSlots.repos (a run with no repository never does).
+// The one need read from the ticket's text is the signed-in browser. A step that needs something else only this machine has (the
+// desktop app, live board data) says so in its answer, and runs here from then on (adapters/agent/here.mjs, the kind `engine`).
+const farOk = (db, ticket, remote, longestMs) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job) && db.kv(`${HERE}${ticket?.id}`) === null && !rewriteDue(db, ticket?.id) && !signedInSeen(ticket?.body);
+// A ticket that may take a burst cell: a cell may take its repository (cellRepos; a run with no repository never does).
 export const burstOk = (db, ticket, remote, longestMs = 0) => {
   if (!remote || noRoomHold(db) || !ticket?.repo) return false;
-  if (railwayOnly(remote, ticket)) return !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket.job) && !engineBound(ticket.body); // a mark that keeps a ticket here (HERE, NOCELL, a rewrite) never moves it off Railway
-  return farOk(db, ticket, remote, longestMs) && remote.repos.includes(ticket.repo) && (ticket.job === 'review' || !macSeen(ticket.body)) && db.kv(`${NOCELL}${ticket.id}`) === null;
+  if (railwayOnly(remote, ticket)) return !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket.job) && !signedInSeen(ticket.body); // a mark that keeps a ticket here (HERE, NOCELL, a rewrite) never moves it off Railway
+  return farOk(db, ticket, remote, longestMs) && (remote.cellRepos ?? remote.repos).includes(ticket.repo) && db.kv(`${NOCELL}${ticket.id}`) === null;
 };
 
 // The burst cells that are up and hold no run. A cell whose last job is still open there (its run ended with the job running,

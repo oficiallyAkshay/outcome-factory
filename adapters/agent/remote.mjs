@@ -10,6 +10,8 @@
 //     A stderr line "job <id> is queued" or "job <id> is running" names the job.
 //     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
+//     --address <owner/name>: the repository's GitHub address, which the machine clones. Only the cell client gets it (takesAddress,
+//     src/burst.mjs). A command that refuses it gets the same job again without it, as for --steps.
 //   <cmd...> cancel <id>
 //     stops that job on the other machine.
 //   <cmd...> sheet [--host <address>]
@@ -24,7 +26,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
-import { burstOf, CELL_CLIENT } from '../../src/burst.mjs';
+import { burstOf, CELL_CLIENT, addressOf, takesAddress, cellCmd } from '../../src/burst.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
@@ -32,13 +34,14 @@ import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
 export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = why the run stays here (./cells.mjs stayHere); the card shows it
+export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
-export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: the ticket's runs take no Railway cell until it is finished, and the other machine is still tried (src/place.mjs burstOk)
+export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: the ticket's runs take no Railway cell until it is finished, and the other machine is still tried (src/place.mjs burstOk). Written by earlier versions only
 export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: the ticket's runs stay on this machine until it is finished (src/place.mjs cells)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
@@ -89,6 +92,17 @@ export function remoteOf(r) {
   return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
 }
 
+// Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
+// A machine whose command takes an address (takesAddress) may get every repository of `repos` (adapters.repos) with a GitHub address:
+// the machine's GitHub token is the only limit, and the settings' own list is not read. Any other command keeps that list
+// (remoteSlots.repos), since it has its own. byAddress says which rule each side has.
+export function reachOf(far, repos, burst) {
+  if (!far || !repos) return far;
+  const byAddress = { other: takesAddress(far.cmd), cells: takesAddress(cellCmd(burst, far.cmd)) };
+  const known = Object.keys(repos).filter(k => addressOf(repos[k]?.github)), { home, ...rest } = far;
+  return { ...rest, repos: byAddress.other ? known : far.repos, cellRepos: byAddress.cells ? known : far.repos, byAddress, ...(home && (!byAddress.other || known.includes(home)) && { home }) };
+}
+
 // The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
 // remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
 // CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
@@ -133,10 +147,10 @@ function guardOf(g = LOAD_GUARD) {
 }
 
 // How the agent there says the step needs this machine: the engine then runs it here and asks nobody.
-const needsHere = ' When the step needs an app, a sign-in or a file that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
+const needsHere = ' When the step needs an app (a Mac app to build or open, for example), a sign-in, a file or live data of the board that this machine lacks and the engine machine has, end with status "blocked", "needs": "engine" and the reason in "result": the engine runs the step on its own machine and asks nobody.';
 
 // A remote run gets neither OF_BROWSER_CDP nor OF_BROWSER_ERROR: say why in plain words (the same cause browserCause reads).
-const NO_BROWSER_THERE = 'This machine has no signed-in browser: the signed-in browser is on the engine machine only. A step that needs it (a sign-in page, an app checked signed in) ends blocked with "needs": "engine", never a question to the owner.\n';
+const NO_BROWSER_THERE = 'This machine has no signed-in browser: the signed-in browser is on the engine machine only. A step that needs it (a sign-in page, an app checked signed in) ends blocked with "needs": "engine", never a question to the owner. A headless browser is not that: a step that needs no sign-in uses one here.\n';
 
 // A run with no repository of its own pushes nothing, so no picture comes back from it: a step that needs one runs here.
 const NO_PICTURES = 'A picture does not come back from this machine: when the step needs a screenshot, end blocked with "needs": "engine" as above.\n';
@@ -271,7 +285,7 @@ setInterval(() => {
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
-  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }) };
+  const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
     if (!flag || !call[OPTIONAL.get(flag)]) throw e;
@@ -319,7 +333,10 @@ export async function stopJob({ cmd, id, cwd, env, spawner, waitMs = 60_000 }) {
   const text = `${c.out}\n${s?.out ?? ''}`;
   return { answered: true, state, saved: jobSaved(text), text: text.trim().slice(0, 400) };
 }
-// A mark kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
+// The refusal of a job service that does not have the job's repository: not on its own list, or its GitHub token cannot read it.
+const LACKS_REPO = /repo must be one of|cannot read the repository|does not give \S+ as owner\/name/i;
+export const lacksRepo = text => LACKS_REPO.test(String(text ?? ''));
+// A mark an earlier version kept because the job service did not know the repository ("repo must be one of ...", adapters/agent/cells.mjs farLost): the
 // repository it names, or null for any other mark. The service may learn the repository later, so such a mark is not for good.
 export const repoMarkOf = text => /^its job runner refused the step \((\S+?): .*repo must be one of/i.exec(String(text ?? ''))?.[1] ?? null;
 // The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
@@ -365,7 +382,7 @@ export function releaseRepoMarks(db, repos) {
   }
   return freed;
 }
-const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller']]); // flag: the call's field that adds it
+const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
 const DROPPED = new Map();
@@ -374,14 +391,14 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
     // The values of the items the repository allows go to the job command in its environment, never in its arguments or the prompt;
     // the arguments name only the variables. A command that does not know the flag refuses the job, and the step runs here.
     const secretNames = Object.keys(secrets ?? {});
-    const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, '--branch', branch, '--timeout', String(minutes),
+    const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, ...(address ? ['--address', address] : []), '--branch', branch, '--timeout', String(minutes),
       ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : []), ...(secretNames.length ? ['--secret-env', secretNames.join(',')] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
     const clean = Object.fromEntries(Object.entries({ ...env, ...secrets }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));

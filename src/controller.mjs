@@ -15,11 +15,11 @@ import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
-import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
+import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold, railwayOnly } from './place.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
-import { PLACE, HERE, STAYS, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
+import { PLACE, HERE, STAYS, BOUND, repoMarkOf, releaseRepoMarks } from '../adapters/agent/remote.mjs';
 import { noteVersions, runnerVersion } from '../adapters/agent/here.mjs';
-import { macSeen, engineBound } from './seen-build.mjs';
+import { signedInSeen } from './seen-build.mjs';
 import { cellGone, leaveFar, isAway, burstCells } from '../adapters/agent/cells.mjs';
 import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, ASK_NOW, ASK_EVERY_MS } from './sheets.mjs';
 import { ringOf, ringText, firstRing } from './ring.mjs';
@@ -607,7 +607,7 @@ export function createController(db0, cfg) {
     const limit = Math.min(at.localCap, Math.max(0, at.total - at.remote.slots)), used = cells(db).local.length;
     if (!noCell.has(r.id)) { noCell.add(r.id); log(`${r.id} waits for a free local cell: ${used} of ${limit} in use`); }
     // The board says why it waits: a ticket marked for this Mac waits for a local slot, and with none set, that there are none.
-    const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || engineBound(t?.body) || macSeen(t?.body);
+    const t = db.ticket(r.ticket), marked = db.kv(`${HERE}${r.ticket}`) !== null || db.kv(`${BOUND}${r.id}`) !== null || signedInSeen(t?.body);
     // Only a wait that cannot end is an alarm: with no local slot set (limit 0) nothing frees one. A wait behind busy slots is a queue
     // that ends when a run finishes, so it is logged above and shown on the board, never raised (it raised and cleared 11 times a day).
     if (limit === 0) {
@@ -632,10 +632,10 @@ export function createController(db0, cfg) {
   // A run that stays on this machine (no place, or STAYS) and goes back into work with no local cell free is placed again by the rule a
   // new pick has (placeRun): the other machine, then a Railway cell. Its edits are committed and its branch is pushed first
   // (adapters/agent/cli.mjs handOff); a push that fails keeps the run here, and the board says why. A ticket that must run on this Mac
-  // (HERE, a signed-in or Mac-screen check) is given no other place by placeRun, so it stays and waits (localCell).
+  // (HERE, a signed-in check) is given no other place by placeRun, so it stays and waits (localCell); so does a run bound here (BOUND).
   async function placedAway(r, step) {
     const far = adapters.agent?.remoteSlots ?? null, at = cellsOf();
-    if (!far || !adapters.agent?.handOff || isAway(db, r.id) || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) return 'kept';
+    if (!far || !adapters.agent?.handOff || isAway(db, r.id) || (db.kv(`${BOUND}${r.id}`) !== null && !railwayOnly(far, db.ticket(r.ticket))) || !resumesIntoWork(db, r, step) || roomHere(db, r, at)) return 'kept';
     const t = db.ticket(r.ticket) ?? { id: r.ticket };
     const where = placeRun(db, t, { remote: far, total: at.total, longestMs: longestOf(r), held: farWas, caps: caps() });
     if (where !== 'remote' && where !== 'burst') return 'kept';
@@ -1112,7 +1112,7 @@ export function createController(db0, cfg) {
     // The other machine over its guard (remoteSlots.guard) takes no new run this tick; its running runs go on (src/place.mjs). A meter
     // that hangs or fails holds nothing.
     const far = adapters.agent?.remoteSlots ?? null;
-    if (far) { // a ticket kept on this machine for the runner or the engine's data is tried once more after a new version of that part
+    if (far) { // a ticket kept on this machine because the job runner refused its call or stopped it at the limit is tried once more after a new version of the runner
       if (db.now() - runnerAt > 600_000) { runnerAt = db.now(); noteVersions(db, { runner: runnerVer = await runnerVersion(far.cmd) }); }
       noteVersions(db, { engine: VERSION, repos: far.repos ?? [], has: [...(far.has?.tools ?? []).map(x => `tool:${x}`), ...(far.has?.skills ?? []).map(x => `skill:${x}`), ...(far.has?.signins ?? []).map(x => `signin:${x}`)] });
     }
