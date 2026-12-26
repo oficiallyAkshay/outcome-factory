@@ -20,10 +20,10 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, recordMissing, missingPart, missingFinding } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
-import { owesFiling, filesTickets, unservedLines } from './filing-check.mjs';
+import { owesFiling, unservedLines } from './filing-check.mjs';
 
 export const GO = Object.freeze({ go: true });
 export const back = (key, text, more = {}) => ({ back: { key, text, ...more } });
@@ -340,7 +340,7 @@ async function undoneBack(c) {
   const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(e => e.state === 'new' && !copy(e));
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
   const alone = judged ? [] : added.map(e => e.part);
-  c.undone = { self, mine, skips, runs, own: [...own, ...alone], parts: judged ? added : [] };
+  c.undone = { self, mine, skips, runs, own: [...own, ...alone], alone, parts: judged ? added : [] };
   if (!all.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || c.undone.own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self), alone)].filter(Boolean).join(' ');
@@ -350,17 +350,34 @@ async function undoneBack(c) {
   return back(`undone:${c.at}${redos ? `:redo${redos}` : ''}`, `${text}${held?.word ?? ''}`, { extra: held?.extra });
 }
 
+// The open parts of this build as its ticket stores them for the review (src/build-findings.mjs recordMissing).
+const storedParts = (c, self) => (c.undone?.parts ?? []).map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo }));
+
 async function undoneKeep(c) {
-  const { self, mine, skips = [], runs, own, parts } = c.undone;
+  const { self, mine, skips = [], runs, own, alone = [], parts } = c.undone;
   if (skips.length) recordSkips(c.db, self, skips);
-  if (mine && c.out?.status === 'done') recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: parts.map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo })) });
+  if (mine && c.out?.status === 'done') recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: storedParts(c, self) });
   if (parts.length) c.out = { ...c.out, result: `${c.out.result ?? ''} Not finished, reported to the review of ${self.parent}: ${parts.map(e => e.part.slice(0, 120)).join('; ')}.`.trim() };
   if (!runs.length && !own.length) return GO;
   // Only a part that still runs, on a line whose proof reads a number over time: the proof reads it, so the ticket ends done, never waits.
   if (!own.length && timeOnly(c.db, c.db.ticket(c.ticket.id) ?? c.ticket, { thing: { type: 'time' } })) return GO;
-  const why = [...runs, ...own].join('; ');
-  if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, why) }; return GO; }
-  return end(c.lookLater(null, why));
+  return stayOpen(c, [...runs, ...own].join('; '), runs.length ? [] : alone);
+}
+
+// The ticket stays open for `why`: what its branch holds merges first, then it looks again later. `alone`: the open parts no review reads.
+// The same ones at SAME_LOOKS looks in a row, with no commit between them, are a ticket that makes no progress: the step ends with the
+// cause `stuck`, which files one engine fix or holds the step with one alarm (src/diagnose.mjs, src/failure.mjs), and asks nothing.
+export const SAME_LOOKS = 5;
+async function stayOpen(c, why, alone = []) {
+  const all = [c.out?.lookAfter?.reason, why].filter(Boolean).join('; ');
+  if (await c.mergesFirst(c.out)) { c.out = { ...c.out, lookAfter: c.lookAfter(null, all) }; return GO; }
+  if (!alone.length) return end(c.lookLater(null, all));
+  const id = createHash('sha256').update(JSON.stringify([...alone].sort())).digest('hex').slice(0, 12), key = `no-progress:${c.ticket.id}:${id}`;
+  const n = c.look?.alone?.id === id ? c.look.alone.n : 0;
+  if (n < SAME_LOOKS && !c.db.entries(c.ticket.id, 'note').some(e => e.key === key)) return end(c.lookLater(null, all, false, null, { id, n: n + 1 }));
+  const text = `${c.ticket.id} looked again ${SAME_LOOKS} times and the same part is still open, with nothing committed: ${alone.join('; ')}`.slice(0, 1000);
+  note(c, key, text);
+  return fail(fatal(text, { faultCause: 'stuck', notThrown: true }));
 }
 
 // A build on a cell has no `outcome-factory` command: it gives its filing plan in the result (`filing`, the shape of the file the command
@@ -370,15 +387,23 @@ async function undoneKeep(c) {
 const FILING_FAULT = text => `The engine refused your filing plan and filed nothing: ${text}. Send the whole RESULT line again with the plan corrected (docs/filing.md).`;
 // A build files a plan only when that is its ticket's own job: its Done when says it files, or it is an audit that files its own findings.
 // Any other plan goes back once, and is dropped when it comes again: the reviews file, so one gap never gets tickets from two places.
+// The titles of a dropped plan are stored as missing parts, so the review reads what the build wanted filed; with no review they are the
+// ticket's own open parts.
 const NOT_YOURS = 'The engine did not file your "filing" plan: this ticket\'s Done when does not say that it files tickets, and a build files none. The reviews file: the review of the outcome reads what you report and files the fewest tickets that cover it. Finish the work of this ticket now. Put work you cannot finish in "leftOut" (one entry each, {"part", "state":"new", "repo"}) and leave "filing" out. Send the whole RESULT line again.';
 async function filePlan(c) {
   if (!doneAgent(c) || c.out.filing === undefined) return GO;
   const { filing: plan, ...rest } = c.out, self = nowTicket(c);
-  if (c.runbook?.id !== 'audit' && !filesTickets(self) && !noPick(self, self.parent ? c.db.ticket(self.parent) : null)) {
+  if (!buildFiles(c.db, self, c.runbook?.id)) {
     const key = `filing-not-owed:${c.at}${redoTag(c)}`;
     if (!c.db.entries(c.ticket.id, 'instruction').some(x => x.key === key)) return back(key, NOT_YOURS);
-    note(c, `filing-dropped:${c.run}:${c.sid}`, 'The build gave a filing plan again. Its ticket does not file tickets, so the engine filed nothing from it: the review of the outcome files what is missing.');
+    note(c, `filing-dropped:${c.run}:${c.sid}`, 'The build gave a filing plan again. Its ticket does not file tickets, so the engine filed nothing from it: its titles are kept as open parts of this ticket.');
     c.out = rest;
+    const had = c.undone?.parts ?? [], known = new Set(had.map(e => e.part)), wanted = [].concat(plan?.tickets ?? []).filter(t => t?.title);
+    const parts = (wanted.length ? wanted : [plan?.outcome].filter(o => o?.title)).map(t => ({ part: String(t.title), state: 'new', repo: t.repo })).filter(e => !known.has(e.part) && known.add(e.part));
+    if (!parts.length) return GO;
+    if (!reviewed(c.db, self, c.adapters?.tracker?.parentJob)) return stayOpen(c, parts.map(e => e.part).join('; '), parts.map(e => e.part));
+    c.undone = { ...c.undone, parts: [...had, ...parts] };
+    recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: storedParts(c, self) });
     return GO;
   }
   if (!plan || typeof plan !== 'object' || Array.isArray(plan)) return back(`filing-shape:${c.at}`, FILING_FAULT('"filing" is not a plan object'), { otherwise: fatal('the filing plan is not an object', { shape: true }) });
@@ -509,22 +534,32 @@ async function askPick(c) {
 
 // A build's findings that are no pick are never dropped: each one the owner must rule on is asked on its own, and each other
 // one is stored on the ticket for the review of its outcome, before the build closes (src/build-findings.mjs). Only a report whose
-// gate failed, or a finding left to the owner, does so: any other findings list stays in the report.
+// gate failed, or a finding left to the owner, does so: any other findings list stays in the report. On a ticket no review reads, each
+// other finding is its own open part: it goes back once to fix it (findingsBack), and then the ticket stays open for it.
+const findingsLeft = c => !(c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner)));
+const findingsAlone = c => (findingsLeft(c) && c.runbook.id !== 'audit' && !reviewed(c.db, nowTicket(c), c.adapters?.tracker?.parentJob) ? c.found.filter(f => !needsOwner(f)).map(f => String(f.title || f.key)) : []);
+function findingsBack(c) {
+  const alone = findingsAlone(c);
+  return alone.length ? back(`findings-own:${c.at}${redoTag(c)}`, LOOK_BACK([], [], answerMarks(c.db, nowTicket(c)), alone)) : GO;
+}
+
 async function buildFindings(c) {
-  if (c.had || c.pick || !c.found.length || c.step.kind !== 'agent' || !(gateFailed(c.out) || c.found.some(needsOwner))) return GO;
+  if (!findingsLeft(c)) return GO;
   const dir = c.found.some(f => f.image || f.images?.length) ? await c.dirOf() : null;
   // The audit runbook files its own fixes: of its findings only those that are the owner's call are asked here, never one filed twice.
   const own = c.runbook.id === 'audit' ? c.found.filter(needsOwner) : c.found, self = nowTicket(c);
   const { asked } = await askBuildFindings(c.db, c.adapters, c.rules, self, dropCode(own).list.map(f => pictured(c.db, dir, f)));
-  const rest = own.filter(f => !needsOwner(f)).map(f => missingFinding(f, self.repo));
-  if (rest.length) recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: (c.undone?.parts ?? []).map(e => missingPart(e, { repos: c.adapters?.repos, repoInfo: c.adapters?.repoInfo, own: self.repo })), findings: rest });
   if (asked.length && c.out && typeof c.out === 'object') c.out = { ...c.out, asked };
+  const alone = findingsAlone(c);
+  if (alone.length) return stayOpen(c, alone.join('; '), alone);
+  const rest = own.filter(f => !needsOwner(f)).map(f => missingFinding(f, self.repo));
+  if (rest.length) recordMissing(c.db, self.id, { run: c.run, step: c.sid }, { missing: storedParts(c, self), findings: rest });
   return GO;
 }
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
-  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
+  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

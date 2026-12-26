@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
-    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {

@@ -18,7 +18,7 @@ import { turnHolder } from './merge-turn.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
 import { missingOf } from './missing.mjs';
-import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
+import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
 
 export { signOf };
 
@@ -116,9 +116,10 @@ export function holdReason(db, t, ctx) {
   // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
   const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
   if (fixes) return { code: 'fixes', ...fixes };
-  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
+  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then. A finished child
+  // on no line that left a part open starts that look at once (looseLeft).
   const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  if (watch) return { code: 'watch', ...watch };
+  if (watch && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
   const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...OWN_CLOCK] });
@@ -206,10 +207,10 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
-// question, and a finished one reported a missing part or a finding (src/missing.mjs missingOf), or the proof is red (not met).
+// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
 // The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
 // note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
-// Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'] }].
+// Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open since the last look] }].
 export const GAPS = 'gaps:';
 export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
   const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
@@ -224,8 +225,17 @@ export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQ
     const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
     const red = (l.mark?.state === 'not met' || l.state === 'not met') && (fresh.length > 0 || past.at(-1)?.why !== 'red');
     if (!said.length && !red) return [];
-    return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at) }];
+    return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at), left: said.map(k => k.id) }];
   });
+}
+
+// A finished child on no line that left a part open after the last whole review of the outcome started: no line of its own brings a
+// review, so the outcome's next look starts now. That look reads it, so one record starts one look.
+function looseLeft(db, t, kids) {
+  const loose = kids.filter(k => !isGate(k) && CLOSED_STAGE.includes(k.stage) && ![k.line].flat().some(Number.isInteger)).map(k => missingOf(db, k.id)).filter(m => m.missing.length || m.findings.length);
+  if (!loose.length) return false;
+  const lineOnly = new Set(db.entries(t.id, 'note').map(e => e.key)), last = db.runsOf(t.id).findLast(r => r.state === 'done' && !lineOnly.has(lineReviewKey(r.id)));
+  return loose.some(m => m.time > (last?.started ?? 0));
 }
 
 // Whether the gaps alone start this review: no line is ready for a judgment, and other work is open or the lines only watch. Such a

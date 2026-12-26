@@ -336,7 +336,10 @@ export function builtins(adapters, rules = {}) {
       const take = (s, max) => { const text = String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, Math.max(0, Math.min(max, room))); room -= text.length; return text; };
       // What each finished child left open, its result and how its earlier attempts ended: what the review files from. The newest child
       // first, the open parts of every child before any result; the results take at most half of the room, so the reports keep theirs.
-      const newest = [...over].sort((a, b) => (b.updated ?? 0) - (a.updated ?? 0));
+      // The tickets of a line this run files for come before both: their open parts are why it runs.
+      const gapped = gapLines(db, ticket), left = new Set(gapped.flatMap(g => g.left)), served = new Set(gapped.map(g => g.line));
+      const turnOf = t => (left.has(t.id) ? 0 : [t.line].flat().some(n => served.has(n)) ? 1 : 2);
+      const newest = [...over].sort((a, b) => turnOf(a) - turnOf(b) || (b.updated ?? 0) - (a.updated ?? 0));
       for (const t of newest) {
         const { missing, findings } = missingOf(db, t.id), at = told.get(t.id);
         const parts = missing.map(m => ({ ...m, part: take(m.part, 600) })).filter(m => m.part), found = findings.map(({ title, text, repo }) => ({ title: take(title, 200), text: take(text, 600), repo })).filter(f => f.title);
@@ -371,7 +374,7 @@ export function builtins(adapters, rules = {}) {
       // A line review (other work of the outcome is still open): `judge` names the finished lines, the only ones this run judges.
       const judge = finishedLines(db, ticket);
       // The proof lines this run files for and never judges. A run that only they start carries an empty `judge`: a line review too.
-      const gaps = gapLines(db, ticket).map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
+      const gaps = gapped.map(({ line, why, reason, finished }) => ({ line, why, reason, finished }));
       const lineOnly = judge.length > 0 || (gaps.length > 0 && gapsOnly(db, ticket));
       // The merged fixes of this watch's findings: a look says for each one it sees again whether its state holds the fix (holdsFix).
       const fixes = db.findings(ticket.id).filter(f => f.state === 'fixed' && f.fixedIn).map(f => ({ fingerprint: f.fingerprint, ticket: f.fix, fixedIn: f.fixedIn }));
@@ -706,10 +709,10 @@ const lineReviewOf = outputs => {
   return Array.isArray(j) && (j.length || gapsOf(outputs).length) ? new Set(j) : null;
 };
 // The gaps this review looked at, so one finish starts one look (src/router.mjs gapLines). A review that asked the owner, or that
-// filed nothing because the tree changed while it ran, looks again.
+// filed nothing because the tree changed while it ran or the outcome is not fully filed, looks again.
 function lookedAtGaps(db, run, outcome, outputs, done) {
   const gaps = gapsOf(outputs);
-  if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => e.key === `stale:${run}`)) return;
+  if (!gaps.length || done?.verdict === 'ask' || db.entries(outcome, 'note').some(e => [`stale:${run}`, `unfiled:${run}`].includes(e.key))) return;
   const lines = db.lines(outcome);
   db.addEntry({ ticket: outcome, kind: 'note', key: `${GAPS}${run}`, body: { text: `Looked at the open work of line${gaps.length > 1 ? 's' : ''} ${gaps.map(g => g.line).join(', ')}, which the proof check reads.`,
     looked: gaps.map(g => ({ name: lines.find(l => l.line === g.line)?.key ?? g.line, why: g.why, finished: g.finished })) } });
@@ -825,6 +828,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     if (off.length) throw reask('a ticket of the line review serves no line of the outcome', `Each ticket gives "line", the number of one of this outcome's Done-when lines: ${[...real].sort((x, y) => x - y).join(', ')}. Send the whole RESULT line again.`);
     db.addEntry({ ticket: ticket.id, kind: 'note', key: lineReviewKey(run), body: { text: [part.size && `Line review of line${part.size > 1 ? 's' : ''} ${[...part].join(', ')}.`, gaps.size && `Files for line${gaps.size > 1 ? 's' : ''} ${[...gaps].join(', ')}, which the proof check reads.`].filter(Boolean).join(' ') } });
   }
+  if (gaps.size) r = gapAnswer(db, run, ticket.id, r, outputs, { redo, judges: part.size > 0, repos: rules.repos });
   // A review never files a ticket that waits on an open pick question: the pick files its own tickets when the owner answers (owner, 2026-12-09:
   // OSS-1950 waited on a Pierless pick and wired the outcome ahead of its column). Such a ticket is left out, and its line waits on the owner.
   const waitsOnPick = t => (t.blockedBy ?? []).some(b => !/^#\d+$/.test(b) && db.openQuestion(b)?.body?.picks?.length);
@@ -1330,6 +1334,25 @@ function untried(db, outcome, run, lines) {
 const lineTicket = (l, repo = null, said = '', done = []) => ({ title: `Make this true: ${l.text}`.slice(0, 200), line: l.line, auto: true, ...(repo ? { repo } : {}),
   body: [`The outcome review found this Done-when line not met.`, l.value != null ? `Measured: ${l.value}` : null, l.evidence ? `Evidence: ${l.evidence}` : null,
     said ? `The review said: ${said}` : null, done.length ? `Done tickets under this line: ${done.join(', ')}` : null, '', 'Done when', `- ${l.text}`].filter(x => x !== null).join('\n') });
+
+// The answer of a review that files for proof lines with a gap: tickets (more), or met when nothing is to be filed for them. An answer
+// that says more and names no ticket, or gives a ticket for such a line with a verdict that drops it, would leave the gap marked as
+// looked at with nothing filed, so it goes back once. On the second miss its ticket is filed, or the engine files the line's ticket as
+// for a line judged not met. A plain wait goes back once too: a second one says that nothing is to be filed.
+function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
+  const gaps = gapsOf(outputs), own = (r.tickets ?? []).filter(t => [t?.line].flat().some(n => gaps.some(g => g.line === n)));
+  const bare = r.verdict === 'more' && !r.tickets?.length, dropped = ['met', 'wait'].includes(r.verdict) && own.length > 0, idle = r.verdict === 'wait' && !own.length && !judges;
+  if (!bare && !dropped && !idle) return r;
+  const s = gaps.length > 1 ? 's' : '', which = `line${s} ${gaps.map(g => g.line).join(', ')}`;
+  if (redo && !db.entries(outcome, 'instruction').some(x => x.key.startsWith(`redo:${run}:`)))
+    throw reask(`the review said ${r.verdict} ${dropped ? 'with a ticket it would drop' : 'with no ticket'} for ${which}`, `Your verdict is "${r.verdict}"${dropped ? `, and your plan has a ticket for ${which}: only "more" files tickets` : ' and you named no ticket'}. This review files for ${which} (${gaps.map(g => `line ${g.line}: ${g.reason}`).join('; ')}) and never judges ${s ? 'them' : 'it'}. When work is missing, say more with the fewest tickets that cover it, each with its "line". When nothing is to be filed, say met with no ticket: the proof check still decides the line${s}. Send the whole RESULT line again.`);
+  if (dropped) return { ...r, verdict: 'more', tickets: own };
+  if (idle) return r;
+  const lines = db.lines(outcome), kids = db.children(outcome);
+  const todo = untried(db, outcome, run, gaps.map(g => ({ ...lines.find(l => l.line === g.line), value: null, evidence: g.reason })));
+  return { ...r, tickets: todo.map(l => { const mine = kids.filter(k => k.stage === 'done' && k.kind !== 'gate' && [k.line].flat().includes(l.line)), open = mine.flatMap(k => { const m = missingOf(db, k.id); return [...m.missing.map(x => x.part), ...m.findings.map(f => f.title)]; });
+    return lineTicket(l, lastRepoOf(db, outcome, l.line, repos), [String(r.result ?? '').slice(0, 600), open.length && `Left open: ${open.join('; ').slice(0, 2000)}`].filter(Boolean).join(' '), mine.map(k => k.id)); }) };
+}
 
 // A wait files no work and ends the run; the router holds the outcome until its next look (src/watch.mjs). A wait round writes no
 // `made` entry, so it never counts toward the review-round cap. Lines still at wait at their date ask the owner, once for the outcome.

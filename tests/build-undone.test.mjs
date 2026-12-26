@@ -4,9 +4,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { runJob } from '../src/runner.mjs';
+import { runJob, executeRun } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { undoneEntries, sameLine, missingOf } from '../src/build-findings.mjs';
+import { undoneEntries, sameLine, missingOf, reviewed } from '../src/build-findings.mjs';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
 import { parseResult, isShapeFault } from '../adapters/agent/result.mjs';
 import { LOOK_BACK } from '../src/look-again.mjs';
@@ -187,4 +187,54 @@ test('a review keeps its entries as part, ticket and plan, and a done with anoth
   assert.doesNotThrow(() => parseResult(line({}), { build: false }));
   assert.throws(() => parseResult(line({}), { build: true }), /invalid result: \$\.leftOut/);
   assert.doesNotThrow(() => parseResult(line({ leftOut: RUN, findings: [] }), { build: true }));
+});
+
+// Which tickets a review reads: only one whose parent has a review of its own and is open.
+test('a build under a parent with no review of its own keeps its missing part as its own', async () => {
+  const { db, go, left } = setup([POOL]);
+  db.upsertTicket({ id: 'O-1', source: 'test', job: 'build', repo: 'desk' });
+  assert.equal(reviewed(db, db.ticket('B-1')), false);
+  assert.equal((await go('B-1#1')).state, 'waiting');
+  assert.deepEqual(left(), []);
+});
+
+test('a failed gate on a ticket no review reads goes back once, and its finding then keeps the ticket open', async () => {
+  const bad = { result: 'Checked.', gate: 'fail', leftOut: [], findings: [{ key: 'slow', title: 'The list is slow', problem: 'It takes 4 s.', evidence: 'timed', needsOwner: false }] };
+  for (const change of [{ id: 'B-1', source: 'test', parent: null }, { id: 'O-1', source: 'test', intent: 'closed' }]) {
+    const { db, go, calls, filed } = setup([bad]);
+    db.upsertTicket(change);
+    assert.equal((await go('B-1#1')).state, 'waiting');
+    assert.equal(calls(), 2, 'sent back once to fix it');
+    assert.match(db.entries('B-1', 'instruction')[0].body.text, /no review reads what it leaves open: "The list is slow"/);
+    assert.deepEqual(filed(), []);
+  }
+  const fixed = setup([bad, { result: 'Fixed.', gate: 'pass', leftOut: [], findings: [] }]);
+  fixed.db.upsertTicket({ id: 'B-1', source: 'test', parent: null });
+  assert.equal((await fixed.go('B-1#1')).state, 'done');
+});
+
+test('the same part open at 5 looks in a row is a stuck ticket: one alarm, no question; another part starts the count again', async () => {
+  const world = said => {
+    const db = open(':memory:');
+    let n = 0;
+    db.upsertTicket({ id: 'B', source: 'test', title: 'Build the export', job: 'build', intent: 'open', repo: 'desk' });
+    db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
+    const engine = { runbooks: { build: BUILD }, code: { report: () => 'reported' }, adapters: { agent: { run: async () => ({ status: 'done', result: 'x', leftOut: [part(said(n++))] }) }, tracker: local({ db }) } };
+    const look = async () => {
+      const w = db.waitingStep('B#1');
+      if (w) { db.setStep('B#1', w.id, 'waiting', { ...w.output, until: { ...w.output.until, at: 0 } }); db.moveRun('B#1', ['waiting'], 'running'); }
+      return executeRun(db, 'B#1', engine);
+    };
+    return { db, look, calls: () => n };
+  };
+  const s = world(() => 'the export');
+  for (let i = 0; i < 6; i++) await s.look();
+  assert.equal(s.calls(), 7);
+  assert.equal(s.db.entries('B', 'note').filter(e => e.key.startsWith('looks-again:')).length, 5);
+  assert.equal(s.db.entries('B', 'question').length, 0);
+  assert.equal(s.db.alarms().filter(a => a.ticket === 'B').length, 1);
+  assert.match(s.db.alarms().find(a => a.ticket === 'B').text, /looked again 5 times and the same part is still open/);
+  const moving = world(n => `the export, part ${n}`);
+  for (let i = 0; i < 9; i++) await moving.look();
+  assert.deepEqual(moving.db.alarms(), []);
 });
