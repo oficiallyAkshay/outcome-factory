@@ -3,7 +3,7 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
-import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET } from './stage.mjs';
+import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET, CLOSED_STAGE } from './stage.mjs';
 import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
 import { time } from './until.mjs';
 import { chatLines } from './question-chat.mjs';
@@ -18,7 +18,7 @@ import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 const CLASSES = ['money', 'client data', 'brand', 'security', 'accounts', 'deletion', 'release', 'owner', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
+// A question is read by a person, so its text is kept readable: no run of spaces, at most 24 lines and 4000
 // characters. A line is never cut (the page wraps it, and a command in it must stay whole); the cap drops whole lines from the end.
 // Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. Each command the
 // owner must run goes in the `commands` list, stored as written.
@@ -47,7 +47,7 @@ export function tidyQuestion(text) {
   return kept.join('\n');
 }
 
-// A question is a short title and a body (owner, 2026-12-11): `text` is one whole question of at most TITLE_CHARS on one line,
+// A question is a short title and a body: `text` is one whole question of at most TITLE_CHARS on one line,
 // `body` the detail (what is asked, why, and what each answer changes). A title is never cut and never ends in "...".
 export const TITLE_CHARS = 120;
 const oneLine = t => String(t ?? '').trim().replace(/[ \t]+/g, ' ');
@@ -358,7 +358,7 @@ export function wordsOf(question, a) {
   return /[\p{L}\p{N}]/u.test(takeLabels(question, said).rest) ? said : '';
 }
 
-// ---- A review's pick is asked once (owner, 2026-12-10) ----------------------------------------------------------------
+// ---- A review's pick is asked once ----------------------------------------------------------------
 // One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
 function reviewOf(db, ticket) {
   let root = ticket;
@@ -549,7 +549,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
   const why = endedFor(db, t, q, need, view) ?? (need.kind === 'ticket' || need.kind === 'step' ? premiseEnded(db, ticket, q)?.why ?? null : null);
   if (!why) return null;
   const others = holdsOf(db, ticket, q.round).filter(x => x !== ticket);
-  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !['done', 'stopped'].includes(o.stage); }) ? null : why;
+  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !CLOSED_STAGE.includes(o.stage); }) ? null : why;
 }
 
 const TICK_MS = 60_000;
@@ -618,7 +618,7 @@ function giveNeeds(db) {
   }
 }
 
-// ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
+// ---- His pick is his yes -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
 // Only a question about the look (the pick of pictured looks or fixes, a refinement of it, a merge question) holds or settles his
 // yes to it. A money, client data, security or release question, a command, a screen stop, a check (round cap, watch, status) or a
@@ -680,7 +680,7 @@ export function approvedLook(db, id) {
 }
 
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
-// does not ask (owner, 2026-12-10). { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
+// does not ask. { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
 // answers again; "none" or "skip" to more fixes leaves the earlier pick standing; a no to a merge ends it.
 export function reviewYes(db, id) {
   const t = db.ticket(id);

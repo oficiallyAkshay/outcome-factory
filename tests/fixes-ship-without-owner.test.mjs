@@ -1,5 +1,5 @@
 // Picked fixes ship without the owner and the watcher confirms the fault stopped on the new version. A watch's fix ticket merges
-// after the required checks with no second ask (owner, 2026-12-19), unless its own text asks him for a look.
+// after the required checks with no second ask, unless its own text asks him for a look.
 // A merged fix that no release holds starts a release at the next look, so it is in a release within 24 hours; one still in no
 // release 24 hours after its merge, or a fault still seen on the fixed version, comes back to the owner as one question that says
 // what failed. A fault not seen on the fixed version for the stop window is confirmed stopped.

@@ -78,7 +78,7 @@ import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
 import { sleep } from './time.mjs';
 
-// A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit (owner, 2026-12-19): one
+// A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit: one
 // alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
 // off are left alone.
 export const HOMELESS_GRACE = 30 * 60_000;
