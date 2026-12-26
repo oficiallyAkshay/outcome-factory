@@ -11,7 +11,7 @@ import { logArgs, diffSplitter } from '../src/screen.mjs';
 import { foldSaved } from './agent/fold-saved.mjs';
 import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
-import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT } from '../src/error-kind.mjs';
+import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT, DRAFT_TEXT } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
 import { gateOf } from '../src/gate-of.mjs';
 
@@ -1567,7 +1567,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const msg = method === 'squash' ? ['--subject', p.title ? `${p.title} (#${number})` : `Pull request #${number}`, '--body', ''] : [];
       try {
         return await put('pr.merge', `merge:${number}:${auto ? 'auto' : method}`, async () => {
-        try { await ghMerge(['pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg], { workflows }); }
+        const mergeArgs = ['pr', 'merge', String(number), ...(auto ? ['--auto'] : []), `--${method}`, '--match-head-commit', ours, ...msg];
+        try {
+          try { await ghMerge(mergeArgs, { workflows }); }
+          catch (e) {
+            // A pull request still marked a draft cannot merge: it is made ready for review, and the merge is asked once more.
+            if (!DRAFT_TEXT.test(String(e.message))) throw e;
+            await put('pr.ready', `ready:${number}`, () => gh('pr', 'ready', String(number)));
+            await ghMerge(mergeArgs, { workflows });
+          }
+        }
         catch (e) {
           // The login's GraphQL budget is spent: the checks above were read and are green, so the merge is made over REST, with the
           // same method, head and squash message. GitHub refuses it when the head moved (sha) just as it does with --match-head-commit.
