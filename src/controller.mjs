@@ -725,6 +725,9 @@ export function createController(db0, cfg) {
       // A lost network (a host that does not resolve, a timeout) ends by itself: the run stays and the next pass tries again, so it is
       // logged once and raised never (it raised on every offline spell, 3 tickets at once).
       if (isShortFault(e)) { if (db.alarmed(key).count) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: the network is down, so it tries again`); } return null; }
+      // Work only on the other machine is a wait that ends when that machine has a free slot: the run goes on there. It is logged once
+      // and raised never (it stood as an alarm for an hour while the other machine was full).
+      if (e?.stays) { if (db.alarmed(key).count) db.clearAlarm(key); if (!handBackWaits.has(r.id)) { handBackWaits.add(r.id); log(`${r.id} stays on the other machine: ${String(e.message).slice(0, 200)}`); } return null; }
       const text = `${r.ticket} waits for a free slot on the other machine: its work is only there (${String(e?.message ?? e).slice(0, 200)}), so it cannot go on ${where === 'local' ? 'here' : 'on Railway'} yet.`;
       if (db.alarms().find(a => a.key === key)?.text !== text) { db.alarm({ key, ticket: r.ticket, text }); log(`${r.id} stays on the other machine: ${text}`); }
       return null;
