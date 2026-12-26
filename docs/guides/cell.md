@@ -24,11 +24,23 @@ At start and before each ticket the receiver checks the tools and their versions
 
 ## Keys
 
-The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name.
+The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name. A value is passed on unchanged, so a key may hold a list with commas.
+
+## Logins from the key source
+
+`CELL_LOGIN_ITEMS` is an ordered list of names, split by spaces or commas (a name has no space in it). When it is set, the cell reads each Claude login from the key source at start and hands them to the account switcher in that order. Each name holds one login. `CELL_CLAUDE_TOKENS` and `CELL_ACCOUNT_EXPORT` are then not read. Remove `CELL_LOGIN_ITEMS` and restart the cell to go back to them.
+
+- The order is kept, so a login can be named by its position. The cell never works with fewer logins than the list.
+- When a login is missing or cannot be read, `/health` answers 503 with its name and the cell takes no job. It reads again after 2 seconds, then after waits that double up to 60 seconds. The value is never shown.
+- When every login is read but the account switcher refuses one, the cell stays unfit and does not try again.
+- The logins are read once. A changed login needs a restart.
+- The receiver keeps the values in memory only, to mask them. No job gets them in its environment, and every answer and log line masks them.
+- `OP_CONNECT_HOST` must then be `https`, or plain `http` on Railway's private network (its internal host names) or `127.0.0.1`.
+- A Mac uses its own account pool and does not read this setting.
 
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (a JSON object of repository name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (repository name to the key names only its jobs get), `CELL_SLOTS`, `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_CLAUDE_TOKENS`).
+`CELL_TOKEN`, `CELL_REPOS` (a JSON object of repository name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (repository name to the key names only its jobs get), `CELL_SLOTS`, `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
 
 ## The client
 

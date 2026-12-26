@@ -1,13 +1,13 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
 // then the service listens. A cell has no private name: the repositories, the token and the keys' names are all variables.
-//   CELL_TOKEN  CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
+//   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
 //   CELL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createService, jobEnv } from './index.mjs';
 import { createCheckouts } from './checkout.mjs';
-import { importLogins } from './login.mjs';
+import { startLogins } from './login-items.mjs';
 import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
 import { keyProvider } from './keys.mjs';
@@ -26,7 +26,7 @@ async function main(env = process.env) {
 	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
 	// machine: a Mac's own pool of logins, already in its account switcher; nothing is imported there.
 	const machine = env.CELL_LOGIN_POOL === 'machine';
-	const login = machine ? { ok: true, accounts: 0 } : await importLogins({ env, exec });
+	const login = machine ? { ok: true, accounts: 0 } : await startLogins({ env, exec, log });
 	for (const name of LOGIN_VARS) delete env[name];
 	const stateDir = env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark';
 	const scratch = env.CELL_SCRATCH || '/scratch';
@@ -59,7 +59,7 @@ async function main(env = process.env) {
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), health, preflight, sheet: () => sheet({ config, env }), log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	log(`job service listening on ${port}`);
