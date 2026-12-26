@@ -19,7 +19,7 @@ exec('sh', ['-c', 'echo $$ > ' + ${JSON.stringify(pidFile)} + '; sleep 120']).ca
   const job = spawn(process.execPath, ['--input-type=module', '-e', code], { stdio: 'ignore', env });
   const child = await wait(() => Number(readFileSync(pidFile, 'utf8').trim()) || 0);
   assert.ok(child, 'child started');
-  const find = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).find(d => { try { return readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0').includes('of-group-watcher'); } catch { return false; } });
+  const find = () => readdirSync('/proc').filter(d => /^\d+$/.test(d)).find(d => { try { const a = readFileSync(`/proc/${d}/cmdline`, 'utf8').split('\0'); return a[a.indexOf('of-group-watcher') + 1] === String(job.pid); } catch { return false; } });
   const w = await wait(find);
   try {
     assert.ok(w, 'a watcher runs');
