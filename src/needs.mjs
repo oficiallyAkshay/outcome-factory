@@ -1,11 +1,12 @@
 // Where a job may run. A job declares what it needs, a place declares what it has, and there is one rule: a job may run where `has`
 // covers `needs`. A name is only text here: no code knows one. Pure data in, except the need a step gave in its own answer (NEED).
 //   has: adapters.agent.remoteSlots.has { here, other, cells }, one list for each place; the defaults are in schemas/config.json.
-//   needs: only from a declared field: `needs` of a runbook step or of a repository (adapters.repos), a ticket label `needs:<name>`,
-//   and `needs` of a step's own blocked answer. Never from the words of a message.
+//   needs: only from a declared field: `needs` of a kind of job (src/job-kinds.json), of a runbook step or of a repository
+//   (adapters.repos), a ticket label `needs:<name>`, and `needs` of a step's own blocked answer. Never from the words of a message.
 // remoteSlots.railwayOnly is read as the same data: each repository named needs `repo:<name>`, and only the cells have it.
 import { createHash } from 'node:crypto';
 import { SCHEMAS } from './schema.mjs';
+import { kindNeeds } from './job-kinds.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
 const LISTS = SCHEMAS.config.properties.adapters.properties.agent.properties.remoteSlots.properties.has.properties;
@@ -18,13 +19,13 @@ export const repoNeedsOf = (r = {}, repos = {}) => {
   for (const [k, x] of Object.entries(repos ?? {})) if (x?.needs?.length) out[k] = [...(out[k] ?? []), ...x.needs];
   return out;
 };
-// The needs of each job, by its runbook id: those of its agent steps, and of the runbooks it reaches through workflow steps. One place
+// The needs of each job, by its runbook id: those of its kind and of its agent steps, and of the runbooks it reaches through workflow steps. One place
 // is chosen for a whole run, so one step's need is the run's.
 export function jobNeedsOf(runbooks = {}) {
   const of = (id, seen) => {
     if (seen.has(id) || !Object.hasOwn(runbooks, id)) return [];
     seen.add(id);
-    return (runbooks[id].steps ?? []).flatMap(s => (s.kind === 'workflow' ? of(s.workflow, seen) : s.needs ?? []));
+    return [...kindNeeds(id), ...(runbooks[id].steps ?? []).flatMap(s => (s.kind === 'workflow' ? of(s.workflow, seen) : s.needs ?? []))];
   };
   return Object.fromEntries(Object.keys(runbooks).map(id => [id, [...new Set(of(id, new Set()))]]).filter(([, n]) => n.length));
 }
@@ -38,6 +39,8 @@ export function needRow(db, id) { try { return JSON.parse(db.kv(`${NEED}${id}`) 
 export function recordNeed(db, id, names, { why = '', step = null } = {}) {
   const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
   db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));
+  // The ticket says it too, once for each list of names, also after another machine took the run.
+  db.addEntry({ ticket: id, kind: 'note', key: `needs:${id}:${needs.join(',')}`, body: { text: `${step ? `The step ${step}` : 'A step'} needs ${names.join(', ')}, which its machine lacks${why ? `: ${String(why).slice(0, 500)}` : ''}` } });
 }
 export function dropNeeds(db, over) {
   for (const key of db.kvKeys(NEED)) {

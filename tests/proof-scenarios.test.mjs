@@ -19,7 +19,7 @@ test('the command runs every case on a scratch engine, prints one line for each,
   assert.ok(lines.slice(0, -1).every(l => l.startsWith('pass\t')));
   const names = CASES.map(c => c.name).join('\n');
   for (const want of [/locked while a build ticket/, /clock trigger/, /"ticket-done"/, /"pr-merged"/, /"ci-finished"/, /"release-published"/, /"run-ended"/, /"report-landed"/,
-    /paused work stream/, /full work stream/, /question on another line/, /not yet/, /work missing/, /cannot read/, /proof is wrong/, /edit route counts again/, /chained proof/, /checked once at the unlock/, /first miss on a chained proof/]) assert.match(names, want);
+    /paused work stream/, /past the limit of side jobs/, /question on another line/, /not yet/, /work missing/, /cannot read/, /proof is wrong/, /edit route counts again/, /chained proof/, /checked once at the unlock/, /first miss on a chained proof/]) assert.match(names, want);
 });
 
 test('breaking any one case makes the command end with no, naming that case', async () => {

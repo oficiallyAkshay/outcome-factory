@@ -13,10 +13,11 @@ import { needRow, NEED } from '../src/needs.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { jobRepos } from '../adapters/agent/remote.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT, dropWrongStays } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
+import { otherBranchPush } from '../cell/client.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -31,12 +32,9 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
-// A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
-// refuses the whole job before it starts (exit 2). The branches each such push names, other than `branch`.
-export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\s+push\b([^\n`;&|]*)/g)]
-  .flatMap(m => m[1].split(/\s+/).filter(t => t && !t.startsWith('-')).slice(1))
-  .map(spec => spec.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '').replace(/^["'<]|["'>.,]$/g, ''))
-  .filter(d => d && d !== 'HEAD' && d !== branch);
+// The job client's own brief check (cell/client.mjs), the real one: a job may push only its own branch, so a `git push` command in the
+// brief to any other branch refuses the whole job before it starts (exit 2). The fake runner below asks it too.
+const CLIENT = new URL('../cell/client.mjs', import.meta.url).href;
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
@@ -56,9 +54,9 @@ const arg = n => rest[rest.indexOf(n) + 1];
 const prompt = readFileSync(0, 'utf8');
 const unknown = (e.FAKE_UNKNOWN ?? '').split(' ').find(f => f && rest.includes(f));
 if (unknown) { log('unknown ' + unknown); process.stderr.write('[runner] unknown argument ' + unknown + '\\n'); process.exit(2); }
-const otherPushes = ${otherPushes.toString()};
-const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
-if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
+const { otherBranchPush } = await import(${JSON.stringify(CLIENT)});
+const other = arg('--branch') ? otherBranchPush(prompt, arg('--branch')) : null;
+if (other) { log('refused ' + other); process.stderr.write('usage: ' + other + '\\n'); process.exit(2); }
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
 const again = /ended done with no "commit" field/.test(prompt);
 if (again) log('again');
@@ -201,7 +199,7 @@ test('remote slots are off without a command or a count, 0 slots are not off, an
   assert.equal(remoteOf({ cmd: ['x'] }), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser'], other: [], cells: [] }, repoNeeds: {} });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data'], other: [], cells: [] }, repoNeeds: {} });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1, steps: false }).steps, undefined, 'steps: false turns them off');
   assert.equal(remoteOf({ cmd: ['/opt/bin/poolshark', 'x'], slots: 1 }).steps, undefined, 'poolshark does not take --steps: off by default');
@@ -977,7 +975,11 @@ test('a run with no repository: with a home repository it takes a remote cell an
   db.upsertTicket({ id: 'R-1', source: 'test', job: 'review', title: 'Review the outcome' });
   const total = 2;
   assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total }), 'local', 'no home: a run with no repository is local');
-  assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], home: 'r' }), total }), 'remote');
+  const homed = { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], home: 'r' }), total };
+  assert.equal(placeRun(db, db.ticket('R-1'), homed), 'local', 'an outcome review is a side job of this machine');
+  db.upsertTicket({ id: 'R-2', source: 'test', job: 'audit', title: 'Read the web' });
+  assert.equal(placeRun(db, db.ticket('R-2'), homed), 'remote', 'any other job with no repository goes there');
+  // A review that an earlier version placed there ends there.
   const w = world();
   sh(w.repo, 'fetch', '-q', 'origin'); sh(w.repo, 'remote', 'set-head', 'origin', 'main');
   assert.ok(db.startRun({ id: 'R-1#1', ticket: 'R-1', job: 'review', lane: 'x', owner: 'me' }));
@@ -1062,13 +1064,14 @@ test('a turn of the write limiter while the work comes back keeps its own words 
 // The runner refuses a brief that names a push to any branch but the ticket's (0.69.4 named a second pictures branch: every job refused).
 test('the full brief of a repository step passes the job runner\'s own check, and a run with no repository is told to push nothing', () => {
   const branch = 'of/b-cd4a8a25abc2', note = remoteNote(branch);
-  assert.deepEqual(otherPushes(note, branch), []);
+  for (const text of [note, remoteNote(branch, 60, needsNote(null, 'cells')), `${note}${commitNote(branch)}`]) assert.equal(otherBranchPush(text, branch), null);
   assert.ok([...note.matchAll(/git push origin HEAD:(\S+?)`/g)].length >= 2, 'the work and the pictures both go to the ticket branch');
-  assert.deepEqual(otherPushes(homeNote(), 'main'), []);
+  assert.equal(otherBranchPush(homeNote(), 'main'), null);
   assert.doesNotMatch(homeNote(), /git push/);
   assert.match(homeNote(), /needs a screenshot/);
   // The check itself catches what 0.69.4 sent.
-  assert.ok(otherPushes(`push them with \`git push -q -f origin "$(git commit-tree x)":refs/heads/pictures/${branch}\``, branch).length);
+  assert.match(otherBranchPush(`push them with \`git push -q -f origin "$(git commit-tree x)":refs/heads/pictures/${branch}\``, branch), /but this job may push only to/);
+  assert.match(otherBranchPush(note, 'of/other'), /push to branch of\/b-cd4a8a25abc2, but this job may push only to of\/other/, 'the pushes of the note are read');
 });
 
 test('a brief the job runner refuses: the step runs here at once, the same remote try is not made again, and the ticket is not held', async () => {
@@ -1358,7 +1361,7 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   assert.match(SAVE_EDITS('of/b-cd4a8a25abc2', 2), /\+ 60 - \$\(date \+%s\) \)\); \[ \$s -gt 60 \]/, 'a short job: at its half');
   assert.match(note, /When that commit is already there as you finish, leave it: commit and push on top of it as before/);
   assert.match(note, /Still commit and push after each part of the work/);
-  assert.deepEqual(otherPushes(note, 'of/b-cd4a8a25abc2'), [], 'a job runner takes the brief: it names no push to another branch');
+  assert.equal(otherBranchPush(note, 'of/b-cd4a8a25abc2'), null, 'a job runner takes the brief: it names no push to another branch');
   assert.doesNotMatch(remoteNote('of/b-cd4a8a25abc2'), /This job is stopped/);
   const db = open(':memory:'), remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'], timeoutMin: 120 });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 't' });

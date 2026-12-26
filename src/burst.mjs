@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 // (adapters/agent/railway.mjs). One burst at a time. It closes at `endsAt`, and none opens after it. The owner's stop
 // (`outcome-factory burst stop`) and the cost cap close it too, and it then stays stopped, over a restart of the engine too, until
 // the owner starts it again (`outcome-factory burst start`). No burst block: nothing here runs or writes.
-export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
 export const CELL_CLIENT = fileURLToPath(new URL('../cell/client.mjs', import.meta.url)); // the command of the cells from the image
 // A repository's GitHub address (adapters.repos.<name>.github) in the form a job carries it, or null for none and for any other form.

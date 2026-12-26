@@ -380,7 +380,8 @@ export function routedAgent(repos, cfg) {
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
-  const nameOf = ctx => (ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
+  // A build's last live check reads the live system, never the branch: it runs there too, so the build's worktree stays as it is.
+  const nameOf = ctx => (ctx.outputs?.due?.live ? '' : ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
   let far = remoteOf(cfg.remoteSlots), jobNeeds = {};
   return {
     name: cfg.preset ?? 'claude-code',
@@ -407,6 +408,7 @@ export function routedAgent(repos, cfg) {
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
+      if (ctx.ticket?.repo) await forRepo('').finishLocal?.({ ...ctx, ticket: { id: ctx.ticket.id }, done: true }); // the plain folder of a run that used one
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       let saved = null;
       for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;

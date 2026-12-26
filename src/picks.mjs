@@ -13,7 +13,7 @@ import { NO_CHANGE } from '../adapters/github.mjs';
 import { documentsOf, textOf } from './documents.mjs';
 import { question } from './until.mjs';
 import { brokeTitle, brokeBody } from './failure.mjs';
-import { SIDE_JOBS } from './burst.mjs';
+import { OWN_CLOCK } from './job-kinds.mjs';
 
 export const NONE = 'None of these';
 export const ELSE = 'Something else';
@@ -242,7 +242,7 @@ export async function pickRequired(adapters, ticket, runbook) {
   if (runbook?.asks === true) return 'must';
   // The role is about the ticket's own work. A side job on the ticket (its done report, the filing of its picks, a proof check)
   // writes about that work and has nothing to pick: the done report of an audit ticket failed 4 times with "no question for the owner".
-  if (SIDE_JOBS.has(runbook?.id)) return false;
+  if (OWN_CLOCK.has(runbook?.id)) return false;
   try {
     const roles = (await adapters?.tracker?.roles?.(ticket.id)) ?? [];
     return roles.includes('audit-pick') ? 'must' : isPickGated(roles) ? 'should' : false;
