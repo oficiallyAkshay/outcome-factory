@@ -1739,6 +1739,17 @@ test('slots check --unnamed counts a step sent with no named try, a try of an un
   assert.equal(checkUnnamed(db), 1, 'a day later no step was sent in the last 24 hours');
 });
 
+test('slots check --unnamed counts no try of a cell that is gone while the engine keeps its sheet', async () => {
+  const { checkUnnamed } = await import('../src/tries.mjs');
+  const db = open(':memory:', { now: () => 1e12 });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('T-1#1', 's1', { prompt: 'p' });
+  sheetsFor(db, ['cell:old']);
+  db.tryEnd(db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'cell:old', sheet: 'h-cellold' }), 'done');
+  assert.equal(checkUnnamed(db, { cells: [] }), 0, 'the cell is gone from the list of live cells; its sheet is kept');
+});
+
 test('slots check --unnamed does not count a step sent before the first try was written', async () => {
   const { checkUnnamed } = await import('../src/tries.mjs');
   let t = 1e12;

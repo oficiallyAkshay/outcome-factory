@@ -55,7 +55,8 @@ export function lackedTry(db, { run, step, ticket, machine, needs, reach, why })
 // The window starts at the first try the engine ever wrote: a step sent before that moment had no try to write, and no later work can name it.
 export function checkUnnamed(db, { cells = [], now = db.now() } = {}) {
   const since = Math.max(now - 24 * HOUR_MS, db.firstTry() ?? 0), tries = db.triesSince(since), kept = new Set(db.sheetRows().map(r => `${r.machine}\n${r.hash}`));
-  const known = new Set([ENGINE, OTHER, ...cells.map(c => cellName(c.id))]);
+  // A cell that is gone stays a known name while the engine keeps a sheet of it.
+  const known = new Set([ENGINE, OTHER, ...cells.map(c => cellName(c.id)), ...[...kept].map(k => k.split('\n')[0]).filter(m => m.startsWith('cell:'))]);
   const sent = db.sentSteps(since);
   let n = 0;
   for (const s of sent) if (!tries.some(t => t.run === s.run && t.step === s.step && t.machine && t.sheet)) n++;
