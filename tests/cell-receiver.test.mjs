@@ -451,11 +451,13 @@ test('many waiting reads hold no slot, end together at a stop, and one that hung
 	const s = await start(t, { slots: 1, callSlots: 2 });
 	const id = (await s.run('sleep')).json.jobId;
 	await using(s, [0, 1]);
-	const reads = Array.from({ length: 200 }, () => s.call(`/jobs/${id}?waitMs=20000`));
+	const ends = async n => { while (s.service.waiting().ends !== n) await new Promise(r => setTimeout(r, 5)); };
+	// In groups: a Mac refuses more than 128 connections that arrive in one instant.
+	const reads = [];
+	while (reads.length < 200) { for (let i = 0; i < 50; i++) reads.push(s.call(`/jobs/${id}?waitMs=20000`)); await ends(reads.length); }
 	const url = `http://127.0.0.1:${s.service.server.address().port}/jobs/${id}?waitMs=20000`;
 	const gone = new AbortController();
 	const left = fetch(url, { signal: gone.signal, headers: { authorization: `Bearer ${TOKEN}` } }).catch(() => 'gone');
-	const ends = async n => { while (s.service.waiting().ends !== n) await new Promise(r => setTimeout(r, 5)); };
 	await ends(201);
 	gone.abort();
 	assert.equal(await left, 'gone');
