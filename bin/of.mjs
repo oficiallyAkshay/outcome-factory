@@ -21,6 +21,7 @@ import { checkUnnamed } from '../src/tries.mjs';
 import { burstCells } from '../adapters/agent/cells.mjs';
 import { slotHolds, slotHoldsText, releaseHolds } from '../src/slot-holds.mjs';
 import { checkOldMarks } from '../src/old-marks.mjs';
+import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
@@ -1070,6 +1071,14 @@ const commands = {
     }
     if (sub === 'holds') { const rows = slotHolds(loadConfig(o.config).db); return console.log(o.json ? JSON.stringify(rows) : slotHoldsText(rows)); } // read only
     if (sub === 'check' && o.sheets) { const db = open(loadConfig(o.config).db); try { console.log(checkSheets(db)); } finally { db.close(); } return; } // src/sheets.mjs
+    if (sub === 'why' || (sub === 'check' && o.unexplained)) { // src/slot-reasons.mjs: both read the running engine, the one place that knows the free slots
+      const engine = await running();
+      if (!engine) { console.error('the engine is not running: the free slots are known only to it'); process.exit(1); }
+      const r = await fetch(`${engine.url}/api/cells${sub === 'why' ? '' : '/unexplained'}`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} });
+      if (!r.ok) { console.error(`the engine answered ${r.status}`); process.exit(1); }
+      const got = await r.json();
+      return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
+    }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !o.counts) return console.log('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --unnamed | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>]');

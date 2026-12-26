@@ -18,7 +18,7 @@ import { mayTake, pinnedOf, OTHER, RAILWAY } from './may-host.mjs';
 export { rewriteDue, burstCells, limitOf, farLost };
 // GET /api/cells `pinned` and `keptHere`: the open tickets that only the engine machine may host now, by what each lacks elsewhere,
 // worked out from mayHost at each call (src/may-host.mjs pinnedOf). keptHere counts them.
-const pinnedView = (db, remote) => { const pinned = pinnedOf(db, remote); return { keptHere: Object.fromEntries(Object.entries(pinned).map(([k, v]) => [k, v.length])), pinned }; };
+const pinnedView = (db, remote, burst) => { const pinned = pinnedOf(db, remote, { cells: !!burst }); return { keptHere: Object.fromEntries(Object.entries(pinned).map(([k, v]) => [k, v.length])), pinned }; };
 const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
 
 // The rows of a ticket that is done, cancelled or gone are dropped: its needs and its push faults. A need goes too when
@@ -236,7 +236,7 @@ export function cellView(db, { remote, total, side = SIDE_LIMIT, burst = null, h
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null, ...(backgroundOn(db, c.id)[0] && { why: `it holds the background work of ${backgroundOn(db, c.id)[0].run} until its look` }) }));
-  return { ...pinnedView(db, remote), side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { ...pinnedView(db, remote, burst), side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
     ...(noRoom && { burstNoRoomUntil: noRoom.until, burstNoRoomReason: `every Claude login of the Railway cells is near its limit, so no cell starts and no job goes there until ${noRoom.reset ? 'a login limit resets' : 'the next recheck with one cell'} (${new Date(noRoom.until).toISOString()}): ${noRoom.why}` }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };

@@ -61,6 +61,7 @@ export const lackWhy = (db, ticket, machine = OTHER, ctx = {}) => (ticket?.id ? 
 // The open tickets that only the engine machine may host now: the other machine and a Railway slot both refuse the ticket by mayHost.
 // { <what it lacks>: [{ ticket, repo, lacks, step, since }] }: a name of a need, or `lacked` for a lack an earlier try found. Worked out
 // at each call and never stored (GET /api/cells pinned). It writes nothing: no refusal row.
+// ctx.cells: the engine has Railway cells (the burst block).
 export function pinnedOf(db, remote, ctx = {}) {
   const by = {};
   if (!remote) return by;
@@ -68,8 +69,10 @@ export function pinnedOf(db, remote, ctx = {}) {
     if (!['new', 'ready', 'waiting', 'running'].includes(t.stage) || !t.job || SIDE_JOBS.has(t.job)) continue;
     const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, c = { ...ctx, remote };
     if (!mayHost(db, ENGINE, run, c).ok) continue;
-    const away = [OTHER, RAILWAY].map(m => mayHost(db, m, run, c));
-    if (away.some(a => a.ok)) continue;
+    // The machines that may take the repository at all (the settings): a ticket is pinned only when each of them refuses it.
+    const kinds = [(t.repo ? remote.repos.includes(t.repo) : !!remote.home) && OTHER, ctx.cells && t.repo && (remote.cellRepos ?? remote.repos).includes(t.repo) && RAILWAY].filter(Boolean);
+    const away = kinds.map(m => mayHost(db, m, run, c));
+    if (!away.length || away.some(a => a.ok)) continue;
     const row = needRow(db, t.id), lacks = away[0].reason;
     for (const n of away[0].need?.length ? away[0].need : ['lacked']) (by[n] ??= []).push({ ticket: t.id, repo: t.repo ?? null, lacks, step: row?.step ?? null, since: row?.at ?? null });
   }
