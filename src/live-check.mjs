@@ -7,7 +7,7 @@ import { time } from './until.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 
 export const LIVE = 'live-check', LIVE_ROUNDS = 3;
-const LIVE_TRIES = 3, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
+const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
 const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 
 // The live checks a done result hands over.
@@ -31,7 +31,7 @@ function askLive(db, ticket, live) {
 
 // What the check read, by the line number of liveDue: { value } or { unread, reason }. The answer ends the wait of the run that asked (liveAnswered).
 export function liveRead(db, ticketId, live, got) {
-  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; return { part, seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
+  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; return { part, unread: c.unread === true && c.ended !== true, seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
     db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
     db.kvDelete(PENDING + ticketId);
@@ -43,7 +43,7 @@ export function liveRead(db, ticketId, live, got) {
 export function liveFailed(db, d) {
   const tries = (d.live.tries ?? 0) + 1;
   if (tries < LIVE_TRIES) db.kv(PENDING + d.outcome, JSON.stringify({ at: d.at, lines: d.lines, live: { ...d.live, tries } }));
-  else liveRead(db, d.outcome, d.live, new Map(d.lines.map(n => [n, { unread: true, reason: `the proof check ended ${tries} times before it read anything` }])));
+  else liveRead(db, d.outcome, d.live, new Map(d.lines.map(n => [n, { unread: true, ended: true, reason: `the proof check ended ${tries} times before it read anything` }])));
 }
 
 // Does the run that asked still wait? A cancelled ticket or an ended run needs no check.
@@ -71,6 +71,14 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
   if (!rows) return waits(was);
   const bad = rows.filter(r => !r.seen);
   db.kv(`${ANSWER}${run}`, String(was.round));
+  // A check that could not be made (for example, the release it asks about is not installed yet) is no result: the build cannot fix it
+  // and was.round of it does not count toward the fail. The run looks again every 30 minutes, for a day at most.
+  const unreadKey = `${ANSWER}${run}:unread`, unread = Number(db.kv(unreadKey) ?? 0);
+  if (bad.length && bad.every(r => r.unread) && unread < UNREAD_ROUNDS) {
+    db.kv(unreadKey, String(unread + 1));
+    db.setStep(run, sid, 'waiting', { live: { ...was, round: was.round + 1 }, until: time(db.now() + UNREAD_WAIT_MS) });
+    return { state: 'waiting', step: sid };
+  }
   if (!bad.length) { db.setStep(run, sid, 'done', { live: was, saw: rows }); return null; }
   db.tx(() => {
     db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `live-check:${run}:${sid}:${was.round}`, body: { text: BACK(bad) } });
@@ -78,6 +86,6 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
     for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
   });
   const to = `${scope}${runbook.id}/${step.id}`;
-  if (was.round % LIVE_ROUNDS === 0) return { fail: `the live check did not pass ${LIVE_ROUNDS} times: ${bad.map(r => `${r.part} (${r.saw})`).join('; ')}`, step: to };
+  if ((was.round - unread) % LIVE_ROUNDS === 0) return { fail: `the live check did not pass ${LIVE_ROUNDS} times: ${bad.map(r => `${r.part} (${r.saw})`).join('; ')}`, step: to };
   return { state: 'waiting', step: to, redo: step.id };
 }
