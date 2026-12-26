@@ -189,7 +189,7 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   if (refused && !listed) {
     noteRefusal(db, runId, String(e.refused));
     if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
-    return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, ...(hereOk && { retryAt: db.now() }) });
+    return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, lacked: { reach: 'ticket', why: String(e.refused).slice(0, 300) }, ...(hereOk && { retryAt: db.now() }) }); // a refusal of the job runner is a lack of the machine, for the ticket (src/tries.mjs)
   }
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);

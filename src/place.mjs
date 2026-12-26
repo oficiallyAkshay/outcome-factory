@@ -14,6 +14,7 @@ import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { dropHolds, keptHere, pinnedHere } from '../adapters/agent/here.mjs';
 import { needsOf, lacking, mayRun, placeKind, dropNeeds, PLACES } from './needs.mjs';
+import { mayTake, OTHER, RAILWAY } from './may-host.mjs';
 
 export { rewriteDue, burstCells, limitOf, farLost };
 const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
@@ -74,9 +75,9 @@ export function remoteHold(meter, guard, now) {
 // rewrites its branch. What keeps a ticket here counts only while this machine has what the ticket needs.
 const farOk = (db, ticket, remote, longestMs, held = []) => !(longestMs > remote.timeoutMin * 60_000) && !SIDE_JOBS.has(ticket?.job)
   && (!mayRun(db, ticket, remote, 'here') || (![HERE, ...held].some(k => db.kv(`${k}${ticket?.id}`) !== null) && !rewriteDue(db, ticket?.id)));
-const otherOk = (db, ticket, remote, longestMs) => (ticket?.repo ? remote.repos.includes(ticket.repo) : !!remote["home"]) && mayRun(db, ticket, remote, 'other') && farOk(db, ticket, remote, longestMs);
+const otherOk = (db, ticket, remote, longestMs) => (ticket?.repo ? remote.repos.includes(ticket.repo) : !!remote["home"]) && mayTake(db, OTHER, ticket, remote) && farOk(db, ticket, remote, longestMs);
 // A ticket that may take a burst cell: a cell may take its repository (cellRepos; a run with no repository never does).
-const cellsOk = (db, ticket, remote, longestMs) => !!ticket?.repo && (remote.cellRepos ?? remote.repos).includes(ticket.repo) && mayRun(db, ticket, remote, 'cells') && farOk(db, ticket, remote, longestMs, [NOCELL]);
+const cellsOk = (db, ticket, remote, longestMs) => !!ticket?.repo && (remote.cellRepos ?? remote.repos).includes(ticket.repo) && mayTake(db, RAILWAY, ticket, remote) && farOk(db, ticket, remote, longestMs, [NOCELL]);
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && cellsOk(db, ticket, remote, longestMs);
 
 // Why a ticket with a need waits, in words for its card, or null: it has none, or a place that has it is free. free: the free slots of

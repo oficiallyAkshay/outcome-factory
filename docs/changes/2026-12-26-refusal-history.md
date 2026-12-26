@@ -1,0 +1,1 @@
+The engine keeps a history of refused slots (`slot_refusals`): one row for each ticket, machine and reason, with its first and last time; the last time moves at most once an hour, and nothing reads the table to decide.
