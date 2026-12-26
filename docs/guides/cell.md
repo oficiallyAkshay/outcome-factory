@@ -2,6 +2,51 @@
 
 One job receiver for every machine, kept in `cell/`. A Railway cell runs it from one published image. The kernel stays on the machine that holds the state and makes every decision; a cell only runs a job and reports.
 
+## Turn it on
+
+Cells are off until you add them to the settings. You need a Railway account, 1Password with a service account token (`OP_SERVICE_ACCOUNT_TOKEN`) for the engine, and a Claude login.
+
+1. In a Railway project, make one empty service. This is the cell service: the engine gives it the image and starts each cell as a copy of it.
+2. Give the service its variables, and the size each cell gets (2 vCPU and 4 GB is enough):
+   - `CELL_TOKEN`: a long random value that you make. The engine shows it to each cell.
+   - `CELL_CLAUDE_TOKENS`: the value that `claude setup-token` prints. For several logins, put a comma between them.
+   - `GH_TOKEN`: a GitHub token that can read and push to your repositories.
+3. Put two values in a 1Password vault: the same `CELL_TOKEN`, and a Railway API token of your account or workspace (a project token does not work).
+4. Add this to `adapters` in your `outcome-factory.json`, with your own ids and names:
+
+   ```json
+   "agent": {
+     "secretVaults": ["Builds"],
+     "remoteSlots": { "cmd": ["poolshark"], "slots": 0, "repos": ["my-private-repo"] },
+     "burst": {
+       "cells": 4,
+       "maxCells": 20,
+       "endsAt": "2027-06-30T19:00:00-04:00",
+       "maxDollarsPerHour": 2.5,
+       "railway": {
+         "project": "<project id>",
+         "environment": "<environment id>",
+         "service": "<service id>",
+         "image": { "name": "ghcr.io/<owner>/outcome-factory-cell" },
+         "token": { "vault": "Builds", "item": "Railway", "field": "token" },
+         "cellToken": { "vault": "Builds", "item": "Cell", "field": "token" }
+       }
+     }
+   }
+   ```
+
+5. Restart the engine. The next ticket that waits for a slot starts a cell. Settings, Capacity shows the limit under On Railway, and how many cells are up.
+
+What the settings mean:
+
+- `image.name` is the published image. `<owner>` is the GitHub account of this repository, in lowercase. The engine picks the version it needs.
+- `remoteSlots.repos` names the repositories whose tickets may go to a cell. The block is needed also with no second machine: with `slots` at 0, no job goes to one and `cmd` runs no job.
+- `cells` is how many run at once, and `maxCells` is the most you can set later in Settings, Capacity. Each is 4 when you leave it out, and `cells` over `maxCells` stops the start.
+- `endsAt` is when every cell stops. Set it yourself: the engine does not start with a time in the past, and with none it uses Jan 3 2027, 7 PM Eastern.
+- `maxDollarsPerHour` stops every cell when one hour costs more (5 when you leave it out), until you run `outcome-factory burst start`. A cell counts as $0.11 an hour, so 20 cells need at least 2.2.
+
+To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory burst start` starts them again. All settings and stop rules are in [burst](../reference/burst.md).
+
 ## What is in `cell/`
 
 | File | What it is |
