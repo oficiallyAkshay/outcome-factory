@@ -12,9 +12,12 @@ const IMAGE = { name: 'ghcr.io/example/cell', version: 3 };
 const provider = (s, more = {}) => railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10, image: IMAGE, ...more }, vaults: ['Builds'], reader: async () => TOKEN, wait: 1 });
 
 test('image settings: the version defaults to cell/VERSION, and upload and image exclude each other', () => {
-  assert.ok(Number.isInteger(burstOf({ railway: { ...RAILWAY, image: { name: 'x/y' } } }, 0).railway.image.version));
+  const version = v => burstOf({ railway: { ...RAILWAY, image: { name: 'x/y', ...(v !== undefined && { version: v }) } } }, 0).railway.image.version;
+  assert.match(version(), /^\d+\.\d+\.\d+$/);
+  assert.deepEqual([version(5), version('5'), version('5.1.0')], ['5', '5', '5.1.0'], 'an image from before 5.1.0 keeps its plain number, to go back to');
+  for (const bad of ['5.1', 'v5.1.0', '5.1.0-x', 'latest', '', true]) assert.throws(() => version(bad), /a version like 5\.1\.0/);
   assert.throws(() => burstOf({ railway: { ...RAILWAY, image: { name: 'x/y' }, upload: { repo: '.', paths: ['a'] } } }, 0), /upload or image, not both/);
-  assert.throws(() => burstOf({ railway: { ...RAILWAY, image: { name: 'x/y', version: 0 } } }, 0), /whole number/);
+  assert.throws(() => burstOf({ railway: { ...RAILWAY, image: { name: 'x/y', version: 0 } } }, 0), /a version like 5\.1\.0/);
 });
 
 test('a start sets the published image at the wanted version and uploads nothing', async () => {
@@ -54,6 +57,62 @@ test('one version behind still takes runs; two behind is outdated and is replace
     assert.ok(!by('c-old') || by('c-old').older, 'two behind is outdated (and replaced at once: it is idle)');
     assert.equal(db.kv('place:r-prev'), 'burst:c-prev', 'its paused run keeps its place');
     assert.ok(by('c-old')?.state !== 'up', 'the outdated cell stops, so its run is placed again');
+  } finally { await s.close(); }
+});
+
+test('a cell takes runs by the first part of its version; any other version is replaced, a quarter of the cells at a time, and its run starts again', async () => {
+  const s = await standIn();
+  try {
+    const image = { name: IMAGE.name, version: '5.1.1' };
+    const { db, burst, tick } = world({ cells: 8, maxCells: 8, railway: { ...RAILWAY, image } });
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10, image }, finish: ['paid'], vaults: ['Builds'], reader: async () => TOKEN, wait: 1 });
+    db.upsertTicket({ id: 'T-paid', source: 'test', job: 'build', intent: 'open', repo: 'paid' });
+    db.upsertTicket({ id: 'T-web', source: 'test', job: 'build', intent: 'open', repo: 'web' });
+    const run = db.run.bind(db);
+    db.run = id => id?.startsWith('r-') ? { id, state: 'running', ticket: id === 'r-e' ? 'T-paid' : 'T-web' } : run(id);
+    const cut = () => db.raw.prepare("SELECT payload FROM events WHERE type = 'cancel'").all().map(e => JSON.parse(e.payload)).map(e => { assert.equal(e.cause, 'restart'); return e.run.slice(2); }).sort();
+    const refs = { a: '5', b: '5.1.0', c: '5.1.0', d: '4', e: '4.9.2', f: '5.1.1', g: '3', h: '5.1.0' };
+    db.kv('burst:image', JSON.stringify({ good: '5.1.0', bad: null }));
+    for (const [id, ref] of Object.entries(refs)) {
+      s.services.set(id, { status: 'SUCCESS', url: `${id}.example.invalid`, n: 90 });
+      db.kv(`burst:cell:${id}`, JSON.stringify({ id, state: 'up', url: `https://${id}.example.invalid`, startedAt: db.now(), upAt: db.now(), idleSince: null, run: `r-${id}`, ref }));
+      db.kv(`place:r-${id}`, `burst:${id}`);
+    }
+    let busy = Object.keys(refs);
+    const was = db.runsIn.bind(db);
+    db.runsIn = state => state === 'running' ? busy.map(id => ({ id: `r-${id}` })) : was(state);
+    const closed = () => burstCells(db).filter(c => c.older).map(c => c.id).sort();
+    tick(1000);
+    await p.tick(db, burst);
+    assert.deepEqual(closed(), ['g'], 'no cell came up on 5.1.1 yet: only the one two behind takes none');
+    db.kv('burst:image', JSON.stringify({ good: '5.1.1', bad: null }));
+    tick(30_000);
+    await p.tick(db, burst);
+    const first = closed();
+    assert.equal(first.length, 2, 'a quarter of 8, with the one two behind');
+    assert.deepEqual(cut(), first, 'the runs on the closed cells start again, each asked once');
+    assert.ok(first.includes('g') && !first.includes('f'));
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.deepEqual(closed(), first, 'the same ones until they are gone');
+    assert.deepEqual(cut(), first);
+    assert.ok(burstCells(db).every(c => c.state === 'up'), 'a cell stops only when its run has left it');
+    busy = busy.filter(id => !first.includes(id));
+    for (const id of first) db.kvDelete(`place:r-${id}`);
+    tick(30_000);
+    await p.tick(db, burst);
+    tick(30_000);
+    await p.tick(db, burst);
+    assert.ok(first.every(id => burstCells(db).find(c => c.id === id)?.state !== 'up'), 'free, they are stopped');
+    assert.ok(closed().some(id => !first.includes(id) && id !== 'f'), 'and the next ones follow');
+    for (let i = 0; i < 6; i++) {
+      busy = busy.filter(id => !cut().includes(id));
+      for (const id of cut()) db.kvDelete(`place:r-${id}`);
+      tick(30_000);
+      await p.tick(db, burst);
+    }
+    assert.deepEqual(cut(), ['a', 'b', 'c', 'd', 'g', 'h'], 'all but the wanted version and the run whose work must not be cut');
+    assert.equal(burstCells(db).find(c => c.id === 'e').state, 'up');
   } finally { await s.close(); }
 });
 
