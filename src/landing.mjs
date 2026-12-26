@@ -154,13 +154,13 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
     if (next) { pr = next.number; p = await read(pr) ?? p; }
     // The branch tip is the head of a merged pull request the engine already counted: main holds this work, though a later change to the same
     // files can make a merge of the branch look like a change (a squash merge, then main moved on).
-    else if (pr === null && head) held = facts.prs.some(x => merged(x) && x.head === head);
+    else if (head) held = facts.prs.some(x => merged(x) && x.head === head);
   }
   if (pr === null) return !held && !claims && (await differs()) ? { on: 'none', branch } : { on: 'nothing', branch };
   const found = { pr, p, branch };
   if (p.state === 'merged') {
     // Commits made after the merge are work main lacks: they need a pull request of their own.
-    if (!tip || !p.head || tip === p.head || await Promise.resolve(hub.holds?.(tip, p.head)).catch(() => false) || !(await differs())) return { on: 'merged', ...found };
+    if (held || !tip || !p.head || tip === p.head || await Promise.resolve(hub.holds?.(tip, p.head)).catch(() => false) || !(await differs())) return { on: 'merged', ...found };
     return { on: 'none', branch, after: pr };
   }
   if (p.state !== 'open') return (await differs()) ? { on: 'closed', ...found } : { on: 'nothing', ...found };
