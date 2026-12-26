@@ -14,7 +14,7 @@ A `command` source: run its `command` as written, on the `readOn` machine. The `
 
 A count needs something to count. When the source names a set that is not there or holds nothing to look at (a ticket with no child issues, a list that was never written), give an unread check-in that says so, never 0.
 
-A proof with `"live": true` is the last check of a build whose change is merged. Its `question` says where to look on this machine and what must be there: look at the live system itself (open the app, read the live board), never at the code or at what the build said. Give 1 when you saw it and 0 when it is not so, with what you saw in `saw`; when you could not look, give an unread check-in with the reason.
+A proof whose `live` is true is the last check of a build whose change is merged. Its `question` says where to look on this machine and what must be there: look at the live system itself (open the app, read the live board), never at the code or at what the build said. Give 1 when you saw it and 0 when it is not so, with what you saw in `saw`; when you could not look, give an unread check-in with the reason.
 
 Read each source now. One check-in is the value at the source's newest data point (for a time between events, the newest such time), never the worst, the sum or the average of a period. `made` is the time of that data point, not when you read it.
 
