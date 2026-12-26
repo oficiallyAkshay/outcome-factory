@@ -308,10 +308,13 @@ function requiredEnd(c) {
   return GO;
 }
 
-// A report whose "gate" field says fail never closes with its findings dropped: after the send-back above, one with no findings fails the step.
-// A report that names its open work in `leftOut` drops nothing: the undone check files, or waits for, each part (the same rule as gateAgree).
+// A report whose "gate" field says fail with no finding and no open work, after the send-backs above, has nothing to ask or file. It is
+// no engine fault and no question: the build's own words are kept as a note on the ticket and the step ends. The later checks of the
+// job (the checks on the pull request, the done check) still judge the work.
 function gateNoFindings(c) {
-  return bareGateFail(c) && !declaresNoFindings(c.out) && !undoneEntries(c.out).length ? fail(fatal('the build says its gate failed and names no finding to ask or file', { shape: true, faultCause: 'gate-no-findings' })) : GO;
+  if (!bareGateFail(c) || declaresNoFindings(c.out) || undoneEntries(c.out).length) return GO;
+  note(c, `gate-no-findings:${c.run}:${c.step.id}`, `The build said its gate failed and named no finding to ask or file. ${String(c.out?.result ?? '').replace(/\s+/g, ' ').slice(0, 400)}`.trim());
+  return GO;
 }
 
 // A plain "no findings" is recorded, so the card shows why the audit ended with no question (never a silent done).

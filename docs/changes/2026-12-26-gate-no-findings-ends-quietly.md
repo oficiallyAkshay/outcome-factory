@@ -1,0 +1,1 @@
+A build that says its gate failed but names no finding and no open work no longer stops the run with an engine fault: the engine keeps the build's words as a note on the ticket and the step ends, and the later checks judge the work.

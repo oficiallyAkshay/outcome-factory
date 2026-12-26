@@ -201,15 +201,17 @@ test('requiredEnd: an audit with nothing to ask and no plain "no findings" fails
   assert.equal(should.db.entries('T-1', 'note').length, 1);
 });
 
-test('gateNoFindings: a failed gate that names no finding fails the step', () => {
-  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail' } }).c).fail.shape, true);
+test('gateNoFindings: a failed gate that names no finding ends without a fault or a question and leaves a note', () => {
+  const m = mk({ out: { status: 'done', gate: 'fail', result: 'checks red' } });
+  assert.deepEqual(entry('gateNoFindings')(m.c), GO);
+  assert.match(m.db.entries('T-1', 'note').at(-1).body.text, /named no finding.*checks red/);
   assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c), GO);
 });
 
 test('gateNoFindings: a failed gate whose open work is in leftOut goes on to the undone check, in a redo too', () => {
   const out = { status: 'done', gate: 'fail', leftOut: [{ part: 'carry on with the merge', state: 'own' }] };
   assert.deepEqual(entry('gateNoFindings')(mk({ out }).c), GO);
-  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', leftOut: [] } }).c).fail.shape, true);
+  assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', leftOut: [] } }).c), GO);
 });
 
 test('noFindingsNote: a plain "no findings" is noted', () => {
