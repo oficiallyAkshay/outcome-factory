@@ -503,13 +503,15 @@ export function createController(db0, cfg) {
       const r = db.run(id);
       if (!r || live.has(id) || n >= max) continue;
       const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
-      if (!prior && ENDED_RUN.includes(r.state)) continue; // an ended run that never saved is the sweep's
+      // An ended run the sweep has yet to look at is the sweep's (its own save names the cause); one it passed with no whole save is saved here.
+      if (!prior && ENDED_RUN.includes(r.state) && (unswept.has(id) || (r.ended ?? 0) >= Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')))) continue;
       n++;
       try {
         const ended = ENDED_RUN.includes(r.state);
         let fresh = ended ? null : await bound(adapters.agent.save({ run: id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }));
         if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = prior ? { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true } : NOTHING;
-        recordSaved(r, fresh, c.body.reason);
+        // An ended run with no earlier whole save: its finished:<run> result, else an empty whole save (recordSaved).
+        recordSaved(r, ended && !prior ? null : fresh, c.body.reason);
       } catch (e) { log(`${id} save after its stop failed: ${e.message ?? e}`); }
     }
   }
@@ -522,7 +524,7 @@ export function createController(db0, cfg) {
     const runs = new Map(db.runsEndedSince(since).map(r => [r.id, r]));
     for (const id of unswept) { const r = db.run(id); if (r) runs.set(id, r); }
     for (const r of runs.values()) {
-      if (live.has(r.id)) continue;
+      if (live.has(r.id)) { unswept.add(r.id); continue; } // a run cancelled inside its job is still live here: look again, never move swept_at past it
       if (db.now() < (sweepLater.get(r.id)?.at ?? 0)) { unswept.add(r.id); continue; }
       try { recordSaved(r, await bound(adapters.agent.finish({ run: r.id, db: db0, done: r.state === 'done', ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }))); db.clearAlarm(`saved:${r.id}`); unswept.delete(r.id); sweepLater.delete(r.id); }
       catch (e) {
