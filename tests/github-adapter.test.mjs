@@ -97,3 +97,11 @@ test('mergeIfReady names what blocks a pull request the host calls blocked: a mi
   assert.match(said, /the host says blocked/);
   assert.match(said, /need 1 approving review, and it has 0/);
 });
+
+test('mergeIfReady names a required check that is red on the head and on main too: the host holds the merge, the engine does not count it', async () => {
+  const rules = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'gate' }] } }];
+  const red = path => (/check-runs/.test(path) ? { check_runs: [done('gate', 'failure')] } : /pulls\/7$/.test(path) ? pull({ mergeable_state: 'blocked' }) : /rules\/branches/.test(path) ? rules : green(path));
+  const said = await hub(red).g.mergeIfReady(7);
+  assert.match(said, /the host says blocked/);
+  assert.match(said, /required check gate is red on the head/);
+});
