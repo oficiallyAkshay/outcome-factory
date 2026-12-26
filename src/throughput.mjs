@@ -91,7 +91,7 @@ export function plan(tickets, { asking = new Set(), lanes = [], pools = [], tota
 
   const streams = lanes.map(l => {
     const here = t => streamOf(t) === l.id, mine = alone.filter(here), more = freed.filter(here);
-    const base = { id: l.id, slots: l.slots, used: used[l.id] ?? 0 };
+    const base = { id: l.id, ...(l.name && { name: l.name }), slots: l.slots, used: used[l.id] ?? 0 };
     // A paused workstream shows what it would run on its own slots.
     if (l.off) {
       const list = work.filter(t => here(t) && !asking.has(t.id) && !stuck(t, true)), h = l.slots ? sum(list) / l.slots : 0;
