@@ -647,7 +647,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   if (looks) return looks;
   // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
   const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
-  if (live?.fail) return failStep(db, run, live.step, new Error(live.fail), rules.classes);
+  if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
   return live ?? { state: 'done', outputs };
 }
 

@@ -40,6 +40,7 @@ export const RAISED = {
   'filing-owed': 'A build ended done with tickets owed and none filed, again after its send-back',
   'gate-no-findings': 'A build said its gate failed and named no finding to ask or file',
   'stuck': 'The ticket looked again and again at the same open part of its own and made no progress',
+  'live-check-failed': 'The last live check of a merged change was made on the live system three times and did not pass, so the live system itself does not hold the result yet',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
