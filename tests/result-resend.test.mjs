@@ -148,3 +148,13 @@ test('a walkthrough given as plain texts is read as steps with a text, with no r
   assert.equal(parseResult('RESULT: {"status":"done","steps":"none, the menu bar"}').steps, 'none, the menu bar');
   assert.throws(() => parseResult('RESULT: {"status":"done","steps":[7]}'), /steps\[0\]/);
 });
+
+// A build gave "no RESULT line" after every resend: its answer held the result object in a form the line reader did not take.
+test('a result object that sits in a fence, after words or after a RESULT with no colon is read', () => {
+  const obj = '{"status":"done","result":"ok {braces} inside","leftOut":[]}';
+  for (const text of [`Done.\n\`\`\`json\n${JSON.stringify(JSON.parse(obj), null, 1)}\n\`\`\``, `All good. ${obj}`, `[RESULT] ${obj}`, `RESULT = ${obj}`, `RESULT:\n${obj}`]) {
+    assert.equal(parseResult(text, { build: true }).result, 'ok {braces} inside', text);
+  }
+  assert.throws(() => parseResult('Done, nothing to send.'), /no RESULT line/);
+  assert.throws(() => parseResult('All good. {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
+});

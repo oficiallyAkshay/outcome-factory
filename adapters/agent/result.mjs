@@ -62,7 +62,39 @@ export function leftOutFault(r, build = false) {
 
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
-export function parseResult(text, { build = false } = {}) {
+// The last whole {...} object of a text that carries a status of the contract, wherever it sits: after words, in a fence, over several
+// lines, after a RESULT that is not followed by a colon. A build gave "no RESULT line" after every resend with its line in such a form.
+function lastResultObject(text) {
+  let found;
+  for (let at = text.indexOf('{'); at >= 0; at = text.indexOf('{', at + 1)) {
+    let depth = 0, str = false, esc = false;
+    for (let i = at; i < text.length; i++) {
+      const c = text[i];
+      if (str) { if (esc) esc = false; else if (c === '\\') esc = true; else if (c === '"') str = false; continue; }
+      if (c === '"') str = true;
+      else if (c === '{') depth++;
+      else if (c === '}' && --depth === 0) {
+        try { if (BARE.has(JSON.parse(text.slice(at, i + 1))?.status)) found = text.slice(at, i + 1); } catch {}
+        break;
+      }
+    }
+  }
+  return found;
+}
+
+export function parseResult(text, opts = {}) {
+  try { return parseLines(text, opts); }
+  catch (e) {
+    if (!/^(agent gave no RESULT line|RESULT line is not JSON)/.test(e.message)) throw e;
+    const obj = lastResultObject(String(text));
+    if (!obj) throw e;
+    const got = readAt([`RESULT: ${obj}`], 0, 1), fault = leftOutFault(got, opts.build === true);
+    if (fault) throw new Error(`invalid result: ${fault}`);
+    return got;
+  }
+}
+
+function parseLines(text, { build = false } = {}) {
   // A line the agent decorated (a code fence's backticks, bold, a bullet, a quote mark, or words before it) still holds the line:
   // OSS-4352 (step review/review) gave "no RESULT line" after every resend while its answer carried the line in such a form.
   const lines = String(text).split('\n').map(l => l.replace(/^\s*(?:[>*\-`#]+\s*)*\**RESULT:?\**:?\s*(?=\{|\S)/i, m => /RESULT/i.test(m) ? 'RESULT: ' : m).replace(/^(.*\S)\s+(RESULT:\s*\{.*)$/, '$2').replace(/`+\s*$/, m => /\{/.test(l) ? '' : m));
