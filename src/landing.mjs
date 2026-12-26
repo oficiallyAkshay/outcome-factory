@@ -12,8 +12,10 @@ import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
 import { OUTCOME } from '../scripts/pr-kind.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
+import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands } from './landing-step.mjs';
 
-const CHECK = 'github.pr.merged';
+export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands };
+
 // What an agent that waited about 90 minutes for its checks ends with ("waitsFor"): the run goes on to the check, which starts it again.
 export const MERGE_WAIT = 'merge';
 // Checks that still run send the agent back at once, then at most this often, so an agent that ends its turn at once cannot loop.
@@ -21,12 +23,6 @@ export const STILL_RUNS_MS = 15 * 60_000;
 
 // ---- The runbook ------------------------------------------------------------------------------------------------------------
 export const landingWait = runbook => runbook?.steps?.find(s => s.until === CHECK) ?? null;
-// The later step that takes this step's work to main: the check of the landing, or the push of an older runbook. Null when none
-// follows, so the step's work goes nowhere.
-export const landsLater = (runbook, step) => {
-  const at = runbook?.steps?.findIndex(s => s.id === step?.id) ?? -1;
-  return runbook?.steps?.slice(at + 1).find(s => s.run === 'github.push' || s.until === CHECK) ?? null;
-};
 // The agent step the check sends unfinished work back to: the one it names, else the last agent step before it.
 export const landerOf = (runbook, wait = landingWait(runbook)) => {
   const id = wait && (wait.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(wait)).findLast(s => s.kind === 'agent')?.id);
@@ -43,14 +39,11 @@ export function needsLook(db, ticket) {
 }
 
 // ---- The texts --------------------------------------------------------------------------------------------------------------
-export const LAND_MARK = 'Land the work yourself, in this turn';
-export const LAND_END = 'None of this is a question to the owner.';
 export const HOLD_MARK = 'Commit the work and end: do not land it yet';
 
 const PAGE_FIRST = 'First look at your own change: when it touches a page, a style or a drawn file, commit and end without a push. A fresh agent reviews the page, and you are started again to land it.';
 
 // The least time of a step that lands its work, and how long it waits for checks in it before it ends its turn.
-export const LAND_LIMIT_MS = 2 * 60 * 60_000;
 export const waitMinutes = (agent, step = {}) => {
   const limit = agent?.limitMs?.({ ...step, lands: true });
   return limit > 0 ? Math.max(10, Math.min(90, Math.floor(limit * 0.75 / 60_000))) : 90;
@@ -70,8 +63,6 @@ End with "done" only when the pull request says MERGED, when it is closed becaus
 export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
 const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
 
-// A step that only lands what an earlier step built: its result is no build of its own.
-export const onlyLands = step => step?.when === 'github.unlanded';
 
 const LANDS = 'land:';
 // Set once the work passed every look before the landing: from then on each start of the agent lands.
