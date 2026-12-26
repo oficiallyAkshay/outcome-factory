@@ -108,7 +108,7 @@ test('a wait an older engine stored for a red main, or for a file main changed t
     await w.settle(); w.later(MIN); await w.settle();
     woke(w);
     const run = w.db.runsIn('waiting').find(r => w.db.pr(r.id) === 101), held = w.db.waitingStep(run.id);
-    w.db.setStep(run.id, held.step ?? 'merged', 'waiting', { ...held.output, said: { pr: 101, ...said } });
+    w.db.setStep(run.id, held.id, 'waiting', { ...held.output, said: { pr: 101, ...said } });
     w.later(MIN / 2); await w.settle();
     assert.deepEqual([...new Set(woke(w))], [101], JSON.stringify(said));
   }

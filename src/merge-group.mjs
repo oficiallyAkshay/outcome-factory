@@ -38,10 +38,11 @@ export async function groupTurn(db, hub, run, ticket, { behind }) {
   // A group an engine before this one made in a repository that does not ask for branches up to date: each of its pull requests passed
   // its own checks, so the group ends and each merges by itself.
   if (st?.strict === false) {
-    for (const s of st.queue) if (s.group) await hub.groupClose?.(s.group);
-    write(db, key, null);
-    wake(db, st.runs);
+    const { queue, runs } = st;
     st = null;
+    write(db, key, null); // before the closes, so that another of its runs that looks meanwhile finds no group
+    wake(db, runs);
+    for (const s of queue) if (s.group) await hub.groupClose?.(s.group);
   }
   if (st && !st.runs.includes(run)) return null; // left out: it goes on in the usual way
   if (!st) {

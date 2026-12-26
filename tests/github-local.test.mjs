@@ -293,8 +293,8 @@ const lookApi = (open, more = () => undefined) => path => more(path) ?? (/pulls\
 test('a fetch that fails leaves a conflict unknown: the last answer stands, the signature stays, and the next look finds it', async t => {
   const w = world(t);
   const head = w.pull(7, { 'a.txt': `${lines}\nmine`, 'b.txt': 'mine' });
-  let broken = false;
-  const api = lookApi([{ number: 7, ...pr(head), auto_merge: {} }]), hosts = [];
+  let broken = false, merges = true; // merges: what the host says
+  const api = lookApi([{ number: 7, ...pr(head), auto_merge: {} }], path => (/pulls\/7$/.test(path) ? { ...pr(head), mergeable: merges } : undefined)), hosts = [];
   const run = async (cmd, args, opts) => {
     if (cmd === 'git') { if (broken && args[0] === 'fetch') throw new Error('git exited 128: could not read from remote'); return exec(cmd, args, opts); }
     const path = args.find(a => a.startsWith('repos/'));
@@ -322,6 +322,7 @@ test('a fetch that fails leaves a conflict unknown: the last answer stands, the 
   assert.equal(found.conflict, true);
   assert.notEqual(found.signature, first.signature);
   elsewhere('c.txt', 'c'.repeat(3));
+  merges = false;
   broken = true; hosts.length = 0;
   const later = [await look(), await look()];
   assert.deepEqual(later.map(p => [p.signature, p.conflict]), [[found.signature, true], [found.signature, true]], 'the answer known before stands');
