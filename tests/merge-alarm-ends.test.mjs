@@ -10,3 +10,10 @@ test('the old merge alarms clear, and every other alarm stays', () => {
   clearOldMergeAlarms(db);
   assert.deepEqual(db.alarms().map(a => a.key).sort(), ['held-other', 'stuck:E-1']);
 });
+
+test('an old merge alarm goes with its history, so its clear is no recovery for the repeat rule', () => {
+  const db = open(':memory:');
+  db.alarm({ key: 'merge-stuck:E-1', ticket: 'E-1', text: 'pull request 5 has not merged', cause: 'held' });
+  clearOldMergeAlarms(db);
+  assert.equal(db.alarmRows().filter(r => r.key === 'merge-stuck:E-1').length, 0);
+});

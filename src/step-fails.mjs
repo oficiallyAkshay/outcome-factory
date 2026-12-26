@@ -109,5 +109,6 @@ export function releaseOldLookHolds(db) {
 // The alarms of the merges an older engine made: nothing raises or clears them now, so the first tick takes them away.
 const OLD_MERGE_ALARM = /^(?:merge-stuck|rearm|behind|held|disarm|disarmfail|disarmwait):|^engine:config:github-merge-pool$/;
 export function clearOldMergeAlarms(db) {
-  for (const a of db.alarms()) if (OLD_MERGE_ALARM.test(a.key)) db.clearAlarm(a.key);
+  // The rows go with their history: a clear would count as a recovery, and three of them file the fix ticket of a cause nothing raises.
+  for (const a of db.alarmRows()) if (OLD_MERGE_ALARM.test(a.key)) db.dropAlarms(a.key);
 }
