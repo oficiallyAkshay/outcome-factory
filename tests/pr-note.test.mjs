@@ -8,7 +8,7 @@ import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { builtins } from '../src/steps.mjs';
+import { LAND, landingText } from '../src/landing.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { noteOf, noteGap, stepsOf } from '../scripts/pr-kind.mjs';
 
@@ -92,28 +92,16 @@ test('a fix passes with no note', () => {
   assert.deepEqual(gate('Closes T-1\n\nKind: fix'), { code: 0, out: 'kind: fix\n' });
 });
 
-test('the build result carries the note and the engine writes it into the feature pull request it opens', async () => {
+test('the build result carries the note, and the agent that lands the work is told to write its lines into the pull request', () => {
   const r = parseResult('RESULT: {"status":"done","result":"r","prKind":"feature","note":"Export a board as CSV","picture":".github/notes/x.svg"}');
   assert.equal(r.note, 'Export a board as CSV');
-  assert.match(CONTRACT, /"note"/);
+  assert.equal(parseResult('RESULT: {"status":"done","result":"r","prKind":"feature","title":"Export a board","note":"Export a board as CSV","motion":"a.gif"}').title, 'Export a board');
+  for (const field of [/"note"/, /"picture"/, /"title" \(2 to 6 words/, /"noNote"/]) assert.match(CONTRACT, field);
   assert.doesNotMatch(CONTRACT, /"motion"|"still"|"motionFailed"/, 'the contract asks for no motion or still');
-  const db = open();
-  db.upsertTicket({ id: 'T-1', source: 'local', job: 'build', title: 'Add export' });
-  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
-  // A note the gate check would refuse (an older result: a motion, no drawn picture) opens no pull request: it goes back to the build.
-  await assert.rejects(code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {},
-    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV', motion: '.github/notes/export.gif' } } }),
-  e => /no drawn picture/.test(e.sendBack));
-  assert.equal(body, undefined, 'no pull request took the refused note');
-  const steps = [{ target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }];
-  const drawn = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps })}`);
-  assert.match(CONTRACT, /"picture"/);
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), step: {}, outputs: { make: { ...drawn, motion: '.github/notes/stop.gif' } } });
-  assert.doesNotMatch(body, /Motion|\.gif/, 'an older result\'s motion is not written');
-  assert.match(body, /\nPicture: \.github\/notes\/stop\.svg\nSteps: \[\{"target":"\.tbtn\.gsign","text":"Pick Stop sign\.","until":"click"\}\]\n/);
-  assert.equal(noteGap(body), null, 'a drawn picture and its steps pass the gate check');
+  const land = LAND({ branch: 'of/T-1' });
+  for (const line of ['`Kind: feature`', '`Title:`', '`Note:`', '`Picture:`', '`Steps:`', '`No note: <why>`']) assert.ok(land.includes(line), line);
+  assert.match(land, /update the open one of this branch with `gh pr edit`/, 'a changed note reaches the pull request');
+  assert.doesNotMatch(land, /Motion|Still:/);
 });
 
 test('the build runbook tells the agent to write the note and draw its picture and steps when it marks a pull request feature, and asks for no motion', () => {
@@ -235,34 +223,16 @@ test('the note check refuses a note on a change only a developer feels; that fea
   assert.match(noteGap('Kind: feature\nNo note: x\nNote: Read the runs from /api/runs\nMotion: a.gif'), /Rule/, 'a note given beside "No note" is still checked');
 });
 
-test('the engine writes the title, and "No note" for a developer-only feature, into the pull request it opens', async () => {
+test('a feature under an outcome is told to name it on an "Outcome:" line, so the release holds its note; none under the fix outcome or with no outcome', () => {
   const db = open();
-  db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Add a route' });
-  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/13'; } } });
-  await code['github.pr.open']({ db, run: 'T-2#1', ticket: db.ticket('T-2'), step: {},
-    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', noNote: 'a new API route' } } });
-  assert.match(body, /\nNo note: a new API route\n\nKind: feature$/);
-  assert.equal(noteGap(body), null);
-  assert.equal(parseResult('RESULT: {"status":"done","result":"r","prKind":"feature","title":"Export a board","note":"Export a board as CSV","motion":"a.gif"}').title, 'Export a board');
-  assert.match(CONTRACT, /"title" \(2 to 6 words/);
-  assert.match(CONTRACT, /"noNote"/);
-});
-
-test('a feature under an outcome names it on an "Outcome:" line, so the release holds its note; none under the fix outcome or with no outcome', async () => {
-  let t = 1_000_000_000_000;
-  const db = open(':memory:', { now: () => (t += 5 * 60_000) }); // each pull request at its turn (src/pr-limit.mjs)
   for (const [id, parent] of [['OSS-10', null], ['OSS-11', 'OSS-10'], ['OSS-12', 'OSS-11'], ['OSS-20', null], ['OSS-21', 'OSS-20'], ['OSS-30', null]])
     db.upsertTicket({ id, source: 'local', job: 'build', title: id, ...(parent && { parent }) });
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/14'; } } }, { filing: { alarms: { under: 'OSS-20' } } });
-  const make = { status: 'done', result: 'r', prKind: 'feature', title: 'Stop work at a card', note: 'Stop work at a card and every card after it', picture: '.github/notes/stop.svg', steps: [{ target: '.oc-card', text: 'See the card.' }] };
-  const bodyOf = async id => { db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); await code['github.pr.open']({ db, run: `${id}#1`, ticket: db.ticket(id), step: {}, outputs: { make } }); return body; };
-  assert.match(await bodyOf('OSS-12'), /\nOutcome: OSS-10\n\nKind: feature$/);
-  assert.equal(noteGap(body), null);
-  assert.doesNotMatch(await bodyOf('OSS-21'), /Outcome:/, 'the standing fix outcome never closes');
-  assert.doesNotMatch(await bodyOf('OSS-30'), /Outcome:/, 'a ticket with no outcome');
+  const make = { id: 'make', kind: 'agent' };
+  const runbook = { id: 'build', steps: [make, { id: 'landed', kind: 'wait', until: 'github.pr.merged' }] };
+  const told = id => landingText(db, { runbook, step: make, ticket: db.ticket(id), run: `${id}#1`, rules: { filing: { alarms: { under: 'OSS-20' } } }, branch: `of/${id}` });
+  assert.match(told('OSS-12'), /`Outcome: OSS-10`/);
+  assert.doesNotMatch(told('OSS-21'), /Outcome:/, 'the standing fix outcome never closes');
+  assert.doesNotMatch(told('OSS-30'), /Outcome:/, 'a ticket with no outcome');
 });
 
 // A control outside the app window (the menu bar) has no step to mark: "Steps: none, <where the control is>".
@@ -279,17 +249,4 @@ test('"Steps: none" with no place, a place the sentence does not name, and a mis
   assert.match(noteGap(OUTSIDE('in the dock')), /does not say where/);
   assert.match(noteGap(OUTSIDE('in the menu bar').replace(/Steps:.*\n/, '')), /no walkthrough/);
   assert.equal(gate(OUTSIDE('in the dock')).code, 1);
-});
-
-test('after the send-backs are spent, a note that a cut mends but that still has no picture opens as a feature with no note', async () => {
-  const db = open();
-  db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Add export' });
-  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
-  for (const n of [1, 2]) db.addEntry({ ticket: 'T-2', kind: 'instruction', key: `redo:T-2#1:build/pr:${n}`, body: { text: 'again' } });
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/13'; } } });
-  await code['github.pr.open']({ db, run: 'T-2#1', key: 'T-2#1:build/pr', ticket: db.ticket('T-2'), step: { id: 'pr' },
-    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV. It opens in any spreadsheet.' } } });
-  assert.match(body, /\nNo note: /);
-  assert.equal(noteGap(body), null, 'the gate takes it as a change only a developer feels');
 });
