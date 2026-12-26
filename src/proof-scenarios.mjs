@@ -26,7 +26,7 @@ const expect = (ok, what) => { if (!ok) throw new Miss(what); };
 // A scratch engine: open outcomes `ids`, each with `lines` (Done-when texts, keyed) and their typed `proofs` (by line), each line served
 // by a finished build ticket and judged at wait by its review. The stub agent answers the read step with `read(a, n)` (fields for each due proof, by line) and the why
 // step with `why(a, n)`; `hold` keeps each answer until it is released. `slots` 0 is a paused work stream.
-export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true, proofRead } = {}) {
+export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], proofs = { 1: typed() }, slots = 2, sideJobs = undefined, read = () => ({ value: 0 }), why = () => [], hold = false, clock = { now: T0 }, file = ':memory:', seed = true, proofRead } = {}) {
   const db = open(file, { now: () => clock.now });
   for (const id of seed ? ids : []) {
     db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: `Goal ${id}`, body: `## Done when\n${lines.map(t => `- ${t}`).join('\n')}` });
@@ -50,7 +50,7 @@ export function scratch({ ids = ['G'], lines = ['Posts have 3 reads [reads]'], p
     },
   };
   const { code, waits } = builtins(adapters);
-  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots: Math.max(slots, 1), sideJobs, runbooks: { [PROOF_JOB]: structuredClone(PROOF_RUNBOOK), review: REVIEW }, code, waits: { ...waits, never: async () => false }, adapters, log: t => said.push(t) });
   const pass = async (n = 3) => { for (let i = 0; i < n; i++) { await c.tick(); if (!hold) await c.settle(); } };
   const later = async ms => { clock.now += ms; await pass(); };
   const release = async () => { while (!waiting.length) await sleep(1); waiting.splice(0).forEach(ok => ok()); await c.settle(); };
@@ -125,19 +125,19 @@ export const CASES = [
       expect(w.db.checkIns('G', 1).map(x => x.skipped).join() === 'stream paused', 'no "skipped: stream paused" check-in');
       return w;
     } },
-  { name: 'a full work stream queues the check, and it starts when a slot frees',
+  { name: 'past the limit of side jobs a check is queued, and it starts when one ends',
     async run(make) {
-      const w = make({ ids: ['G', 'H'], slots: 1, hold: true, read: () => ({ value: 5 }) });
+      const w = make({ ids: ['G', 'H'], sideJobs: 2, hold: true, read: () => ({ value: 5 }) });
       const checks = id => w.db.runsOf(id).filter(r => r.job === PROOF_JOB).length;
       await w.pass();
       w.clock.now += HOUR;
       await w.pass(2);
-      expect(checks('G') + checks('H') === 1, 'one slot did not hold one check');
+      expect(checks('G') + checks('H') === 1, 'the limit did not hold one check');
       const queued = checks('G') ? 'H' : 'G';
       expect(w.db.checkIns(queued, 1).length === 0, 'the queued check was skipped, not queued');
       await w.release();
       await w.c.tick();
-      expect(checks(queued) === 1, 'the queued check did not start in the freed slot');
+      expect(checks(queued) === 1, 'the queued check did not start when one ended');
       await w.release();
       expect(w.db.checkIns(queued, 1)[0]?.value === 5, 'the queued check was not counted');
       return w;
