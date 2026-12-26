@@ -1035,6 +1035,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); await mirrorPacked(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
       return copy;
     },
+    // Gives the empty pages of the file back to the disk (VACUUM) when more than half of it is empty. Meant for an engine start,
+    // before any job runs. It skips, and says why, when a job is open or the disk lacks room for the rewrite, and it takes a
+    // snapshot first. Returns { done, why, before, after }.
+    shrinkQuiet: async ({ free = () => Infinity, log: say = log } = {}) => {
+      if (path === ':memory:') return { done: false, why: 'in memory' };
+      const size = statSync(path).size, [pages, empty] = ['page_count', 'freelist_count'].map(k => Object.values(db.prepare(`PRAGMA ${k}`).get())[0]);
+      const skip = why => { say(`shrink skipped: ${why}`); return { done: false, why, before: size }; };
+      if (!pages || empty * 2 <= pages) return { done: false, why: 'not half empty', before: size };
+      const open = db.prepare(`SELECT count(*) n FROM runs WHERE state IN (${OPEN})`).get().n;
+      if (open) return skip(`${open} job${open === 1 ? ' is' : 's are'} open`);
+      const need = 2 * (size - empty * (size / pages)) + 64e6, room = free(); // the same room the manual `files shrink` asks for
+      if (room < need) return skip(`too little free disk space (${(room / 2 ** 30).toFixed(2)} GB free, ${(need / 2 ** 30).toFixed(2)} GB needed)`);
+      try { await api.snapshot(); } catch (e) { return skip(`no snapshot was taken (${e.message})`); }
+      try { files.shrink(); } catch (e) { return skip(`the rewrite failed (${e.message})`); }
+      const after = statSync(path).size;
+      say(`shrink: the database file went from ${(size / 2 ** 20).toFixed(0)} MB to ${(after / 2 ** 20).toFixed(0)} MB`);
+      return { done: true, before: size, after };
+    },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
     wake: () => bus.emit('event'),
@@ -1889,7 +1907,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const { putBlob, recordInputs } = h;
       h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
       h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
-      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink']) delete h[m]; // the engine's and the command line's, never a job's
+      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink', 'shrinkQuiet']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;

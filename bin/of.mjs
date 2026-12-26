@@ -19,7 +19,7 @@ import { checkSheets } from '../src/sheets.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
 import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
-import { createController, verdictFiles } from '../src/controller.mjs';
+import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { createApi } from '../src/api.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
@@ -423,6 +423,7 @@ const commands = {
     let b;
     try { b = await boot({ check: true }); } catch (e) { faults.crashed(e); throw e; }
     b.faults = faults;
+    try { await b.db.shrinkQuiet({ free: () => freeBytes(dirname(resolve(b.cfg.db))), log: m => console.log(new Date().toISOString(), m) }); } catch (e) { console.error(`shrink: ${e.message}`); } // before any job starts: no job holds the file open
     // The one maker of GitHub calls on this machine: job processes ask it over a socket beside the database. Named in the
     // environment before the first job starts. A socket that cannot be made leaves each job to make its own calls.
     process.env[SOCKET_ENV] = socketPathFor(b.cfg.db);
