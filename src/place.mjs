@@ -5,17 +5,17 @@
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 // A run goes only to a place that has what its ticket needs (src/needs.mjs mayRun).
 import { OPEN_RUN } from './stage.mjs';
-import { workingRuns, cancelled } from './router.mjs';
+import { workingRuns, sideRuns, cancelled, GOES } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, BOUND } from '../adapters/agent/remote.mjs';
 import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
-import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
+import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
+import { SIDE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { dropHolds, keptHere, pinnedHere } from '../adapters/agent/here.mjs';
 import { needsOf, lacking, mayRun, placeKind, dropNeeds, PLACES } from './needs.mjs';
 
-export { rewriteDue, SIDE_JOBS, burstCells, limitOf, farLost };
-const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (goOn)
+export { rewriteDue, burstCells, limitOf, farLost };
 const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
 
 // The rows of a ticket that is done, cancelled or gone are dropped: its needs, its old holds and its push faults. A need goes too when
@@ -38,7 +38,8 @@ export function cells(db) {
     const r = db.run(key.slice(GOES.length));
     if (r?.state === 'running' && !self.has(r.id)) going.push(r); else db.kvDelete(key);
   }
-  const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job)), open = new Set(working.map(r => r.id)), far = new Set();
+  // A side job holds no local cell. One that an earlier version sent to another machine holds its cell there until it ends.
+  const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job) || isAway(db, r.id)), open = new Set(working.map(r => r.id)), far = new Set();
   dropMarks(db);
   for (const mark of [MOVED, BOUND]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
   for (const key of db.kvKeys(PLACE)) {
@@ -148,6 +149,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const roomIn = kind => free[kind] > 0;
   const far = (ticket, longestMs = longestOf(ticket)) => open && otherOk(db, ticket, remote, longestMs), hereOk = ticket => mayRun(db, ticket, remote, 'here');
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
+    if (SIDE_JOBS.has(ticket?.job)) return hereOk(ticket) ? 'local' : null; // it runs here beside the slots and uses none
     const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && roomIn('local') && hereOk(ticket) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
     return where;
@@ -165,7 +167,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   // railway(ticket): the ticket may take a Railway cell and none is free.
   const railway = (ticket, longestMs = longestOf(ticket)) => free.burst <= 0 && burstOk(db, ticket, remote, longestMs);
   // why(ticket): why a ticket with a need waits (needWhy).
-  const why = ticket => needWhy(db, ticket, remote, { here: free["local"], other: open ? free.remote : 0, cells: free.burst }, longestOf(ticket));
+  const why = ticket => needWhy(db, ticket, remote, { here: SIDE_JOBS.has(ticket?.job) ? 1 : free["local"], other: open ? free.remote : 0, cells: free.burst }, longestOf(ticket));
   Object.assign(seat, { off, railway, why });
   return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free["local"], own: used["local"].map(x => x.id) });
 }
@@ -206,7 +208,7 @@ export function roomFar(db, run, { remote, remoteCap = Infinity, held = null }) 
 export function goOn(db, run, at, go, away = false) {
   return db.tx(() => {
     if ((!away && !roomHere(db, run, at)) || !roomFar(db, run, at) || !go()) return false;
-    if (at.remote) db.kv(`${GOES}${run.id}`, db.now());
+    if (at.remote || SIDE_JOBS.has(run.job)) db.kv(`${GOES}${run.id}`, db.now());
     db.kvDelete(`${MOVED}${run.id}`);
     return true;
   });
@@ -216,7 +218,8 @@ export function goOn(db, run, at, go, away = false) {
 // burst block (src/burst.mjs) it also gives the open burst, or null, the third row `burstCells` (each cell that is up or starting,
 // with its run or null) and the limits the owner may change; while the other machine's meter holds new runs (remoteHold), why; while
 // Railway limits the engine's calls, when the next one goes and why (burstHeldUntil, burstHeldReason).
-export function cellView(db, { remote, total, burst = null, held = null }) {
+// `side`: the limit of side jobs and the ones that run now, apart from the slots they do not hold (src/router.mjs sideRuns).
+export function cellView(db, { remote, total, side = SIDE_LIMIT, burst = null, held = null }) {
   const used = cells(db), hold = burst && railwayHeld(db), noRoom = burst && noRoomHold(db);
   const one = r => { const t = db.ticket(r.ticket); return { run: r.id, ticket: r.ticket, title: t?.title ?? null, repo: t?.repo ?? null, lane: r.lane ?? null, step: db.runSteps(r.id).filter(s => s.state === 'running').at(-1)?.id ?? null, since: r.started ?? null }; };
   const row = (runs, n) => [...runs.map(one), ...Array.from({ length: Math.max(0, n - runs.length) }, () => null)];
@@ -224,7 +227,7 @@ export function cellView(db, { remote, total, burst = null, held = null }) {
   const slots = remote ? limitOf(db, 'remote', remote.slots) : 0;
   const byId = new Map(used.burst.map(r => [String(placeOf(db, r.id)).slice('burst:'.length), r]));
   const third = () => burstCells(db).filter(c => c.state === 'up' || c.state === 'starting').map(c => ({ cell: c.id, state: c.state, commit: c.ref ?? null, latest: c.ref ? !c.older && !c.behind : null, run: byId.has(c.id) ? one(byId.get(c.id)) : null, ...(backgroundOn(db, c.id)[0] && { why: `it holds the background work of ${backgroundOn(db, c.id)[0].run} until its look` }) }));
-  return { keptHere: keptHere(db), pinned: pinnedHere(db), local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
+  return { keptHere: keptHere(db), pinned: pinnedHere(db), side: { limit: side, runs: sideRuns(db).map(r => ({ ...one(r), job: r.job })) }, local: row(used["local"], remote ? Math.max(0, total - remote.slots) : total), remote: remote ? row(used.remote, Math.max(slots, used.remote.length)) : [], ...(remote && downUntil > db.now() ? { remoteDownUntil: downUntil, remoteDownReason: db.kv(DOWN_WHY) } : {}), ...(remote && held && { remoteHeldFor: held }),
     ...(burst && { burst: openBurst(db), burstCells: third(), limits: { remote: slots, burst: Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)), maxCells: burst.maxCells } }),
     ...(noRoom && { burstNoRoomUntil: noRoom.until, burstNoRoomReason: `every Claude login of the Railway cells is near its limit, so no cell starts and no job goes there until ${noRoom.reset ? 'a login limit resets' : 'the next recheck with one cell'} (${new Date(noRoom.until).toISOString()}): ${noRoom.why}` }),
     ...(hold && { burstHeldUntil: hold.until, burstHeldReason: hold.why }) };

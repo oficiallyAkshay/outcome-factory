@@ -17,7 +17,7 @@ import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, m
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { stayHere } from '../adapters/agent/cells.mjs';
+import { liveParts } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, filedBefore, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
@@ -180,7 +180,8 @@ async function seenRead(c) {
   c.seen = { ask, lacks, gave };
   return GO;
 }
-const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave;
+// Pictures handed over as a live check are taken on the engine machine after the merge (src/live-check.mjs).
+const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !liveParts(c.out).length;
 
 // A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this, and on this
 // machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
@@ -192,7 +193,7 @@ function seenBuild(c) {
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
   if (n >= SEEN_TRIES) return fail(error);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
-    { extra: last ? { session: '' } : undefined, otherwise: error, ...(last ? { sent: () => stayHere(c.db, c.run, 'its pictures could not be taken on a cell') } : {}) });
+    { extra: last ? { session: '' } : undefined, otherwise: error });
 }
 
 // The findings are read before the output is cut to its cap: the question holds their full text. The run's pictures are kept as
@@ -335,7 +336,8 @@ async function undoneBack(c) {
   const self = nowTicket(c), mine = c.step.kind === 'agent' && !c.required && !reviews;
   // A part marked skipped on an answer of the owner is no open part: a note is written, no ticket is filed (recordSkips).
   const skips = mine ? skippedParts(c.db, self, c.out) : [];
-  const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)) : [];
+  // A last live check is no undone part: the proof check of this ticket makes it after the merge (src/live-check.mjs).
+  const all = mine ? undoneEntries(c.out, e => skipAnswer(c.db, self, e)).filter(e => e.state !== 'live') : [];
   const copy = e => e.state === 'new' && sameLine(self, e.part);
   // The state field decides: running waits, own waits, new is filed in its repo. A new part that equals the ticket's title or a Done-when line is the ticket itself.
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);

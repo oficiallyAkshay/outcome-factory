@@ -54,7 +54,7 @@ test('the repository list and the home repository apply live too, and none of th
   const { db, add } = board();
   const agent = routedAgent({ priv: { path: '/nowhere', github: 'o/priv' }, other: { path: '/nowhere2', github: 'o/other' } }, { remoteSlots: far(2) });
   db.upsertTicket({ id: 'O1', source: 'test', job: 'build', repo: 'other' });
-  db.upsertTicket({ id: 'H1', source: 'test', job: 'review' });
+  db.upsertTicket({ id: 'H1', source: 'test', job: 'audit' });
   assert.equal(placeRun(db, db.ticket('O1'), { remote: agent.remoteSlots, total }), 'local');
   assert.equal(placeRun(db, db.ticket('H1'), { remote: agent.remoteSlots, total }), 'local', 'no home repository: a run with no repository is local');
   agent.setRemote(far(2, { repos: ['priv', 'other'], home: 'priv' }));
