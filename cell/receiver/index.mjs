@@ -1,6 +1,6 @@
 // The job service of a cell: a client sends a job, this machine runs it with `poolshark run`, which picks the Claude account.
 //
-//   GET  /health   no auth: { ok, draining, cell }; 503 with `failed` when the cell cannot work
+//   GET  /health   no auth: { ok, draining, cell, poolshark? }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
 //   GET  /version  no auth: { cell, protocol }
 //   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
@@ -41,9 +41,13 @@ export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k])
 export const keyNames = (config, repo) => [...new Set([...(config.keys ?? []), ...(Object.hasOwn(config.repoKeys ?? {}, repo ?? '') ? config.repoKeys[repo] : [])])].filter(n => !NEVER_A_KEY.test(n));
 
 const SHAPES = [/sk-ant-[A-Za-z0-9_-]{8,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\bgh[pousr]_[A-Za-z0-9]{20,}/g, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, /\bops_[A-Za-z0-9_-]{20,}/g];
-export function redact(text, values = []) {
+function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
+	return out;
+}
+export function redact(text, values = []) {
+	let out = mask(text, values);
 	for (const re of SHAPES) out = out.replace(re, '[redacted]');
 	return out;
 }
@@ -82,11 +86,13 @@ export function runArgs(body, dir) {
 
 /**
  * config: { stateDir, scratch, slots, keys, repoKeys }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
- * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself).
+ * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
+ * logins' values, a list that may fill later; no answer or log line shows one.
  */
-export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = 0,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, log = () => {} }) {
+export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = 0, poolshark,
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], log: logTo = () => {} }) {
 	if (!token) throw new Error('the service needs a token');
+	const log = text => logTo(mask(text, secrets));
 	const jobsDir = path.join(config.stateDir, 'jobs');
 	const runDir = path.join(config.stateDir, 'run');
 	const listFile = path.join(config.stateDir, 'spillproof', 'list');
@@ -293,7 +299,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
-		const job = { id, dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		const job = { id, dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		stateFolder(dir);
 		write(id, { state: 'queued' });
 		live.set(id, job);
@@ -362,13 +368,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const send = ({ status, body, headers = {} }) => {
 			if (res.destroyed || res.writableEnded) return;
 			res.writeHead(status, { 'content-type': 'application/json', ...headers });
-			res.end(JSON.stringify(body));
+			res.end(mask(JSON.stringify(body), secrets));
 		};
 		const get = req.method === 'GET';
 		const route = url.pathname;
 		if (get && route === '/health') {
 			const failed = await unhealthy();
-			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(failed.length ? { failed } : {}) } });
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(poolshark ? { poolshark } : {}), ...(failed.length ? { failed } : {}) } });
 		}
 		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION } });
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
