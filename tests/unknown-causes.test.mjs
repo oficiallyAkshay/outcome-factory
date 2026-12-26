@@ -229,3 +229,49 @@ test('a note check that cannot read the engine\'s own action list ends as engine
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry');
   assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'S-1'), [], 'no question to the owner');
 });
+
+test('replay: a push the guard refuses for a key twice goes back to the agent and ends without a fault or a question to the owner', async () => {
+  const text = "push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)\nerror: failed to push some refs to 'https://example.invalid/org/repo.git'";
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-key-refused');
+  const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let runs = 0;
+  let pushes = 0;
+  const hub = { changed: async () => true, push: async () => { if (!pushes++) throw git; return 'pushed'; } };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => { runs++; return { status: 'done', result: 'Built.', prKind: 'fix' }; }, dir: async () => dir } };
+  const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
+  let res = await executeRun(db, 'ABC-1#1', engine);
+  for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
+  assert.deepEqual(faults(db), []);
+  assert.equal(runs, 2);
+  assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /1 key found/);
+  assert.equal(db.keyed('ask:').length, 0);
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'ABC-1'), []);
+});
+
+test('replay: the agent step of a run whose own push the guard refused for a key goes back to the agent and ends without a fault or a question', async () => {
+  const text = "push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)\nerror: failed to push some refs to 'https://example.invalid/org/repo.git'";
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-key-refused');
+  const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }] };
+  const db = open(':memory:');
+  const dir = mkdtempSync(join(tmpdir(), 'of-cause-'));
+  db.upsertTicket({ id: 'ABC-1', source: 'local', title: 'Search loads', body: 'Let a user search.', job: 'build', intent: 'open', repo: 'app' });
+  db.upsertTicket({ id: 'FIXES', source: 'local', title: 'Engine fixes', job: 'review' });
+  assert.ok(db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  let runs = 0;
+  const hub = { changed: async () => true, push: async () => 'pushed' };
+  const adapters = { tracker: local({ db }), githubFor: () => hub, agent: { run: async () => { if (!runs++) throw git; return { status: 'done', result: 'Built.', prKind: 'fix' }; }, dir: async () => dir } };
+  const engine = { runbooks: { build }, rules, adapters, code: builtins(adapters).code };
+  let res = await executeRun(db, 'ABC-1#1', engine);
+  for (let i = 0; res.state === 'waiting' && i < 6; i++) { assert.ok(db.moveRun('ABC-1#1', ['waiting'], 'running', { claimUntil: db.now() + 60_000 })); res = await executeRun(db, 'ABC-1#1', engine); }
+  assert.deepEqual(faults(db), []);
+  assert.equal(runs, 2);
+  assert.match(db.entries('ABC-1', 'instruction')[0].body.text, /1 key found/);
+  assert.deepEqual(db.keyed('question:').filter(e => e.ticket === 'ABC-1'), []);
+});

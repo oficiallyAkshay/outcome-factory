@@ -114,11 +114,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // The saved head goes to the run's own branch before the save counts as whole, so a whole entry's branch holds the edit. A
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
+    let keyRefused = null;
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
       const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
-      let paced = null;
-      const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
+      let paced = null, refusedBy = null;
+      const say = e => { if (isPrPace(e)) paced = e; if (e?.faultCause === 'push-key-refused') refusedBy = e; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
@@ -140,9 +141,11 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         })().then(() => null, say);
       }
       if (paced) throw Object.assign(new Error(String(paced.message ?? paced)), { kind: 'transient', ...(paced.retryAt && { retryAt: paced.retryAt }) });
+      if (sent && refusedBy) keyRefused = refusedBy;
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
     }
-    if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
+    // A key the push guard found in the saved commits never goes out and no retry clears it: the build is sent back once to take it out of every commit.
+    if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), keyRefused ? { saved: made, faultCause: 'push-key-refused', sendBack: keyRefused.sendBack } : { kind: 'transient', saved: made });
     return made;
   }
 

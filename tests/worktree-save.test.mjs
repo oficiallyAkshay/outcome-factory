@@ -220,3 +220,12 @@ test('save keeps its own side when the other machine committed a run-only file t
   assert.equal(saved.whole, true);
   assert.equal(g(remote, 'rev-parse', `refs/heads/${b9}`).trim(), saved.head);
 });
+
+test('save of a branch the push guard refuses for a key is sent back to the build, not retried as transient', async () => {
+  const text = "push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)\nerror: failed to push some refs to 'https://example.invalid/org/repo.git'";
+  const refused = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  const { wt } = withRemote(async () => { throw refused; });
+  const path = await wt.open('T-7#1', 'T-7');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  await assert.rejects(() => wt.save('T-7#1', 'T-7'), e => e.saved?.whole === false && e.faultCause === 'push-key-refused' && e.kind !== 'transient' && /one commit of the same tree/.test(e.sendBack));
+});

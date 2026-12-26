@@ -97,7 +97,7 @@ async function drive(db, hub, key, st, ticket, pause) {
     try { g = await hub.groupOpen(sub.prs); }
     catch (e) {
       // The push screen refused the group branch (it holds the pull requests' text): no retry clears it. The group is dropped and each pull request goes on alone.
-      if (e?.faultCause !== 'push-screen-refused') throw e;
+      if (!['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) throw e;
       st.runs = st.runs.filter(r => !sub.runs.includes(r));
       st.queue.shift();
       for (const r of sub.runs) db.meta(`nogroup:${r}`, 1); // no new group holds it either
