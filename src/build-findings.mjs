@@ -141,7 +141,7 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
 const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
-export const STATES = ['running', 'own', 'new'];
+export const STATES = ['running', 'own', 'new', 'live']; // live: src/live-check.mjs
 export function undoneEntries(out, skipped = () => false) {
   if (out?.status !== 'done') return [];
   const seen = new Set();

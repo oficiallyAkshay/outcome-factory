@@ -818,12 +818,13 @@ cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is
 
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
-`remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
+`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs`
+and the side jobs that run on this machine now (an outcome's review, a proof check, a done report, a filing run), each with its `job`. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
-`keptHere` counts the open tickets with a need that a step gave, by its name, and the holds an earlier version wrote, as `old:<kind>`. `pinned` lists the same tickets by the same names, each as `{ ticket, lacks, step, since }`: the name it needs (for an old hold its whole reason), the step, and when it was written. A run goes only where the settings give every name it needs ([where a run may go](reference/lanes.md#where-a-run-may-go)). A need goes when the ticket is over, its text changes or a person answers on it; an old hold goes when the next step of its ticket starts.
+`keptHere` counts the open tickets with a need that a step gave, by its name, and the holds an earlier version wrote, as `old:<kind>`. `pinned` lists the same tickets by the same names, each as `{ ticket, repo, lacks, step, since }`: the ticket's repository, the name it needs (for an old hold its whole reason), the step, and when it was written. A run goes only where the settings give every name it needs ([where a run may go](reference/lanes.md#where-a-run-may-go)). A need goes when the ticket is over, its text changes or a person answers on it; an old hold goes when the next step of its ticket starts.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `commit`, `latest` (false when main has a newer change to the files the cell runs) and its `run` or
