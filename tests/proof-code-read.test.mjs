@@ -334,6 +334,14 @@ test('the node shim finds a relative script of an engine folder when the command
   assert.equal(run('node own.mjs'), '1');
 });
 
+test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {
+  const { readByCode, defaultContext, unescapeMarkdown } = await import('../src/proof-code-read.mjs');
+  assert.equal(unescapeMarkdown('k\\[j+1\\]\\[1\\]'), 'k[j+1][1]');
+  const command = "python3 -c 'k=[[1,2],[3,4]]; print(k\\[1\\]\\[1\\])'";
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 4);
+});
+
 test('a command source that pipes an indented python script into the interpreter is read through the real shell', async t => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nn = 0\nfor j in range(len(k)):\n    if k[j][1] > 4: break\n    n += 1\nprint(n)\nPY";

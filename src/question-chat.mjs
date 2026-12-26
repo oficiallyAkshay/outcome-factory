@@ -32,26 +32,46 @@ export function chatLines(db, ticket, upTo = null) {
 // The session record of the ticket, cut to fit: every result stays, the newest part of the rest. Each run's transcript is the one
 // the engine recorded when the step ended (run_inputs, role "transcript"); a step that ran on another machine records it the same
 // way, because the engine reads that machine's answer through the one agent call, so no second route is needed.
-const TAIL = 3000;
-const REMOTE = 'place:'; // the key adapters/agent/remote.mjs PLACE writes: the run's place
-const transcriptOf = (db, run) => {
-  const rows = (db.runInputs?.(run) ?? []).filter(i => i.role === 'transcript');
-  const last = rows.at(-1);
-  return last ? clip(String(Buffer.from(db.blob(last.hash)?.data ?? '').toString('utf8')).slice(-TAIL), TAIL) : '';
+const REMOTE = 'place:'; // the key adapters/agent/remote.mjs PLACE writes: the run's place ('here' stays on this machine; any other place is another machine)
+const STEP_CHARS = 600, MIN_TAIL = 300;
+// The newest transcript of each step of a run, in the order the engine recorded them: [{ step, text }].
+const transcriptsOf = (db, run) => {
+  const last = new Map();
+  for (const i of (db.runInputs?.(run) ?? []).filter(i => i.role === 'transcript')) last.set(i.step ?? '', i);
+  return [...last].map(([step, i]) => ({ step, text: String(Buffer.from(db.blob(i.hash)?.data ?? '').toString('utf8')).trim() })).filter(t => t.text);
 };
+// Every step's transcript and result of every run, cut to fit `max`: each result stays, each transcript keeps its newest part.
+// `partial` is true whenever any transcript or step text was cut or any line was left out.
 export function sessionRead(db, ticket, max = SESSION_CHARS) {
+  let cut = false;
   const lines = db.runsOf(ticket).flatMap(r => {
-    const far = db.kv?.(`${REMOTE}${r.id}`) === 'remote' ? ', ran on another machine' : '';
-    const steps = db.runSteps(r.id).map(s => ({ line: `[session ${r.id}/${s.id}${far}] ${s.state}: ${clip(s.output?.result ?? s.output?.error ?? '', 600)}`, result: !!s.output?.result }));
-    const said = transcriptOf(db, r.id);
-    return [...(said ? [{ line: `[session ${r.id}${far}] transcript, its end:\n${said}`, result: false }] : []), ...steps];
+    const place = db.kv?.(`${REMOTE}${r.id}`);
+    const far = place && place !== 'here' ? ', ran on another machine' : '';
+    const steps = db.runSteps(r.id);
+    const said = transcriptsOf(db, r.id);
+    const own = id => said.filter(t => t.step === id);
+    const stepLine = s => {
+      const full = String(s.output?.result ?? s.output?.error ?? '');
+      if (full.trim().length > STEP_CHARS) cut = true;
+      return { line: `[session ${r.id}/${s.id}${far}] ${s.state}: ${clip(full, STEP_CHARS)}`, result: !!s.output?.result };
+    };
+    const talk = t => ({ head: `[session ${r.id}${t.step ? `/${t.step}` : ''}${far}] transcript, its end:\n`, text: t.text, result: false });
+    return [...said.filter(t => !steps.some(s => s.id === t.step)).map(talk),
+      ...steps.flatMap(s => [...own(s.id).map(talk), stepLine(s)])];
   });
+  const talks = lines.filter(l => l.text != null);
+  const fixed = lines.reduce((n, l) => n + (l.text != null ? l.head.length : l.line.length) + 1, 0);
+  const room = talks.length ? Math.max(MIN_TAIL, Math.floor((max - fixed) / talks.length)) : 0;
+  for (const l of talks) {
+    if (l.text.length > room) cut = true;
+    l.line = l.head + l.text.slice(-room);
+  }
   let total = lines.reduce((n, l) => n + l.line.length + 1, 0);
-  const kept = lines.map(l => ({ ...l, drop: false }));
+  const kept = lines.map(l => ({ line: l.line, result: l.result, drop: false }));
   for (let i = 0; i < kept.length && total > max; i++) if (!kept[i].result) { kept[i].drop = true; total -= kept[i].line.length + 1; }
   for (let i = 0; i < kept.length && total > max; i++) if (!kept[i].drop) { kept[i].drop = true; total -= kept[i].line.length + 1; }
   const out = kept.filter(l => !l.drop).map(l => l.line);
-  return { text: out.join('\n'), partial: out.length < lines.length };
+  return { text: out.join('\n'), partial: cut || out.length < lines.length };
 }
 
 const flat = h => String(h ?? '').replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
@@ -62,6 +82,28 @@ function picturesAndPage(db, b) {
   const page = b.page?.id ? pageOf(db, b.page.id) : null;
   const entry = page?.files?.[page.entry];
   return `${pics.length ? `Pictures: ${pics.join('; ')}\n` : ''}${b.page?.id ? `Page "${b.page.title ?? ''}": ${clip(flat(entry ? Buffer.from(db.blob(entry)?.data ?? '').toString('utf8') : ''), 4000) || '(its text could not be read)'}` : ''}` || '(none)';
+}
+
+// The question's pictures as images for the reply agent: each attached picture, then each picture a choice shows (named by its
+// attached file or by its kept file). At most IMAGES, each at most IMAGE_BYTES; [{ caption, type, data (base64) }].
+export const IMAGES = 8, IMAGE_BYTES = 5_000_000;
+export function chatImages(db, b) {
+  const files = (b.attachments ?? []).filter(a => a?.hash && String(a.type).startsWith('image/'));
+  const named = image => files.find(a => a.name === image)?.hash ?? image;
+  const found = [...files.map(a => ({ caption: a.title ?? a.name ?? 'picture', hash: a.hash, type: a.type })),
+    ...(b.choices ?? []).flatMap(c => [...(c?.image ? [{ caption: c.label, hash: named(c.image) }] : []),
+      ...(c?.images ?? []).map(x => ({ caption: x.label ? `${c.label}: ${x.label}` : c.label, hash: named(x.image) }))])];
+  const seen = new Set(), out = [];
+  for (const f of found) {
+    if (!f.hash || seen.has(f.hash)) continue;
+    seen.add(f.hash);
+    const row = db.blob?.(f.hash);
+    const type = String(row?.type ?? f.type ?? '');
+    if (!row?.data || !type.startsWith('image/') || row.data.length > IMAGE_BYTES) continue;
+    out.push({ caption: String(f.caption ?? 'picture'), type, data: Buffer.from(row.data).toString('base64') });
+    if (out.length >= IMAGES) break;
+  }
+  return out;
 }
 
 // The earlier rounds of the ticket: each question with its options and the answer.
@@ -86,6 +128,7 @@ export function chatPrompt(db, ticket, q, history) {
     `Earlier rounds:\n${roundsBefore(db, ticket, q.round) || '(none)'}`,
     `Session record${s.partial ? ' (only a part: the newest part and every result)' : ''}:\n${s.text || '(none)'}`,
     `Chat so far:\n${history.map(h => `${h.from === 'owner' ? 'Owner' : 'You'}: ${h.text}`).join('\n')}`,
+    ...(chatImages(db, q.body).length ? ["The question's pictures come with this message as images, in the order listed under Pictures and pages."] : []),
     'Reply in plain English, short sentences, active voice.' + (s.partial ? ' Say that you read only a part of the session record.' : ''),
     'Name the source of each fact in the reply: the question, an option (by number), a document (by name), the session record, or an earlier round. When no source above holds the fact asked for, say so, and do not guess.',
     'Reply with JSON only: {"reply":"<answer>"}',
@@ -112,8 +155,8 @@ export async function sendChat(db, agent, ticket, { text, retry = null, signal }
   const fail = error => { db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:fail:${db.entries(ticket, 'chat').length + 1}`, body: { from: 'agent', to: id, text: '', failed: true, error: clip(error, 300) } }); return { status: 502, error: 'the reply failed: send the message again', id }; };
   if (!agent?.complete) return fail('no agent configured');
   try {
-    const history = readChat(db, ticket);
-    const raw = String((await agent.complete(chatPrompt(db, ticket, q, history), { signal })) ?? '');
+    const history = readChat(db, ticket), images = chatImages(db, q.body);
+    const raw = String((await agent.complete(chatPrompt(db, ticket, q, history), { signal, ...(images.length && { images }) })) ?? '');
     const reply = clip(JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).reply, CHAT_CHARS);
     if (!reply) return fail('the agent sent no reply');
     db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:reply`, body: { from: 'agent', to: id, text: reply } });

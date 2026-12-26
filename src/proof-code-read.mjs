@@ -118,13 +118,21 @@ export function ownCommandDir(checkouts = []) {
 // Only the option and the blanks before it go: every other run of blanks stays, as the indent of a script piped into an interpreter is code.
 export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/[ \t]*(?<![^\s])--(?:no-)?wildcards(?=\s|$)/g, '') : command;
 
+// A command kept in a tracker body can come back with markdown escapes on its brackets (`k\[1\]`). Only a script that then fails with a
+// Python syntax error is run again without them, so a command that really holds `\[` (a grep pattern) is read as written.
+export const unescapeMarkdown = command => command.replace(/\\([[\]])/g, '$1');
+const SCRIPT_SYNTAX = /(?:SyntaxError|IndentationError)/;
+
 export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
-  shell: command => runTree('/bin/sh', ['-c', dropGnuTarOptions(command)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } })
-    .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; }),
+  shell: command => {
+    const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
+    return run(command).catch(e => unescapeMarkdown(command) !== command && SCRIPT_SYNTAX.test(String(e?.err ?? '')) ? run(unescapeMarkdown(command)) : Promise.reject(e))
+    .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; });
+  },
   ...extra,
 });
 
