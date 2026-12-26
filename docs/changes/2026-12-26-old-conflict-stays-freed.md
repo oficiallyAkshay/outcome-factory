@@ -1,0 +1,1 @@
+A run that waited for the old rebase text of a conflict is no longer tied to the engine machine after an update: the mark that kept it there is dropped once, so it goes to another machine and ends merged as one commit. A run that holds a real branch rewrite stays.
