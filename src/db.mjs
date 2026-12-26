@@ -1,5 +1,6 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { release } from './limiter.mjs';
+import { DAY } from './time.mjs';
 import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
@@ -364,7 +365,7 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
 // migration climb, the rest on a timer (bin/of.mjs).
-const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000, COMMIT_DAYS = 30;
+const KEEP = 5, KEEP_DAYS = 7, COMMIT_DAYS = 30;
 const snapDir = path => `${path}.snapshots`;
 // A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
 const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;

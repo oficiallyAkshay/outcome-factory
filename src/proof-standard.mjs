@@ -7,7 +7,7 @@ import { selectFault, windowMs, alwaysTrue } from './proof-typed.mjs';
 
 export { alwaysTrue };
 
-const HOUR = 3_600_000;
+import { HOUR } from './time.mjs';
 export const MAX_WINDOW_HOURS = 6;
 const LOOKBACK = /--(?:hours?|since|last|ago|window)\b/;
 const ADDS = [/\$\([^)]*\)\s*\+\s*\$\(/, /\$\(\(.*\+.*\)\)/, /\bpaste\s+-sd\s*\+/, /\bs\s*\+=/, /\bbc\b/, /\bexpr\b[^|;]*\s\+\s/];

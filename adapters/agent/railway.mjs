@@ -33,12 +33,11 @@ import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
-import { sleep } from '../../src/time.mjs';
+import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
-const HOUR = 3_600_000, MIN = 60_000;
-const CHECK = { starting: 30_000, up: MIN }; // how often a cell's health is read
+const CHECK = { starting: 30_000, up: MINUTE }; // how often a cell's health is read
 const LEAK_GRACE = 15 * 60_000; // Railway lists a removed instance for a while: no alarm for a cell until its stop is this old
 const STOPS = new Set(['stopping', 'leaked', 'dead']); // a cell told to stop that is not confirmed gone yet
 const PENDING = 'burst:railway:pending'; // { before, at, nextAt }: a start that asked for a copy and did not see it; the next sweeps look for it
@@ -110,7 +109,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
     } catch (e) { throw new Error(mask(`Railway did not answer: ${e.message ?? e}`).replaceAll(t, '[secret]')); }
     if (res.status === 429 || body.errors?.some(e => e.extensions?.code === 'RATE_LIMITED')) {
       const afterMs = waitOf(res.headers);
-      heldUntil = now() + (afterMs ?? MIN);
+      heldUntil = now() + (afterMs ?? MINUTE);
       throw Object.assign(new Error('Railway refused the call (429): too many requests'), { limited: true, afterMs });
     }
     if (!res.ok || body.errors?.length) throw new Error(mask(`Railway refused the call (${res.status}): ${body.errors?.[0]?.message ?? res.statusText}`).replaceAll(t, '[secret]'));
@@ -136,7 +135,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
   // the work goes on with the commit that is there.
   const refresh = async force => {
     const remote = String(upload?.ref ?? 'origin/main').split('/')[0];
-    if (!upload || !String(upload.ref ?? 'origin/main').includes('/') || (!force && now() - fetchedAt < MIN)) return;
+    if (!upload || !String(upload.ref ?? 'origin/main').includes('/') || (!force && now() - fetchedAt < MINUTE)) return;
     fetchedAt = now();
     try { await run('git', ['-C', upload.repo, 'fetch', '--quiet', remote], { timeout: 120_000 }); }
     catch (e) { log(mask(`burst cell: git fetch of ${remote} failed (${String(e.message ?? e).slice(0, 200)}); the cell starts on the commit that is here`)); }
@@ -250,9 +249,9 @@ const json = (db, key, or) => { try { return JSON.parse(db.kv(key) ?? 'null') ??
 // A start that failed: the 3rd in a row raises one alarm with the reason, and from then on the next start waits 1, 2, 4 ... minutes,
 // at most 15. A cell that comes up ends the count and clears the alarm.
 function startFailed(db, reason) {
-  const n = json(db, FAILS, { n: 0 }).n + 1, wait = n >= 3 ? Math.min(15, 2 ** (n - 3)) * MIN : 0;
+  const n = json(db, FAILS, { n: 0 }).n + 1, wait = n >= 3 ? Math.min(15, 2 ** (n - 3)) * MINUTE : 0;
   db.kv(FAILS, JSON.stringify({ n, reason, nextAt: db.now() + wait }));
-  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MIN} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.`, until: db.now() + wait, cause: 'start-failed' });
+  if (n >= 3 && !db.alarms().some(a => a.key === FAILING)) db.alarm({ key: FAILING, text: `${n} Railway cells in a row failed to start: ${reason}. The next start waits ${wait / MINUTE} minutes, and each failure after this one doubles the wait, up to 15 minutes; it clears when a cell is up.`, until: db.now() + wait, cause: 'start-failed' });
 }
 const startedUp = db => {
   db.kvDelete(FAILS);
@@ -272,8 +271,8 @@ function gated(db, api, say) {
     } catch (e) {
       if (!e.limited) throw e;
       const was = (() => { try { return JSON.parse(db.kv(HELD) ?? 'null'); } catch { return null; } })(), n = (was?.n ?? 0) + 1;
-      const ms = e.afterMs ?? Math.min(HOUR, MIN * 2 ** (n - 1)), until = db.now() + ms;
-      const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MIN)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
+      const ms = e.afterMs ?? Math.min(HOUR, MINUTE * 2 ** (n - 1)), until = db.now() + ms;
+      const at = new Date(until).toISOString(), why = `Railway limits the engine's calls (429 Too Many Requests): ${e.afterMs == null ? `the next call goes at ${at}, after a wait of ${Math.round(ms / MINUTE)} minutes` : `Railway asked to wait until ${at}, and no call goes before then`}`;
       db.kv(HELD, JSON.stringify({ until, n, why }));
       say(why);
       throw Object.assign(e, { held: true });
@@ -314,7 +313,7 @@ async function sweep(db, api, say, all = false) {
       continue;
     }
     const tries = (c.tries ?? 0) + 1;
-    save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
+    save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MINUTE * 2 ** (tries - 1)) });
     if (ids && tries >= 3 && now - (c.stopAt ?? 0) >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
@@ -322,8 +321,8 @@ async function sweep(db, api, say, all = false) {
     const known = new Set(burstCells(db).map(c => c.id)), copies = [...ids].filter(x => x && x !== api.template && !known.has(x) && !lost.before.includes(x));
     if (copies.length === 1) save(db, { id: copies[0], state: 'stopping', why: 'its start was cut off', stopAt: now, url: null, startedAt: lost.at, upAt: null, idleSince: null, run: null, tries: 0, nextAt: now });
     else if (copies.length > 1) say(`a burst cell start was cut off, and ${copies.length} services in the Railway project are new: none is stopped; check the project`);
-    if (copies.length || now - lost.at >= 10 * MIN) db.kvDelete(PENDING);
-    else db.kv(PENDING, JSON.stringify({ ...lost, nextAt: now + MIN }));
+    if (copies.length || now - lost.at >= 10 * MINUTE) db.kvDelete(PENDING);
+    else db.kv(PENDING, JSON.stringify({ ...lost, nextAt: now + MINUTE }));
   }
   return out;
 }
@@ -370,11 +369,11 @@ function starved(db, burst) {
     return;
   }
   const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
-  if (now - since < 2 * MIN || db.alarms().some(a => a.key === STARVED || a.key === FAILING)) return; // the failing alarm says why
+  if (now - since < 2 * MINUTE || db.alarms().some(a => a.key === STARVED || a.key === FAILING)) return; // the failing alarm says why
   const stops = cells.filter(c => STOPS.has(c.state)).length;
   if (stops && !railwayHeld(db) && !db.kv(FAIL) && cells.every(c => !STOPS.has(c.state) || now - (c.stopAt ?? 0) < LEAK_GRACE)) return; // cells still listed after a recent stop are lag: the wait clears itself
   const why = railwayHeld(db)?.why ?? db.kv(FAIL) ?? (stops ? `${stops} cell${stops === 1 ? ' is' : 's are'} not confirmed gone and count against maxCells (${burst.maxCells})` : 'no start was asked for on the last ticks');
-  db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MIN)} minutes for a Railway cell and none started: ${why}` });
+  db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MINUTE)} minutes for a Railway cell and none started: ${why}` });
 }
 
 async function cellPass(db, burst, { api, say, upMs }) {

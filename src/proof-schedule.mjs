@@ -27,7 +27,8 @@ import { backoffAt, ownReads } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
-const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
+import { DAY } from './time.mjs';
+const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 // The last check at the proof's own clock time: the extra readings between (MAX_GAP) never move that clock.
 const FULL = 'proofsched:full:';
 const BORN = 'proofsched:born:', HELD = 'proofsched:held:', SHUT = 'proofsched:shut:', TRIES = 'proofsched:tries:', REPOS = 'ghpoll:repos';
