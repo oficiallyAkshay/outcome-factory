@@ -47,7 +47,7 @@ import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHold
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE } from './stage.mjs';
+import { intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { MERGE_LATER } from '../adapters/github.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
@@ -542,8 +542,23 @@ export function createController(db0, cfg) {
     }
   }
 
+  // A saved:<run> alarm outlives the retry that raised it: the retry's memory is lost at a restart, and a stop older than a day is no
+  // longer looked at. It is cleared when the run's ticket is over (its kept folder goes with it) or the run has a saved entry after its
+  // last stop, a refused push recorded once as not whole included: nothing retries those, so nothing else would clear it.
+  function clearMendedSaves() {
+    for (const a of db.alarms()) {
+      const id = /^saved:([^:]+)$/.exec(a.key)?.[1];
+      if (!id || !(a.count > 0) || live.has(id)) continue;
+      const r = db.run(id);
+      if (!r) continue;
+      const t = db0.ticket(r.ticket), cut = db.entries(r.ticket, 'stopped').filter(e => e.body?.run === id).reduce((m, e) => Math.max(m, e.at), -Infinity);
+      if (ticketOver(t) || db.entries(r.ticket, 'saved').some(e => e.body?.run === id && e.at >= cut)) db.clearAlarm(a.key);
+    }
+  }
+
   async function sweep() {
     await savesBeside();
+    clearMendedSaves();
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
