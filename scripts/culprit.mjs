@@ -16,6 +16,10 @@ export const LOOK_BACK = 100; // commits looked at for the last pass
 export const MATRIX_MAX = 256; // entries of one matrix job
 
 const LEG = /^test \(([^,()]+), (\d+), (\d+\/\d+)\)$/;
+// The macOS job: test-mac (os, node, shard[, files][, limit]), the matrix keys of the gate in order; files is the one leg of a pull
+// request's changed tests, limit the minutes of a leg that sets one.
+const MAC_LEG = /^test-mac \((macos[^,()]*), (\d+), (\d+\/\d+)(?:, [^,()]+){0,2}\)$/;
+const legOf = (name) => (MAC_LEG.exec(name) ?? LEG.exec(name))?.slice(1);
 const STEPS = [[/leak-scan/, 'leak'], [/npm pack/, 'npm-pack']];
 
 // The checks a failed gate run holds, from its jobs (the API's job list) and the log of a failed test leg.
@@ -24,12 +28,12 @@ export async function parseFailed(jobs, logOf) {
   const checks = [], unrunnable = [];
   const bad = (j) => ['failure', 'timed_out'].includes(String(j.conclusion));
   for (const job of jobs.filter((j) => bad(j) && j.name !== 'gate')) { // the gate job only repeats what the others say
-    const leg = LEG.exec(job.name);
+    const leg = legOf(job.name);
     if (leg) {
       const found = failedTestsIn(await logOf(job.id));
       const tests = [...new Set(found.map((t) => t.name).filter(Boolean))];
       const files = [...new Set(found.map((t) => t.file).filter(Boolean))];
-      checks.push({ job: 'test', os: leg[1], node: Number(leg[2]), shard: leg[3], tests, files });
+      checks.push({ job: 'test', os: leg[0], node: Number(leg[1]), shard: leg[2], tests, files });
     } else if (job.name === 'pack') {
       const step = (job.steps ?? []).find((s) => bad(s));
       const known = STEPS.find(([re]) => re.test(step?.name ?? ''));

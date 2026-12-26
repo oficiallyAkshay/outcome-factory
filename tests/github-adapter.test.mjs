@@ -60,3 +60,4 @@ test('the open pull requests, their heads and the one of a branch are read over 
   assert.equal(await g.findPr('none'), null);
   assert.ok(calls.every(c => c.startsWith('api repos/o/r/')), calls.join('\n'));
 });
+

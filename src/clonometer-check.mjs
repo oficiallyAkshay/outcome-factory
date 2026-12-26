@@ -6,17 +6,20 @@
 
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
 export const BADGE_FILE = 'badges/clones.json';
+// A workflow runs the counter when it names the action by owner, or by the owner of its own repository (a checkout of the action, then a local use).
+export const runsCounter = text => String(text ?? '').includes(CLONOMETER_ACTION) || /\$\{\{\s*github\.repository_owner\s*\}\}\/clonometer\b/.test(String(text ?? ''));
 export const alarmKey = slug => `clonometer:${String(slug).toLowerCase()}`;
 
 // facts: { visibility, fork, archived, workflows: [{ path, conclusion }], readme } -> the one sentence of the fault, or null.
-// A workflow in facts runs the counter action; conclusion is the last finished run's result, null when none finished.
+// A workflow in facts runs the counter action; conclusion is the last finished run's result, null when none finished; before is the result of the run ahead of it.
+// The counter runs every six hours and a run now and then fails on a one-off GitHub answer, so one failure after a good run is no fault: it needs two in a row.
 export function judge(f) {
   if (!f || f.visibility !== 'public' || f.fork || f.archived) return null;
   const flows = f.workflows ?? [];
   const faults = [];
   if (!flows.length) faults.push('no workflow runs the counter on the default branch');
   else if (!flows.some(w => w.conclusion)) faults.push('the counter has no finished run');
-  else if (flows.every(w => !w.conclusion || w.conclusion === 'failure')) faults.push('the last finished run of the counter failed');
+  else if (flows.every(w => !w.conclusion || (w.conclusion === 'failure' && w.before !== 'success'))) faults.push('the last finished run of the counter failed');
   if (!String(f.readme ?? '').includes(BADGE_FILE)) faults.push(`the README does not read ${BADGE_FILE}`);
   return faults.length ? `${faults.join('; ')}` : null;
 }
