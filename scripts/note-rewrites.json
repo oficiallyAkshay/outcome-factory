@@ -76,5 +76,6 @@
    "title": "Stop work at an outcome", "sentence": "Put a stop sign on an outcome card, and nothing runs at it or after it until you take the sign off.",
    "picture": "docs/design/illustrations/stop-sign.svg", "steps": [{"target":".tbtn.gsign","text":"Click Stop sign on a work stream graph.","until":"click"},{"target":".oc-card","text":"Click an outcome card to put the sign on it. Nothing runs at it or after it until you take the sign off.","until":"click"}]},
   {"version": "0.7.0", "line": "Read what is new since a version: GET /api/notes returns the app and engine notes after it, newest first.",
-   "drop": "about the notes feed, and only a developer feels it"}
+   "drop": "about the notes feed, and only a developer feels it"},
+  {"version": "0.140.0", "title": "Run tickets in Docker containers", "picture": "docs/design/illustrations/docker-cells.svg"}
  ]}

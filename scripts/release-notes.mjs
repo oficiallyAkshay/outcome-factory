@@ -26,7 +26,7 @@ import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { kindOf, noteOf, stepsOf, noStepsPlace, PICTURE, STILL, OUTCOME } from './pr-kind.mjs';
-import { mergedPulls, newestTag, released } from './next-version.mjs';
+import { inHead, mergedPulls, newestTag, released } from './next-version.mjs';
 import { validate } from '../src/schema.mjs';
 
 export const FEED = 'notes.json';
@@ -51,7 +51,7 @@ export function noteEntry(pr, { version, date, from, download }) {
     picture = `${download}/${name}`;
   }
   const entry = { version, date, ...(n.title && { title: n.title }), sentence: n.note, ...(picture && { picture }), ...(steps && { steps }) };
-  return { entry, asset, merged: pr.merged_at, outcome: outcomeOf(pr.body) };
+  return { entry, asset, number: pr.number, merged: pr.merged_at, outcome: outcomeOf(pr.body) };
 }
 // The outcome a feature's ticket belongs to, from its "Outcome: <id>" line (the engine writes it on a feature whose ticket sits
 // under an outcome other than the standing fix outcome), or null: a note with no outcome is announced at merge.
@@ -103,7 +103,8 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
       if (entry && !entry.title) { skipped.push(p.number); return null; }
       return entry && { ...m, entry };
     })].filter(Boolean);
-  for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; }
+  const missing = [];
+  for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; missing.push(m.number); }
   // A held note keeps its picture link (its asset went up with the release that held it) and takes the version that announces it.
   const keep = [], dropped = [], unread = new Set(), now = [];
   for (const m of [...held.map(h => ({ ...h, entry: { ...h.entry, version, date } })), ...made]) {
@@ -117,7 +118,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
   const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.sentence}${e.picture ? ` [Picture](${e.picture})` : ''}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
   return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: [...made.map(m => m.asset).filter(Boolean), ...drawn], skipped,
-    held: keep, dropped, unread: [...unread] };
+    held: keep, dropped, unread: [...unread], missing };
 }
 // The warnings of the held notes: a cancelled outcome's dropped note (named by its outcome and title), and an outcome whose state
 // could not be read (its notes stay held). Ids and titles only: the release log is public.
@@ -140,6 +141,8 @@ export async function outcomeStates(ids, { key, fetch = globalThis.fetch } = {})
   }
   return states;
 }
+// The warning for a note whose committed picture the checkout lacks (its pull request numbers): the note is published without it.
+export const missingWarning = missing => missing.map(n => `::warning::pull request ${n} names a committed picture that this checkout lacks: its note is published with no picture`).join('\n');
 // The warning for the app notes left out (their app pull request numbers), a GitHub Actions annotation; '' for none.
 export const warning = skipped => skipped.map(n => `::warning::app pull request ${n} has a note with no title and no rewrite in scripts/note-rewrites.json: left out of the feed`).join('\n');
 
@@ -174,7 +177,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     feed = asset(FEED);
     held = asset(HELD)?.held ?? []; // the notes the release before held for their outcome
     const { sha, since } = released(repo, tag, gh);
-    pulls = mergedPulls(repo, since, gh, sha);
+    pulls = mergedPulls(repo, since, gh, sha, inHead);
     const refs = gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-notes/`, '--jq', '.[] | select(.object.type == "tag") | [.ref, .object.sha] | @tsv'])
       .split('\n').filter(Boolean).map(l => { const [ref, sha] = l.split('\t'); return { ref, sha }; });
     appPulls = appNotes(refs, since, sha => gh(['api', `repos/${repo}/git/tags/${sha}`, '--jq', '.message']));
@@ -184,6 +187,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const states = await outcomeStates(outcomes, { key: process.env.LINEAR_API_KEY });
   const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
   if (r.skipped?.length) console.error(warning(r.skipped));
+  if (r.missing.length) console.error(missingWarning(r.missing));
   if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
   const errors = validate('notes', r.feed);
   if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
