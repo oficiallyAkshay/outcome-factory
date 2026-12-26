@@ -51,6 +51,7 @@ export function survey(db, { now = db.now(), bootAt = BOOT } = {}) {
   for (const name of db.kvKeys(CAUSE)) { const e = read(db, name); if (e?.ticket) byTicket.set(e.ticket, name.slice(CAUSE.length)); }
   for (const r of rows) {
     if (!r.cause || !['fix', 'wait'].includes(r.class)) continue;
+    if (r.key.startsWith('engine:stuck:')) continue; // a held step files nothing (src/failure.mjs holdFailure): its holds repeat by design
     if (r.count > 0 && r.ticket && db.ticket(r.ticket) && ended(db.ticket(r.ticket))) continue; // an alarm about a closed or canceled ticket
     if (r.count > 0 && !standing(r, now) && !recovered(r).length) continue;
     const on = r.count > 0 && r.ticket ? byTicket.get(r.ticket) : null;
