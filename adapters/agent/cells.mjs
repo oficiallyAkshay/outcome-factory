@@ -1,7 +1,6 @@
 // The cell records the adapters read and write: all kv rows, so an adapter needs no part of the scheduler. src/place.mjs places
 // runs on top of these.
-import { markHere } from './here.mjs';
-import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND, lacksRepo } from './remote.mjs';
+import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, HERE, FAILS, FAILS_IN_ROW, STAYS, STAYWHY, BOUND } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
 
@@ -175,24 +174,24 @@ export function cellGone(db, runId) {
 // A step on the other machine or a burst cell that must go back to the queue, or null when the fault `e` is the step's own: the job
 // was not taken (remoteDown), or its burst cell went down while it held the run (LOST, adapters/agent/railway.mjs). The run loses its
 // place and is placed again on the next tick (src/controller.mjs). The production host takes no new run for `downSec`; a burst cell
-// that did not take the job is not used again. A refused call (exit 2) keeps the ticket here (HERE) and holds nothing else.
-// A machine that lacks the repository holds no ticket: this one run stays here (bound), so it never goes round between machines, and
-// the ticket's next run is placed as any other. onlyCell: the repository runs on a Railway cell alone (remoteSlots.railwayOnly), so its
-// run never stays here: a refused call counts as a try there, and the step fails with the reason once its tries are used.
-export function farLost(db, runId, e, downSec, ticketId = null, { onlyCell = false } = {}) {
+// that did not take the job is not used again.
+// A refused call (exit 2, or a job the service rejected) is a fault of the command or of the brief, never a need of the ticket: the same
+// call is refused again, so this one run goes on here (bound), its card gives the refusal's own words, and the ticket's next run is
+// placed as any other. hereOk: this machine has what the run needs (src/needs.mjs). When it has not, a refused call counts as a try, and
+// the step fails with the reason once its tries are used.
+export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
   db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
-  const lacks = lost === null && lacksRepo(e?.refused);
-  // A cell that got no address and answers from its own list runs an older list: the cell is the fault (oldCell below).
-  const listed = lacks && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
-  if (e?.refused && lost === null && onlyCell && !listed) { leaveFar(db, runId); return Object.assign(new Error(`the Railway cell refused the job, and its repository runs nowhere else: ${e.reason ?? e.message}`), { kind: 'transient', remote: true }); }
-  if (lacks && !listed) { stayHere(db, runId, `the other machine lacks its repository (${e.refused})`, { bound: true }); return Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() }); }
+  // A burst cell that got no address and answers from its own list runs an older job service: the cell is the fault, so it takes no new run
+  // and stops once idle (older, behind), and the ticket is placed again (live, 2026-12-23: two tickets kept for one old cell).
+  const refused = lost === null && e?.refused, listed = refused && at.startsWith('burst:') && !e.addressed && /repo must be one of/i.test(String(e.refused));
+  if (refused && !listed) {
+    if (hereOk) stayHere(db, runId, `its job was refused: ${e.refused}`, { bound: true }); else leaveFar(db, runId);
+    return Object.assign(new Error(hereOk ? e.message : `the job was refused, and this machine lacks what the ticket needs: ${e.reason ?? e.message}`), { kind: 'transient', remote: true, ...(hereOk && { retryAt: db.now() }) });
+  }
   leaveFar(db, runId);
   db.kvDelete(`${LOST}${runId}`);
-  // A call the command does not accept (exit 2) is refused again as it is: the ticket's later runs stay here.
-  // A burst cell that does not know the repository runs an older job service: the cell is the fault, so it takes no new run and
-  // stops once idle (older, behind), and the ticket is placed again, not kept here (live, 2026-12-23: two tickets kept for one old cell).
   // The logins have no room: every Railway cell is on hold, not this one (src/burst.mjs noRoomHold). The cell is sound, so it is not
   // marked dead, and no job goes to Railway nor a new cell starts until the hold ends.
   const noRoom = lost === null && at.startsWith('burst:') && (e?.noRoom || NO_ROOM.test(String(e?.reason ?? e?.message ?? ''))) && !e?.refused;
@@ -201,7 +200,6 @@ export function farLost(db, runId, e, downSec, ticketId = null, { onlyCell = fal
     const reset = resetOf(e.reason ?? e.message), now = db.now();
     db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
   } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
-  else if (e?.refused && lost === null) { if (ticketId) markHere(db, ticketId, `its job runner refused the step (${e.refused})`.slice(0, 500), 'runner'); }
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
     if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));

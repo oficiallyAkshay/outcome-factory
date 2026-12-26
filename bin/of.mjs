@@ -634,7 +634,7 @@ const commands = {
       if (follow) { b.proc.config = pinConfig(o.config, next.text).path; b.pinned = next; if (b.setRepos?.(next.adapters?.repos)) filingHooks(next.adapters.repos); b.adapters.agent?.setRemote?.(next.adapters?.agent?.remoteSlots); b.adapters.agent?.setModels?.(next.adapters?.agent); b.adapters.tracker?.setStates?.(next.adapters?.tracker?.states); } // the repository list is live: the controller takes it with the pin
       const cfg = b.cfg = bootView(b.pinned, next);
       restartNeeded(b.db, restartKeys(b.booted, next)); // the board shows each key that waits for a restart
-      prunePins(o.config, [b.proc.config]); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
+      prunePins(o.config, [b.proc.config]); b.adapters.agent?.setRunbooks?.(cfg.runbooks); b.ctl.configure(cfg); api.configure(cfg); moveLists(b.db, next); }, m => console.log(new Date().toISOString(), m), { validate: next => [...checkConfig(next, { code: b.code, waits: b.waits }), ...droppedRepos(b.repos, next.adapters?.repos, b.db.openRepos())], settled: e => (e ? fault(b.db, 'config', e) : healed(b.db, 'config')) }));
   },
   async update() {
     let db = null; try { db = loadConfig(o.config).db; } catch {} // with a config, the check opens a copy of its work database
