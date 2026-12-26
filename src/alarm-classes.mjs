@@ -48,6 +48,8 @@ export const ALARM_CLASSES = {
   'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
 };
 
+// The alarms of the merges an older engine made: nothing raises them now, so no pass counts, files or keeps one.
+export const OLD_MERGE_ALARM = /^(?:merge-stuck|rearm|behind|held|disarm|disarmfail|disarmwait):|^engine:config:github-merge-pool$/;
 export const CLASSES = ['owner', 'wait', 'fix'];
 export const WAIT_DEFAULT_MS = 10 * 60_000; // the end of a wait raise whose writer knows none
 

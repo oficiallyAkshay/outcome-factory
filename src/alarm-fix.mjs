@@ -15,7 +15,7 @@ import { writeFix, coveredBy } from './fixes.mjs';
 import { engineLine } from './filing-check.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 import { fault, healed, RECUR } from './engine-alarm.mjs';
-import { cleanCause } from './alarm-classes.mjs';
+import { cleanCause, OLD_MERGE_ALARM } from './alarm-classes.mjs';
 
 export const STAND = 3600_000, GRACE = 600_000, RECUR_SPAN = RECUR.hours * HOUR, HOLD = 30 * 60_000, HOLD_MAX = 12 * 3600_000;
 const BOOT = Date.now(); // the start of this engine process
@@ -50,7 +50,7 @@ export function survey(db, { now = db.now(), bootAt = BOOT } = {}) {
   const rows = db.alarmRows(), byTicket = new Map(), groups = new Map(), joined = [];
   for (const name of db.kvKeys(CAUSE)) { const e = read(db, name); if (e?.ticket) byTicket.set(e.ticket, name.slice(CAUSE.length)); }
   for (const r of rows) {
-    if (!r.cause || !['fix', 'wait'].includes(r.class)) continue;
+    if (!r.cause || !['fix', 'wait'].includes(r.class) || OLD_MERGE_ALARM.test(r.key)) continue; // a retired merge alarm, left in a store or restored from a copy, files nothing
     if (r.key.startsWith('engine:stuck:')) continue; // a held step files nothing (src/failure.mjs holdFailure): its holds repeat by design
     if (r.count > 0 && r.ticket && db.ticket(r.ticket) && ended(db.ticket(r.ticket))) continue; // an alarm about a closed or canceled ticket
     if (r.count > 0 && !standing(r, now) && !recovered(r).length) continue;
@@ -99,6 +99,7 @@ function owner(db, cause, why, text) { db.alarm({ key: unfiledKey(cause), text: 
 // Run once per tick, where the tracker is at hand. Paused, it does nothing and the counts stay. Returns the ids it filed.
 export async function actOnAlarms(db, adapters, { into = null, paused = false, bootAt = BOOT } = {}) {
   if (paused) return [];
+  for (const r of db.alarmRows()) if (OLD_MERGE_ALARM.test(r.key)) db.dropAlarms(r.key);
   const now = db.now(), tracker = adapters?.tracker, filed = [];
   let refused = false, parentJob = tracker?.parentJob ?? 'review';
   for (const r of db.alarmRows()) if (r.class === 'wait' && r.count > 0 && r.until != null && now - r.until > GRACE) db.clearAlarm(r.key, { counted: false });
