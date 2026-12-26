@@ -3,9 +3,10 @@
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
 import { approvalKey, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { PUSH_TRIES } from './policy.mjs';
-import { OPEN_RUN, stageFacts, stageOf, holdsNoWork } from './stage.mjs';
-import { choiceFaults, engineAct, promisesFact } from './choice-rules.mjs';
+import { OPEN_RUN, stageFacts, stageOf, holdsNoWork, CLOSED_TICKET, CLOSED_STAGE } from './stage.mjs';
+import { choiceFaults, engineAct, promisesFact, skipsCheck } from './choice-rules.mjs';
 import { time } from './until.mjs';
+import { chatLines } from './question-chat.mjs';
 import { documentsOf, documentUrl, textOf, versioned, nameVersion } from './documents.mjs';
 import { pageUrl } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
@@ -17,7 +18,7 @@ import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
 const CLASSES = ['money', 'client data', 'brand', 'security', 'accounts', 'deletion', 'release', 'owner', 'other'];
 export const classOf = (c, classes = CLASSES) => (classes.includes(c) ? c : 'other');
 
-// A question is read by a person, so its text is kept readable (owner, 2026-12-09): no run of spaces, at most 24 lines and 4000
+// A question is read by a person, so its text is kept readable: no run of spaces, at most 24 lines and 4000
 // characters. A line is never cut (the page wraps it, and a command in it must stay whole); the cap drops whole lines from the end.
 // Text that is mostly symbols (a pasted diff or markup) is refused: the writer must say what it asks in plain words. Each command the
 // owner must run goes in the `commands` list, stored as written.
@@ -46,7 +47,7 @@ export function tidyQuestion(text) {
   return kept.join('\n');
 }
 
-// A question is a short title and a body (owner, 2026-12-11): `text` is one whole question of at most TITLE_CHARS on one line,
+// A question is a short title and a body: `text` is one whole question of at most TITLE_CHARS on one line,
 // `body` the detail (what is asked, why, and what each answer changes). A title is never cut and never ends in "...".
 export const TITLE_CHARS = 120;
 const oneLine = t => String(t ?? '').trim().replace(/[ \t]+/g, ' ');
@@ -180,7 +181,7 @@ function followsOf(db, ticket, own = []) {
 // A choice that names an act of the engine on the branch ("the engine resets the branch") is never taken: a decision is stored and
 // read by the build, and no code does the act (live, 2026-12-22: taken twice on one ticket, and nothing reset the branch).
 export function settleChoice(q = {}, classes) {
-  if (classOf(q.class, classes) !== 'other') return null;
+  if (classOf(q.class, classes) !== 'other' || skipsCheck(q)) return null;
   if (q.picks || q.screen || q.approval || q.cap || q.watch || q.missed || q.status || commandsOf(q).length || documentsOf(q).length) return null;
   const said = String(q.suggestion ?? '').trim();
   // With no choices the suggestion is the one call: it is taken only when the run marked it (the question's own `undoable`, and not
@@ -265,7 +266,7 @@ export async function repost(db, adapters, { base = '', skip = () => false } = {
     if (skip(ticket)) continue;
     const round = db.openQuestion(ticket)?.round;
     // A ticket that ended (closed or cancelled) owes its question no post: its alarm is out of date.
-    if (round && ['closed', 'cancelled'].includes(db.ticket(ticket)?.intent)) { db.clearAlarm(`question:${ticket}:${round}`); db.clearAlarm(`qf:${ticket}:${round}`); continue; }
+    if (round && CLOSED_TICKET.includes(db.ticket(ticket)?.intent)) { db.clearAlarm(`question:${ticket}:${round}`); db.clearAlarm(`qf:${ticket}:${round}`); continue; }
     if (round && !db.keyed(`qt:${ticket}:${round}`).length) await toTracker(db, ticket, round, { tracker: adapters.tracker, base });
   }
   for (const owed of db.kvKeys(ANSWER_OWED)) await answerToTracker(db, owed, adapters.tracker);
@@ -357,7 +358,7 @@ export function wordsOf(question, a) {
   return /[\p{L}\p{N}]/u.test(takeLabels(question, said).rest) ? said : '';
 }
 
-// ---- A review's pick is asked once (owner, 2026-12-10) ----------------------------------------------------------------
+// ---- A review's pick is asked once ----------------------------------------------------------------
 // One review for his look is several tickets: its highest ticket with the role owner-review, and everything under it.
 function reviewOf(db, ticket) {
   let root = ticket;
@@ -548,7 +549,7 @@ export function needEnded(db, ticket, q = db.openQuestion(ticket), need = q && n
   const why = endedFor(db, t, q, need, view) ?? (need.kind === 'ticket' || need.kind === 'step' ? premiseEnded(db, ticket, q)?.why ?? null : null);
   if (!why) return null;
   const others = holdsOf(db, ticket, q.round).filter(x => x !== ticket);
-  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !['done', 'stopped'].includes(o.stage); }) ? null : why;
+  return others.some(x => { const o = view.byId.get(x); return o && o.intent === 'open' && !CLOSED_STAGE.includes(o.stage); }) ? null : why;
 }
 
 const TICK_MS = 60_000;
@@ -617,7 +618,7 @@ function giveNeeds(db) {
   }
 }
 
-// ---- His pick is his yes (owner, 2026-12-09) -------------------------------------------------------------------------
+// ---- His pick is his yes -------------------------------------------------------------------------
 // A question that asks him, in a sentence that is a question, which changes to merge.
 // Only a question about the look (the pick of pictured looks or fixes, a refinement of it, a merge question) holds or settles his
 // yes to it. A money, client data, security or release question, a command, a screen stop, a check (round cap, watch, status) or a
@@ -660,8 +661,26 @@ export function pickedYes(db, run, ticket) {
   return { round: q.round, picked: picked.map(c => c.label) };
 }
 
+// A go-ahead he gave on this ticket to a question for his look that showed pictures (OSS-5837: "Learn from all of them" was his yes).
+// { round, picked, pictures: the names of the pictures he saw }, or null. It must be the last thing he decided on the ticket, take a
+// choice that is no refusal, carry no words that ask for other work, and have no note or instruction of his after it.
+const REFUSAL = /^(?:no\b|not\b|do not|don't|never|skip|none|reject|leave)/i;
+export function approvedLook(db, id) {
+  const questions = db.entries(id, 'question');
+  const last = db.entries(id, 'answer').map(a => ({ a, q: questions.findLast(x => x.round === a.round) })).filter(({ q }) => q && aboutLook(q.body)).at(-1);
+  if (!last) return null;
+  const { a, q } = last, body = { ...q.body, ...(db.questionView?.(id, a.round) ?? {}) };
+  if (q.body.approval || q.body.picks || q.body.screen || wordsOf(body, a.body)) return null;
+  const shown = picturesOf(body);
+  if (!shown.length && !body.page) return null;
+  const { found } = takeLabels(body, [a.body?.choice, a.body?.text].filter(Boolean).join(' '));
+  if (!found.length || found.some(l => REFUSAL.test(l))) return null;
+  if (['note', 'instruction'].some(k => db.entries(id, k).some(e => e.key.startsWith(`n:${id}:`) && e.at >= a.at))) return null;
+  return { round: q.round, picked: found.join(', '), pictures: (body.attachments ?? []).map(f => f?.name).filter(Boolean) };
+}
+
 // His pick of pictured fixes on any ticket of one review is his yes to merging them: a later ticket of that review, or a later run,
-// does not ask (owner, 2026-12-10). { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
+// does not ask. { ticket, round, picked }, or null. Words that ask for different work hold the yes until he
 // answers again; "none" or "skip" to more fixes leaves the earlier pick standing; a no to a merge ends it.
 export function reviewYes(db, id) {
   const t = db.ticket(id);
@@ -743,7 +762,7 @@ export function answer(db, ticket, { round, choice = null, text = '', note }) {
     db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
-    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) } });
+    db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text) + chatLines(db, ticket) } });
     db.refreshStage(ticket);
     return true;
   });

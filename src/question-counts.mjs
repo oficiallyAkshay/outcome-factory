@@ -4,9 +4,9 @@
 //   2. causes that got more than one new question after an answer, within the last N hours (default 24);
 //   3. open questions of the five kinds (break, hand step, browser, blocker, billing) with no stored cause;
 //   4. 1 until one question asked since this rule first started stores a cause.
+import { CLOSED_TICKET } from './stage.mjs';
 import { causeFor, kindFor, storedCause, labelsOf, SINCE } from './cause.mjs';
 
-const HOUR = 3_600_000;
 const sameKey = (c, q) => JSON.stringify([c.kind, c.key, q.body?.class ?? 'other', labelsOf(q.body?.choices)]);
 
 export function duplicatesCount(db, hours = 24) {
@@ -48,6 +48,7 @@ import { ownerClass, OWNER_STOP, lastPass } from './step-fails.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { needOfQuestion, needEnded, asksRound, UNNEEDED_FIRST, UNNEEDED_LAST } from './questions.mjs';
 import { holdsOf } from './holds.mjs';
+import { HOUR } from './time.mjs';
 
 const ANSWERS = new Set(['retry', 'fix', 'hold', 'park', 'send-back', 'not-on-main-hold', 'conflict-hold']);
 export const RETRY_TERMS = { a: 'failed step with no answer', b: 'too many retries', c: 'question on a failed step', d: 'rule not yet seen' };
@@ -56,7 +57,7 @@ export function retryTerms(db, hours = 24, policy = DEFAULT_POLICY) {
   const now = db.now(), since = Number(db.kv(RULE_SINCE)) || 0, from = Math.max(since, now - hours * HOUR);
   const max = policy?.unknownTries ?? DEFAULT_POLICY.unknownTries;
   // A ticket that is done, cancelled or gone has no step to retry.
-  const stopped = t => { const x = db.ticket(t); return !x || ['closed', 'cancelled'].includes(x.intent) || x.stage === 'done'; };
+  const stopped = t => { const x = db.ticket(t); return !x || CLOSED_TICKET.includes(x.intent) || x.stage === 'done'; };
   const handled = db.keyed('stephandled:').map(e => ({ ...e.body, ticket: e.ticket }));
   const terms = { a: [], b: [], c: [], d: [] };
   const stateOf = (t, step) => {

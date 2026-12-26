@@ -264,3 +264,32 @@ test('a feature under an outcome names it on an "Outcome:" line, so the release 
   assert.doesNotMatch(await bodyOf('OSS-21'), /Outcome:/, 'the standing fix outcome never closes');
   assert.doesNotMatch(await bodyOf('OSS-30'), /Outcome:/, 'a ticket with no outcome');
 });
+
+// A control outside the app window (the menu bar) has no step to mark: "Steps: none, <where the control is>".
+const OUTSIDE = place => `Title: Try again from the menu\nNote: Try again from the menu bar when a run stops\nPicture: .github/notes/export.svg\nSteps: none, ${place}\nKind: feature`;
+
+test('a note with "Steps: none, in the menu bar" passes the gate check', () => {
+  assert.equal(noteGap(OUTSIDE('in the menu bar')), null);
+  assert.equal(gate(OUTSIDE('in the menu bar')).code, 0);
+});
+
+test('"Steps: none" with no place, a place the sentence does not name, and a missing Steps line are still refused', () => {
+  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none\n')), /no walkthrough/);
+  assert.match(noteGap(OUTSIDE('').replace('Steps: none, \n', 'Steps: none,\n')), /no walkthrough/);
+  assert.match(noteGap(OUTSIDE('in the dock')), /does not say where/);
+  assert.match(noteGap(OUTSIDE('in the menu bar').replace(/Steps:.*\n/, '')), /no walkthrough/);
+  assert.equal(gate(OUTSIDE('in the dock')).code, 1);
+});
+
+test('after the send-backs are spent, a note that a cut mends but that still has no picture opens as a feature with no note', async () => {
+  const db = open();
+  db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Add export' });
+  db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build' });
+  for (const n of [1, 2]) db.addEntry({ ticket: 'T-2', kind: 'instruction', key: `redo:T-2#1:build/pr:${n}`, body: { text: 'again' } });
+  let body;
+  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/13'; } } });
+  await code['github.pr.open']({ db, run: 'T-2#1', key: 'T-2#1:build/pr', ticket: db.ticket('T-2'), step: { id: 'pr' },
+    outputs: { make: { status: 'done', result: 'r', prKind: 'feature', title: 'Export a board', note: 'Export a board as CSV. It opens in any spreadsheet.' } } });
+  assert.match(body, /\nNo note: /);
+  assert.equal(noteGap(body), null, 'the gate takes it as a change only a developer feels');
+});

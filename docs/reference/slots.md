@@ -4,6 +4,7 @@
 outcome-factory slots set <total|other-mac|railway> <n>
 outcome-factory slots check --counts
 outcome-factory slots check --sheets
+outcome-factory slots holds [--json] [--release <text>]
 ```
 
 The slot counts are three numbers: `total` (the machine total, the config key `slots`), `other-mac` (the slots on the other Mac, `adapters.agent.remoteSlots.slots`) and `railway` (the Railway cells, `adapters.agent.burst.cells`). The engine Mac count is `total` less `other-mac`. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row.
@@ -16,8 +17,10 @@ At the first start the engine seeds the table from what is in force (a board ove
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
+`slots holds` lists the tickets that may not go to every machine, with the reason of each, and lets some go only when you ask: see [holds](holds.md).
+
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
 
-A repository in `adapters.agent.remoteSlots.railwayOnly` (also listed in `repos`) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
+A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while the command reads that list) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.

@@ -135,7 +135,7 @@ export async function tickMet(db, outcome, { tracker } = {}) {
 
 // Close an outcome's gates and note the blocks it (or one of its gates) holds on tickets outside it. A tracker gate is closed by
 // a status the push writes and reads back (db.setIntent): only a read of the tracker closes it here.
-// The blocks stay on the tracker (owner, 2026-12-09): a ticket whose blocker is done is simply not held by it, and the
+// The blocks stay on the tracker: a ticket whose blocker is done is simply not held by it, and the
 // link keeps showing the order the work ran in. Each note is recorded on the outcome once.
 export async function closeOutcome(db, outcome, tracker = null) {
   const gates = db.children(outcome.id).filter(isGate);

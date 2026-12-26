@@ -1,4 +1,4 @@
-// His pick of pictured fixes to merge is his yes: the merge is not asked a second time (owner, 2026-12-09).
+// His pick of pictured fixes to merge is his yes: the merge is not asked a second time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -26,7 +26,7 @@ const world = ({ asks = [PICK] } = {}) => {
     agent: { run: async () => {
       const q = queue.shift();
       if (q) throw Object.assign(new Error('blocked'), { blocked: true, question: structuredClone(q) });
-      return { status: 'done', result: 'x' };
+      return { status: 'done', result: 'The page header shows a new colour.', attachments: ['look.png'] };
     } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
@@ -83,7 +83,7 @@ test('a pick with no picture is a yes too (owner, 2026-12-19: anything approved 
   assert.equal(w.mergeAsked(), false);
 });
 
-test('"none, skip" to more fixes leaves his earlier pick standing (owner, 2026-12-10)', async () => {
+test('"none, skip" to more fixes leaves his earlier pick standing', async () => {
   const w = world({ asks: [PICK, { text: 'Which of the redone fixes do I add?', choices: [{ label: 'One header bar', description: 'The first person moves higher.', image: PIC }, { label: 'Full width cards', description: 'Each card uses the width.', image: PIC }], suggestion: 'One header bar', evidence: ['e'], multi: true }] });
   await w.go();
   w.say(`${BOTH}\nThe phone pictures are broken. Fix them.`);

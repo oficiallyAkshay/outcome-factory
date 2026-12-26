@@ -225,8 +225,8 @@ for (const times of [2, 3]) test(`base-guard: a pull request that fell behind ma
   assert.deepEqual(db.alarms('T-1'), [], 'and no alarm on the ticket');
 });
 
-// A commit slipped in under a later, clean update is found: every merge down to the engine's push is checked.
-test('base-guard: a changed merge under a clean update of the branch is still refused', async () => {
+// What is on top of the engine's push is taken, whoever made it and wherever it sits; the checks judge it.
+test('base-guard: a changed merge under a clean update of the branch is no moved head', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
   git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
@@ -244,16 +244,17 @@ test('base-guard: a changed merge under a clean update of the branch is still re
   git(host, 'merge', '-q', '--no-edit', 'origin/main'); // a clean update on top of the changed one
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g } = adapter(engine, line => (line.includes('title,state')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.some(c => c.includes('pr merge') && c.includes(`--match-head-commit ${head}`)), 'it merges, pinned to that head');
 });
 
 // Anywhere on the way from the head down to the engine's push: under the updates, between them or on top of them.
 for (const way of [
   ['foreign', 'update', 'update'], ['update', 'foreign', 'update'], ['update', 'update', 'foreign'],
   ['update', 'changed', 'update'], ['update', 'update', 'changed'], ['update', 'update', 'update', 'foreign'],
-]) test(`base-guard: a head built as ${way.join(', ')} on the engine's push is still refused`, async () => {
+]) test(`base-guard: a head built as ${way.join(', ')} on the engine's push is no moved head`, async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
   git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
@@ -274,11 +275,11 @@ for (const way of [
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
   const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
-  assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.some(c => c.includes('pr merge') && c.includes(`--match-head-commit ${head}`)), 'it merges, pinned to that head');
 });
 
-test('base-guard: a head that is no clean update of the engine\'s push is still refused', async () => {
+test('base-guard: a merge of main with a change in it on the engine\'s push is no moved head', async () => {
   const { clone, commit, tip } = repos();
   const engine = clone('engine'), other = clone('other'), host = clone('host');
   git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
@@ -293,9 +294,10 @@ test('base-guard: a head that is no clean update of the engine\'s push is still 
   writeFileSync(join(host, 'evil.txt'), 'x\n'); git(host, 'add', 'evil.txt'); git(host, 'commit', '-q', '--no-edit');
   git(host, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
   const head = tip('refs/heads/of/b-cd4a8a25abc2');
-  const { g } = adapter(engine, line => (line.includes('title,state')
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
-  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
+  await g.merge(9, { method: 'squash' });
+  assert.ok(calls.some(c => c.includes('pr merge') && c.includes(`--match-head-commit ${head}`)), 'it merges, pinned to that head');
 });
 
 test('base-guard: where only rebase merges are allowed, a pull request behind main is rebased, never merged, and that head merges', async () => {
@@ -547,6 +549,48 @@ test('base-guard: a head that is a clean update on top of the engine\'s push plu
   assert.equal(calls.some(c => c.includes('pr merge')), false);
 });
 
+// A force push that dropped the engine's commit: the branch no longer holds what the engine built.
+test('base-guard: a branch that no longer holds the engine\'s push is refused', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/b-cd4a8a25abc2');
+  git(host, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2');
+  commit(host, 'other.txt', 'x\n', 'other work');
+  git(host, 'push', '-q', '--force', 'origin', 'of/b-cd4a8a25abc2');
+  const head = tip('refs/heads/of/b-cd4a8a25abc2');
+  const { g, calls } = adapter(engine, line => (line.includes('title,state')
+    ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [] } : null));
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /not the commit the engine pushed/.test(e.message));
+  assert.equal(calls.some(c => c.includes('pr merge')), false, 'no merge was asked for');
+});
+
+// Replay of OSS-5860 step build/merged: a step on another machine pushed commits made as the engine's own identity on top of the
+// engine's push (GitHub names no login for them), after GitHub's update of the branch. A commit by anyone else on top is taken the same way.
+for (const email of ['noreply@outcome-factory.invalid', 'someone@example.invalid']) test(`base-guard: a commit by ${email} on the branch is no moved head`, async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), other = clone('other'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-ac3bcc02a596');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  git(engine, 'push', '-q', 'origin', 'of/b-ac3bcc02a596');
+  commit(other, 'c.txt', '3\n', 'another merge');
+  git(other, 'push', '-q', 'origin', 'HEAD:main');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/b-ac3bcc02a596', 'origin/of/b-ac3bcc02a596');
+  git(host, 'merge', '-q', '--no-edit', 'origin/main'); // the update of the branch
+  writeFileSync(join(host, 'doc.txt'), 'a line\n');
+  git(host, 'add', 'doc.txt');
+  git(host, '-c', 'user.name=Outcome Factory', '-c', `user.email=${email}`, 'commit', '-q', '-m', 'the step\'s work');
+  git(host, 'push', '-q', 'origin', 'of/b-ac3bcc02a596');
+  const head = tip('refs/heads/of/b-ac3bcc02a596');
+  const { g } = adapter(engine, line => {
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-ac3bcc02a596', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 1, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
+    return null;
+  });
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.faultCause !== 'head-moved' && /checks/.test(e.message));
+});
+
 // The run record of the fault of 2026-12-25 (OSS-5167 build/make): a timed job's commit under a directPaths path moved the base while
 // the step ran. The step's worktree had rebased onto the moved base, so that commit sat above the step's start and counted as its own.
 test('base-guard: a directPaths commit that the step\'s worktree only rebased onto is not the step\'s own', async () => {
@@ -569,6 +613,26 @@ test('base-guard: a directPaths commit that the step\'s worktree only rebased on
   const own = await g.ownCommits(engine, start);
   assert.ok(own.includes(mine), 'the step\'s own rewritten commit is its own');
   assert.ok(!own.includes(noteSha), 'the other job\'s commit is not');
+});
+
+// Replay of the base-moved fault of a build/make step: a timed job's inbox commit moved the base, and the step's worktree
+// fast-forwarded onto it (git records "merge <ref>: Fast-forward"). That commit was never made by the step, so it is no own commit.
+test('base-guard: a directPaths commit that the step\'s worktree fast-forwarded onto is not the step\'s own', async () => {
+  const engine = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  git(engine, 'init', '-q', '-b', 'main');
+  const commit = (cwd, f, text, msg) => { writeFileSync(join(cwd, f), text); git(cwd, 'add', f); git(cwd, 'commit', '-q', '-m', msg); };
+  commit(engine, 'a.txt', '1\n', 'first');
+  const start = git(engine, 'rev-parse', 'HEAD').trim();
+  const other = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  execFileSync('git', ['clone', '-q', engine, other], { stdio: 'pipe' });
+  commit(other, 'notes.txt', 'n\n', 'a note');
+  const noteSha = git(other, 'rev-parse', 'HEAD').trim();
+  git(engine, 'fetch', '-q', other, 'main:moved');
+  git(engine, 'checkout', '-q', '-b', 'work', 'main');
+  git(engine, 'merge', '-q', '--ff-only', 'moved');
+  const g = github({ repo: 'o/r', cwd: engine, base: 'main', directPaths: ['notes.txt'], run: async (cmd, args, o) => execFileSync(cmd, [...ID, ...args], { ...o, encoding: 'utf8' }) });
+  const own = await g.ownCommits(engine, start);
+  assert.ok(!own.includes(noteSha), 'the other job\'s commit is not the step\'s own');
 });
 
 // Replay of OSS-5821 step build/merged: the pictures commit changed a picture the branch already held, so it was no foreign head.

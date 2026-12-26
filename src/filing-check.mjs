@@ -3,7 +3,7 @@
 // Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
 import { shownOf } from './lanes.mjs';
-import { doneWhenDetail } from './stage.mjs';
+import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
 import { crossingAdvice, ringOf } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 
@@ -121,7 +121,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
-    const w = byId.get(b), s = w && !['done', 'stopped'].includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
+    const w = byId.get(b), s = w && !CLOSED_STAGE.includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
     if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${shownOf(s)}, which is off: the wait ends only when that work stream is live again` }); }
   }
   const session = sessionTickets(tickets);

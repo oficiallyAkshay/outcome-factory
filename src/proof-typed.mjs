@@ -14,6 +14,8 @@
 //   state:    locked, waiting, met or not met                          (STATES)
 //   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
+import { ticketOver } from './stage.mjs';
+
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
 export const NO_SELECT = new Set(['judged-text']);
@@ -51,7 +53,7 @@ export const SOURCES = {
   metric: { fields: ['provider', 'name'] , select: true },
   'judged-text': { fields: ['text', 'question'], evidence: true },
 };
-// The evidence a judged-text proof reads (owner, 2026-12-23): 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
+// The evidence a judged-text proof reads: 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
 // fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
 export const EVIDENCE_MAX = 5;
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
@@ -126,10 +128,6 @@ export function alwaysTrue(t) {
 
 // A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
 const neverMissed = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
-
-// What a new proof must also say (the doors of a new outcome): the plain words its card shows after "Goal:". One sentence, or null.
-export const measureFault = proof => (isObj(proof) && !('measure' in proof)
-  ? 'measure: missing: give the plain words a person reads after "Goal:", naming the very thing each check counts' : null);
 
 function target(t, bad) {
   if (t === 'yes') return;
@@ -246,11 +244,10 @@ export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number'
 // under it is unlocked; one filed under it later locks it again until it is done.
 export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
 export function lockOf(children, line, except = new Set()) {
-  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !shut(t));
+  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !ticketOver(t));
   return { locked: open.length > 0, waitsFor: open.length };
 }
 const isBuild = t => typeof t.job === 'string' && t.job !== '' && !NOT_BUILD.includes(t.job) && t.kind !== 'gate';
-const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
 // The build tickets under line `line` that are done (merged), never stopped or cancelled ones: the fixes that landed under it.
 export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
   && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
@@ -264,7 +261,7 @@ export function redWhileOpen(proof) {
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
 }
 
-// Whether an open build ticket under a line stops its proof from being READ (owner, 2026-12-24): only a judged-text proof that runs
+// Whether an open build ticket under a line stops its proof from being READ: only a judged-text proof that runs
 // more than once a day, because each of its reads pays for an agent. A clock of a day or slower, and every source code reads, are
 // never locked. An open ticket never stops, hides or restarts a proof's count: it only holds the line open (src/proof-watch.mjs closeMet).
 export function locksReads(proof) {
@@ -300,7 +297,7 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
-  // The run that stands now is judged (owner, 2026-12-24): a met proof can wait at the close gate for its build tickets, so a miss after
+  // The run that stands now is judged: a met proof can wait at the close gate for its build tickets, so a miss after
   // the run was long enough sets the count to 0.
   let start = null, done = null;
   for (const c of values) {

@@ -1,5 +1,5 @@
 // The code readers of the typed proof sources (src/proof-select.mjs holds the selector grammar): the text each source type gives, then
-// the number its selector takes from it. No agent session is started for a typed source (owner, 2026-12-23).
+// the number its selector takes from it. No agent session is started for a typed source.
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
@@ -88,12 +88,17 @@ export function ownCommandDir(checkouts = []) {
   return shims;
 }
 
+// The shim only sees a `tar` found on the PATH: a command that calls /usr/bin/tar, bsdtar or tar through env or xargs by another route still hits
+// bsdtar's refusal. On a Mac the option is dropped from the command text itself too (bsdtar matches patterns as wildcards already).
+// Only the option and the blanks before it go: every other run of blanks stays, as the indent of a script piped into an interpreter is code.
+export const dropGnuTarOptions = (command, platform = process.platform) => platform === 'darwin' ? command.replace(/[ \t]*(?<![^\s])--(?:no-)?wildcards(?=\s|$)/g, '') : command;
+
 export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
   fetch: url => http({ call: 'proof-read', target: new URL(url).host, timeout: CODE_TIMEOUT }, url),
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
-  shell: command => runTree('/bin/sh', ['-c', command], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } })
+  shell: command => runTree('/bin/sh', ['-c', dropGnuTarOptions(command)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } })
     .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; }),
   ...extra,
 });

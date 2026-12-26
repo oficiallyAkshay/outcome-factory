@@ -11,6 +11,7 @@ import { exec } from '../adapters/exec.mjs';
 import { processKernel } from './github-process.mjs';
 import { write, writeKind, refuseSkipped } from './github-write.mjs';
 import { audit, spillproofOn } from './spillproof.mjs';
+import { takesAddress, cellCmd } from './burst.mjs';
 
 export const SEED = join(dirname(fileURLToPath(import.meta.url)), '..', 'seed');
 export const GATE = 'gate';
@@ -35,8 +36,8 @@ export function addToConfig(raw, { name, id, slug, path, slots, isPublic }) {
   const lanes = (out.lanes ??= [{ id: 'main', catchAll: true, slots: 2 }]), lane = lanes.find(l => l.id === id);
   if (!lane) { const at = lanes.findIndex(l => l.catchAll); lanes.splice(at < 0 ? lanes.length : at, 0, laneFor(lanes, id, name, slots)); notes.push(`lane ${id}`); }
   else if (lane.key === 'repo' && !(lane.values ?? []).includes(name)) { lane.values = [...(lane.values ?? []), name]; notes.push(`lane ${id} takes ${name}`); }
-  const far = a.agent?.remoteSlots;
-  if (far && !isPublic && !(far.repos ?? []).includes(name)) { far.repos = [...(far.repos ?? []), name]; notes.push('adapters.agent.remoteSlots.repos'); }
+  const far = a.agent?.remoteSlots; // a command that takes an address reads no list (src/burst.mjs takesAddress)
+  if (far && !takesAddress(far.cmd) && !isPublic && !(far.repos ?? []).includes(name)) { far.repos = [...(far.repos ?? []), name]; notes.push('adapters.agent.remoteSlots.repos'); }
   return { raw: out, notes };
 }
 
@@ -127,7 +128,7 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
 
   await step('config', async () => {
     const { raw: next, notes } = addToConfig(raw, { name, id, slug, path, slots, isPublic });
-    if (!notes.length) return row('config', 'already', 'the repository, its lane and its remote-cell entry are there');
+    if (!notes.length) return row('config', 'already', takesAddress(raw.adapters?.agent?.remoteSlots?.cmd) ? 'the repository and its lane are there' : 'the repository, its lane and its remote-cell entry are there');
     const faults = validate('config', next);
     if (faults.length) throw new Error(`the changed config would not load: ${faults[0].path} ${faults[0].message}`);
     writeFileSync(`${file}.before-${name}`, readFileSync(file)); // the config as it was
@@ -136,9 +137,10 @@ export async function openStream({ name, stream, github, dir, config, tracker = 
     row('config', 'done', `added ${notes.join(', ')}; the old file is ${file}.before-${name}`);
   });
 
-  const far = raw.adapters?.agent?.remoteSlots;
-  if (far && !isPublic) todo.push(`Add ${name} to the job service's repository list, in the job service's own repository. Until then every remote job of this stream is refused, on the other machine and on Railway.`);
-  if (far && isPublic) todo.push(`${name} is public, so it is not in remoteSlots.repos: its runs stay on this machine.`);
+  // A command that takes an address needs no list, for the other machine (far) and for the cells each on its own.
+  const { remoteSlots: far, burst } = raw.adapters?.agent ?? {}, listed = far && !takesAddress(far.cmd), cells = burst && takesAddress(cellCmd(burst, far?.cmd));
+  if (listed && !isPublic) todo.push(`Add ${name} to the job service's repository list, in the job service's own repository. Until then every remote job of this stream is refused${cells ? ' on the other machine; a Railway cell needs no list' : ', on the other machine and on Railway'}.`);
+  if (listed && isPublic) todo.push(`${name} is public, so it is not in remoteSlots.repos: its runs ${cells ? 'never go to the other machine' : 'stay on this machine'}.`);
   return { rows, todo, slug, path, ok: !rows.some(r => r.status === 'not done') };
 }
 

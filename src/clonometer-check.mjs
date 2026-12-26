@@ -1,7 +1,7 @@
 // A public repository of the engine's list must count its clones and show the count: one alarm line per repository, keyed
 // clonometer:<owner/name>, up while the counter or its badge is missing or the counter's last finished run failed. The next read
 // that finds the counter, the badge and a good run clears it. Forks, archived and private repositories are not asked.
-// The repositories come from GitHub's list of the signed-in user's public ones, read through the GitHub kernel the caller hands in.
+// The repositories come from GitHub's lists of the public ones of the signed-in user and of the organizations that user owns, read through the GitHub kernel the caller hands in.
 // This file stays a leaf (adapters/github.mjs imports it), so it imports no kernel. The facts come from the hub (adapters/github.mjs counterFacts); this file only judges them.
 
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
@@ -29,18 +29,33 @@ export async function listPublic(owner, kernel) {
   return rows.map(r => String(r?.nameWithOwner ?? '')).filter(Boolean);
 }
 
-// Reads every public repository of the signed-in GitHub user (the owner's own account, never the owners of the configured hubs) once and raises or clears its alarm. The slugs come from
+// The public repositories of the signed-in GitHub user and of each organization that user owns (an owner's role, not a member's):
+// { slugs, whole }. No signed-in user: null. A failed list of the user's own throws. An organization read that fails (a token with no
+// right to see them) gives the rest with whole: false, so the caller clears nothing it did not see.
+export async function listOwned(kernel) {
+  const login = String((await kernel.get('user', { timeout: 60_000 })).body?.login ?? '').trim();
+  if (!login) return null;
+  const slugs = await listPublic(login, kernel);
+  let whole = true;
+  try {
+    const rows = (await kernel.get('user/memberships/orgs?state=active&per_page=100', { own: true, timeout: 60_000 })).body;
+    for (const m of Array.isArray(rows) ? rows : []) if (m?.role === 'admin' && m.organization?.login) slugs.push(...await listPublic(m.organization.login, kernel));
+  } catch { whole = false; }
+  return { slugs, whole };
+}
+
+// Reads every public repository of listOwned (never those of the other owners of the configured hubs) once and raises or clears its alarm. The slugs come from
 // GitHub, not from the settings: a repository the engine does not list gets a reader from make(slug), a listed one keeps its hub.
 // A list that fails leaves every alarm as it was; a facts read that fails leaves that repository's alarm as it was. An alarm
 // of a repository that is no longer in the list (private, archived, gone) is cleared.
 // `guard(slug, settings, call)` (bin/of.mjs: src/refused-call.mjs guarded) makes a refused facts read once; it returns the call's value, or a marker that skips the repository.
 export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x, call) => call() } = {}) {
   const known = new Map((hubs ?? []).filter(h => h?.slug).map(h => [String(h.slug).toLowerCase(), h]));
-  let slugs;
+  let slugs, whole;
   try {
-    const owner = String((await kernel.get('user', { timeout: 60_000 })).body?.login ?? '').trim();
-    if (!owner) return [];
-    slugs = await listPublic(owner, kernel);
+    const list = await listOwned(kernel);
+    if (!list) return [];
+    ({ slugs, whole } = list);
   } catch { return []; }
   const raised = [], seen = new Set();
   for (const slug of slugs) {
@@ -56,6 +71,6 @@ export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x,
     if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));
   }
-  for (const a of db.alarms()) if (a.key.startsWith('clonometer:') && !seen.has(a.key.slice(11))) db.clearAlarm(a.key);
+  if (whole) for (const a of db.alarms()) if (a.key.startsWith('clonometer:') && !seen.has(a.key.slice(11))) db.clearAlarm(a.key);
   return raised;
 }

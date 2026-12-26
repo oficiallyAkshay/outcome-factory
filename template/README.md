@@ -42,6 +42,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `$schema` | none | The schema file, for editor checks. |
 | `version` | none | The config format version. |
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
+| `sideJobs` | `3` | How many side jobs run on this machine at once: an outcome's review, a proof check, a done report and a filing run. They hold no slot, so no lane, pool or `slots` counts them. Proof checks take all but one of these places. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
@@ -56,7 +57,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `filing` | `{}` | How an outcome files new work. `preferences`: an ordered list of short rules the outcome review's agent reads when it decides a shape (a string, or `{ rule, source, workstream, lane, shape }`: `source` is `review` or `audit-pick`; `shape` is `single` or `per-repo`, which the deterministic fallback follows). With none listed, the audit-pick rule is the default: the picked findings are tickets under the outcome that holds the audit, on the Done-when line they serve, in blocking order; only a pick that no open outcome serves gets one outcome per repository, wrapped in one compound outcome named for the audit. `alarms`: `{ under, repo }`, the open outcome that holds the fix ticket of a recurring engine alarm, and the repository that ticket changes. On a board with work streams and no such outcome, no ticket is filed and an alarm says so. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `proxy` | none | `{ "logins": [...], "origin": "https://..." }`: the logins a private-network proxy may forward, and the one https origin its page may write from. With none listed, a proxied request gets 403. A boot key. See `docs/api.md`. |
-| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
+| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `githubUrl` and `port`: a public address and a local port for the GitHub webhook alone; `fallbackMinutes` (default 10): the interval of the tracker pull and the GitHub poll once webhooks exist. See `outcome-factory webhooks register`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |
 | `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60, at least 15), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30), `eventTries` (5), `eventRetrySeconds` ([5, 30, 120, 600]; the last value repeats), `stepBackoffSeconds` (15), `stepBackoffMaxMinutes` (15), `startFails` (5), `cancelKillSeconds` (15), `jobKillSeconds` (5), `callSeconds` (120: a tick's adapter call, a gh or git read, an agent interpret call), `pushSeconds` (300: a git push, an agent reply to a note), `killGraceSeconds` (5), `clockJumpSeconds` (5). The planner's model call ends 20 s before `api.modelSeconds`. The defaults of the pull backoff, the webhook fallback and the step timeout are in `src/policy.mjs`; the config keys `pullBackoffSeconds`, `pullBackoffMaxMinutes` and `webhooks.fallbackMinutes` override them. |
 | `api` | restart | Limits of the API's slow routes: `modelSeconds` (200, a planner or agent call), `processSeconds` (30, tool and role calls), `installMinutes` (6) and `busy` (4 concurrent slow requests; more get 429). |
@@ -99,7 +100,7 @@ between their tickets. A ticket that waits on a blocker or on your answer holds 
 | `jobs` | The job kinds this pool runs, for every lane. A job is in one pool only. |
 | `slots` | How many of these jobs run at the same time. |
 
-The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs.
+The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs. A review takes no slot of its pool (`sideJobs`); a pool with 0 slots still starts none.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
@@ -113,11 +114,11 @@ writing rounds until the number is reached, up to the round cap (3 by default, c
 `outcome.apply` step). At the cap the outcome asks its owner whether to go on.
 
 A review judges work only, never a line that has a proof. The `proof-check` runbook reads proofs: when an outcome has due
-proofs, the engine starts one run of it on that outcome, on one of its work stream's slots, beside the outcome's own run. One
+proofs, the engine starts one run of it on that outcome, beside the outcome's own run. It holds no slot: the setting `sideJobs` says how many such side jobs run at once. One
 session reads every due proof (the cheapest model, `models.check`; a judged-text source uses `models.judge`, else the configured
 model) and gives one check-in for each; the engine counts them, sets each line's state and closes a met line. Its instructions are
 `index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
-and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
+and writes the check-in "skipped: stream paused"; a check past the limit waits until one ends.
 
 When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
@@ -204,6 +205,7 @@ says `kind: "gate"`.
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
+| `needs` | For `agent`: what the step needs of the machine it runs on, by name, such as `["signed-in-browser"]`. The run goes only where the settings give every name (`adapters.agent.remoteSlots.has`). |
 | `facts` | For `agent`: the board facts the step needs, read by the engine and put in the step's prompt, so a step on another machine goes on there: `status`, `alarms`, `cells`, `ticket:<id>`, `outcome:<id>`, `settings:<name>`. Read only and masked. A token, a secret or the whole settings file is refused. |
 
 ## A workflow
