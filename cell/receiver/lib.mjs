@@ -13,6 +13,13 @@ export const STEP_MAX = 200;
 export const STEPS_MAX = 1000;
 export const BUILT_IN_KINDS = Object.freeze(['mechanical', 'judgment']);
 
+// The address of a GitHub repository, owner/name. GitHub reads it without regard to case, so two are compared in lower case.
+const ADDRESS_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+export const validAddress = a => typeof a === 'string' && ADDRESS_RE.test(a) && !/\/\.{1,2}$|\.git$/i.test(a);
+export const sameAddress = (a, b) => validAddress(a) && validAddress(b) && a.toLowerCase() === b.toLowerCase();
+/** CELL_REPOS, { short name: owner/name }. It is optional: with none, a job must give its address. */
+export const repoList = env => JSON.parse(String(env.CELL_REPOS ?? '').trim() || '{}') ?? {};
+
 let count = 0;
 export function stateFolder(dir) {
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });

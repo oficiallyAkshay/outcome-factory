@@ -2,20 +2,65 @@
 
 One job receiver for every machine, kept in `cell/`. A Railway cell runs it from one published image. The kernel stays on the machine that holds the state and makes every decision; a cell only runs a job and reports.
 
+## Turn it on
+
+Cells are off until you add them to the settings. You need a Railway account, 1Password with a service account token (`OP_SERVICE_ACCOUNT_TOKEN`) for the engine, and a Claude login.
+
+1. In a Railway project, make one empty service. This is the cell service: the engine gives it the image and starts each cell as a copy of it.
+2. Give the service its variables, and the size each cell gets (2 vCPU and 8 GB):
+   - `CELL_TOKEN`: a long random value that you make. The engine shows it to each cell.
+   - `CELL_CLAUDE_TOKENS`: the value that `claude setup-token` prints. For several logins, put a comma between them.
+   - `GH_TOKEN`: a GitHub token that can read and push to your repositories.
+3. Put two values in a 1Password vault: the same `CELL_TOKEN`, and a Railway API token of your account or workspace (a project token does not work).
+4. Add this to `adapters` in your `outcome-factory.json`, with your own ids and names:
+
+   ```json
+   "agent": {
+     "secretVaults": ["Builds"],
+     "remoteSlots": { "cmd": ["poolshark"], "slots": 0, "repos": ["my-private-repo"] },
+     "burst": {
+       "cells": 4,
+       "maxCells": 20,
+       "endsAt": "2027-06-30T19:00:00-04:00",
+       "maxDollarsPerHour": 2.5,
+       "railway": {
+         "project": "<project id>",
+         "environment": "<environment id>",
+         "service": "<service id>",
+         "image": { "name": "ghcr.io/<owner>/outcome-factory-cell" },
+         "token": { "vault": "Builds", "item": "Railway", "field": "token" },
+         "cellToken": { "vault": "Builds", "item": "Cell", "field": "token" }
+       }
+     }
+   }
+   ```
+
+5. Restart the engine. The next ticket that waits for a slot starts a cell. Settings, Capacity shows the limit under On Railway, and how many cells are up.
+
+What the settings mean:
+
+- `image.name` is the published image. `<owner>` is the GitHub account of this repository, in lowercase. The engine picks the version it needs.
+- `remoteSlots.repos` names the repositories whose tickets may go to a cell. The block is needed also with no second machine: with `slots` at 0, no job goes to one and `cmd` runs no job.
+- `cells` is how many run at once, and `maxCells` is the most you can set later in Settings, Capacity. Each is 4 when you leave it out, and `cells` over `maxCells` stops the start.
+- `endsAt` is when every cell stops. Set it yourself: the engine does not start with a time in the past, and with none it uses Jan 3 2027, 7 PM Eastern.
+- `maxDollarsPerHour` stops every cell when one hour costs more (5 when you leave it out), until you run `outcome-factory burst start`. A cell counts as $0.11 an hour, so 20 cells need at least 2.2.
+
+To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory burst start` starts them again. All settings and stop rules are in [burst](../reference/burst.md).
+
 ## What is in `cell/`
 
 | File | What it is |
 | --- | --- |
 | `VERSION` | The cell's own number. It goes up when anything in `cell/` changes, and only then. |
-| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. |
-| `Dockerfile` | Tools only, without Pool Shark. No key, no private name. Public. |
+| `tools.json` | The one list of tool versions: Node, Claude Code, the headless browser, Rust, gitleaks, the least free disk. For Pool Shark, `poolshark.major` is the major version a Linux cell stays in, and `macPoolshark` is the one commit a Mac installs. `spillproof.major` and `macSpillproof` are the same for Spillproof. |
+| `Dockerfile` | Tools only, without Pool Shark and Spillproof. No key, no private name. Public. |
 | `receiver/` | The receiver, moved from Pool Shark's job service. Pool Shark stays the part that picks the Claude account; a job runs through `poolshark run`. |
 
 ## The version rule
 
 - The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
-- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `{ cell, protocol }`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
+- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `cell` and `protocol`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
 - Going back is naming the old number in the setting.
 
 ## Pool Shark at start
@@ -33,6 +78,44 @@ Pool Shark releases several times a day, so the image does not hold it. Each Lin
 
 A Mac does not do this: it installs the pinned commit.
 
+## Spillproof at start
+
+Spillproof is the leak check that screens a push to a public repository. Each Linux cell clones it with git when it starts, at the same time as the Pool Shark install and before it opens its port.
+
+- It takes the tag of the latest published release, found by the same rules as Pool Shark's. The image names the repository in `CELL_SPILLPROOF_REPO`, from the build argument `SPILLPROOF_REPO`.
+- The check runs the push screen itself (`receiver/screen.mjs`) on a made-up repository. A clean change must pass. A made-up secret and a made-up word of a made-up private list must each be reported as a finding. Nothing goes to GitHub.
+- When the clone or the check fails, the cell does the same with the release before it, up to 6 releases of the same major version. The log then says which version is used and why each newer one failed. When all fail, `/health` answers 503 with the reasons and the cell takes no job.
+- Each step has a time limit: 15 seconds for a page, 60 for the clone, 30 for each program of the check. The receiver waits at most 5 minutes for the answer.
+- `/health` names the version as `spillproof`. The log names it with the seconds it took: `Spillproof <version> cloned and checked in <n> s`.
+
+The private list reaches Spillproof in one of two ways. The cell finds out which one a release takes by what it does in the check, not by its number, and the push screen then uses that way.
+
+- **A list command**, `CELL_SPILLPROOF_LIST_COMMAND`, for release 0.3.0 and later. It prints the list, one entry on each line. Spillproof runs it at each check and keeps the words in memory, so no word is in a variable, in the image, on disk or in a log. It normally reads one file of a private repository with the cell's own GitHub token:
+
+  ```sh
+  gh api -H 'Accept: application/vnd.github.raw' repos/<owner>/<repository>/contents/<file>
+  ```
+
+- **A hash list**, `CELL_SPILLPROOF_HASHES`, for release 0.2.0. Set both during a change: the cell takes the command when it can.
+
+What the cell does with them:
+
+- At start it runs the real command once, with a second try, and logs only how many entries it gives. The command gets the GitHub token and a few plain variables, but no other key of the cell.
+- When the command does not answer, the cell uses the hash list and a release that reads one. With no hash list it takes no job, and `/health` says that the command does not answer. No reason and no log line shows the command, because it names a private repository.
+- For a release that takes the command, the check also makes sure that it refuses a push when the command fails or prints nothing.
+- At each push to a public or unknown repository the screen runs the command first, with a limit of 20 seconds. A command that is missing, fails, is slow or prints no entry refuses the push with that reason.
+- With neither setting, a push to a public repository is refused.
+
+A job cannot change the clone:
+
+- The container starts as root for one step (`receiver/start.sh`), which makes the clone in `/opt/spillproof`. That step gets the GitHub token on its input, for one run of the list command as the user `node`, and no other key. The code of Spillproof gets no key there. The receiver and every job run as the user `node`, which can only read it. The code of Spillproof never runs as root.
+- The same step writes `/opt/spillproof/result.json`: which program the screen runs, its `PATH` and home folder, and the list command. The screen reads them from that file only. A job's variables, and a settings file of Spillproof that a job writes, change none of them.
+- `SPILLPROOF_CLI` names the program for a job that runs it itself. The same clone is at `~/.spillproof/scanner`, so the program is also `~/.spillproof/scanner/bin/spillproof.mjs`.
+- The home folder belongs to root and has the sticky bit. A job writes there as before, but it cannot replace `~/.spillproof`.
+- The hash list, the hook files and Spillproof's own state still belong to the user a job runs as. A job can also read the list command and run it, because it has the same GitHub token. The hook stops an accident, not a job that skips hooks.
+
+A Mac does not do this: it installs the pinned commit. With a `listCommand` it runs the same check on that copy at each start, to find out which way it takes. What the start settled is then in the state folder, which a job on the Mac can write.
+
 ## Checks
 
 At start and before each ticket the receiver checks the tools and their versions, the Claude login, the keys and the free disk. A cell that fails answers 503 with the reasons and takes no job. It is replaced, never repaired.
@@ -40,6 +123,67 @@ At start and before each ticket the receiver checks the tools and their versions
 ## Keys
 
 The receiver asks the key source for the keys named in `CELL_KEYS` at the start of every ticket, so a changed key reaches the next ticket with no restart. A key goes into the job's environment only, never into a record, a step line or a log. The source is 1Password Connect when `OP_CONNECT_HOST`, `OP_CONNECT_TOKEN` and `OP_VAULT` are set, else the cell's own variables. One item per key, titled with the key's name; with `OP_ITEM`, that one item holds every key as a field with its name. `CELL_KEY_ITEMS` names the item of a key that has its own: `{ "NAME": "title" }`, or a list of titles whose values are joined by commas in that order. A value is passed on unchanged, so a key may hold a list with commas.
+
+`CELL_REPO_KEYS` gives some keys to one repository's jobs only.
+
+- Name the repository as `owner/name`. The receiver compares it with the address it clones, without regard to case.
+- A short name works only when `CELL_REPOS` maps it to the address that is cloned. The short name a job sends never counts.
+- A key in `CELL_KEYS` goes to every job, and a job can name any repository the GitHub token can read. Put a key that only one repository needs in `CELL_REPO_KEYS`.
+
+## Which repository a job works on
+
+A job gives the address of its repository, `owner/name`. The receiver clones that address from GitHub. The GitHub token of the machine is the only limit.
+
+- `CELL_REPOS` is optional. It maps short names to addresses for a job that gives no address, such as one from an older engine. It does not limit a job that gives one.
+- Any other form of address is refused with a 400.
+- Clones and build folders are kept by the whole address, so two repositories with one short name share nothing. A clone that an older version kept by short name stays in `clones` under the scratch folder and is not used. On a Mac you can delete that folder once you do not need `back`.
+- A job keeps the address it began with. Its record holds the address, also after a restart.
+- When the token cannot read the repository, the refusal says so and names it. GitHub gives the same answer for a repository that does not exist. A network fault has other words: the repository could not be cloned, with git's reason.
+- With no list, the sheet has no `repos` field and `GET /repos` gives an empty list.
+
+## Calls
+
+A call is a job with no repository: the body has no `repo` and no `branch`.
+
+- `CELL_CALL_SLOTS` is how many calls run at once, counted apart from `CELL_SLOTS`. Not set: calls and jobs with a repository share `CELL_SLOTS`. A value that is not a whole number stops the start.
+- With 0 the machine takes no calls. It answers 503 at once with the code `no-calls`, so a caller with a list of machines goes to the next one.
+- With `CELL_SLOTS=0` and `CELL_CALL_SLOTS` above 0 the machine takes calls only. A job with a repository gets a 503 with the code `calls-only`. Without `CELL_CALL_SLOTS`, a `CELL_SLOTS` of 0 counts as 1.
+- When every slot is taken, a request waits up to 25 seconds. Then it gets a 429, and the caller asks again. Calls and jobs with a repository wait in two lines, each in the order of arrival. Neither line holds the other. A caller that asks again goes to the end of its line.
+- `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
+- A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
+
+### Options, answer and waits of a call
+
+`GET /version` says what a receiver can do: `callOptions: ["maxTokens", "textOnly"]` and `waits: true`. An older receiver names neither.
+
+- `maxTokens` (a whole number, 1 or more) goes to `poolshark run` as `--max-tokens`, and `textOnly: true` as `--text-only`. Any other value gets a 400. Pool Shark has its own highest number of tokens: a call over it fails with Pool Shark's words.
+- Pool Shark decides what the two do. Version 0.10.6 gives the token limit only to a call that a key pays for. On a Claude login it has no effect, and `--text-only` does not take the program's tools away.
+- Pool Shark takes no folder beside `--text-only`. Such a call runs in Pool Shark's own folder for jobs with no folder, not in one of its own.
+- A job with a repository does not use the two options. It runs as it does without them.
+- The answer of a call holds `model`, `usage` (`input_tokens`, `output_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`) and `cost` in US dollars. What Pool Shark did not report is left out.
+- `GET /jobs/<id>?waitMs=<ms>` answers as soon as the job ends, else at the end of that time, at most 20000. A new step does not end the wait. A waiting read holds no slot and ends when its caller hangs up. It works for every job.
+- `POST /jobs/<id>/cancel` stops a call.
+
+### Calls from Pool Shark's client
+
+`poolshark run --kind <kind> -- "<prompt>"` with a `remote` setting sends a call. The prompt may be an argument, standard input or both.
+
+| Option | What happens to a call |
+| --- | --- |
+| `--model`, `--system`, `--timeout`, `--job-id`, `--json` | They work. `--system` goes in front of the prompt. |
+| `--cwd`, `--permission-mode`, `--allowed-tools`, `--add-dir`, `--disallowed-tools`, `--deny-settings`, `--env-allow` | The client does not send the call. It runs on the caller's own machine when that has a login with room, else the exit code is 3. |
+| `--provider codex` | The same: this receiver does not say that it runs Codex. |
+| `--provider openai`, `--credit-only` | Never sent: they use the keys of the caller's machine only. |
+| `--timeout` over 120, a kind other than `mechanical` or `judgment` | Refused. |
+| `--model` with an id that does not start with a letter or a digit, or is over 64 characters | The receiver refuses it with a 400, and the exit code is 1. |
+| `--max-tokens`, `--text-only` | A client that reads `callOptions` sends them. Version 0.10.6 takes them but does not send them. |
+| `--caller`, `--batchable`, `--batch-timeout` | Taken, but the client does not send them. |
+
+- The exit code is 0 for an answer, 1 for a failed call, 3 when no machine took it and 5 when the caller was stopped after the send.
+- Version 0.10.6 of the client does not read `usage`, `cost` or `waits`:
+  - In its `--json` answer, `model_run`, the token counts and the cost are `null`.
+  - It asks for the answer every 20 seconds, so a short call ends for its caller up to 20 seconds late.
+- With that version, a stop of the caller does not stop the call. It keeps its slot until it ends, or until `poolshark cancel <job-id>`.
 
 ## Logins from the key source
 
@@ -55,27 +199,35 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (a JSON object of repository name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (repository name to the key names only its jobs get), `CELL_SLOTS`, `CELL_SPILLPROOF_HASHES` (the private word list as salted hashes; without it a push to a public repository is refused), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
+`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
 
 ## The client
 
 `cell/client.mjs` sends the engine's jobs to a cell. With `burst.railway.image` set the engine uses it for every call about a cell; `burst.cmd` names another command in its place, with the same shape (`run`, `status <id>`, `cancel <id>`, `sheet --host <address>`; the header of `adapters/agent/remote.mjs`). Calls to the other machine still go through `remoteSlots.cmd`. A cell that an upload built also keeps `remoteSlots.cmd` for as long as it lives, so a change of the settings, or back, loses sight of no running job.
 
 - The token is `burst.railway.cellToken`: `{ vault, item, field }` (the vault in `secretVaults`), or `{ keychain: { service, account } }` for the macOS login Keychain. The command gets it as `CELL_TOKEN`, never as an argument. It goes only to a `https://<name>.up.railway.app` address.
+- `--address <owner/name>` beside `--repo <short name>` names the repository to clone.
+- `--version` prints the cell version. It needs no address, token or network.
 - A job is sent once. After a lost answer or a dropped connection the client asks for it by its id.
 - It remembers the address of each job under `~/.outcome-factory/cell-jobs/`, so `cancel` needs the id alone.
+- `cancel` stops the job and waits until it has ended and its work is on the branch. It then says `saved <commit>` or `nothing to save`. When a push is refused or the edits cannot be committed, it says why and claims no save. A second `cancel`, or `status` after the end, gives the same words, also after a restart of the receiver.
+- The receiver holds a cancel for at most 25 seconds. After that the client asks for the status until the job has ended, inside the engine's own wait (60 seconds by default). A job that still runs then is reported as running. An older receiver says nothing of the edits, and the client makes nothing up.
 - The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
-- `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a tailnet machine name. `repos` lists what the machine takes.
+- `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a tailnet machine name. `repos` prints the machine's list, which is empty when it has none.
 - It takes no `--secret-env`: a step that carries repository secrets is not sent to a cell and runs on the engine machine.
 
 ## On a Mac
 
 `node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Rust is one of them; Node, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
 
+A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
+
 - `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
-- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start; without it a push to a public repository is refused.
+- `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
+- `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
+- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
 
 ## The key server for Railway cells
 
