@@ -7,12 +7,13 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { exec } from '../adapters/exec.mjs';
 
 const lanes = [{ id: 'main', catchAll: true, slots: 5 }];
 const turn = async c => { await c.tick(); await c.settle(); };
 
 // A fake host: each pull request adds one file; a group is a list of pull requests whose check reads main's files plus theirs.
-function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {}, slow = 0, strict = true, refuse = () => null, onPoll = () => {} } = {}) {
+function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {}, slow = 0, strict = true, refuse = () => null, onPoll = () => {}, openFails = null } = {}) {
   let t = 1000;
   const db = open(':memory:', { now: () => (t += 10) });
   const prs = {}, groups = {}, main = { files: ['base.txt'], sha: 'm0' }, log = { opened: [], checked: [], landed: [], updated: [], rerun: 0, merged: [], disarmed: [], armed: [] };
@@ -37,6 +38,7 @@ function setup(ids, { bad = [], conflict = [], cancelFirst = false, priority = {
     }),
     baseHead: async () => main.sha,
     groupOpen: async list => {
+      if (openFails) throw openFails;
       const included = list.filter(n => !conflict.includes(n)), left = list.filter(n => conflict.includes(n));
       const pr = next++;
       groups[pr] = { included, base: main.sha, files: [...main.files, ...included.map(n => prs[n].file)], polls: 0, cancelled: cancelFirst && !log.rerun };
@@ -185,4 +187,15 @@ test('a green group waits while main is red, and one refused pull request goes o
   await settle(alone);
   assert.deepEqual(alone.log.merged, [100, 102]);
   assert.deepEqual(alone.log.updated, [101], 'it is brought up to date in its turn');
+});
+
+test('replay: a group branch the push screen refuses is dropped, and each pull request goes on alone with no fault', async () => {
+  const text = 'spillproof pre-push: no settings file: private patterns not checked\nspillproof pre-push: refused: hostname x1 - private host name found (.local, .lan or .internal). It names a machine you run. Use a placeholder host.\nspillproof pre-push: refused: identity x8\nerror: failed to push some refs to \'https://example.invalid/org/swarm.git\'';
+  const git = await exec('git', ['-c', `alias.screen=!f() { printf '%s\\n' "$1" >&2; exit 1; }; f`, 'screen', text]).then(() => null, x => x);
+  assert.equal(git.faultCause, 'push-screen-refused');
+  const s = setup(['A-1', 'A-2', 'A-3'], { openFails: git });
+  await settle(s);
+  assert.deepEqual(s.log.opened, [], 'no group was made');
+  assert.ok(s.log.updated.includes(100), 'the turn holder is brought up to date by the usual way, one at a time');
+  for (const id of ['A-1', 'A-2', 'A-3']) assert.notEqual(s.db.run(s.db.runsOf(id)[0].id).state, 'failed', `${id} did not break`);
 });

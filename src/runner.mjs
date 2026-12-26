@@ -725,10 +725,16 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
     const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
     const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
+    let screened = null; // the push screen refused the engine's own push: no conflict is left to settle, the build must change its text
     if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
       rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
       merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
-      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { if (err?.faultCause === 'push-screen-refused') screened = err; const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+    if (screened) {
+      const to = step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id;
+      const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: screened.sendBack, owner: screened.ownerKey });
+      return back || failStep(db, run, sid, screened, rules.classes);
+    }
     // A branch GitHub cannot rebase, in a repository that takes only rebase merges: the engine makes its one commit on main itself,
     // with no agent step and no slot. Once for each head; what it cannot do (a conflict, a branch that moved) goes to the build.
     if (e?.noRebase && e.head && !db.entrySeq(`own-commit:${run}:${e.head}`)) {
