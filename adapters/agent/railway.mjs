@@ -497,7 +497,11 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   // The stops of this pass go before its starts.
   await sweep(db, api, say);
   const alive = all().length; // a cell stopping or not confirmed gone still counts against maxCells
-  const want = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  // The other cells follow only once a cell came up on the wanted version. With enough cells for the waiting work none was ever asked for,
+  // so every cell stayed on the old version (live, 2026-12-26: 12 cells for 30 minutes). So the first one starts without a waiting run.
+  const first = !!api.takes && !!target && target !== img.good && seen.some(x => x.behind) && !seen.some(x => x.c.ref === target);
+  const asked = Number(db.kv(WANT) ?? 0) - all().filter(c => (c.state === 'up' || c.state === 'starting') && !runOn.has(c.id) && !held(c.id) && !c.older).length; // an older cell serves no wait
+  const want = Math.max(asked, first ? 1 : 0);
   const room = Math.min(limit - all().filter(c => c.state === 'up' || c.state === 'starting').length, burst.maxCells - alive);
   const wait = json(db, FAILS, { nextAt: 0 }).nextAt;
   for (let i = 0; i < Math.min(want, room) && now >= wait; i++) {

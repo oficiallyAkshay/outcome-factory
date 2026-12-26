@@ -65,7 +65,7 @@ export function longestAgentMs(runbook, limitMs) {
 export function remoteHold(meter, guard, now) {
   if (!guard || !meter?.host?.cores || !meter.load || !meter.memory?.total) return null;
   if (!(now - meter.asOf <= 3 * (meter.everySec ?? 15) * 1000)) return null;
-  const why = busyReason({ load: meter.load.one / meter.host.cores, freeRatio: meter.memory.free / meter.memory.total }, { maxLoad: guard.loadPerCore ?? Infinity, minFree: guard.freeRatio ?? 0 });
+  const why = busyReason({ load: meter.load.one / meter.host.cores, freeRatio: meter.memory.free === null ? null : meter.memory.free / meter.memory.total }, { maxLoad: guard.loadPerCore ?? Infinity, minFree: guard.freeRatio ?? 0 });
   return why ? 'load' : null;
 }
 

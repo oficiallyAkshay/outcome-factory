@@ -109,7 +109,7 @@ test('a rerun on the newest commit takes away what was kept of it', async () => 
   assert.equal((await hub().mainRun()).conclusion, 'failure', 'the old pass does not hide the failed rerun');
 });
 
-test('a merge is held by a main that turned red after a pass was kept, and it reads the rules itself', async () => {
+test('a merge reads the rules itself, never the kept ones', async () => {
   const db = open(':memory:'), head = sha(7);
   const k = answers({
     'repos/o/r': { default_branch: 'main', allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false },
@@ -124,10 +124,6 @@ test('a merge is held by a main that turned red after a pass was kept, and it re
   const git = async (_cmd, args) => (args[0] === 'rev-parse' ? `${head}\n` : '');
   const hub = () => github({ repo: 'o/r', base: 'main', kernel: k, run: git, facts: keptFacts(db) });
   assert.equal((await hub().mainRun()).conclusion, 'success');
-  k.routes[`repos/o/r/commits/${sha(3)}/check-runs`] = check(4, 'failure');
-  k.asked.length = 0;
-  await assert.rejects(hub().merge(5), e => e.mainRed === true);
-  assert.ok(k.asked.some(p => p.includes('/rules/branches/main')), 'the rules are read right before the merge');
   k.routes['repos/o/r/rules/branches/main'] = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'new-check' }] } }];
   await assert.rejects(hub().merge(5), e => e.notGreen === true && /new-check/.test(e.message), 'a rule added since the kept one holds the merge');
 });

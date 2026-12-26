@@ -931,6 +931,21 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(({ id, ...r }) => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
     return proofEvents.list;
   };
+  // The events of `all` (in the order of `at`) that arrived after `since`, of these tickets (null: of every ticket). The list is grouped by
+  // ticket once, at the first ask: a plan asks for each ticket, and each ask went through every event.
+  const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
+  const eventsIn = (all, tickets, since) => {
+    if (!tickets) { let i = all.length; while (i > 0 && all[i - 1].at > since) i--; return all.slice(i); }
+    let places = eventPlaces.get(all);
+    if (!places) {
+      eventPlaces.set(all, places = new Map());
+      all.forEach((e, i) => (places.get(e.ticket) ?? places.set(e.ticket, []).get(e.ticket)).push(i));
+    }
+    const want = new Set(tickets), at = [];
+    for (const t of want) for (const i of places.get(t) ?? []) if (all[i].at > since) at.push(i);
+    if (want.size > 1) at.sort((a, b) => a - b); // the order of the list
+    return at.map(i => all[i]);
+  };
   const ASKS = ['entries:question', 'entries:answer', 'entries#settled']; // what an open question is read from (src/stage.mjs openQuestionRows)
   const openByTicket = () => memo('openBy', ASKS, () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
@@ -1746,7 +1761,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     eventsOf(tickets, since = -Infinity) {
       const want = tickets && new Set(tickets);
       if (want && !proofEvents.to) return eventsNear.all(JSON.stringify([...want]), since === -Infinity ? Number.MIN_SAFE_INTEGER : since).map(r => ({ ...r, payload: JSON.parse(r.payload) }));
-      return proofEventList().filter(e => e.at > since && (!want || want.has(e.ticket)));
+      return eventsIn(proofEventList(), tickets, since);
     },
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
     // A pull request of another ticket of the same repository merged since `since`: main moved, so this ticket's pull request may now
@@ -2153,7 +2168,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     return out;
   });
   const books = new Map(); // by runbook hash: a hash never changes what it holds
-  const eventPlaces = new WeakMap(); // a list of proof events -> ticket -> the places of its events in the list
   // Every other verb is api's own, read at each call, so a verb replaced on api (a test's fault) is replaced here too.
   const shared = Object.assign(Object.create(api), {
     ticket: id => { const b = listed(); return b ? b.byId.get(id) : api.ticket(id); },
@@ -2178,19 +2192,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (b) books.set(h, b);
       return b;
     },
-    eventsOf(tickets, since = -Infinity) {
-      const all = proofEventList();
-      if (!tickets) { let i = all.length; while (i > 0 && all[i - 1].at > since) i--; return all.slice(i); } // the list is in the order of `at`
-      let places = eventPlaces.get(all);
-      if (!places) {
-        eventPlaces.set(all, places = new Map());
-        all.forEach((e, i) => (places.get(e.ticket) ?? places.set(e.ticket, []).get(e.ticket)).push(i));
-      }
-      const want = new Set(tickets), at = [];
-      for (const t of want) for (const i of places.get(t) ?? []) if (all[i].at > since) at.push(i);
-      if (want.size > 1) at.sort((a, b) => a - b); // the order of the list
-      return at.map(i => all[i]);
-    },
+    eventsOf: (tickets, since = -Infinity) => eventsIn(proofEventList(), tickets, since),
   });
   Object.defineProperty(api, 'shared', { value: shared });
   return api;
