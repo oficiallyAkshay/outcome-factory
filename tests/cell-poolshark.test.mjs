@@ -79,7 +79,7 @@ test('both fail: a third is not tried, /health answers 503 with the reason and n
 	t.after(() => service.close());
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	const health = await fetch(`${url}/health`);
-	assert.deepEqual([health.status, await health.json()], [503, { ok: false, draining: false, cell: 0, failed }]);
+	assert.deepEqual([health.status, await health.json()], [503, { ok: false, draining: false, cell: 0, slots: { limit: 1, inUse: 0 }, callSlots: null, failed }]);
 	const run = await fetch(`${url}/run`, { method: 'POST', headers: { authorization: 'Bearer t' }, body: JSON.stringify({ kind: 'judgment', prompt: 'p' }) });
 	assert.deepEqual([run.status, (await run.json()).code], [503, 'cell-unfit']);
 });
