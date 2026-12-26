@@ -11,9 +11,9 @@ import { PROOF_JOB, PROOF_RUNBOOK } from './proof-read.mjs';
 import { answer } from './questions.mjs';
 import { LOOSEN } from './proof-why.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
-import { sleep } from './time.mjs';
+import { sleep, MINUTE, HOUR, DAY } from './time.mjs';
 
-const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 20, 15);
+const T0 = Date.UTC(2026, 11, 20, 15);
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] }; // the outcome's own review waits beside the check
 const SRC = { type: 'judged-text', text: 'the scratch reads', question: 'How many reads are there?', evidence: [{ type: 'command', command: 'od -An -N8 -tx1 /dev/urandom', read: 'a new value on every read', select: 'number' }] };
 const PAGE = { type: 'web-page', url: 'https://scratch.example/reads', read: 'the reads', select: 'field:n' }; // a typed source: code reads it, so a number target is allowed
@@ -81,7 +81,7 @@ const eventCase = event => ({
     await w.later(HOUR);
     expect(w.reads().length === 0, 'the proof was read before its event came');
     ARRIVE[event](w.db);
-    await w.later(MIN);
+    await w.later(MINUTE);
     expect(w.reads().length === 1, `the event did not start a proof check (${w.reads().length} reads)`);
     return w;
   },
@@ -108,9 +108,9 @@ export const CASES = [
     async run(make) {
       const w = make({ read: () => ({ value: 1 }) });
       await w.pass();
-      await w.later(HOUR - MIN);
+      await w.later(HOUR - MINUTE);
       expect(w.reads().length === 0, 'the proof was read before its clock');
-      await w.later(MIN);
+      await w.later(MINUTE);
       expect(w.reads().length === 1, 'the proof was not read at its clock');
       expect(w.db.checkIns('G', 1)[0]?.value === 1, 'the check-in was not counted');
       return w;
@@ -180,7 +180,7 @@ export const CASES = [
       await w.later(HOUR);
       expect(w.reads().length === 1, 'a locked proof was read');
       close(w.db, t.id);
-      await w.later(MIN);
+      await w.later(MINUTE);
       expect(w.reads().length === 2, 'the proof was not checked again when its ticket was done');
       return w;
     } },
@@ -214,7 +214,7 @@ export const CASES = [
     async run(make) {
       const w = make({ proofs: { 1: typed({ source: PAGE, window: { count: 12, unit: 'hours', reason: 'a day of reads' } }) } });
       w.db.addCheckIns('G', 1, Array.from({ length: 12 }, (_, i) => ({ value: i < 9 ? 1 : 4, made: T0 + i * HOUR })));
-      w.clock.now = T0 + 11 * HOUR + MIN; // the last 3 check-ins (4 each) span 2 hours: the 12-hour window waits, a 2-hour one is met
+      w.clock.now = T0 + 11 * HOUR + MINUTE; // the last 3 check-ins (4 each) span 2 hours: the 12-hour window waits, a 2-hour one is met
       const srv = createApi(w.db, {}).listen(0, '127.0.0.1');
       try {
         await new Promise(ok => srv.once('listening', ok));
@@ -250,7 +250,7 @@ export const CASES = [
       build(w.db, 'R1', 2); // the outcome's review files the fix, not the why step
       await w.later(HOUR);
       close(w.db, 'R1');
-      await w.later(MIN);
+      await w.later(MINUTE);
       expect(w.reads().length === 3, `the proof was not checked at the unlock (${w.reads().length} reads)`);
       await w.later(HOUR);
       expect(w.reads().length === 3, 'the proof was checked again before a day passed');

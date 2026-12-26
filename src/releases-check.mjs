@@ -9,7 +9,8 @@
 export const KEY = 'releases:shipped';
 export const KEEP_MS = 30 * 60_000;
 export const REPO = 'oficiallyAkshay/outcome-factory';
-const DAY = 864e5, SETTLE = 27e5, LAG = 12e5;
+import { DAY } from './time.mjs';
+const SETTLE = 27e5, LAG = 12e5;
 export const ENGINE = /^(src|bin|adapters|template|schemas)\/|^package\.json$/;
 const SEMVER = /^v\d+\.\d+\.\d+$/;
 const ver = r => r.tag_name.slice(1).split('.').map(Number);
