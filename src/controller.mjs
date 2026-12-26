@@ -14,7 +14,8 @@ import { fileURLToPath } from 'node:url';
 import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
-import { SIDE_JOBS, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { SIDE_JOBS, OWN_CLOCK } from './job-kinds.mjs';
+import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
@@ -1286,7 +1287,7 @@ export function createController(db0, cfg) {
       const was = db.recordedTickets(true), judged = new Set(db.tickets().filter(t => was.has(t.id) && ['new', 'ready'].includes(t.stage) && t.job).map(t => t.job));
       let changed = false;
       for (const job of Object.keys(runbooks).filter(j => judged.has(j))) { const h = hashOf(job); if (db.kv(`${RUNBOOK}${job}`) !== h) { db.kv(`${RUNBOOK}${job}`, h); changed = true; } }
-      await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...SIDE_JOBS]), changed);
+      await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
@@ -1321,7 +1322,7 @@ export function createController(db0, cfg) {
       const runId = `${ticket.id}#${db.now()}-${++seq}`;
       const began = db.tx(() => {
         // The rule that lets this start is written with it. The plan already refused a start that nothing allows; a change since then refuses it here.
-        const why = restartCheck(db, db.ticket(ticket.id), { side: [...SIDE_JOBS], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? where !== 'local' : where === 'local') });
+        const why = restartCheck(db, db.ticket(ticket.id), { side: [...OWN_CLOCK], cap: laneSlots(lane), placed: true, holding: new Set([...workingRuns(db), ...db.runsIn('cancelling')].map(r => r.id)), elsewhere: on => (on.includes(THIS_MACHINE) ? where !== 'local' : where === 'local') });
         if (!why.ok) return false;
         const start = () => db.startRun({ id: runId, ticket: ticket.id, job: ticket.job, lane, ttl, owner, runbook: runbookOf(ticket.job), allowed: why.rule });
         // A run placed here takes its local cell with its start (src/place.mjs goOn).

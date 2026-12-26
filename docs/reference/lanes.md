@@ -27,7 +27,7 @@ Back to the [README](../../README.md) · [all commands](./)
 - `repos`: the repositories (their names in `adapters.repos`) whose runs may go there, read only while the command is another one than this package's `cell/client.mjs`. That client takes `--address <owner/name>`, so with it every repository whose `github` in `adapters.repos` is a plain GitHub address may go there, and the GitHub token of the other machine is the only limit; a list left in the file loads and is not read. The same rule holds for the Railway cells, each with its own command (`burst.cmd`, or the client for cells from the image). A repository with no such address stays on this machine. A command that refuses `--address` gets the same job again without it.
 - `has`: what each place has, by name: see [where a run may go](#where-a-run-may-go).
 - `railwayOnly`: repositories only a Railway cell can host. It is the same rule as data: each one needs `repo:<name>`, and only the cells have that name. Their runs take a free cell or wait, and never go to the other machine or this one.
-- `home`: optional, one name of `adapters.repos`. A run with no repository of its own (an outcome's review) then also takes a remote cell: it works there in a checkout of that repository's default branch and pushes nothing. Without it such a run is local.
+- `home`: optional, one name of `adapters.repos`. A run with no repository of its own that needs nothing special then also takes a remote cell: it works there in a checkout of that repository's default branch and pushes nothing. Without it such a run is local.
 - `files`: optional, a list of files or folders on the engine machine (a skill folder, for example). When a step's runbook names the pinned folder `~/.outcome-factory/pins`, the engine runs the pack filler there before it sends the step, and sends the filled rule files and these files, whole, in the job's prompt, so a step on the other machine or on a burst cell reads the same rules at the same pinned commits as a local one. The text goes only in the job sent, never in a stored prompt or a log. A step whose files cannot be built (no filler, a missing file, more than 400000 bytes) runs on this machine from the start, with no job sent first, and its run stays here.
 - `timeoutMin`: the longest job the command accepts (default 120). An agent step whose own limit is longer runs on this machine, in the run's worktree, so the other machine never kills it with its work half done; a run whose runbook holds such an agent step is placed in a local cell, so it holds no remote cell it cannot use. `downSec`: how long no run is placed there after a job that was not taken, or after 3 jobs in a row failed there with the same words (default 300). New runs start on this machine in that time. One failed job there holds only its own ticket: its step is tried again, and every other run starts as before. A hold once the other machine has taken no job for longer than `downSec` raises one engine alarm with the command's reason, and its next finished step there clears it. A machine that does not answer at all comes to that alarm through the failed jobs: a job runner may read a connection that timed out as a job that may have started (an exit other than 2, 3 or 10).
 
@@ -46,19 +46,20 @@ A job says what it needs, a place says what it has, and there is one rule: a run
 There are three places, each with a list in the settings: this machine (`here`), the other machine (`other`) and the Railway cells (`cells`). These are the defaults, so a file with no `has` gives exactly this:
 
 ```json
-"agent": { "remoteSlots": { "has": { "here": ["signed-in-browser"], "other": [], "cells": [] } } }
+"agent": { "remoteSlots": { "has": { "here": ["signed-in-browser", "board-data"], "other": [], "cells": [] } } }
 ```
 
-A list left out keeps its default. To add the signed-in browser to the other machine, write `"has": { "other": ["signed-in-browser"] }`. The next placement reads it, with no restart.
+A list left out keeps its default. To add the signed-in browser to the other machine, write `"has": { "other": ["signed-in-browser"] }`. The next placement reads it, with no restart. A list you give for `here` replaces its default, so keep `board-data` in it: with none, no outcome review starts, and its card says `no machine has board-data`.
 
 Most jobs need nothing and run anywhere. A need comes only from a declared field, never from the words of a ticket or a message:
 
+- The kind of the job (`src/job-kinds.json`): an outcome review (`review`) and a proof check (`proof-check`) read the live board, so they need `board-data`, which only this machine has.
 - `needs` of an agent step in a runbook. One place is chosen for the whole run, so the need of one step is the need of the run.
 - `needs` of a repository in `adapters.repos`.
 - A ticket label `needs:<name>`.
 - `needs` in the blocked answer of a step, one name or a list. The engine keeps it for the ticket, takes the run off that machine and places it where the name is met. Nobody is asked. An answer that names only what its machine has is a question to the owner, like any blocked answer. The need goes when the ticket is over, when its text changes or when a person answers on it.
 
-Each answer adds a name that its machine lacks, so a ticket never goes back to a machine that could not run it. A need that no place has holds the ticket, and its card says `waits: it needs desktop-app: no machine has desktop-app`. It starts when a list names it. A need that only a full place has says that too. Live data of the board, a desktop app or more time than a cell allows are such names (`board-data`, `desktop-app`, `long-run`): add them to the list of the machine that has them.
+Each answer adds a name that its machine lacks, so a ticket never goes back to a machine that could not run it. A need that no place has holds the ticket, and its card says `waits: it needs desktop-app: no machine has desktop-app`. It starts when a list names it. A need that only a full place has says that too. A desktop app or more time than a cell allows are such names (`desktop-app`, `long-run`): add them to the list of the machine that has them.
 
 `outcome-factory slots holds` lists each held ticket with its need and full reason ([slots](slots.md)). Holds that an earlier version wrote stay as they are until the next step of their ticket starts.
 

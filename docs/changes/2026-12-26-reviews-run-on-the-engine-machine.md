@@ -1,0 +1,1 @@
+An outcome review and a proof check run only on the engine's own machine. Their kind says so as data (`src/job-kinds.json`): both need `board-data`, the live board, which only `here` has in `adapters.agent.remoteSlots.has`. A settings file that gives its own `here` list must keep `board-data` in it. A review that runs on another machine when this version starts ends there.

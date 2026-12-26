@@ -8,13 +8,14 @@ import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, cancelled } from './router.mjs';
 import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, BOUND } from '../adapters/agent/remote.mjs';
 import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
-import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, SIDE_JOBS, CELL, SLOT } from './burst.mjs';
+import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
+import { SIDE_JOBS } from './job-kinds.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { dropHolds, keptHere, pinnedHere } from '../adapters/agent/here.mjs';
 import { needsOf, lacking, mayRun, placeKind, dropNeeds, PLACES } from './needs.mjs';
 
-export { rewriteDue, SIDE_JOBS, burstCells, limitOf, farLost };
+export { rewriteDue, burstCells, limitOf, farLost };
 const GOES = 'cell:goes:'; // cell:goes:<run id>: the run went on into work and its job has not marked its step yet (goOn)
 const KEPT = OPEN_RUN; // a run in one of these may go on: its place stays
 

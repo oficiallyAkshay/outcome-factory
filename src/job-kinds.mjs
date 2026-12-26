@@ -1,0 +1,10 @@
+// What the engine knows of a kind of job, as data (src/job-kinds.json), so no code asks for a kind by its name:
+//   needs     what every run of the kind needs of a place, by name, beside what its runbook declares (src/needs.mjs)
+//   side      it runs on this machine beside the slots: it holds no slot, and the limit `sideJobs` counts it (src/place.mjs, src/router.mjs)
+//   ownClock  it starts by its own clock, not by the plan: the restart rule never judges it (src/restart-gate.mjs)
+import { readFileSync } from 'node:fs';
+
+export const KINDS = JSON.parse(readFileSync(new URL('./job-kinds.json', import.meta.url), 'utf8'));
+const having = field => new Set(Object.keys(KINDS).filter(k => KINDS[k][field]));
+export const SIDE_JOBS = having('side'), OWN_CLOCK = having('ownClock');
+export const kindNeeds = id => (Object.hasOwn(KINDS, id) ? KINDS[id].needs ?? [] : []);
