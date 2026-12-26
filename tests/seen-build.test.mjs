@@ -14,10 +14,9 @@ import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { parseResult } from '../adapters/agent/result.mjs';
 import { PLACE } from '../adapters/agent/remote.mjs';
-import { placeOf, MOVED } from '../adapters/agent/cells.mjs';
 import { burstOk } from '../src/place.mjs';
 import { diagnose } from '../src/diagnose.mjs';
-import { seenChange, seenAsk, seenFiles, hasMock, macSeen } from '../src/seen-build.mjs';
+import { seenChange, seenAsk, seenFiles, hasMock } from '../src/seen-build.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { viaPrView } from './fixtures/gh-rest.mjs';
 
@@ -62,18 +61,14 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.equal(bodies.length, 0, 'no pull request opens');
 });
 
-test('a run placed away that forgets its pictures three times takes its fresh try on this machine and ends done with no question', async () => {
+test('a run placed away that cannot take its pictures hands them over as a live check, and never moves to this machine', async () => {
   const none = { status: 'done', result: 'Built.' };
-  const { go, calls, db } = build([none, none, none, { ...none, images: SHOT }], { burst: 'c1' });
-  const waits = await go();
-  assert.equal(waits.state, 'waiting', 'the move to this machine waits for a free local cell');
-  assert.equal(waits.movedHere, true);
-  assert.equal(calls(), 3);
-  db.kvDelete(`${MOVED}ABC-1#1`); // the controller admits it (src/place.mjs goOn)
+  const { go, calls, db } = build([none, none, none, { ...none, leftOut: [{ part: 'Does the board show the new count?', state: 'live' }] }], { burst: 'c1' });
   const res = await go();
-  assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 4);
-  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the fresh try stays on this machine');
+  assert.match(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).at(-1).body.text, /do not wait for another one: give each as .*"state":"live"/);
+  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'burst:c1', 'it kept its place');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check'], 'the ticket is not done before the check');
   assert.equal(db.openQuestion('ABC-1'), null);
 });
 
@@ -303,43 +298,6 @@ test('a changed line inside a view in the same file still asks, and "seen": fals
   assert.equal(res.state, 'failed');
   assert.deepEqual(seenFiles(files, f => texts[f], () => [3]), { draws: [], maybe: files });
   assert.deepEqual(seenFiles(files, f => texts[f], () => [6]), { draws: files, maybe: [] }, 'a view declaration line counts');
-});
-
-test('a build on a Linux cell that owes a Mac picture runs its next try on a Mac', async () => {
-  const files = ['mac/Sources/CountView.swift'];
-  const { go, calls, db, asked } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }], { files, texts: { [files[0]]: VIEW }, burst: 'c1' });
-  const waits = await go();
-  assert.equal(waits.state, 'waiting', 'the move to a Mac waits for a free local cell');
-  assert.equal(calls(), 1);
-  db.kvDelete(`${MOVED}ABC-1#1`); // the controller admits it (src/place.mjs goOn)
-  const res = await go();
-  assert.equal(res.state, 'done', res.error);
-  assert.equal(calls(), 2);
-  assert.equal(db.kv(`${PLACE}ABC-1#1`), 'here', 'the run stays on this machine from now on');
-  assert.match(String(asked[1]), /ran on a Linux cell.*runs again on a Mac/);
-  assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0, 'it is not the plain send-back');
-});
-
-test('a ticket with a line about something seen in the Mac app is not placed on a Linux cell', () => {
-  const remote = { repos: ['app'], timeoutMin: 60 };
-  const db = open(':memory:');
-  const t = body => ({ id: 'T-1', repo: 'app', job: 'build', body });
-  assert.equal(burstOk(db, t('Add a setting.'), remote), true);
-  assert.equal(burstOk(db, t('Add a setting.\nTake a screenshot of the Mac app window with the new toggle.'), remote), false);
-  assert.equal(macSeen('Done when: a screenshot of the Mac menu bar shows the count'), true);
-  assert.equal(macSeen('Fix the Mac build script.'), false);
-});
-
-test('a ticket that only speaks of a Mac, a screen and a word like shows may take a burst cell; a review is never held', () => {
-  const remote = { repos: ['app'], timeoutMin: 60 };
-  const db = open(':memory:');
-  const t = (body, job = 'build') => ({ id: 'T-1', repo: 'app', job, body });
-  const spec = 'Write a spec for the settings screen of the Mac app.\nThe report shows counts on the Mac and a screen of numbers looks the same.';
-  const report = 'The numbers in the weekly report show on the Mac app screen as totals.';
-  const audit = 'Audit the code. The Mac app view shows what each module does, and the screen looks small.';
-  for (const body of [spec, report, audit]) assert.equal(burstOk(db, t(body), remote), true, body);
-  assert.equal(burstOk(db, t('Photograph the Mac app window and run the Mac app.'), remote), false);
-  assert.equal(burstOk(db, t('Photograph the Mac app window.', 'review'), remote), true, 'a review is not held');
 });
 
 test('the changed lines of a Swift file are read against the base, a deletion included', async () => {

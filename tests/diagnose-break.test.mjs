@@ -201,6 +201,7 @@ test('a step that breaks with no cause found runs again 3 times with no question
   assert.equal(more.length, 0, 'one fix ticket');
   assert.match(fix.title, /Fix the engine fault that stopped U-1: unknown/);
   assert.match(fix.body, /broke 4 times and its run record shows no cause/);
+  assert.match(fix.body, /Last error: the agent process ended with no reply/, 'the cause carries the last error, so an alarm built from it is not blind');
   assert.equal(fix.line, 2);
   assert.deepEqual(db.ticket('U-1').blockers, [fix.id], 'the ticket waits on the fix');
   assert.equal(res.state, 'cancelled');
@@ -408,4 +409,24 @@ test('a build on an archived repository is held with that reason, with no retry 
   assert.equal(after.state, 'done', JSON.stringify(after));
   assert.equal(pushes, 2);
   assert.equal(made, 1, 'the build is not made again');
+});
+
+// Live, 2026-12-25: a build ended with the same wrong-shape fault 12 times, each ten minutes apart, and was never repaired.
+test('a step that fails three times in a row with the same shape fault stops its timed tries and files an engine fix', async () => {
+  const db = board();
+  db.upsertTicket({ id: 'O-1', source: 'local', body: 'Goal\n\nDone when:\n- First\n- Second' });
+  db.upsertTicket({ id: 'S-1', source: 'local', title: 'S-1', job: 'build', parent: 'O-1', outcome: 'O-1', line: 2 });
+  const fault = () => Object.assign(new Error('S-1 ended done with tickets owed and none filed: goal O-1 has lines that no ticket serves.'), { kind: 'fatal', shape: true });
+  const engine = { runbooks: { build }, rules, adapters: { tracker: local({ db }), agent: { run: async () => { throw fault(); } } } };
+  const run = 'S-1#1';
+  assert.ok(db.startRun({ id: run, ticket: 'S-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
+  for (let i = 0; i < 2; i++) {
+    const res = await executeRun(db, run, engine);
+    assert.equal(res.state, 'waiting', `try ${i + 1} is held`);
+    assert.equal(fixesUnder(db, 'O-1').length, 0, `no fix before the third failure (try ${i + 1})`);
+    again(db, run);
+  }
+  const res = await executeRun(db, run, engine);
+  assert.notEqual(res.state, 'failed');
+  assert.equal(fixesUnder(db, 'O-1').length, 1, 'the third failure files one engine fix');
 });

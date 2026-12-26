@@ -1,0 +1,1 @@
+A test now replays a build step whose push the screen refused for two private words with no settings file: the step goes back to the agent once, and the run ends with no fault record and no question to the owner.

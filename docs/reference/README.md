@@ -24,6 +24,7 @@ One page per command of the `outcome-factory` CLI.
 | [trial](trial.md) | Prints `1` when a memory change is on with a valid trial record and clean live readings, else `0`; `--unproved` counts the changes on without a valid record. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [slots](slots.md) | Sets one slot count (total, other Mac, Railway) with a change record, and checks the counts. |
+| [slots holds](holds.md) | Lists the tickets that may not go to every machine, with each reason, and lets go of those with a given text in it. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |

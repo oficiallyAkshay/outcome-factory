@@ -4,7 +4,7 @@
 // stays that build: its job is read here from the stored ticket and its runs, never from the child it gained, and each sub-outcome it
 // holds moves to the round, the outcome above it.
 import { isGate, isOutcome } from './board-facts.mjs';
-import { SIDE_JOBS } from './router.mjs';
+import { SIDE_JOBS } from './job-kinds.mjs';
 import { applyMove } from './wait-link.mjs';
 
 // The job a ticket goes on with, or null when it is no build under an outcome. t: the incoming ticket data; prior: the stored ticket.

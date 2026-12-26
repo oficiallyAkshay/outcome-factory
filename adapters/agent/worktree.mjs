@@ -115,11 +115,14 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
-      const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
+      const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
       let paced = null;
       const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
+      // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
+      // branch's first creation): it is tried twice more, the second time with no hook, before the branch is taken for moved apart.
+      for (const extra of [[], ['--no-verify']]) if (sent && !paced && /couldn't find remote ref/.test(sent)) sent = await send(...extra).then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {
@@ -132,7 +135,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
           catch (e) { throw /couldn't find remote ref/.test(String(e?.message ?? e)) ? new Error(first) : e; }
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
-            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); await wip('merge', '-q', '--no-edit', '-s', 'ours', tip).catch(async () => { await ok(wip('merge', '--abort')); throw e; }); } } }
             made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
             made.commits = [made.head, ...made.commits];
           }
@@ -146,8 +149,20 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     return made;
   }
 
+  // A worktree kept from before the engine branch left the ticket id sits on of/<ticket>: the step then ended "worktree is on a branch
+  // other than its own" on every retry. The old branch becomes the own branch (renamed), or is merged into it when that exists too.
+  async function ownBranch(path, b, ticket) {
+    const at = String(await run('git', ['-C', path, 'branch', '--show-current'])).trim();
+    if (!at || at === b || at !== ticketBranch(ticket ?? ticketOf(basename(path)), prefix)) return;
+    if (!(await has(b))) { await run('git', ['-C', path, 'branch', '-m', at, b]); return; }
+    await run('git', ['-C', path, 'checkout', '-q', b]);
+    const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
+    try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', at]); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); }
+  }
+
   // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
-  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
+  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left,
+  // and the caller records the other side's commits as merged with this run's tree (-s ours), so no conflict keeps a save open for good.
   async function ownSide(wip, path) {
     const left = String(await run('git', ['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
     if (!left.length) return false;
@@ -228,7 +243,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         await dropIndexLock(path, 0);
         // git keeps a worktree locked as "initializing" until its add ends: an unlock that works means the add was killed.
         // A worktree kept from before the bare-clone repair gets it too: it is reused as it is, and git would refuse status there.
-        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
+        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); await ownBranch(path, b, ticket).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
@@ -293,7 +308,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       } else if (theirs && mine !== theirs && (!mine || await anc(mine, theirs))) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
       // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
       if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
-        throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head) });
+        throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head), faultCause: 'saved-commit-missing' });
       }
       // A commit at the tip that only deletes most of the files of its parent is a save of a half removed folder, never work: it is dropped.
       for (let n = 0; n < 5 && mine; n++) {

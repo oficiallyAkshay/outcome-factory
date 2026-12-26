@@ -454,3 +454,45 @@ test('a read that fails both ways is asked twice and no more, and the fault is G
   await assert.rejects(kernel.get('repos/o/r/commits/main/check-runs'), e => e.github === true);
   assert.equal(n, 2);
 });
+
+// The engine's count and GitHub's own count (OSS-6263): GitHub keeps one counter for each sign-in and each budget (core, graphql),
+// and counts neither a 304, nor a read of the limits, nor a call it refused as 401, nor a call that never reached it.
+test('the count leaves out what GitHub does not count, and shows each sign-in and budget beside the number GitHub gives', async () => {
+  const withUsed = (body, resource, used) => answer(body, { resource }).replace('\n\n', `\nX-Ratelimit-Used: ${used}\n\n`);
+  const { kernel } = world(async args => {
+    if (args.includes('rate_limit')) return answer({ resources: {} });
+    if (args.includes('graphql')) return withUsed({ data: {} }, 'graphql', 7);
+    if (args.includes('repos/o/r/net')) throw new Error('gh exited 1: dial tcp: i/o timeout');
+    if (args.includes('repos/o/r/denied')) throw fault('401 Unauthorized', 'Bad credentials (HTTP 401)');
+    return withUsed({ n: 1 }, 'core', 42);
+  });
+  await kernel.gh(['api', 'repos/o/r/pulls/1']);
+  await kernel.gh(['api', 'graphql', '-f', 'query=q']);
+  await kernel.gh(['api', 'rate_limit']);
+  await assert.rejects(kernel.gh(['api', 'repos/o/r/net']));
+  await assert.rejects(kernel.gh(['api', 'repos/o/r/denied']));
+  const c = kernel.counts();
+  assert.deepEqual([c.total, c.counted, c.notModified, c.unbilled], [5, 2, 0, 3]);
+  assert.deepEqual(c.budgets['login|core'], { calls: 4, notModified: 0, unbilled: 3, counted: 1, github: 42, githubStart: 42, githubReset: RESET * 1000 });
+  assert.deepEqual(c.budgets['login|graphql'], { calls: 1, notModified: 0, unbilled: 0, counted: 1, github: 7, githubStart: 7, githubReset: RESET * 1000 });
+});
+
+test("GitHub's counter is kept at the start and the end of a window, and starts again in a new one", async () => {
+  let used = 10, reset = 1000;
+  const { kernel } = world(async () => answer({ n: 1 }, { resource: 'core' }).replace(`Reset: ${RESET}`, `Reset: ${reset}`).replace('\n\n', `\nX-Ratelimit-Used: ${used}\n\n`));
+  for (const n of [1, 2, 3]) { used = 10 + n; await kernel.gh(['api', `repos/o/r/pulls/${n}`]); }
+  let b = kernel.counts().budgets['login|core'];
+  assert.deepEqual([b.githubStart, b.github, b.githubReset, b.counted], [11, 13, 1_000_000, 3]);
+  used = 1; reset = 5000; await kernel.gh(['api', 'repos/o/r/pulls/9']);
+  b = kernel.counts().budgets['login|core'];
+  assert.deepEqual([b.githubStart, b.github, b.githubReset], [1, 1, 5_000_000]);
+});
+
+test('two lent sign-ins are counted apart', async () => {
+  const { kernel } = world(async (_a, token) => answer({ t: token }, { etag: `"${token}"` }), { pool: ['ghs_one'] });
+  await kernel.gh(['api', 'repos/o/r/pulls/1']);
+  const keys = Object.keys(kernel.counts().budgets);
+  assert.equal(keys.length, 1);
+  assert.match(keys[0], /^lent-[0-9a-f]{6}\|core$/);
+  assert.ok(!keys[0].includes('ghs_one'));
+});

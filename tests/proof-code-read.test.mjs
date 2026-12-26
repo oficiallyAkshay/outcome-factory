@@ -237,6 +237,16 @@ test('a command that gives tar the GNU option --wildcards still reads its source
   assert.equal(got.value, 1, got.reason);
 });
 
+test('on a Mac the GNU tar options are dropped from the command text, so an absolute tar path reads too', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  assert.equal(dropGnuTarOptions("/usr/bin/tar -tf t.tar --wildcards '*.txt' | wc -l", 'darwin'), "/usr/bin/tar -tf t.tar '*.txt' | wc -l");
+  assert.equal(dropGnuTarOptions('tar --no-wildcards -tf t.tar', 'darwin'), 'tar -tf t.tar');
+  assert.equal(dropGnuTarOptions('tar -tf t.tar --wildcards x', 'linux'), 'tar -tf t.tar --wildcards x');
+  const script = "python3 - <<'EOF'\nfor f in fs:\n    if ok(f):\n        n += 1\nEOF";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+  assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
+});
+
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const ctx = defaultContext({ machine: 'engine Mac' });
@@ -286,4 +296,56 @@ test('the git shim reads any managed checkout when the engine has no repository 
   writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
   const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'b.txt');
+});
+
+test('the git shim names the configured repository folders after the engine folders', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir(['/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
+  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+});
+
+test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: only 0 of 214 things left alone have a size yet'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x count' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'source-pending');
+});
+
+test('the node shim finds a relative script of an engine folder when the command runs from the home folder', async () => {
+  const { NODE_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'nodeshim-'));
+  const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
+  writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
+  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
+  const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
+  assert.equal(run('node tools/n.mjs'), '42');
+  assert.equal(run('node --no-warnings tools/n.mjs'), '42');
+  assert.equal(run('node -e "console.log(7)"'), '7');
+  writeFileSync(join(home, 'own.mjs'), 'console.log(1)');
+  assert.equal(run('node own.mjs'), '1');
+});
+
+test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {
+  const { readByCode, defaultContext, unescapeMarkdown } = await import('../src/proof-code-read.mjs');
+  assert.equal(unescapeMarkdown('k\\[j+1\\]\\[1\\]'), 'k[j+1][1]');
+  const command = "python3 -c 'k=[[1,2],[3,4]]; print(k\\[1\\]\\[1\\])'";
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 4);
+});
+
+test('a command source that pipes an indented python script into the interpreter is read through the real shell', async t => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nn = 0\nfor j in range(len(k)):\n    if k[j][1] > 4: break\n    n += 1\nprint(n)\nPY";
+  const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: script, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
 });

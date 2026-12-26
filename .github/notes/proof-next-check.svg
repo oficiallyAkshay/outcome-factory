@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A proof card shows when the proof will be checked next">
+<title>A proof card shows when the proof will be checked next</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="120.5" y="64.5" width="400" height="256" rx="10" fill="#141516" stroke="#34343A"/>
+<text x="144" y="98" font-size="16" font-weight="600" fill="#A4A9B2">Proof of a Done when line</text>
+<rect x="144" y="122" width="300" height="8" rx="4" fill="#454850"/>
+<rect x="144" y="146" width="340" height="8" rx="4" fill="#2a2c31"/>
+<text x="144" y="188" font-size="14" font-weight="600" fill="#A4A9B2">Check-ins</text>
+<circle cx="152" cy="212" r="6" fill="#78B778"/><rect x="168" y="208" width="90" height="8" rx="4" fill="#2a2c31"/>
+<circle cx="152" cy="236" r="6" fill="#E0835F"/><rect x="168" y="232" width="110" height="8" rx="4" fill="#2a2c31"/>
+<text x="144" y="286" font-size="16" font-weight="600" fill="#E0A458">Next check</text>
+<text x="260" y="286" font-size="16" font-weight="600" fill="#E0A458">in 6 hours</text>
+</g>
+</svg>

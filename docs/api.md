@@ -118,7 +118,9 @@ tickets` (gates not counted); a gate shows `a gate: it closes with its outcome`.
 (the work children that serve it) are all done or stopped, with no open question, is reviewed before that: a line
 review judges only those lines, ticks the met ones, files tickets tied to a line not met, and never closes the
 outcome. It runs once per finish; lines that finish together share one run. An outcome with one line has no line review.
-A line with a proof is read by its proof check, never by a review. A review that has standing work on a clock (a series
+A line with a proof is read by its proof check, never judged by a review. When its own tickets are finished and one of them
+reported a missing part (or its proof is not met), a line review runs that only files for it: the line is in `gaps` of the
+review's `lines` item, and `judge` may then be empty. A review that has standing work on a clock (a series
 that files its next round) gives that line `look`, the minutes to its next look: the engine starts the review again then,
 at most 24 hours after each look, until a look gives `"look": 0`.
 Once no work child is open, the whole review runs: it judges every line again (it may reopen a ticked line), the tickets
@@ -359,7 +361,7 @@ title, answer, repo, line, findings: [{ key, title, body, done, repo }] }`) and 
 that holds the audit then runs with the answer and the findings in its `filing` context and the `audit-pick` preferences, and its
 `files` plan files them. A `need` entry on the audit ticket (`need:pick:<audit>:<round>`) marks the pick filed. A review that gives
 no plan for waiting picks (or only another verdict, other than `ask`) still files them, by the fallback: picks are never dropped.
-Where picks go (owner, 2026-12-12): a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
+Where picks go: a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
 picks into the one compound outcome. Otherwise, when the outcome that holds the audit is open and has the Done-when line the pick serves
 (the finding's `line`, else the pick's), each picked finding (or each leaf of the review's plan for it) is a ticket under that outcome, on
 that line, never a root outcome beside it. Its blockers follow the outcome's order: the audit it came from while that audit is open, and an
@@ -600,6 +602,8 @@ only its own files). Only a request from the engine machine with no proxy header
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
 A question can ask for a preview of its commit: `preview: { commit }` (a commit sha of 7 to 40 hexadecimal characters; an agent gives it in its RESULT line beside `page`).
+`GET /api/questions/:ticket/chat` reads the chat of a ticket's questions: one chat across all its rounds, oldest message first, each with `from` (`owner` or `agent`), `text` and `at`. It reads the same after a restart and after a new round opens, and it reads when the question is closed. `POST /api/questions/:ticket/chat` with `{ text }` sends the owner's message to a read-only reply agent that uses the outcome chat's model setting. A message never goes through the answer: it records no answer, starts no round and changes no work. A closed question refuses a new message with 409. When the reply fails, the message stays and reads `status: "failed"`; send it again with `{ retry: "<message id>" }`. An answer sends the chat as it stands to the cell agent, the owner's words marked as his and the reply agent's as advice. A reply that comes after the answer shows in the chat and does not reach the cell agent.
+
 `POST /api/questions/:ticket/:round/preview` starts it, `GET` reads its state and `DELETE` stops it; all need the engine's token. The engine makes a clean worktree at
 the commit, runs the repository's setup (`install`), starts the server on a free port of 127.0.0.1 and answers `ready` with its `url` only when the page answers.
 The state is `starting`, `ready` (with `url`) or `failed` (with `error` and `output`, the last 20 lines of the server's output). A second `POST` returns the running
@@ -816,12 +820,13 @@ cool spell. A Railway cell has no heat rule. `heat.total` of `GET /api/stats` is
 
 `GET /api/cells` gives the cells that runs take as two lists, `local` and `remote`. A cell is `null` when it is free; else it
 holds its `run`, `ticket`, `title`, `repo`, `lane` and the `step` that runs now. Without remote slots (`adapters.agent.remoteSlots`)
-`remote` is empty and `local` has one cell for each slot. `remoteDownUntil` is set while no run is placed on the other machine,
+`remote` is empty and `local` has one cell for each slot. `side` is apart from the slots: `{ limit, runs }`, the setting `sideJobs`
+and the side jobs that run on this machine now (an outcome's review, a proof check, a done report, a filing run), each with its `job`. `remoteDownUntil` is set while no run is placed on the other machine,
 because its last job was not taken or 3 jobs in a row failed there with the same words, with `remoteDownReason`, the reason line the job runner gave
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
-`keptHere` counts the open tickets kept on the engine machine, by the kind of the reason: `runner` (the job runner refused the repository), `data` (the step needs the engine's data), `tool` (a tool or skill the cells lack), `signin` (a sign-in the cells lack), `mac` (a step needs a real Mac), `limit` (its job there hit the time limit) and `other`. `pinned` lists the same tickets by kind, each as `{ ticket, lacks, step, since }`: the thing it lacks by name, the step, and when it was marked, so an empty cell has a visible reason. Each start decides the place again: a mark is tried once more after a new version of the engine or the job runner, a repository added to the runner's map (`remoteSlots.repos`), a tool, skill or sign-in added to the cells (`remoteSlots.has`: `tools`, `skills`, `signins`), a new step, a changed ticket text, an owner's answer, or a day. The same cause marked twice at the same versions is not tried a third time. A `mac` mark goes only with its step.
+`keptHere` counts the open tickets with a need that a step gave, by its name, and the holds an earlier version wrote, as `old:<kind>`. `pinned` lists the same tickets by the same names, each as `{ ticket, repo, lacks, step, since }`: the ticket's repository, the name it needs (for an old hold its whole reason), the step, and when it was written. A run goes only where the settings give every name it needs ([where a run may go](reference/lanes.md#where-a-run-may-go)). A need goes when the ticket is over, its text changes or a person answers on it; an old hold goes when the next step of its ticket starts.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `commit`, `latest` (false when main has a newer change to the files the cell runs) and its `run` or
@@ -869,6 +874,14 @@ or a value that is no model name answers 400 and writes nothing. The change appl
 restart; a step that runs keeps its model. The same change in the config file (`adapters.agent.models`, `adapters.agent.model`)
 is live too.
 
+`POST /api/lanes/:id` with `{ "name": "The public app" }` sets the name people read for a work stream, in the config as the optional `name` of its
+`lanes` entry. It writes that field alone: the id, the `stream:<id>` labels, layouts, slots, mode and place in the order stay. The engine
+trims the name; an empty name clears it and the name made from the id comes back (`app-public` reads "App Public"). The catch-all stream can
+be renamed too; a pool has no name. A name over 40 characters, with a line break, or one another work stream already reads as (case ignored,
+names made from an id included) answers 400 with the reason and writes nothing. `GET /api/lanes`, `GET /api/filing` (`streams`),
+`GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
+A rename applies with no restart and sends the `config` message.
+
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
@@ -894,7 +907,7 @@ such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mj
 
 `POST /api/filing` is the one ticket door: it files a whole outcome from one filing plan and answers with a receipt.
 `outcome-factory file <plan file>` sends it (see [file](reference/file.md)). The plan is `{ key?, outcome: { title, goal, lines,
-stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
+stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers?, priority? }], fates: [{ outcome, fate, why? }] }`. A line is a
 string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
 open ticket. Each other open outcome of the work stream has a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
 `waits` (it waits on the new outcome). One the plan names no fate for is kept, and its receipt row has `defaulted: true`. A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
@@ -908,11 +921,14 @@ outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes
 - A plan that passes is filed through `fileChild`: the outcome, then each ticket after the plan tickets it waits on, then the
   fates. The labels are read for the team the plan files in (its parent's or its `into` outcome's team), so a `repo-label` fault
   comes in the first answer with every other one. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
+- A ticket's `priority` is `urgent`, `high`, `medium` or `low`. The door gives it to the tracker in the write that makes the ticket, so the ticket holds it from its first moment on the board. Any other value is a `plan` fault that names the four, and nothing is filed. With none, the ticket is filed as before. A tracker with no priority of its own files the ticket anyway, and its receipt row has `priority` with `prioritySet: false`; a row whose priority was set has `prioritySet: true`. A plan sent again never resets a priority changed since, because the ticket is not written again.
 - Each write has a key made from the plan's key (with no `key`, a hash of the plan). The same plan sent twice files once.
 - The answer is `{ ok, status, faults, notes, receipt }`, `status` one of `filed`, `refused` and `partial`. The receipt has each
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the
   first ticket of the plan and what it waits on. 502 when the tracker fails part way, with the receipt so far and `error`: send
   the same plan again and it files the rest with no copy. 409 when the engine has no tracker.
+- A call from the agent of a build answers 403 and files nothing, unless its ticket's Done when says that it files tickets or it is an
+  audit. The engine knows the build by its run id. `POST /api/goals` and a `ticket.upsert` for a new ticket refuse it too.
 
 ## Lessons
 
@@ -943,7 +959,7 @@ Each checks an HMAC SHA-256 of the exact body against its secret (header `linear
 `x-hub-signature-256` for GitHub). `outcome-factory webhooks register` makes both webhooks at `webhooks.publicUrl`
 (config: the public address that reaches this engine) with new secrets, kept owner-only beside the database; the
 environment (`OF_LINEAR_WEBHOOK_SECRET`, `OF_GITHUB_WEBHOOK_SECRET`) is used when none were registered.
-With webhooks registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
+With the Linear webhook registered, the tracker pull is a slow fallback: once per `webhooks.fallbackMinutes` (default 10),
 reading only what changed since the last pull. A pull request or check on a branch named `<branchPrefix><ticket>`
 is matched to that ticket.
 A failed tracker pull backs off: the next pull waits `pullBackoffSeconds` (default 30) times 2 per failure in a row, at most `pullBackoffMaxMinutes` (default 15); a good pull resets it. The pull cadence is `pullEverySeconds` (default: the tracker adapter's `pollSeconds`, else 30; minimum 1).
@@ -956,6 +972,8 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | GitHub workflow run completed | `check.finished` | `github:<repo>:run:<id>:<attempt>` |
 | GitHub release published | `release.published` | `github:<repo>:release:<id>` |
 
+GitHub also sends pushes, commit statuses, check runs and the other pull request changes. They become no event; they tell the engine which waiting pull requests to look at ([webhooks](reference/webhooks.md)).
+A finished workflow run is kept only when it is a ticket's, is of the default branch, or a proof waits for the repository's runs. A message of a repository the settings do not name becomes no event.
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
 The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A Linear comment is never read: the webhook asks Linear for issue changes only, and a comment delivery answers `202`. A note the tracker sent before this rule is kept on its ticket and drives nothing.
 A new event wakes the controller at once instead of at the next interval.
@@ -963,4 +981,4 @@ The server listens on 127.0.0.1, so a webhook reaches it through a tunnel or a r
 
 `POST /api/limiter/turn` with `{ kind, key }` gives a job's GitHub write its turn from the one limiter: `{ go: true }`, or `{ go: false, at, error }` with the next try. `POST /api/limiter/settle` with `{ kind, key, error }` tells the limiter how the write ended (`error` null for a pass). A job's own token, which the engine derives from the API token, opens only these two routes and `POST /api/spillproof/found` with `{ slug, line }`, which a job sends after it made a repository private again because a second Spillproof audit found a leak: the engine raises one alarm for the owner. The `gh` a job finds first on its PATH (`adapters/agent/gh-shim.mjs`) calls them: a read goes straight to GitHub, a write waits for its turn, and with the engine out of reach it waits and says so. A job with no limiter address has its write refused, and the error names the limiter.
 
-`POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` the route pattern or the page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or a space, is refused with 400 and nothing of its batch is saved. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.
+`POST /api/window-times` keeps the times the window measures, because the engine cannot time a wait alone: while its one thread is busy, a request waits before the engine knows of it. The body is `{ rows }`, 1 to 1,000 rows of `{ at, kind, ms, jobs?, ok, what }`: `at` the time in milliseconds, `kind` one of `read`, `poll`, `save`, `held`, `draw` or `restart`, `ms` the time measured, `jobs` the jobs running then (the engine adds the number running now when the sender gives none), `ok` false for a failure or a given-up wait, and `what` the route pattern or the page name, never an id, a title or a text. A row with another field, or a `what` that holds an id, a number of six digits or more or a space, is refused with 400 and nothing of its batch is saved. Each row is one JSON object a line in `state/window-times.jsonl` beside the work database. The newest 20,000 reads and the newest 5,000 rows of each other kind stay, in the order they came; a failed read or poll (`ok` false) has its own cap of 200, so failures never push real rows out. A line without a numeric `at` and a known `kind`, such as one that uses `ts`, is dropped at the next write. The file is written whole beside itself and renamed over the old one, so a restart in the middle of a write leaves every line valid JSON.

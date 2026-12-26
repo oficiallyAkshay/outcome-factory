@@ -37,7 +37,8 @@ The plan is JSON:
   each; nothing in the line's text is read as a proof. The engine writes it on the line through its one proof writer. One check-in meets
   it by default, and a window gives its reason. A proof with a missing field, a source whose fields are not filled, a `readOn`
   machine that is not `engine Mac` and not in `filing.machines` or a window with no reason is refused with its fault. See [filing](../filing.md).
-- A ticket of the plan may carry `"role": "main-repair"` (the only role a plan ticket may take). The engine then reads it as the repair of a red main: its pull request merges while main is red, and the red main record names it and files no second repair ticket.
+- A ticket of the plan may carry `"role": "main-repair"` (the only role a plan ticket may take). The engine then reads it as the repair of a red main: it goes first in the line of its repository, and the red main record names it and files no second repair ticket.
+- A ticket of the plan may carry `"priority"`: `urgent`, `high`, `medium` or `low`. It is set in the write that makes the ticket. Any other value is a fault that names the four, and nothing is filed. A tracker with no priority of its own files the ticket, and the receipt line says `priority <value> not set`. Run the same plan again and a priority changed since stays.
 - A plan with `"into": "<outcome id>"` in place of `outcome` adds its tickets to that open outcome, in the outcome's own team, with no
   new outcome and no fates.
 - A plan that passes is filed whole: the outcome, each ticket on its line in blocker order, and the fates. A new outcome with
@@ -60,6 +61,8 @@ first ticket OF-41 waits on nothing
 ```
 
 A build on a cell with no command gives the same plan in its RESULT line as `"filing"` and the engine files it ([filing](../filing.md)).
+
+A build that the engine runs is refused, unless its ticket's Done when says that it files tickets or it is an audit: nothing is filed, and the review of the outcome files what is missing.
 
 Needs a serving engine (`outcome-factory serve`). See [filing](../filing.md) for how to write the outcome and its tickets.
 

@@ -164,3 +164,26 @@ const PROMISES_FACT = [
   new RegExp(`\\b(?:use|take)\\s+(?:this|that|the following|the above)\\s+${FACT}\\b`, 'i'),
 ];
 export const promisesFact = c => PROMISES_FACT.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`));
+
+// A question that asks to skip, bypass or turn off a commit check, a push check, a hook or a key scan is the owner's alone: only his own
+// words allow a skipped git hook (live, 2026-12-25: the engine answered two such questions itself). The engine never decides one,
+// whatever class the run gave it (src/questions.mjs settleChoice), and the run gets it back once with SKIP_BACK (src/runner.mjs).
+const GUARD = '(?:checks?|hooks?|scans?|gates?|screens?|verif\\w*|pre-?(?:commit|push))';
+const SKIP = '(?:skip(?:s|ped|ping)?|bypass(?:es|ed|ing)?|disabl(?:e|es|ed|ing)|turn(?:ed|ing)?\\s+off|switch(?:ed|ing)?\\s+off|ignor(?:e|es|ed|ing)|overrid(?:e|es|den|ing)|waive[sd]?|suppress(?:es|ed|ing)?)';
+const SKIPS_CHECK = [
+  new RegExp(`\\b${SKIP}\\b[^.;?]{0,60}?\\b${GUARD}\\b`, 'i'),
+  new RegExp(`\\b${GUARD}\\b[^.;?]{0,60}?\\b${SKIP}\\b`, 'i'),
+  /--no-verify\b|\bHUSKY\s*=\s*0\b|\bSKIP=/i,
+  // "Allow the merge commit; those keys are already on main": the scan is named in the question, the leave to commit in the choice.
+  /\b(?:allow|let|permit|accept|approve)\b[^.;?]{0,40}?\b(?:commit|push)\b/i,
+];
+const SCAN = /\b(?:key|secret|leak|word)\s+(?:scan|check|screen)|\b(?:pre-?(?:commit|push)|hooks?)\b/i;
+export function skipsCheck(q = {}) {
+  const parts = (c) => (typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`);
+  const asked = [q.text, q.body, q.suggestion].filter(Boolean).map(String);
+  const picks = (q.choices ?? []).map(parts);
+  const all = [...asked, ...picks];
+  if (all.some(t => SKIPS_CHECK.slice(0, 3).some(p => p.test(t)))) return true;
+  return SCAN.test(all.join('\n')) && all.some(t => SKIPS_CHECK[3].test(t));
+}
+export const SKIP_BACK = 'The check stays on. Fix what it names. If the finding is false, end with the rule and the file, and the check gets a ticket.';

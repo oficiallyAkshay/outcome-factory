@@ -110,3 +110,20 @@ test('a step that waits on a click the app does not report is refused with the n
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: '.gside' }])), null);
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'This is a card.' }])), null, 'a step with no until is not checked here');
 });
+
+test('a step on a control the pull request itself lists is accepted, read from the head files of the gate', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: rf } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { noteGap } = await import('../scripts/pr-kind.mjs');
+  const head = mkdtempSync(join(tmpdir(), 'head-'));
+  mkdirSync(join(head, 'docs/design'), { recursive: true });
+  const list = JSON.parse(rf(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8'));
+  list.actions.push({ control: '[data-own-new]', shows: '[data-did~="own-new"]' });
+  writeFileSync(join(head, 'docs/design/app-actions.json'), JSON.stringify(list));
+  const body = `Closes T-1\nTitle: Open a question's page\nNote: Press the Open page button on a question to open its page in your browser.\nPicture: .github/notes/x.svg\nSteps: ${JSON.stringify([{ target: '[data-own-new]', text: 'Press Open page.', until: 'click' }])}\nKind: feature`;
+  assert.match(noteGap(body), /data-own-new/, 'the base list alone refuses it');
+  const was = process.env.HEAD_DIR;
+  process.env.HEAD_DIR = head;
+  try { assert.equal(noteGap(body), null); } finally { was === undefined ? delete process.env.HEAD_DIR : process.env.HEAD_DIR = was; }
+});

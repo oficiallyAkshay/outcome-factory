@@ -13,6 +13,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame, namesOwner, ownerQuestion } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
+import { missingOf } from '../src/build-findings.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
 import { releaseOldLookHolds } from '../src/step-fails.mjs';
 
@@ -181,12 +182,11 @@ test('a ticket filed from a part left undone that ends with the same part open s
   assert.match(s.told[1], /say the same as this ticket's own Done when: "the export of the archive finishes and is checked"/);
 });
 
-test('a part that is other work is still filed beside a part that still runs, and the ticket waits for the one that runs', async () => {
+test('a part that is other work is stored for the review beside a part that still runs, and the ticket waits for the one that runs', async () => {
   const s = world([{ result: 'Started the export.', leftOut: [{ part: 'the size report page for the archive', state: 'new', repo: 'desk' }, { part: 'the job still runs', state: 'running' }] }]), { db } = s;
   await s.turn();
-  const kids = s.filed();
-  assert.equal(kids.length, 1);
-  assert.match(kids[0].title, /size report page for the archive/);
+  assert.deepEqual(s.filed(), []);
+  assert.deepEqual(missingOf(db, 'W-1').missing.map(m => m.part), ['the size report page for the archive']);
   assert.ok(s.held(), 'the ticket waits');
 });
 
@@ -477,4 +477,25 @@ test('a merged ticket that names only a running part on a line with a proof ends
 test('a running part on a line with no proof still waits for its look', async () => {
   const s = shipping([RUNS, RUNS]);
   assert.equal((await s.go()).state, 'waiting');
+});
+
+// OSS-5909 (step build/make) was stopped by "invalid result: $.watches: expected object, got array" after every resend: the schema took
+// only an object, though the engine's reader (oneThing) takes a list of one. A list now passes the shape check; the look reads it.
+test('a look that lists what it watches passes the result shape check', async () => {
+  const one = parseResult('RESULT: {"status":"waiting","result":"the job runs","waitsFor":"look-again","lookIn":30,"watches":[{"type":"process","pid":4242}]}');
+  assert.deepEqual(one.watches, [{ type: 'process', pid: 4242 }]);
+  const two = parseResult('RESULT: {"status":"waiting","result":"two jobs run","waitsFor":"look-again","lookIn":30,"watches":[{"type":"process","pid":4242},{"type":"ticket","id":"X-1"}]}');
+  assert.equal(two.watches.length, 2);
+  const { oneThing } = await import('../src/moot.mjs');
+  assert.deepEqual(oneThing(one.watches), { type: 'process', pid: 4242 });
+  assert.equal(oneThing(two.watches), null);
+});
+
+// OSS-5590 (step build/make) was stopped by "invalid result: $.steps: expected array, got string" after every resend: the contract tells
+// the agent to give the string "none, <where the control is>" for a control outside the app window, but the schema took only a list.
+test('a feature result whose steps are the string for a control outside the app passes the shape check', () => {
+  const line = steps => `RESULT: {"status":"done","result":"made","prKind":"feature","title":"Pause from menu","note":"Pause the engine from the menu bar","picture":".github/notes/x.svg","steps":${JSON.stringify(steps)},"leftOut":[]}`;
+  assert.equal(parseResult(line('none, the menu bar'), { build: true }).steps, 'none, the menu bar');
+  assert.deepEqual(parseResult(line([{ target: '.a', text: 'Click' }]), { build: true }).steps, [{ target: '.a', text: 'Click' }]);
+  assert.throws(() => parseResult(line(5), { build: true }), /invalid result: \$\.steps/);
 });

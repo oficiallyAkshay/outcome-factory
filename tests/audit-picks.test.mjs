@@ -181,7 +181,7 @@ test('findings given to the repair are used when the last run holds none', async
   assert.equal(db.openQuestion('OSS-9').body.choices[0].label, 'A');
 });
 
-// The lost audits (owner, 2026-12-09): the result held a numbered "1. Title. Current: ..." list after "Findings for the owner to pick:", the strict
+// The lost audits: the result held a numbered "1. Title. Current: ..." list after "Findings for the owner to pick:", the strict
 // reader found none, and the ticket went to done with no question.
 const NUMBERED_FOUND = [{ key: 'run-ci-as-one-job', title: 'Run CI as one job', problem: 'Current: six jobs each start a runner. Result: six billed minutes. Expected: one job.' }, { key: 'remove-the-lint-job', title: 'Remove the lint job', problem: 'Current: it checks nothing. Result: one billed minute. Expected: no lint job.' }];
 const NUMBERED = 'CI now: 25 s. Findings for the owner to pick:\n1. Run CI as one job. Current: six jobs each start a runner. Result: six billed minutes. Expected: one job.\n2. Remove the lint job. Current: it checks nothing. Result: one billed minute. Expected: no lint job.\nNo finding: no shards to balance. Nothing filed: waiting for the owner\'s pick.';
@@ -248,7 +248,7 @@ test('an audit-pick job never reaches the push and the pull request, so a privat
   assert.deepEqual(called, []);
 });
 
-// Every runbook, not only the audit (owner, 2026-12-09): a run whose ticket has a pick role, or whose runbook says `asks`, never ends with
+// Every runbook, not only the audit: a run whose ticket has a pick role, or whose runbook says `asks`, never ends with
 // nothing to ask and no word on why.
 const setupWith = (out, labels, runbook) => {
   const db = open(':memory:');

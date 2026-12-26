@@ -1,3 +1,4 @@
+import { CLOSED_STAGE } from './stage.mjs';
 // Pull requests of one repository take turns to be brought up to date with main (a repository that merges only branches that are up to
 // date). Each update starts every check again, so with many armed pull requests at once none of them could finish its checks before the
 // next merge put it behind again. One pull request has the turn: the engine brings only that one up to date, and the others wait.
@@ -20,6 +21,18 @@ export function laterAt(db, what) {
   return 0;
 }
 
+// The deadline of `what` that still runs, or 0: a look with no right to ask yet reads it and starts no new one.
+export function pendingLater(db, what) {
+  for (let i = 0; i < LATER_MINUTES.length; i++) {
+    const a = db.alarmed(`held:later:${what}:${i}`);
+    if (!a.count) break;
+    if (a.until > db.now()) return a.until;
+  }
+  return 0;
+}
+// A merge refused because the base branch was modified is a race: nothing asks to merge that head again until this passes.
+export const raceKey = (run, head) => `race:${run}:${head}`;
+
 export const repairTicket = t => (t?.roles ?? []).includes('main-repair');
 export const urgentTicket = (db, t) => {
   for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }
@@ -32,12 +45,12 @@ export function waiting(db, ticket) {
   for (const s of db.activeSteps()) {
     if (s.state !== 'waiting') continue;
     const t = db.ticket(s.ticket);
-    if (!t || (t.repo ?? null) !== (ticket.repo ?? null) || ['done', 'stopped'].includes(t.stage)) continue;
+    if (!t || (t.repo ?? null) !== (ticket.repo ?? null) || CLOSED_STAGE.includes(t.stage)) continue;
     const o = db.waitingStep(s.run)?.output;
     if (!o?.until?.events?.includes?.('pr.merged') || db.meta(`out:${s.run}`)) continue; // out: it conflicts or fails a check
     const repair = repairTicket(t), urgent = urgentTicket(db, t);
     // Up to date as far as it read: it needs no turn. A repair and an urgent ticket keep their place, so no other one goes first.
-    if (['checks', 'merge', 'files'].includes(o.said?.on) && !repair && !urgent) continue;
+    if (['checks', 'merge'].includes(o.said?.on) && !repair && !urgent) continue;
     const pr = o.said?.pr ?? db.pr(s.run);
     if (pr) out.push({ run: s.run, ticket: s.ticket, pr, since: since(db, s.run, s.at), urgent, repair });
   }
@@ -116,7 +129,7 @@ function repairs(db, ticket, not = null) {
   for (const r of db.openRuns()) { // a run between two steps, as at the start of its round, has no step to be found by
     if (r.id === not) continue;
     const t = db.ticket(r.ticket);
-    if (!t || (t.repo ?? null) !== (ticket.repo ?? null) || ['done', 'stopped'].includes(t.stage)) continue;
+    if (!t || (t.repo ?? null) !== (ticket.repo ?? null) || CLOSED_STAGE.includes(t.stage)) continue;
     const held = r.state === 'waiting' ? db.waitingStep(r.id) : null, on = held?.output?.said?.on, f = fixing(db, r.id);
     if (f && !(on === 'repair' && f.used) && on !== 'turn' && db.now() - f.at < REPAIR_MS) busy++;
     else if (on === 'repair') line.push({ run: r.id, since: since(db, r.id, held.at) });

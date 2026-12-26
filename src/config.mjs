@@ -3,9 +3,10 @@ import { join, dirname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { assertValid, SCHEMAS } from './schema.mjs';
-import { layoutOf, checkLanes, withLanes, byLabel, KEYS, MODES } from './lanes.mjs';
+import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
+import { takesAddress } from './burst.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
@@ -35,7 +36,7 @@ export function dropStreamLists(file) {
   return true;
 }
 
-export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
+export const DEFAULTS = Object.fromEntries(['port', 'slots', 'sideJobs'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
 // OF_PORT (set by `serve --port` too, so job processes see it) wins over the file.
 const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
@@ -113,6 +114,7 @@ export function loadConfig(file, { job = false } = {}) {
     db: join(base, cfg.db ?? 'state/work.db'),
     snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null,
     slots: layout.total, machineSlots: layout.cap, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
+    sideJobs: cfg.sideJobs ?? DEFAULTS.sideJobs,
     port: portOf(cfg),
     web: cfg.web ? resolve(base, cfg.web) : installedWeb(),
     paused: cfg.paused === true,
@@ -151,11 +153,12 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
-// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs).
+// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs). With a command that takes an
+// address the list is not read, so what it holds is never a fault.
 // A key the file already held is left to the alarm (src/sheets.mjs repoKeysAlarm): a save that changes nothing there is not refused for it.
 export function refuseRepoKeys(raw, was = {}) {
   const far = raw.adapters?.agent?.remoteSlots, had = new Set(was.adapters?.agent?.remoteSlots?.repos ?? []);
-  const bad = (far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
+  const bad = (takesAddress(far?.cmd) ? [] : far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
   if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
   const only = (far?.railwayOnly ?? []).filter(k => !(k in (raw.adapters?.repos ?? {})));
   if (only.length) throw httpError(400, `remoteSlots.railwayOnly names no repository of adapters.repos: ${only.join(', ')}`);
@@ -219,6 +222,22 @@ export function setLaneSlots(file, id, slots) {
   return layoutOf(raw.lanes, raw.slots ?? DEFAULTS.slots, raw.pools ?? []);
 }
 
+// POST /api/lanes/:id { name }: the name people read for a work stream. It writes that field alone; the id stays. An empty name
+// clears it, so the name made from the id comes back. A refused name writes nothing.
+export function setLaneName(file, id, name) {
+  if (typeof name !== 'string') throw httpError(400, 'name must be text');
+  const path = resolve(file);
+  const raw = JSON.parse(readFileSync(path, 'utf8'));
+  raw.lanes = withLanes(raw.lanes);
+  const lane = raw.lanes.find(l => l.id === id);
+  if (!lane) throw httpError(404, `no work stream ${id}`);
+  const clean = name.trim(), faults = nameFaults(raw.lanes, id, clean);
+  if (faults.length) throw httpError(400, faults.join('; '), { details: faults });
+  if (clean) lane.name = clean; else delete lane.name;
+  writeConfig(path, raw);
+  return clean || null;
+}
+
 // PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job
 // (adapters.agent.models; `default` is adapters.agent.model). Only the named ones change; null takes one out. A refused body
 // writes nothing. Answers the models as written.
@@ -270,7 +289,7 @@ export function saveLanes(file, body) {
   const old = Object.fromEntries([...(raw.lanes ?? []), ...(raw.pools ?? [])].map(x => [x.id, x]));
   // A lane by label (no key) cannot be written as a row: the editor would give it a key, and drop its rank, min and jobs.
   for (const l of raw.lanes ?? []) if (byLabel(l)) throw httpError(400, `lane ${l.id} is a lane by label: edit the config file, this editor would drop its rank, min and jobs`);
-  const keep = id => Object.fromEntries(['description', 'abilities', 'mode'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
+  const keep = id => Object.fromEntries(['description', 'abilities', 'mode', 'name'].filter(k => old[id]?.[k] !== undefined).map(k => [k, old[id][k]]));
   const other = body.lanes.find(l => l?.key !== undefined && l.key !== body.key);
   if (other) throw httpError(400, `lanes mix key kinds: ${body.key} and ${other.key}; use one kind per install`);
   raw.lanes = body.lanes.map(l => ({ id: l?.id, ...(l?.catchAll ? { catchAll: true } : { key: body.key, values: l?.values }), slots: l?.slots, ...keep(l?.id) }));

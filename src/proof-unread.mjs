@@ -4,18 +4,18 @@
 // mark). After the second unread read for one cause, exactly one open fix ticket names the cause and the machine, also when the cause
 // is the machine and not the repository. A cause that clears (clearUnread) makes each line it held due at once.
 import { faultOf } from './stage.mjs';
-import { OPTION_REFUSED } from './option-refused.mjs';
+import { OPTION_REFUSED, SOURCE_PENDING } from './option-refused.mjs';
 import { writeFix } from './fixes.mjs';
 import { recheckOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
+import { DAY } from './time.mjs';
 import { sourceText } from './proof-typed.mjs';
 
-const DAY = 86_400_000;
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
 export const MACHINE_CODES = new Set(['other-machine', 'checkout-dirty', 'checkout-behind', 'script-missing', 'option-unreleased']);
 const unreadOf = c => c.unread === true || typeof c.unread === 'string';
-export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : faultOf(c.reason ?? c.unread));
+export const causeOf = c => c.code ?? (OPTION_REFUSED.test(String(c.reason ?? c.unread)) ? 'option-unreleased' : SOURCE_PENDING.test(String(c.reason ?? c.unread)) ? 'source-pending' : faultOf(c.reason ?? c.unread));
 const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual);
 
 // The check-ins of the proof the line has now. A read of a source the proof no longer has says nothing about the new one, so an
@@ -69,6 +69,8 @@ const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
   const ins = ownReads(l, db.checkIns(outcome, l.line)), u = unreadRun(ins);
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
+  // A source that is still being measured is a wait: the read backs off and files no ticket.
+  if (u.cause === 'source-pending') return null;
   const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;

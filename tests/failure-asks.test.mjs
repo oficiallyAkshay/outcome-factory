@@ -1,4 +1,4 @@
-// A failed run asks "Try again" or "Drop it" and never cancels its ticket by itself (owner, 2026-12-10).
+// A failed run asks "Try again" or "Drop it" and never cancels its ticket by itself.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -242,7 +242,7 @@ test('a failure whose question cannot be stored waits with one alarm, runs its s
   assert.equal(db.alarms().filter(a => a.key === 'engine:stuck:C-1:build/work').length, 1, 'the alarm of the held step stays across runs until the step passes or the ticket ends');
 });
 
-// "Try again" on a wait that sends work back to an agent step is a new agent round, not another look at the same conflict (owner, 2026-12-10).
+// "Try again" on a wait that sends work back to an agent step is a new agent round, not another look at the same conflict.
 test('Try again on a wait whose redo count is spent runs a new agent round with his words, and asks again only after it', async () => {
   const db = open(':memory:');
   const merge = { id: 'merge', steps: [{ id: 'make', kind: 'agent', index: 'make.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make', maxRedo: 1 }] };

@@ -1,5 +1,5 @@
 // A failed check on a build's pull request starts a fix round with the failing log in the agent's prompt, and posts no question; once
-// the fix rounds run out, the engine's diagnosis acts on the cause, never a "Try again or drop it" question (owner, 2026-12-19).
+// the fix rounds run out, the engine's diagnosis acts on the cause, never a "Try again or drop it" question.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -544,6 +544,17 @@ test('a pack refusal with a count and no line gets a hint to find the lines', ()
   assert.doesNotMatch(failedLogTail('pack\tRun\tplain failure'), /git diff origin/);
 });
 
+// Replay of a run whose pull request failed `cargo test` on a function that no longer exists: a compile error names no test, so the
+// round is told to merge main and build the tests before it reports done.
+test('a compile error in the failing log gets a hint to merge main and build the tests', () => {
+  const log = ['ci\tTest\t2026-12-25T10:00:00.1Z error[E0425]: cannot find function `run_reported` in this scope', 'ci\tTest\t2026-12-25T10:00:00.2Z error: could not compile `demo` (lib test) due to 1 previous error', 'ci\tTest\t2026-12-25T10:00:00.3Z ##[error]Process completed with exit code 101.'].join('\n');
+  const out = failedLogTail(log);
+  assert.match(out, /cannot find function `run_reported`/);
+  assert.match(out, /Merge origin\/main first/);
+  assert.match(out, /cargo test --no-run/);
+  assert.doesNotMatch(failedLogTail('ci\tTest\t2026-12-25T10:00:00Z not ok 1 - plain'), /does not compile/);
+});
+
 // Replay of a live run (pull request 868): two fix rounds cured two real failures, then the third head failed on one timing-sensitive
 // test of another change and passed when its failed jobs ran again. The rounds were spent, so the engine filed a fault. It now runs the
 // failed jobs again once on the head the last round made, so the run ends with no fault, no fix ticket and no question.
@@ -639,4 +650,15 @@ test('an update recorded without names goes to its fix round at the next failure
     adapters: { tracker: local({ db }), github: { behindBase: async () => true, updateBranch: async () => { updates++; }, rerunFailed: async () => { updates += 10; } }, agent: { run: async () => ({ status: 'done', result: 'ok' }) } } };
   const res = await executeRun(db, run, engine);
   assert.equal(res.redo, 'make'); assert.equal(updates, 0);
+});
+
+// Replay of a stopped run (checks-failed, 2 fix rounds): passing tests printed "Error: ... cannot be opened" on stderr before the failing
+// tests, and those lines filled the room for cause lines, so the round got no failing test line.
+test('a passing test that prints an Error line does not crowd out a failing test line in the log tail', () => {
+  const noise = Array.from({ length: 12 }, (_, i) => `test\tRun\tError: the work database /tmp/x/of-outside-${i} cannot be opened (unable to open database file); no snapshot exists`);
+  const fails = ['✖ plan() over 10,000 tickets does not read the database once per ticket (12ms)', '✖ every alarm raise names a family the table lists (3ms)'].map(l => `test\tRun\t${l}`);
+  const tail = Array.from({ length: 60 }, (_, i) => `test\tRun\tok line ${i}`);
+  const out = failedLogTail([...noise, ...fails, ...tail, 'test\tRun\t##[error]Process completed with exit code 1.'].join('\n'));
+  assert.match(out, /✖ plan\(\) over 10,000 tickets/);
+  assert.match(out, /✖ every alarm raise/);
 });
