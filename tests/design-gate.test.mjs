@@ -141,6 +141,7 @@ test('a board whose runbooks folder lacks the design file still loads the design
   writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
   const cfg = loadConfig(join(dir, 'outcome-factory.json'));
   assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'report']);
-  assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(dir), 'the instruction file resolves under the board folder');
+  const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
+  assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
 });

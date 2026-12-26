@@ -144,6 +144,7 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   }
   if (pr !== null && !p) throw Object.assign(new Error(`pull request ${pr} could not be read`), { kind: 'transient' });
   const tip = p?.state === 'open' ? null : await hub?.localHead?.(at) ?? null;
+  let held = false;
   if (pr === null || (p.state !== 'open' && tip && p.head && tip !== p.head)) {
     // The agent opened one since the last look, and it is merged or closed already. A merged pull request of an earlier run on the same
     // branch is not this work.
@@ -151,8 +152,11 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
     const facts = await hub?.branchFacts?.(branch) ?? { tip: null, prs: [] }, head = tip ?? facts.tip, merged = x => String(x.state).toLowerCase() === 'merged';
     const mine = facts.prs.filter(x => x.number !== pr && !spent.has(x.number)), next = mine.find(x => merged(x) && x.head === head) ?? (pr === null ? mine.find(merged) ?? mine[0] : null);
     if (next) { pr = next.number; p = await read(pr) ?? p; }
+    // The branch tip is the head of a merged pull request the engine already counted: main holds this work, though a later change to the same
+    // files can make a merge of the branch look like a change (a squash merge, then main moved on).
+    else if (pr === null && head) held = facts.prs.some(x => merged(x) && x.head === head);
   }
-  if (pr === null) return !claims && (await differs()) ? { on: 'none', branch } : { on: 'nothing', branch };
+  if (pr === null) return !held && !claims && (await differs()) ? { on: 'none', branch } : { on: 'nothing', branch };
   const found = { pr, p, branch };
   if (p.state === 'merged') {
     // Commits made after the merge are work main lacks: they need a pull request of their own.

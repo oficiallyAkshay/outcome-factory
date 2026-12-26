@@ -111,3 +111,16 @@ test('a pull request with no turn and no record is held while it is young, then 
   assert.deepEqual(r2.bypass, [], 'the record that came later excuses it');
   assert.equal(r2.away, 1);
 });
+
+test('a repository that cannot be read does not hold the window of the others, so an old write is named once, not every pass', async () => {
+  const f = mk();
+  const down = { slug: 'acme/down', recentWrites: async () => { throw new Error('refused'); } };
+  const seen = [];
+  const good = { slug: 'acme/app', recentWrites: async since => { seen.push(since); return []; } };
+  await auditWrites({ db: f.db, hubs: [good, down], now: f.now() });
+  f.at(EVERY);
+  await auditWrites({ db: f.db, hubs: [good, down], now: f.now() });
+  f.at(EVERY);
+  await auditWrites({ db: f.db, hubs: [good, down], now: f.now() });
+  assert.ok(seen[2] > seen[1], 'the readable repository reads from where its last pass ended');
+});
