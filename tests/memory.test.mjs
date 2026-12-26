@@ -144,3 +144,17 @@ test('the log appends, keeps 14 days and stays small', () => {
   assert.equal(rows[1].mark, 'cut');
   assert.ok(readF(f, 'utf8').length < 300);
 });
+
+test("a job's own watcher that is a shell is named, and one left at pid 1 goes to its job", () => {
+  const cmd = '/bin/sh -c job=$1; while kill -0 "$job"; do sleep 0.3; done of-group-watcher 300 file:///x/group-track.mjs /tmp/of-groups-a tag /usr/bin/node';
+  assert.equal(nameOf(cmd), 'group watcher');
+  const procs = parsePs(`${PS}\n 950 1 1024 ${cmd}`);
+  const g = groupMemory(procs, { serve: 200, web: [110, 111] });
+  assert.equal(jobPart(g.jobs.find(j => j.pid === 300), 'wrapper helpers (group watcher)'), 30720 + 1024);
+});
+
+test('a tool server counts with its agent, never as factory overhead', () => {
+  const r = reading(groupMemory(parsePs(PS), { serve: 200, web: [110, 111] }), 5);
+  assert.ok(!Object.keys(r.parts).some(k => k.startsWith('tool server')));
+  assert.ok(r.agents >= (256000 + 20480 + 40960 + 10240) * 1024);
+});

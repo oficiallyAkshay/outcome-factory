@@ -27,7 +27,9 @@ export function parseXpc(text) {
 }
 
 // A short name for a process: the script or package a runtime runs, else the program's own name.
+const WATCHER_SH = /\bof-group-watcher (\d+)\b/; // the job's own watcher, a shell (adapters/group-track.mjs)
 export function nameOf(command) {
+  if (WATCHER_SH.test(command)) return 'group watcher';
   if (SHELL.test(command)) return 'command';
   const words = command.split(/\s+/);
   const exe = basename(words[0]);
@@ -82,8 +84,8 @@ export function groupMemory(procs, { serve, app, web = [] } = {}) {
     jobs.push({ run, pid: j.pid, parts: rows, rss: sum(rows) });
   }
   // A group watcher outlives its spawn: it may sit at pid 1 with the job pid in its arguments.
-  for (const w of procs.filter(p => !seen.has(p.pid) && /const job = Number\(process\.argv\[1\]\)/.test(p.command))) {
-    const pid = +(w.command.match(/\s(\d+)\s*$/)?.[1] ?? 0), job = jobs.find(x => x.pid === pid);
+  for (const w of procs.filter(p => !seen.has(p.pid) && (/const job = Number\(process\.argv\[1\]\)/.test(p.command) || WATCHER_SH.test(p.command)))) {
+    const pid = +(w.command.match(WATCHER_SH)?.[1] ?? w.command.match(/\s(\d+)\s*$/)?.[1] ?? 0), job = jobs.find(x => x.pid === pid);
     if (!job) continue;
     const r = part('wrapper helpers (group watcher)', take([w])), h = job.parts.find(x => x.part.startsWith('wrapper helpers'));
     if (!h) job.parts.push(r);
