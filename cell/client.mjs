@@ -2,6 +2,8 @@
 // The engine's client of a cell's job service: the command of the contract in adapters/agent/remote.mjs, for calls with --host.
 //   client.mjs run --kind --repo --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps]   (prompt on stdin)
 //   client.mjs status <id> | cancel <id>                 the host of the job is read from its state file (0600)
+//                                                        cancel waits until the job has ended, inside OF_WAIT_MS (the engine's own
+//                                                        wait); both then say "saved <commit>", "nothing to save" or why not
 //   client.mjs sheet --host <address>
 //   client.mjs repos --host <address>                    the repositories it takes, one a line
 //   client.mjs --at <address> [--keychain <service>:<account>] <verb> ...   a fixed machine, such as a Mac on the tailnet: --at
@@ -25,6 +27,7 @@ const TAILNET_RE = /^http:\/\/(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3
 const ID_RE = /^[0-9a-f]{12}$/;
 const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOST_TRIES = 5;
 const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
+const CANCEL_WAIT_MS = 60_000; // the engine's wait for one answer when OF_WAIT_MS does not name it
 const LIST_HEADER = '# spillproof wordlist v2';
 const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
 const VALUES = { '--kind': 'kind', '--repo': 'repo', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
@@ -84,14 +87,22 @@ const hostOf = (env, id) => { try { return readFileSync(join(stateDir(env), id),
 const codeOf = e => String(e?.cause?.code ?? e?.code ?? e?.name ?? 'network error');
 const notSent = e => ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(codeOf(e));
 const oneLine = t => String(t ?? '').replace(/\s+/g, ' ').trim();
+// What a job's answer says of its work, in the words the engine reads (jobSaved in adapters/agent/remote.mjs). A reason is free text:
+// the words the engine takes for a save or a running job are left out of it. Null: the service says nothing of it (an older one).
+const MISREAD = /\b(?:saved|queued|running|nothing (?:to save|changed|to commit)|no (?:changes|edits)|had changed nothing)\b/gi;
+function keptWords(j) {
+  if (/^[0-9a-f]{40}$/.test(j?.saved ?? '')) return `saved ${j.saved}`;
+  if (j?.saved === null && j.nothing === true) return 'nothing to save';
+  return typeof j?.unsaved === 'string' ? `not all its work reached origin: ${oneLine(j.unsaved).replace(MISREAD, '...').slice(0, 600)}` : null;
+}
 
-// One service: every request carries the token, follows no redirect and ends after 30 seconds. ask() gives { status, json, text,
+// One service: every request carries the token, follows no redirect and ends after 30 seconds or `ms`. ask() gives { status, json, text,
 // edge, retryAfter } or { error }.
 function service(host, token, fetch) {
   const base = host.replace(/\/+$/, '');
-  return async (method, path, { body, headers = {}, auth = true } = {}) => {
+  return async (method, path, { body, headers = {}, auth = true, ms = REQUEST_MS } = {}) => {
     try {
-      const res = await fetch(`${base}${path}`, { method, redirect: 'error', signal: AbortSignal.timeout(REQUEST_MS), headers: { ...(auth && { authorization: `Bearer ${token}`, 'x-protocol-version': '1' }), ...(body && { 'content-type': 'application/json' }), ...headers }, ...(body && { body: JSON.stringify(body) }) });
+      const res = await fetch(`${base}${path}`, { method, redirect: 'error', signal: AbortSignal.timeout(ms), headers: { ...(auth && { authorization: `Bearer ${token}`, 'x-protocol-version': '1' }), ...(body && { 'content-type': 'application/json' }), ...headers }, ...(body && { body: JSON.stringify(body) }) });
       const text = await res.text();
       let json = null;
       try { json = JSON.parse(text); } catch {}
@@ -122,15 +133,30 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     const host = hostOf(env, id) ?? o.host;
     if (!host || !known(host)) return end(EXIT.FAILED, `this machine sent no job ${id} to a cell`);
     if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
-    const a = verb === 'cancel' ? await service(host, token, fetch)('POST', `/jobs/${id}/cancel`) : await service(host, token, fetch)('GET', `/jobs/${id}`);
+    const ask = service(host, token, fetch);
+    // A part of the engine's wait is kept for the start of this command and its last answer.
+    const until = now() + (Number(env.OF_WAIT_MS) > 0 ? Number(env.OF_WAIT_MS) : CANCEL_WAIT_MS) * 5 / 6, left = () => until - now();
+    const holdS = () => Math.max(0, Math.min(HOLD_S, Math.floor(left() / 1000) - 1));
+    const a = verb === 'cancel' ? await ask('POST', `/jobs/${id}/cancel${holdS() < HOLD_S ? `?hold=${holdS()}` : ''}`) : await ask('GET', `/jobs/${id}`);
     if (a.error) return end(EXIT.FAILED, `the job service is unreachable (${codeOf(a.error)})`);
     if (verb === 'cancel') {
       if (a.status !== 200 || !['cancelled', 'already-done'].includes(a.json?.state)) return end(EXIT.FAILED, `the job service answered ${a.status}${a.json?.error ? `: ${a.json.error}` : ''}; job ${id} was not cancelled`);
-      stdout(a.json.state === 'cancelled' ? `job ${id} cancelled: its worker was stopped\n` : `job ${id} was already done; nothing to cancel\n`);
+      const was = a.json.state === 'already-done';
+      let kept = keptWords(a.json), over = was || !!kept, state = null;
+      // The job had not ended at the answer (or the service is an older one, which never waits): its status is asked until it has.
+      while (!over && left() > 0) {
+        const s = await ask('GET', `/jobs/${id}?hold=${holdS()}`, { ms: Math.max(1, Math.min(REQUEST_MS, left())) });
+        if (!s.error) state = s.status === 202 ? 'running' : null;
+        if (!s.error && ((s.status !== 202 && s.json?.jobId === id) || (s.status === 404 && !s.edge))) { over = true; kept = keptWords(s.json); }
+        else if (!s.json?.held) await sleep(Math.max(0, Math.min(PACE_MS, left())));
+      }
+      if (!over) stdout(state === 'running' ? `job ${id} is still running: it was told to stop\n` : `job ${id} was told to stop; no answer says that it did\n`);
+      else if (was) stdout(`job ${id} was already done; ${kept ?? 'nothing to cancel'}\n`);
+      else stdout(`job ${id} cancelled${kept ? `; ${kept}` : ': its worker was stopped'}\n`);
       return EXIT.OK;
     }
     if (a.status === 202) { stdout(`job ${id} is ${a.json?.status === 'queued' ? 'queued' : 'running'}\n`); return EXIT.OK; }
-    if (a.status === 200 && a.json?.jobId === id) { stdout(`job ${id} is done\n`); return EXIT.OK; }
+    if (a.status === 200 && a.json?.jobId === id) { const kept = keptWords(a.json); stdout(`job ${id} is done${kept ? `; ${kept}` : ''}\n`); return EXIT.OK; }
     return end(EXIT.FAILED, `the job service answered ${a.status}${a.json?.error ? `: ${a.json.error}` : ''}`);
   }
 

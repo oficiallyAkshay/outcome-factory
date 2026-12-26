@@ -37,6 +37,8 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 - The token is `burst.railway.cellToken`: `{ vault, item, field }` (the vault in `secretVaults`), or `{ keychain: { service, account } }` for the macOS login Keychain. The command gets it as `CELL_TOKEN`, never as an argument. It goes only to a `https://<name>.up.railway.app` address.
 - A job is sent once. After a lost answer or a dropped connection the client asks for it by its id.
 - It remembers the address of each job under `~/.outcome-factory/cell-jobs/`, so `cancel` needs the id alone.
+- `cancel` stops the job and waits until it has ended and its work is on the branch. It then says `saved <commit>` or `nothing to save`. When a push is refused or the edits cannot be committed, it says why and claims no save. A second `cancel`, or `status` after the end, gives the same words, also after a restart of the receiver.
+- The receiver holds a cancel for at most 25 seconds. After that the client asks for the status until the job has ended, inside the engine's own wait (60 seconds by default). A job that still runs then is reported as running. An older receiver says nothing of the edits, and the client makes nothing up.
 - The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
 - `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a `.ts.net` name. `repos` lists what the machine takes.
 - It takes no `--secret-env`: a step that carries repository secrets is not sent to a cell and runs on the engine machine.

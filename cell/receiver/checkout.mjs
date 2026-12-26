@@ -100,7 +100,8 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 	async function pushLeft(job, extra) {
 		let { start } = job;
 		const head = await out(job.dir, ['rev-parse', 'HEAD']);
-		if (!head || head === start) return {};
+		if (!head) return { unsaved: 'the last commit of the checkout could not be read' };
+		if (head === start) return {};
 		const pinned = () => pin(job.clone, job.url);
 		const fetchTip = () => locked(job.repo, async () => await pinned() && (await fetchBranch(job.clone, job.branch)).code === 0 ? out(job.clone, ['rev-parse', `refs/remotes/origin/${job.branch}`]) : null);
 		const holds = async ref => (await git(job.dir, ['merge-base', '--is-ancestor', 'HEAD', ref])).code === 0;
@@ -122,7 +123,11 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			start = tip;
 			pushed = await push();
 		}
-		if (pushed.code === 0) return { note: `the receiver pushed the job's commits to ${job.branch}` };
+		if (pushed.code === 0) {
+			// The commit origin took: a replay on a moved branch gave it a new id.
+			const saved = await out(job.dir, ['rev-parse', 'HEAD']);
+			return { note: `the receiver pushed the job's commits to ${job.branch}`, ...(saved ? { saved } : { unsaved: 'the id of the pushed commit could not be read' }) };
+		}
 		const why = tail(pushed.stderr) || (pushed.timedOut ? 'git push hit the time limit' : `git push exited ${pushed.code ?? 'without a code'}`);
 		return handBack(job, start, why, String(pushed.stderr).includes(REPO_CHECK_REFUSED));
 	}
@@ -170,14 +175,20 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			const brief = PROTECTED.has(branch)
 				? `Branch: ${branch}, which is read-only: every push is refused.\nWork path: ${dir}. Do all work there.\n\n`
 				: `Push branch: ${branch}. This is the only branch you may push; push with \`git push origin HEAD:${branch}\`.\nWork path: ${dir}. Do all work there.\n\n`;
+			// The answer says what happened to the work: `saved` (the full commit, only when origin took it), `saved: null` with
+			// `nothing: true` when there was nothing to save, or `saved: null` with `unsaved`, the reason.
 			// `keys`: what the job itself was given (a push may need them). The hook entries go last, so keys cannot replace them.
 			const finish = async ({ stopped = false, keys = {} } = {}) => {
 				const job = { id: jobId, repo, branch, url, clone, dir, start, env: wiring };
 				try {
-					const unsaved = stopped ? await saveEdits(dir) : null;
-					const result = await pushLeft(job, keys);
-					const note = [unsaved, result.note].filter(Boolean).join('; ');
-					return { ...result, ...(note ? { note } : {}) };
+					const failed = stopped ? await saveEdits(dir) : null;
+					// A job that ended by itself keeps only its commits.
+					const edits = stopped ? '' : await out(dir, ['status', '--porcelain']);
+					const left = edits === null ? 'the edits of the checkout could not be read' : edits ? 'the job ended by itself and left edits it had not committed; they are not kept' : null;
+					const { saved, unsaved, ...result } = await pushLeft(job, keys);
+					const note = [failed, result.note].filter(Boolean).join('; ');
+					const why = [failed, left, unsaved, result.pushRefused && result.note].filter(Boolean).join('; ');
+					return { ...result, ...(note ? { note } : {}), ...(why ? { saved: null, unsaved: why } : saved ? { saved } : { saved: null, nothing: true }) };
 				} finally {
 					await locked(repo, async () => { await pin(clone, url); await remove(clone, dir, hookDir); });
 					live.delete(jobId);

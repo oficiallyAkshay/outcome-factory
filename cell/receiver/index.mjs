@@ -6,7 +6,9 @@
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
-//   POST /jobs/<id>/cancel | /message      stop it, or give its agent a message before its next tool call
+//   POST /jobs/<id>/cancel[?hold=<s>]      stop it; held until it has ended: { state, saved: <commit> | null, nothing?: true, unsaved?: <why> }.
+//                  `saved` is a commit origin took. No `saved` in the answer: the job has not ended yet, so ask GET /jobs/<id>
+//   POST /jobs/<id>/message                give its agent a message before its next tool call
 //   GET  /repos, /room, /sheet
 // Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
@@ -19,7 +21,7 @@ import { LIST_HEADER } from './screen.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
-// Under the client's 30 s request limit: the longest a GET or a POST at capacity is held.
+// Under the client's 30 s request limit: the longest a GET, a cancel or a POST at capacity is held.
 export const HOLD_MAX_MS = 25_000;
 const DEFAULT_TIMEOUT_MIN = 15;
 const TIMEOUT_GRACE_MS = 30_000;
@@ -47,6 +49,8 @@ export function redact(text, values = []) {
 	for (const re of SHAPES) out = out.replace(re, '[redacted]');
 	return out;
 }
+// What the stored answer of a job says of its work; empty when it says nothing.
+const keptOf = body => (body && 'saved' in body ? { saved: body.saved, ...(body.nothing ? { nothing: true } : {}), ...(body.unsaved ? { unsaved: body.unsaved } : {}) } : {});
 const sha256 = text => createHash('sha256').update(String(text)).digest();
 const refuse = (status, error, extra = {}, headers = {}) => ({ status, body: { ok: false, error, ...extra }, headers });
 
@@ -110,7 +114,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	for (const name of fs.readdirSync(jobsDir)) {
 		const id = name.replace(/\.json$/, '');
 		if (!JOB_ID_RE.test(id) || read(id)?.state === 'done') continue;
-		write(id, finishedAs(200, { jobId: id, exitCode: 1, reason: 'the job service restarted while this job ran; it was not started again' }));
+		const reason = 'the job service restarted while this job ran; it was not started again';
+		write(id, finishedAs(200, { jobId: id, exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
 	prune();
 
@@ -223,13 +228,16 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		try {
 			out = await runJob(job, body);
 			if (job.finish) {
-				const done = await job.finish().catch(e => ({ pushRefused: true, note: `the job's work could not be saved: ${String(e?.message ?? e).slice(0, 200)}` }));
+				const done = await job.finish().catch(e => { const note = `the job's work could not be saved: ${String(e?.message ?? e).slice(0, 200)}`; return { pushRefused: true, note, saved: null, unsaved: note }; });
 				const note = redact(done?.note ?? '', job.secrets);
 				if (note) out.body.reason = [out.body.reason, note].filter(Boolean).join('; ');
 				// Commits that did not reach origin are lost with the checkout: the job then reads as failed, never as done.
 				if (done?.pushRefused && out.body.exitCode === 0) out.body.exitCode = 1;
 				if (done?.patch) out.body.patch = done.patch;
+				Object.assign(out.body, keptOf(done?.unsaved ? { ...done, unsaved: redact(done.unsaved, job.secrets).slice(0, 600) } : done));
 			}
+			// A stopped job with no checkout had nothing to save.
+			if (job.cancelled && !job.finish) Object.assign(out.body, { saved: null, nothing: true });
 			if (job.cancelled) out = { status: 200, body: { ...out.body, jobId: job.id, exitCode: 1, state: 'cancelled', reason: ['cancelled by the caller', out.body.reason].filter(Boolean).join('; ') } };
 			const messages = readMessages(job);
 			if (messages.length) out.body.messages = messages;
@@ -325,14 +333,21 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return send({ status: rec.status, body: { ...body, ...steps(stored ?? (from === null ? null : [])) } });
 	}
 
-	async function action(id, what, req, send) {
+	async function action(id, what, url, req, res, send) {
 		const job = live.get(id);
 		if (!job && !read(id)) return send(refuse(404, 'no such job'));
 		if (what === 'cancel') {
-			if (!job) return send({ status: 200, body: { jobId: id, state: 'already-done' } });
-			job.cancelled = true;
-			job.ac.abort();
-			return send({ status: 200, body: { jobId: id, state: 'cancelled' } });
+			const state = job ? 'cancelled' : 'already-done';
+			if (job) {
+				job.cancelled = true;
+				job.ac.abort();
+				// Held until the job has ended and its work is saved and pushed. Every cancel reads the same stored answer.
+				const seconds = Number(url.searchParams.get('hold') ?? NaN);
+				const until = now() + (seconds >= 0 ? Math.min(seconds * 1000, holdMs) : holdMs);
+				while (live.has(id) && !closed && !res.destroyed && until > now()) await wait(job.waiters, until - now());
+			}
+			const rec = live.has(id) ? null : read(id);
+			return send({ status: 200, body: { jobId: id, state, ...(rec?.state === 'done' ? keptOf(rec.body) : {}) } });
 		}
 		if (!job) return send(refuse(409, 'the job is not running'));
 		const raw = await readBody(req);
@@ -385,7 +400,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
-		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], req, send);
+		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
 		return send(refuse(404, 'not found'));
 	}
