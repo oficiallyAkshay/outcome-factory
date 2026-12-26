@@ -159,6 +159,9 @@ export function skipAnswer(db, ticket, e) {
   return scopes.flatMap(id => ownerAnswers(db, id)).find(a => a.ticket === m.ticket && a.round === m.round) ?? null;
 }
 
+// The owner's answers a skipped mark can name for this ticket: { ticket, round } each, from this ticket and its outcome.
+export const answerMarks = (db, ticket) => [...new Set([ticket.id, holderOf(db, ticket)])].flatMap(id => ownerAnswers(db, id)).map(a => ({ ticket: a.ticket, round: a.round }));
+
 export function skippedParts(db, ticket, out) {
   if (out?.status !== 'done') return [];
   const seen = new Set();
