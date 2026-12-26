@@ -10,7 +10,7 @@ import { sleep } from './time.mjs';
 
 export const SOCKET_ENV = 'OF_GITHUB_SOCKET';
 const MAX_PATH = 100, MAX_REQUEST = 32 * 1024 * 1024;
-const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw'];
+const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw', 'shared'];
 const FIELDS = ['message', 'name', 'out', 'err', 'status', 'kind', 'rateLimited', 'retryAt', 'github', 'timedOut', 'code', 'signIn', 'lentTried', 'conflict', 'faultCause'];
 const uid = () => process.getuid?.() ?? 0;
 const shortDir = () => `/tmp/of-gh-${uid()}`;
