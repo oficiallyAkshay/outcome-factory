@@ -25,6 +25,7 @@ function fake(files, { prs = [] } = {}) {
     if (p.startsWith('repos/o/R/contents/.github/workflows/')) return JSON.stringify({ content: b64(files[p.split('/').pop().split('?')[0]]), sha: 'blob1' });
     if (p.startsWith('repos/o/R/pulls?')) return JSON.stringify(prs);
     if (p.startsWith('repos/o/R/git/ref/heads/')) return JSON.stringify({ object: { sha: 'c'.repeat(40) } });
+    if (p === 'repos/o/R/pulls') return JSON.stringify({ number: 7 });
     return '{}';
   };
   return { calls, kernel: { gh } };
@@ -62,6 +63,12 @@ test('the hourly step lists the repository that pins an older release, then clea
   };
   const pin = async slug => (slug === 'o/R' ? state : 'current');
   assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'] });
+  assert.equal(db.alarms().length, 0, 'a pin pull request just opened is no fault');
+  state = 'pending';
+  await watchPins(db, { kernel, pin });
+  assert.equal(db.alarms().length, 0, 'a fresh open pin pull request raises nothing');
+  state = 'open';
+  await watchPins(db, { kernel, pin });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9.9.9/);
   state = 'current';
   await watchPins(db, { kernel, pin });
@@ -93,15 +100,37 @@ test('a repository whose write fails gets an alarm with the reason, and the othe
   assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'] });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /could not be moved: GitHub write api.put did not take a turn$/);
   assert.ok(logs.some(m => /o\/Bad/.test(m)));
+  // Once its pull request opens the alarm it has stays (no new one is raised) until the pin is current.
   bad = false; await watchPins(db, { kernel, pin, log() {} });
-  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
-  bad = true; await watchPins(db, { kernel, pin, log() {} });
-  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
+  assert.ok(db.alarms().some(a => a.key === pinAlarmKey('o/Bad')));
+  assert.ok(!db.alarms().some(a => a.key === pinAlarmKey('o/Good')));
 });
 
 test('pinOne sends each write through the limiter turn', async () => {
   const f = fake({ 'ci.yml': wf(OLD) }); const kinds = [];
   const limiter = { hold: kind => { kinds.push(kind); return null; }, settle: () => null };
   assert.equal(await pinOne('o/R', rel, f.kernel, limiter), 'opened');
-  assert.deepEqual(kinds, ['api.post', 'api.put', 'api.post']);
+  assert.deepEqual(kinds, ['api.post', 'api.put', 'api.post', 'pr.merge']);
+});
+
+test('a pin pull request older than the grace is open, a fresh one is pending', async () => {
+  const old = new Date(Date.now() - 3 * 3_600_000).toISOString(), fresh = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: old }] }).kernel), 'open');
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: fresh }] }).kernel), 'pending');
+});
+
+test('a pin pull request is armed to merge itself, new or already open', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) });
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && a[2] === '7' && a.includes('--auto') && a.includes('--rebase')));
+  const g = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 3, created_at: new Date(Date.now() - 9 * 3_600_000).toISOString() }] });
+  assert.equal(await pinOne('o/R', rel, g.kernel), 'open');
+  assert.ok(g.calls.some(a => a[0] === 'pr' && a[2] === '3' && a.includes('--auto')));
+});
+
+test('a repository that refuses auto-merge as clean has its pin pull request merged now', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => { if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Pull request is in clean status'); return inner(args); };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
 });
