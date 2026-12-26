@@ -90,3 +90,11 @@ test('the open pull requests, their heads and the one of a branch are read over 
   assert.equal(await g.findPr('none'), null);
   assert.ok(calls.every(c => c.startsWith('api repos/o/r/')), calls.join('\n'));
 });
+
+test('mergeIfReady names what blocks a pull request the host calls blocked: a missing approval, not only the word', async () => {
+  const rules = [{ type: 'pull_request', parameters: { required_approving_review_count: 1 } }];
+  const { g } = hub(path => (/pulls\/7$/.test(path) ? pull({ mergeable_state: 'blocked' }) : /rules\/branches/.test(path) ? rules : /pulls\/7\/reviews/.test(path) ? [{ state: 'COMMENTED', user: { login: 'x' } }] : green(path)));
+  const said = await g.mergeIfReady(7);
+  assert.match(said, /the host says blocked/);
+  assert.match(said, /need 1 approving review, and it has 0/);
+});

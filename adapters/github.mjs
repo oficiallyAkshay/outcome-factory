@@ -1643,12 +1643,29 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       throw last;
     },
+    // Blocked with every check green is a rule the engine cannot meet by itself: a missing approving review is the usual one. Named, so the alarm
+    // says what to do instead of only that the host refuses. A read that fails adds nothing.
+    async blockedBy(number) {
+      try {
+        const q = await prView(number, 'baseRefName');
+        const need = Math.max(0, ...[(await get(`${api}/rules/branches/${encodeURIComponent(q.baseRefName)}`)) ?? []].flat()
+          .filter(r => r?.type === 'pull_request').map(r => Number(r.parameters?.required_approving_review_count) || 0));
+        if (!need) return '';
+        const latest = new Map();
+        for (const r of (await get(`${api}/pulls/${number}/reviews`)) ?? []) if (r?.user?.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(String(r.state).toUpperCase())) latest.set(r.user.login, String(r.state).toUpperCase());
+        const has = [...latest.values()].filter(x => x === 'APPROVED').length;
+        return has >= need ? '' : `: the branch rules need ${need} approving review${need > 1 ? 's' : ''}, and it has ${has}`;
+      } catch { return ''; }
+    },
     // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
     // in turn. Answers 'merged', or in words why it is not ready.
     async mergeIfReady(number, { repair = false } = {}) {
       const p = await prView(number, 'mergeStateStatus', { settle: true });
       // UNSTABLE: a check the host does not require failed; merge() reads whether it counts (red on main too, or not).
-      if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+      if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) {
+        const said = `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+        return p?.mergeStateStatus === 'BLOCKED' ? `${said}${await this.blockedBy(number)}` : said;
+      }
       let last;
       const tried = new Set();
       for (const m of await allowed()) {
