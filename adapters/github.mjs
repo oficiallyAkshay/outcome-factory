@@ -1406,7 +1406,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return sum;
     },
     // The failing tests named in the logs of the failed jobs, as [{ name, file }]: at most 3 runs are read, and a read that
-    // fails is skipped, so the answer is only ever shorter (owner, 2026-12-10).
+    // fails is skipped, so the answer is only ever shorter.
     async failedTests(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
@@ -1833,7 +1833,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
 
 // The failing tests in a CI log: node:test's "✖ name" lines (its "failing tests:" block names the file in "test at path:1:1"),
 // TAP "not ok N - name", and "FAIL path" lines. The host's "job<TAB>step<TAB>time " prefix is dropped first.
-// Bounded: the first 20 names, 300 characters each (owner, 2026-12-10).
+// Bounded: the first 20 names, 300 characters each.
 export const MAX_FAILED_TESTS = 20;
 export function failedTestsIn(log) {
   const lines = String(log ?? '').split('\n').map(l => l.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());

@@ -151,6 +151,7 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - With `CELL_SLOTS=0` and `CELL_CALL_SLOTS` above 0 the machine takes calls only. A job with a repository gets a 503 with the code `calls-only`. Without `CELL_CALL_SLOTS`, a `CELL_SLOTS` of 0 counts as 1.
 - When every slot is taken, a request waits up to 25 seconds. Then it gets a 429, and the caller asks again. Calls and jobs with a repository wait in two lines, each in the order of arrival. Neither line holds the other. A caller that asks again goes to the end of its line.
 - `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
+- What a job left running ends with the job: every process that carries the job's own mark in its environment, all it started and its process group. The work of other jobs goes on.
 - A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
 
 ### Options, answer and waits of a call

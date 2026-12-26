@@ -45,7 +45,7 @@ export const LOOK_BACK = (runs, own, answers = []) => [
 // and an outcome of about 60 tickets stood still). A time-only wait like that goes back once to end with a question that holds what he
 // must judge; when it names none again, the engine opens the question itself from the reason.
 // Only a wait for an answer of his counts: his yes, approval, call, choice or pick, or that he must answer, approve, decide or sign in.
-// A ruling he already gave ("as the owner ruled", "the owner said", "by the owner's ruling of") is no wait for him.
+// A ruling he already gave (as the owner ruled, the owner said, by the owner's ruling of) is no wait for him.
 const ANSWER = 'yes|approval|approve|call|choice|pick|answer|decision|go-ahead|sign-in';
 const OWNER = "(?:the )?owner(?:'s)?";
 const ASKS = [

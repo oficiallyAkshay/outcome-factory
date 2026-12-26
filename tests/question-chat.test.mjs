@@ -219,3 +219,11 @@ test('the question pictures reach the reply agent as images, and only then', asy
   await sendChat(withPics, agent, 'A-1', { text: 'hi' });
   assert.equal(calls[0][1].images, undefined);
 });
+
+test('a reply that arrives after the answer is in the chat and not in the instruction', async () => {
+  const db = board();
+  const slow = { complete() { answer(db, 'A-1', { round: 1, choice: 'Blue' }); return JSON.stringify({ reply: 'Too late advice.' }); } };
+  await sendChat(db, slow, 'A-1', { text: 'Which one?' });
+  assert.ok(readChat(db, 'A-1').some(m => m.from === 'agent' && m.text === 'Too late advice.'));
+  assert.doesNotMatch(db.entries('A-1', 'instruction').at(-1).body.text, /Too late advice/);
+});
