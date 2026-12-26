@@ -20,7 +20,7 @@ The number adds four parts.
 
 Read back means GitHub answered 200 with the value, or 404 for a variable that is not set (a 304 on the last answer counts too). A call that was skipped, suppressed or refused is not a read. The watch keeps the time of each read in the database. It reads the variable again once the last read is over 5 minutes old, for every repository. A pass that stops because fewer than 500 calls are left leaves its repositories unread, and the command counts them.
 
-A refused alarm clears when the read succeeds. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
+A refused alarm clears only when a good answer for that call and target is logged, never because the call was not made again. A refusal raises the alarm as soon as it is logged, for every call kind. Give the permission, then use Try again on the alarm (`POST /api/alarms/:key/retry`) or restart the engine.
 
 `alarms check unacted` prints one number: how much the alarm pass left undone. The goal is 0. It reads the database and changes nothing.
 
@@ -61,6 +61,8 @@ The number adds three parts.
 | Asked again | 1 for each refused answer past the first, for each call, target and sign-in, since the call's last allowed retry or good answer. One attempt may try each sign-in once. A 401 is never counted. |
 | No alarm | 1 for each call that is still refused (no good answer since) when no standing alarm names the call and the answer. |
 | No planted refusal | 1 when no planted refusal in the last hour was stopped on its second try. A paused engine runs none, so the command then prints at least 1. |
+
+Each time the planted check runs, the engine also settles every call whose last row is a refusal with no standing alarm. A call the guard still holds as refused gets its alarm again, naming the call and the answer. A call that is no longer made (its alarm recovered, or its target left the settings) gets a closing row in the log, and the check counts nothing past it.
 
 Every 30 minutes the engine sends one made-up call, answered 403 with no network, through the live guard twice, and logs whether the second try was stopped. It raises no alarm and sends no alert.
 

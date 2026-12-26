@@ -1,0 +1,1 @@
+Each Spillproof pin pull request is now armed to merge itself once its checks pass, and an old one still open is armed on the next hourly pass. Before, nothing merged them: the last release left five of them open for about seven hours with green checks, longer than the two-hour grace, so the alarm rose and fell.

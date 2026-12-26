@@ -10,8 +10,14 @@ import { createApi } from '../src/api.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { github } from '../adapters/github.mjs';
 import { serviceFile } from '../adapters/platform/index.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -41,12 +47,6 @@ test('the agent adapter starts from the index file and reads the result line', a
 test('the agent adapter reads a note for what it asks', async () => {
   const run = async () => 'sure: {"kind":"question","text":"what is x"}';
   assert.equal((await cliAgent({ run, output: 'text' }).interpret({ text: 'x?' }, null)).kind, 'question');
-});
-
-test('the GitHub adapter arms the merge with squash', async () => {
-  const calls = [];
-  await github({ repo: 'o/r', run: async (c, a) => { calls.push([c, ...a]); return a.join(' ').includes('headRefOid') ? '{"headRefName":"b","headRefOid":"abc"}' : c === 'git' ? 'abc' : ''; } }).armMerge(4);
-  assert.deepEqual(calls.at(-1), ['gh', 'pr', 'merge', '4', '--auto', '--squash', '--match-head-commit', 'abc', '--subject', 'Pull request #4', '--body', '', '--repo', 'o/r']);
 });
 
 test('the platform adapter writes a launchd file on macOS and a unit on Linux', () => {

@@ -27,9 +27,9 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
-    'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
-    'filePlan', 'capOut', 'pickedOnce', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'faultTest', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+    'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
+    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -86,11 +86,6 @@ test('seenRead: a build whose changed files draw nothing is not asked for screen
   const { c } = mk({ adapters: { github: { changedFiles: async () => ['README.md'] } } });
   assert.deepEqual(await entry('seenRead')(c), GO);
   assert.equal(c.seen, null);
-});
-
-test('seenMac: only a Linux cell sends a Mac screen back to a Mac', () => {
-  const { c } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { files: ['App.swift'] } } });
-  assert.deepEqual(entry('seenMac')(c), GO);
 });
 
 test('seenBuild: a seen change without its screenshots is sent back each time, the last a fresh try, then fails', () => {
@@ -167,6 +162,14 @@ test('gateFailBack: a failed gate with no findings list goes back for the list',
   assert.deepEqual(entry('gateFailBack')(mk({ out: { status: 'done', gate: 'pass' } }).c), GO);
 });
 
+test('gateFailBack: a redo of the run opens the gate-fail send-back again, so the redo is sent back, not stopped', async () => {
+  const { c, db } = mk({ out: { status: 'done', gate: 'fail' } });
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:build/merged:1', body: { text: 'The checks failed' } });
+  assert.equal(entry('gateFailBack')(c).back.key, 'gate-fail:r1:build/make:redo1');
+  assert.deepEqual(await walkEndChecks(c, [entry('gateFailBack')]), { again: true });
+});
+
 test('gateAgree: a failed gate with an empty findings list goes back', () => {
   assert.equal(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c).back.key, 'gate-agree:r1:build/make');
   assert.deepEqual(entry('gateAgree')(mk({ out: { status: 'done', gate: 'fail', findings: [], leftOut: ['x'] } }).c), GO);
@@ -203,21 +206,29 @@ test('gateNoFindings: a failed gate that names no finding fails the step', () =>
   assert.deepEqual(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', findings: [] } }).c), GO);
 });
 
+test('gateNoFindings: a failed gate whose open work is in leftOut goes on to the undone check, in a redo too', () => {
+  const out = { status: 'done', gate: 'fail', leftOut: [{ part: 'carry on with the merge', state: 'own' }] };
+  assert.deepEqual(entry('gateNoFindings')(mk({ out }).c), GO);
+  assert.equal(entry('gateNoFindings')(mk({ out: { status: 'done', gate: 'fail', leftOut: [] } }).c).fail.shape, true);
+});
+
 test('noFindingsNote: a plain "no findings" is noted', () => {
   const { c, db } = mk({ required: 'must', out: { status: 'done', findings: [], result: 'Nothing wrong.' } });
   assert.deepEqual(entry('noFindingsNote')(c), GO);
   assert.match(db.entries('T-1', 'note')[0].body.text, /^No findings\. Nothing wrong\./);
 });
 
-test('undoneBack: a new part of the Done when goes back once to carry on', async () => {
-  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] } });
+const underOutcome = db => { db.upsertTicket({ id: 'O-1', source: 'test', title: 'Outcome', body: '## Done when\n- It works', job: 'review', intent: 'open' }); db.upsertTicket({ id: 'T-1', source: 'test', parent: 'O-1' }); };
+test('undoneBack: a new part of the Done when goes back once to finish it', async () => {
+  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] } });
+  underOutcome(db);
   const a = await entry('undoneBack')(c);
   assert.equal(a.back.key, 'undone:r1:build/make');
   assert.deepEqual(c.undone.parts.map(e => e.part), ['the second settings page']);
 });
 
 test('undoneBack: a redo of the run opens the send-back again, so the redo\'s own undone part is sent back, not stopped', async () => {
-  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] };
+  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] };
   const { c, db } = mk({ out });
   const walk = x => walkEndChecks(x, [entry('undoneBack')]);
   assert.deepEqual(await walk(c), { again: true });
@@ -227,14 +238,14 @@ test('undoneBack: a redo of the run opens the send-back again, so the redo\'s ow
   assert.equal((await entry('undoneBack')(c)).back.key, 'undone:r1:build/make:redo1');
 });
 
-test('undoneFile: a part that only says something still runs waits to look again', async () => {
+test('undoneKeep: a part that only says something still runs waits to look again', async () => {
   const { c, looks } = mk();
   c.undone = { self: c.ticket, runs: ['the deploy still runs'], own: [], parts: [] };
-  assert.deepEqual(await entry('undoneFile')(c), { end: { state: 'waiting', look: { n: 1 } } });
+  assert.deepEqual(await entry('undoneKeep')(c), { end: { state: 'waiting', look: { n: 1 } } });
   assert.deepEqual(looks, ['the deploy still runs']);
   const after = mk({ mergesFirst: async () => true }).c;
   after.undone = { self: after.ticket, runs: ['the deploy still runs'], own: [], parts: [] };
-  assert.deepEqual(await entry('undoneFile')(after), GO);
+  assert.deepEqual(await entry('undoneKeep')(after), GO);
   assert.equal(after.out.lookAfter.reason, 'the deploy still runs');
 });
 
@@ -275,4 +286,158 @@ test('buildFindings: findings of a passed gate that are nobody\'s call stay in t
   const { c } = mk({ found: [{ key: 'k', title: 'K', needsOwner: false }], out: { status: 'done', gate: 'pass' } });
   assert.deepEqual(await entry('buildFindings')(c), GO);
   assert.deepEqual(c.out, { status: 'done', gate: 'pass' });
+});
+
+// A ticket that owes tickets after the owner's yes cannot close before they are filed (replays the case: the owner approved, the
+// build ended done saying the tickets come later, and gave no plan).
+function owing(out) {
+  const m = mk({ out: { status: 'done', result: 'Build tickets for lines 2 to 4 are filed after his ruling', noChange: true, ...out } });
+  m.db.upsertTicket({ id: 'G-1', source: 'test', title: 'The goal', body: '## Done when\n- Line one\n- Line two\n- Line three', job: 'review', intent: 'open' });
+  m.db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The owner rules on the design\n- After his ruling it files the build tickets for the next lines', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  m.c.ticket = m.db.ticket('T-1');
+  return m;
+}
+
+test('filingOwed: a done result that says the tickets come later, with no plan, goes back once', async () => {
+  const { c } = owing({});
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make');
+  assert.match(a.back.text, /owes tickets/);
+});
+
+test('filingOwed: the same result a second time raises one alarm naming the goal and its lines, and the step fails', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  const a = await entry('filingOwed')(c);
+  assert.ok(a.fail);
+  const al = db.alarms().filter(x => x.key === 'filing-owed:T-1');
+  assert.equal(al.length, 1);
+  assert.match(al[0].text, /goal G-1/);
+});
+
+test('filingOwed: a redo of the run opens the send-back once more and raises no alarm', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:1', body: { text: 'y' } });
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make:redo1');
+  assert.equal(db.alarms().filter(x => x.key === 'filing-owed:T-1').length, 0);
+});
+
+test('filingOwed: a result with a filing receipt closes as before', async () => {
+  const { c } = owing({ filingReceipt: ['G-2'] });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a ticket whose Done when owes no filing is left alone', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'built' } });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: an alarm-fix ticket whose text says the engine files no other ticket owes no filing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'fixed' } });
+  c.db.upsertTicket({ id: 'T-9', source: 'test', title: 'Fix the recurring alarm x', body: 'Goal\n\n## Done when\n- The engine files no other ticket for filing-owed while this one is open\n- The alarm stops being raised', job: 'build', intent: 'open' });
+  c.ticket = c.db.ticket('T-9');
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a goal with no line left without a ticket owes nothing, whatever the ticket says', async () => {
+  const { c, db } = owing({});
+  db.upsertTicket({ id: 'T-2', source: 'test', title: 'Line two', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 2 });
+  db.upsertTicket({ id: 'T-3', source: 'test', title: 'Line three', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 3 });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a line that asks for a test of the filing code is no promise to file (the lines of OSS-5714 and OSS-5862)', async () => {
+  const { owesFiling } = await import('../src/filing-check.mjs');
+  for (const line of ['An answer the engine decides still files the ticket after its ruling, with a test', 'A test shows that the ruling still files the build tickets']) {
+    assert.equal(owesFiling({ body: `Goal\n\n## Done when\n- ${line}` }), false, line);
+  }
+  assert.equal(owesFiling({ body: 'Goal\n\n## Done when\n- After his ruling it files the build tickets for the next lines' }), true);
+});
+
+test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
+  const { unservedGoals, unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  db.upsertTicket({ id: 'G-1', source: 'test', title: 'The goal', body: '## Done when\n- Line one\n- Line two\n- Line three\n  No ticket builds this line', job: 'review', intent: 'open' });
+  const opts = { open: t => t.id === 'G-1', asked: () => false };
+  const got = unservedGoals(db, opts);
+  assert.equal(got.length, 1);
+  assert.deepEqual(got[0].lines.map(l => l.line), [2]);
+  assert.ok(!got[0].lines.some(l => /three/i.test(l.text)));
+  unservedPass(db, opts); unservedPass(db, opts);
+  assert.equal(db.alarms().filter(a => a.key === 'unserved:G-1').length, 1);
+});
+
+test('unservedPass: a filing-owed alarm stands while its ticket owes filing, and clears once the ticket owes none', async () => {
+  const { unservedPass } = await import('../src/filing-check.mjs');
+  const { db } = owing({});
+  const opts = { open: () => false, asked: () => false };
+  db.alarm({ key: 'filing-owed:T-1', ticket: 'T-1', text: 'T-1 ended done with tickets owed and none filed.' });
+  unservedPass(db, opts);
+  assert.ok(db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Rule on the design', body: 'Goal\n\n## Done when\n- The engine files no other ticket while this one is open', job: 'build', intent: 'open', parent: 'G-1', line: 1 });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:T-1'));
+  db.alarm({ key: 'filing-owed:GONE-1', ticket: 'GONE-1', text: 'x' });
+  unservedPass(db, opts);
+  assert.ok(!db.alarms().some(a => a.key === 'filing-owed:GONE-1'));
+});
+
+// A read-only build of a ticket ruled no pick files its findings itself (src/end-checks.mjs noPickFindings).
+const RULED_AUDIT = 'Run the audit of the sample repository.\n\nThe owner gets no pick for this audit: fix every finding.';
+const ruledRun = (over = {}, body = RULED_AUDIT) => {
+  const m = mk({ readOnly: true, found: [{ key: 'a', title: 'A' }, { key: 'b', title: 'B' }, { key: 'c', title: 'C' }], out: { status: 'done', result: 'Three things.' }, ...over });
+  m.db.upsertTicket({ id: 'T-1', source: 'test', title: 'Sample Audit (round)', body, job: 'build', intent: 'open', repo: 'app' });
+  m.c.ticket = m.db.ticket('T-1');
+  return m;
+};
+const walkPick = c => walkEndChecks(c, [entry('noPickFindings'), entry('pickPictures'), entry('askPick'), entry('buildFindings')]);
+
+test('noPickFindings: three ordinary findings of a ruled read-only build ask nothing and go back to be filed, then fail', async () => {
+  const { c, asked } = ruledRun();
+  assert.deepEqual(await walkPick(c), { again: true });
+  const second = await walkPick(c);
+  assert.match(second.fail.message, /unfiled: a, b, c/);
+  assert.equal(asked.length, 0);
+});
+
+test('noPickFindings: a filed plan lets the run end with no question', async () => {
+  const { c, asked } = ruledRun({ out: { status: 'done', result: 'Filed.', filingReceipt: ['T-9'] } });
+  assert.deepEqual(await walkPick(c), { done: true });
+  assert.equal(asked.length, 0);
+  assert.equal(c.out.noChange, true);
+});
+
+test('noPickFindings: only a finding that needs the owner is kept to be asked on its own', async () => {
+  const { c, asked } = ruledRun({ found: [{ key: 'a', title: 'A', needsOwner: false }, { key: 'b', title: 'B', needsOwner: true }], out: { status: 'done', result: 'Filed.', filingReceipt: ['T-9'] } });
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.deepEqual(c.found.map(f => f.key), ['b']);
+  assert.deepEqual(await entry('pickPictures')(c), GO);
+  assert.equal(c.pick, false);
+  assert.equal(asked.length, 0);
+});
+
+test('noPickFindings: a read-only build with no such ruling still asks its pick', async () => {
+  const { c } = ruledRun({}, 'Run the audit of the sample repository.');
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.equal(c.found.length, 3);
+  await entry('pickPictures')(c);
+  assert.equal(c.pick, true);
+});
+
+test('noPickFindings: a ruled ticket with the role audit-pick asks as before', async () => {
+  const { c } = ruledRun();
+  c.adapters = { tracker: { roles: async () => ['audit-pick'] } };
+  assert.deepEqual(await entry('noPickFindings')(c), GO);
+  assert.equal(c.found.length, 3);
+  await entry('pickPictures')(c);
+  assert.equal(c.pick, true);
+});
+
+test('undoneKeep: an entry that names a filed ticket files nothing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', line: 1, state: 'new', repo: 'app', ticket: 'T-9' }] } });
+  await entry('undoneBack')(c);
+  assert.deepEqual(c.undone.parts, []);
+  assert.deepEqual(await entry('undoneKeep')(c), GO);
 });

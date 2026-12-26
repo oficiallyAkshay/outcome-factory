@@ -16,7 +16,7 @@ test('a ticket filed under a ticket for his look is for his look too, and merges
   const { code } = builtins({ ...adapters, github: { armMerge: async () => { armed++; return 'armed'; } } });
   db.startRun({ id: 'r', ticket: id, job: 'build' });
   db.setPr('r', 7);
-  await assert.rejects(() => code['github.pr.arm']({ db, run: 'r', ticket: db.ticket(id), outputs: {} }), e => e.blocked && e.question.choices.length === 2);
+  await assert.rejects(() => code['github.pr.arm']({ db, run: 'r', ticket: db.ticket(id), outputs: { make: { result: 'The page header shows a new colour.', attachments: ['look.png'] } } }), e => e.blocked && e.question.choices.length === 2);
   assert.equal(armed, 0);
 });
 

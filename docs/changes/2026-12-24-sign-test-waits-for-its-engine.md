@@ -1,0 +1,1 @@
+The test of the stop sign routes now waits until the engine it started has closed. Before, it could end with the output pipes of that engine still open, and the check for leftovers then failed an unrelated change.

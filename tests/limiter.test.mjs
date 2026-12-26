@@ -47,13 +47,13 @@ test('an unknown service has no row, so it is refused, never let through unpaced
   assert.throws(() => hold(mk().db, 'nowhere', 'x', 'r'), /No limiter row/);
 });
 
-test('the limiter imports no engine file', () => {
+test('the limiter imports no engine file but the time leaf', () => {
   const text = readFileSync(new URL('../src/limiter.mjs', import.meta.url), 'utf8');
   const from = [...text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^;\n]*?\bfrom\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
   const dyn = [...text.matchAll(/\bimport\(\s*['"]([^'"]+)['"]/g)].map(m => m[1]);
   const bare = [...text.matchAll(/(?:^|\n)\s*import\s+['"]([^'"]+)['"]/g)].map(m => m[1]);
   const all = [...from, ...dyn, ...bare, ...[...text.matchAll(/require\(\s*['"]([^'"]+)['"]/g)].map(m => m[1])];
-  assert.deepEqual(all.filter(s => !s.startsWith('node:')), [], 'only node: modules');
+  assert.deepEqual(all.filter(s => !s.startsWith('node:') && s !== './time.mjs'), [], 'only node: modules and the time leaf');
 });
 
 test('a job that makes many writes goes behind the others, later each time, and is never refused', () => {
@@ -65,4 +65,19 @@ test('a job that makes many writes goes behind the others, later each time, and 
   assert.deepEqual(waits, [1000, 2000, 3000, 4000, 5000, 5000], 'each turn waits one step more, up to the cap');
   assert.equal(go('job:small:1'), null, 'another job is not held behind it');
   assert.equal(go('engine:pr'), null, 'a key that is no job is never crowded');
+});
+
+test('with the hour nearly used, a merge gets a turn before an earlier branch delete, and a low write waits at most an hour', () => {
+  const f = mk(), go = (run, kind) => hold(f.db, 'github', kind, run);
+  for (let i = 0; i < SERVICES.github.perHour; i++) { assert.equal(go(`fill${i}`, 'status'), null); f.at(1000); }
+  // the hour is full: the next turns wait for it to run out
+  const del = go('del', 'branch.delete');
+  assert.equal(del?.kind, 'pace');
+  f.at(1000);
+  const merge = go('merge', 'pr.merge');
+  assert.ok(merge.at < go('del', 'branch.delete').at, 'the merge goes first');
+  // a low write is never put off past an hour by a stream of merges
+  let last = go('del', 'branch.delete').at;
+  for (let i = 0; i < 30; i++) { f.at(60_000); go(`m${i}`, 'pr.merge'); last = go('del', 'branch.delete').at; }
+  assert.ok(last - f.now() <= 60 * 60_000, 'the low write waits at most an hour');
 });

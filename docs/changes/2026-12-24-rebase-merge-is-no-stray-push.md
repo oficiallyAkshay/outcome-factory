@@ -1,0 +1,1 @@
+A pull request with several commits, merged by rebase, no longer stops a running build as a push to the base. Each of its commits counts as the merge's own, even before GitHub links it to the pull request.

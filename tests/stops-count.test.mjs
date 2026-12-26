@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { unsavedStops, unsavedCount, selfTest, runSelfTest } from '../src/stops-unsaved.mjs';
+import { unsavedStops, unsavedCount, selfTest, runSelfTest, selfTestSetting } from '../src/stops-unsaved.mjs';
 import { filed } from './fixtures/filed.mjs';
 
 const REVIEW = { id: 'review', steps: [{ id: 'wait', kind: 'wait', until: 'never' }] };
@@ -110,4 +110,12 @@ test('a code step cut by its time limit writes a cut and counts unsaved', async 
   await runJob(db, { run: 'R-1', runbook, ticket: db.ticket('T-1'), code: { slow: () => new Promise(() => {}) }, policy: { stepTimeout: 30 } }).catch(() => {});
   assert.equal(db.raw.prepare("SELECT json_extract(body,'$.reason') r FROM entries WHERE kind='stopped'").get()?.r, 'step-limit');
   assert.equal(unsavedStops(db, 24), 1);
+});
+
+test('the test stop runs unless the config sets selfTest to false', () => {
+  assert.equal(selfTestSetting({}), true);
+  assert.equal(selfTestSetting(undefined), true);
+  assert.equal(selfTestSetting({ selfTest: true }), true);
+  assert.equal(selfTestSetting({ selfTest: false }), false);
+  assert.deepEqual(selfTestSetting({ selfTest: { scratch: 'x' } }), { scratch: 'x' });
 });

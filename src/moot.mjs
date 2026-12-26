@@ -7,17 +7,16 @@ import { hostname } from 'node:os';
 import { thingFault, describe } from './thing.mjs';
 import { time } from './until.mjs';
 import { startOf } from './proc-start.mjs';
-import { OPEN_RUN } from './stage.mjs';
+import { OPEN_RUN, ticketOver } from './stage.mjs';
 import { WATCHABLE } from './thing.mjs';
 import { LOOK_MAX_MS } from './look-again.mjs';
+import { HOUR } from './time.mjs';
 
-export const HOUR = 3_600_000;
+export { HOUR };
 // The things read at most once an hour: each needs a call to another service.
 export const SLOW = ['pull-request', 'repository', 'release'];
 export const CHECK_KEY = 'moot:check', CHECK_EVERY_MS = 60_000;
 export const readKey = run => `moot:read:${run}`;
-
-const ENDED = t => !t || t.stage === 'done' || t.stage === 'stopped' || t.intent === 'closed' || t.intent === 'cancelled';
 
 // One read of a thing: { state: 'open' | 'gone' | 'unread', why }. `readers` (all optional; one missing reads as unread):
 //   ticket(id) -> the tracker's ticket or null, for a ticket the board does not hold
@@ -32,7 +31,7 @@ export async function readThing(db, t, readers = {}) {
       case 'time': return open;
       case 'ticket': {
         const row = db.ticket(t.id);
-        if (row) return ENDED(row) ? gone(`${t.id} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}`) : open;
+        if (row) return ticketOver(row) ? gone(`${t.id} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}`) : open;
         if (!readers.ticket) return gone(`${t.id} is not on the board`);
         return (await readers.ticket(t.id)) ? open : gone(`${t.id} is on neither the board nor the tracker`);
       }
@@ -40,7 +39,7 @@ export async function readThing(db, t, readers = {}) {
         const row = db.ticket(t.ticket);
         if (!row) return readers.ticket && (await readers.ticket(t.ticket)) ? open : gone(`${t.ticket} is on neither the board nor the tracker`);
         if (t.answer) return open; // a failure's own question ends only at its answer (src/controller.mjs ended); a closed ticket holds it too
-        if (ENDED(row)) return gone(`${t.ticket} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}, so its card shows no question`);
+        if (ticketOver(row)) return gone(`${t.ticket} is ${row.stage === 'stopped' || row.intent === 'cancelled' ? 'cancelled' : 'done'}, so its card shows no question`);
         const answered = db.entries(t.ticket, 'answer').some(a => a.round === t.round) || db.entrySeq(`decided:${t.ticket}:${t.round}`) > 0;
         return answered ? gone(`question ${t.round} of ${t.ticket} is answered`) : db.openQuestion(t.ticket)?.round === t.round ? open : gone(`question ${t.round} of ${t.ticket} is closed, so the card shows no question to answer`);
       }
@@ -126,7 +125,7 @@ export function readersOf({ db, adapters = {}, rules = {} }) {
   const hubOf = (repo, run) => { try { const t = db.tickets().find(x => x.repo === repo); return adapters.githubFor?.(t ?? { repo }, run) ?? adapters.github; } catch { return adapters.github; } };
   return {
     ticket: async id => (adapters.tracker?.read ? (await adapters.tracker.read(id)) ?? null : null),
-    pr: async (repo, n) => { const v = await hubOf(repo).pr(n); return v ? (v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed') : 'missing'; },
+    pr: async (repo, n) => { const hub = hubOf(repo), v = hub.prState ? { state: await hub.prState(n) } : await hub.pr(n); return v?.state ? (v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed') : 'missing'; },
     prHealth: async (repo, n) => { const v = await hubOf(repo).pr(n); return v ? { state: v.state === 'open' ? 'open' : v.state === 'merged' ? 'merged' : 'closed', failing: (v.checks?.failing?.length ?? 0) > 0, conflicting: !!v.conflicting } : { state: 'missing' }; },
     repo: async repo => { try { await hubOf(repo).archived(); return 'present'; } catch (e) { if (e?.status === 404 || /\b404\b|not found|could not resolve to a repository/i.test(String(e?.message ?? e))) return 'gone'; throw e; } },
     release: t => !rules.updaters?.length || rules.updaters.some(u => u.tool === t.tool && (!t.machine || u.machine === t.machine)),
@@ -136,11 +135,12 @@ export function readersOf({ db, adapters = {}, rules = {} }) {
 // A wait only for time to pass (no ticket, pull request, release or process ends it): { type: 'time', at } with `at` a time in the future,
 // as epoch milliseconds or an ISO date, and the reason the result gives. It must end within a day, so it never goes on for ever. The wait
 // is held until `at` ({ thing, ms }); a time that has passed, one too far off or one with no reason is a fault.
+export const PAST_TIME = 'the time to wait for has already passed, so a wait would end at once: go on with the work';
 function timeLook(db, w, reason) {
   const at = typeof w.at === 'string' ? Date.parse(w.at) : w.at, now = db.now();
   if (!Number.isFinite(at)) return { fault: 'a time to wait for names no end time: give "at" as a date or as milliseconds' };
   if (!String(reason ?? '').trim()) return { fault: 'a wait for time gives no reason: say in "result" what the time is for' };
-  if (at <= now) return { fault: 'the time to wait for has already passed, so a wait would end at once: go on with the work' };
+  if (at <= now) return { fault: PAST_TIME };
   if (at - now > LOOK_MAX_MS) return { fault: 'the time to wait for is more than a day away: a wait for time ends within 24 hours, and looks again then' };
   return { thing: { type: 'time', at }, ms: at - now };
 }

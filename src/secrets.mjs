@@ -3,6 +3,7 @@
 // as the environment variable `env`. The read never prompts: it needs a service account token (OP_SERVICE_ACCOUNT_TOKEN), and with
 // none it fails with a plain reason instead of opening the 1Password app. Every value read is remembered in this process, and mask()
 // replaces it in any text before the text leaves: a log line, a transcript, a comment, a question, a pull request, a commit message.
+import { DAY } from './time.mjs';
 export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
@@ -49,15 +50,54 @@ export function secretFaults(list, vaults = []) {
   });
 }
 
+// The reads made in the last 24 hours, by reader and item name: { at, by, item }, never a value. Shown in the engine's status.
+const reads = [];
+const trim = now => { while (reads.length && reads[0].at < now - DAY) reads.shift(); };
+export function readCounts(now = Date.now()) {
+  trim(now);
+  const out = {};
+  for (const r of reads) { const k = `${r.by} | ${r.item}`; out[k] = (out[k] ?? 0) + 1; }
+  return out;
+}
+// The one hold for 1Password's read limit, shared by every reader: no read is tried before it ends. The first refusal for the limit
+// sets it, writes one log line and raises one alarm that names the end time. Without a time in the refusal, the next try is in an hour.
+const LIMIT = /too many requests|rate.?limited/i;
+const HOLD_DEFAULT = 3600_000;
+let limitHold = null, limitAlarm = null;
+export const onLimit = fn => { limitAlarm = fn; };
+export const limitHeld = (now = Date.now()) => (limitHold && now < limitHold.until ? limitHold.until : null);
+export const forgetLimit = () => { limitHold = null; reads.length = 0; };
+const limitError = until => Object.assign(new Error(`1Password read refused: the daily read limit is used up; no read is tried before ${new Date(until).toISOString()}`), { retryAt: until, limited: true });
+function holdLimit(message, now) {
+  const m = /try again in\s+(\d+)\s*(second|minute|hour)/i.exec(message);
+  const ms = m ? Number(m[1]) * { second: 1000, minute: 60_000, hour: 3600_000 }[m[2].toLowerCase()] : HOLD_DEFAULT;
+  const until = now + Math.max(ms, 60_000);
+  if (limitHold && now < limitHold.until) return limitHold.until;
+  limitHold = { until };
+  const text = `1Password's read limit is used up: no 1Password read is tried before ${new Date(until).toISOString()}; steps that need an item wait for it`;
+  console.log(text);
+  limitAlarm?.({ key: 'op-limit', text });
+  return until;
+}
+
 // The 1Password CLI as a reader: one field of one item, with the service account token alone, stdin closed. No token: a plain
 // failure, and `op` is never started, so it cannot ask for the desktop app's unlock. run: the command runner (adapters/exec.mjs).
-export function opReader({ env = process.env, run, timeout = 30_000 } = {}) {
+// by: the name of this reader, counted with the item name (never a value) for the status.
+export function opReader({ env = process.env, run, timeout = 30_000, by = 'engine', now = Date.now } = {}) {
   return async ({ vault, item, field }) => {
     const token = env[TOKEN_VAR] || held;
     if (!token) throw refused(`no 1Password service account token is set (${TOKEN_VAR}); the engine does not open the 1Password app to ask`);
+    const wait = limitHeld(now());
+    if (wait) throw limitError(wait);
+    reads.push({ at: now(), by, item: `${vault} / ${item}` });
+    trim(now());
     const out = await run('op', ['item', 'get', item, '--vault', vault, '--fields', `label=${field}`, '--reveal'], {
       env: { PATH: env.PATH ?? '', HOME: env.HOME ?? '', [TOKEN_VAR]: token, OP_BIOMETRIC_UNLOCK_ENABLED: 'false' }, bare: true, input: '', timeout,
-    }).catch(e => { throw refused(`op could not read ${named({ vault, item, field })}: ${mask(e.message).replaceAll(token, MASK)}`); });
+    }).catch(e => {
+      const msg = mask(e.message).replaceAll(token, MASK);
+      if (LIMIT.test(msg)) throw limitError(holdLimit(msg, now()));
+      throw refused(`op could not read ${named({ vault, item, field })}: ${msg}`);
+    });
     return String(out).replace(/\r?\n$/, '');
   };
 }

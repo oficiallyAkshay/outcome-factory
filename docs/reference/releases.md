@@ -29,7 +29,7 @@ The number is 1 when the repository has no `culprit.yml`, or when no failed gate
 
 | An answer counts 0 when | An answer counts 1 when |
 | --- | --- |
-| the run `culprit of <sha>` succeeded, its job `culprit` has an annotation titled `broken-by`, and it says `did not repeat` | there is no successful run of that name, no job `culprit` or no such annotation |
+| the run `culprit of <sha>` succeeded, its job `culprit` has an annotation titled `broken-by`, and it says `did not repeat` or `repaired` (a newer commit of main passed the gate first) | there is no successful run of that name, no job `culprit` or no such annotation |
 | it names a commit between the last gate pass before the failure and the failed commit | it is for another commit, or names a commit outside that range |
 
 How the engine writes the answer on the repair ticket is in [filing](../filing.md).

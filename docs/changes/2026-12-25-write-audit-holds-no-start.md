@@ -1,0 +1,1 @@
+The hourly check of the engine's GitHub writes no longer stops every start. It reads each repository in turn, about 2 minutes on a board with 30 repositories, and no job started or went on until it ended. It now runs beside the engine's pass.

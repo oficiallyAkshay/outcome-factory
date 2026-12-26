@@ -1,4 +1,4 @@
-// A failed run asks the owner (owner, 2026-12-10): "Try again" reruns its step with his note, "Drop it" stops the ticket. Nothing
+// A failed run asks the owner: "Try again" reruns its step with his note, "Drop it" stops the ticket. Nothing
 // else turns a failure into a cancelled ticket. Two kinds of failure: the agent ran and could not do it (its RESULT said failed),
 // or the run itself broke (a crash, a timeout, an unreadable reply, short faults used up). Outages and rate limits never reach
 // here: they keep waiting (src/runner.mjs, holdTransient). The same break on several tickets makes one question; the other
@@ -111,16 +111,25 @@ function dropAsk(db, run, sid) {
 // ends the run as failed (only "Drop it" cancels, owner, 2026-12-10): the step waits for a time that doubles with each hold of the same
 // step (src/until.mjs holdWait), then runs again (src/runner.mjs). One engine alarm names the fault. A step that already waits on a
 // question keeps that wait. Before, the hold named nothing that ends it, and the next pass asked, found the answer and held again.
+// The cause code of a held step, so unrelated tickets that are stuck never add up to one recurring alarm (src/alarm-classes.mjs causeOf).
+export function holdCode({ error, failed, cause }, reason = '') {
+  const t = `${cause ?? ''} ${reason} ${error ?? ''}`;
+  if (/hold a key|key is never pushed/i.test(t)) return 'push-key-refused';
+  if (/checks? (?:still )?failed/i.test(t)) return 'checks-failed';
+  if (failed || /ended the step as failed/i.test(t)) return 'agent-failed';
+  if (/no cause/i.test(t)) return 'unknown';
+  return 'held';
+}
 export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, failed, cause }, why, alarms = db, adapters = {}) {
   if (isFinal(db, run, sid)) return dropAsk(alarms, run, sid);
   const held = db.step(run, sid)?.output;
   if (held?.failure && (held.asked != null || held.joins) && held.until) return { state: 'waiting', step: sid };
   const n = handledSince(db, ticket, sid, 'hold').length + 1; // the count is the ticket's and the step's, so a new run goes on from it
   const wait = holdWait(n, DEFAULT_POLICY.recheck), at = db.now() + wait;
-  const reason = String(why?.message ?? why ?? ''), what = (cause && !reason.includes(cause) ? `${reason}${reason ? ': ' : ''}${cause}` : reason || String(error ?? '')).slice(0, 300);
+  const reason = String(why?.message ?? why ?? ''), what = (cause && !reason.includes(cause) ? `${reason}${reason ? ': ' : ''}${cause}` : reason || String(error ?? '')).slice(0, 700);
   try { recordHandled(db, { ticket, sid }, 'hold', { run, n }); } catch {}
   // One alarm for the ticket and the step names the cause. It stays across runs until the step passes or the ticket ends. It files nothing.
-  try { alarms.alarm({ key: stuckKey(ticket, sid), ticket, text: `${ticket}: the step ${sid} keeps failing and is not asked about. It runs again in ${Math.round(wait / 60_000)} min (hold ${n}). Cause: ${what}` }); } catch {}
+  try { alarms.alarm({ key: stuckKey(ticket, sid), ticket, cause: holdCode({ error, failed, cause }, reason), text: `${ticket}: the step ${sid} keeps failing and is not asked about. It runs again in ${Math.round(wait / 60_000)} min (hold ${n}). Cause: ${what}` }); } catch {}
   try { parkIfStale(db, { ticket, sid, cause: what }, adapters); } catch {}
   db.setStep(run, sid, 'waiting', { failure: { error: String(error ?? ''), kind: kind ?? null, class: cls ?? null, ...(failed ? { failed } : {}), ...(cause ? { cause } : {}) }, holds: n, until: time(at) });
   return { state: 'waiting', step: sid, retryAt: at };

@@ -6,7 +6,7 @@
 //     7 days, and more than 90 minutes ago (the answer is due by then); at most 30 failed commits.
 //   - None judged: 1. Each judged commit counts 1 when it has no successful culprit run, no job named culprit, no annotation titled
 //     broken-by, an answer for another commit, or a culprit that is not among the commits between the last gate pass before the failure and
-//     the failed commit; 0 when the answer says "did not repeat" or names such a commit. The count is the sum.
+//     the failed commit; 0 when the answer says "did not repeat" or "repaired" (a newer commit of main passed the gate) or names such a commit; 0 also when the commit's own gate run was run again and is no longer failed. The count is the sum.
 export const READ_GAP_MS = 30 * 60_000, DUE_MS = 90 * 60_000, WEEK_MS = 7 * 86_400_000, MAX_JUDGED = 30;
 export const KEY = 'culprits:count';
 
@@ -28,6 +28,8 @@ export async function countCulprits(read, now = Date.now()) {
 
 // 1 when the failed commit `f` has no right answer, else 0.
 async function missed(read, ok, f) {
+  const own = (await read(`${GATE}head_sha=${f}`)).workflow_runs[0];
+  if (own?.conclusion && own.conclusion !== 'failure') return 0; // its own gate run was run again and is no longer red: nothing to answer
   const run = ok.find(r => r.display_title === `culprit of ${f}`);
   if (!run) return 1;
   const job = ((await read(`actions/runs/${run.id}/jobs?per_page=100&filter=latest`)).jobs ?? []).find(j => j.name === 'culprit');
@@ -36,8 +38,8 @@ async function missed(read, ok, f) {
   let a = {};
   try { a = JSON.parse(note.message); } catch { /* no answer */ }
   if (a.failed !== f) return 1;
-  if (a.culprit === 'did not repeat') return 0;
-  const bad = (await read(`${GATE}head_sha=${f}`)).workflow_runs[0];
+  if (a.culprit === 'did not repeat' || a.culprit === 'repaired') return 0;
+  const bad = own;
   if (!bad) return 1;
   const pass = (await read(`${GATE}status=success&per_page=1&created=${encodeURIComponent(`<${bad.created_at}`)}`)).workflow_runs[0];
   if (!pass) return 1;

@@ -1,0 +1,1 @@
+A burst cell stop that cannot read the Railway project list no longer raises the leak alarm: the alarm now needs a read that still shows the cell, so a short Railway outage stops filing recurring fix tickets.

@@ -6,7 +6,7 @@
 // Run: npm test [-- tests/a.test.mjs ...] [-- --shard=1/3]. OF_TEST_AGAIN=1 repeats a run that already passed.
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { availableParallelism, constants, homedir, setPriority, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -52,6 +52,36 @@ export function splitTests(files, isolated) {
   return { shared: files.filter(f => !isolated.has(f)), alone: files.filter(f => isolated.has(f)) };
 }
 
+export const ROOT_PREFIX = 'oft-';
+const ROOT_RE = /^oft-(\d+)-/;
+
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+
+const entriesOf = dir => { try { return readdirSync(dir); } catch { return []; } };
+
+// Deletes the roots that killed runs left: a root is named oft-<pid>-..., and one whose process is gone is stale.
+export function removeStaleRoots(dir = tmpdir()) {
+  const gone = [];
+  for (const name of entriesOf(dir)) {
+    const m = ROOT_RE.exec(name);
+    if (!m || alive(Number(m[1]))) continue;
+    rmSync(join(dir, name), { recursive: true, force: true });
+    gone.push(name);
+  }
+  return gone;
+}
+
+// A name the system makes in its own temp folder (macOS daemons write com.apple.* and plain names beside ours): a test's folder always has a dash in its name.
+const systemName = n => n.startsWith('com.apple.') || !n.includes('-');
+// An entry of another user is never a test's: on Linux a system service that starts during the run adds systemd-private-<id>-..., which belongs to root.
+const otherUser = (path, uid) => { try { return uid !== undefined && lstatSync(path).uid !== uid; } catch { return true; } }; // gone since the listing: nothing is left
+
+// The entries a run added to the temp folder and left, never counting a root of a live run or a system entry.
+export function leftBehind(before, dir = tmpdir(), uid = process.getuid?.()) {
+  const known = new Set(before);
+  return entriesOf(dir).filter(n => !known.has(n) && !systemName(n) && !(ROOT_RE.test(n) && alive(Number(ROOT_RE.exec(n)[1]))) && !otherUser(join(dir, n), uid));
+}
+
 const readList = file => { try { return parseIsolated(readFileSync(file, 'utf8')); } catch { return new Set(); } };
 
 export async function runTests(files) {
@@ -63,8 +93,11 @@ export async function runTests(files) {
     return 0;
   }
   try { setPriority(constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* not allowed here: run at normal priority */ }
-  const temp = mkdtempSync(join(tmpdir(), 'oft-'));
-  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
+  removeStaleRoots();
+  const before = entriesOf(tmpdir());
+  const temp = mkdtempSync(join(tmpdir(), `${ROOT_PREFIX}${process.pid}-`));
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, OF_RUN_TMP_ROOT: join(temp, 'runs'), // run-tmp.mjs would otherwise use /tmp/of-<uid>, outside the run's root
+     NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
   let child;
   // The node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
@@ -90,6 +123,16 @@ export async function runTests(files) {
     let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(shared) }) : 0;
     if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
     if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
+    rmSync(temp, { recursive: true, force: true });
+    // In CI (or with OF_TEST_LEAK_CHECK=1) an entry the run added to the real temp folder fails it: a test that ignores the run's temp root.
+    if (process.env.CI || process.env.OF_TEST_LEAK_CHECK) {
+      const left = leftBehind(before);
+      if (left.length) {
+        console.error(`tests: the run left ${left.length} entr${left.length === 1 ? 'y' : 'ies'} in the temp folder: ${left.slice(0, 20).join(', ')}`);
+        for (const n of left) rmSync(join(tmpdir(), n), { recursive: true, force: true });
+        code = code || 1;
+      }
+    }
     if (!code && passed) { mkdirSync(join(cache, 'passed'), { recursive: true }); writeFileSync(passed, ''); }
     return code;
   } finally {

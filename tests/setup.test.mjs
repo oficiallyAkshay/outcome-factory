@@ -59,10 +59,20 @@ test('doctor passes a good setup and names the fix for each failure', async () =
   const src = configRepo();
   const good = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
   assert.deepEqual(good.lines.filter(l => !l.ok).map(l => l.name), []);
-  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'proof canary', 'engine faults', 'port']);
-  assert.match(good.lines.find(l => l.name === 'proof canary').detail, /^off: .*canary/);
+  assert.deepEqual(good.lines.map(l => l.name), ['node', 'node:sqlite', 'gh auth', 'agent cli', 'agent login', 'tracker key', 'config', 'outbound screen', 'signed-in browser', 'spillproof', 'engine faults', 'port']);
   // With no browser setting, the doctor line says the words a run gets in OF_BROWSER_ERROR, and it still passes (a browser is optional).
   assert.equal(good.lines.find(l => l.name === 'signed-in browser').detail, NO_BROWSER);
+
+  // Spillproof is on by default: the line says what it is and offers it when missing, and installs nothing. Off means no line.
+  const sp = good.lines.find(l => l.name === 'spillproof');
+  assert.match(sp.detail, /separate open-source tool from the same maker/);
+  assert.match(sp.detail, /"enabled": false/);
+  const missing = await doctor(join(src, 'outcome-factory.json'), { run: async (c, a) => { if (c === 'spillproof') throw new Error('not found'); return okRun(c, a); }, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  assert.match(missing.lines.find(l => l.name === 'spillproof').detail, /is not installed/);
+  const offCfg = JSON.parse(readFileSync(join(src, 'outcome-factory.json'), 'utf8')); offCfg.spillproof = { enabled: false };
+  writeFileSync(join(src, 'off.json'), JSON.stringify(offCfg));
+  const off = await doctor(join(src, 'off.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  assert.ok(!off.lines.some(l => l.name === 'spillproof'));
 
   const busy = createServer().listen(0, '127.0.0.1');
   await new Promise(r => busy.once('listening', r));

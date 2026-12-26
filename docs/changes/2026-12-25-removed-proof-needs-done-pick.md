@@ -1,0 +1,1 @@
+A line whose proof was removed is now met only by the last answer of the owner on a done ticket under it. An answer on a ticket that is still open or was cancelled, such as a round turned down, leaves the line open.

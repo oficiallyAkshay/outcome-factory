@@ -1,0 +1,1 @@
+The culprit run now answers a red main. Its rerun step crashed on every check that printed output: the child process gave text, and the step then joined it as bytes, so it stopped with exit 1 and no answer was written. The step now keeps both kinds, writes its result file and exits 0 whether the check fails or passes. The range legs use the same step.

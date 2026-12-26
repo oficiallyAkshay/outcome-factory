@@ -1,4 +1,4 @@
-// What the engine files from a report comes from its fields (`gate`, `findings`, `leftOut`) and never from its words. Three reports
+// What the engine asks, stores and files from a report comes from its fields (`gate`, `findings`, `leftOut`) and never from its words. Three reports
 // of the shapes that needed patterns before are replayed with made-up names: a design review with a failed gate, a list of finished
 // work and owner findings; a build with a "Not built:" sentence and a leftOut list; and a review whose open parts its plan holds.
 // Each is then reworded in several ways: what is asked and filed does not change.
@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
+import { missingOf } from '../src/build-findings.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -27,7 +28,9 @@ function world(make) {
   db.upsertTicket({ id: 'B-1', source: 'test', title: 'Review of the board', parent: 'O-1', job: 'build', intent: 'open', repo: 'desk', line: 1 });
   const adapters = { agent: { run: async () => make() }, tracker: local({ db }) };
   const go = () => { db.startRun({ id: 'B-1#1', ticket: 'B-1', job: 'build' }); return runJob(db, { run: 'B-1#1', runbook: BUILD, ticket: db.ticket('B-1'), adapters, code: { report: () => 'reported' } }); };
-  const made = () => db.children('O-1').filter(t => t.id !== 'B-1').map(t => `${t.kind ?? 'build'}:${t.title}`).sort();
+  // What the run asked or filed, and what it stored on its ticket for the review.
+  const stored = () => { const m = missingOf(db, 'B-1'); return [...m.missing.map(x => x.part), ...m.findings.map(f => f.title)].map(x => `stored:${x}`); };
+  const made = () => [...db.children('O-1').filter(t => t.id !== 'B-1').map(t => `${t.kind ?? 'build'}:${t.title}`), ...stored()].sort();
   return { db, go, made };
 }
 
@@ -37,7 +40,7 @@ const FINDINGS = [
   { key: 'posted-count', title: 'Count a post once one platform has it', problem: 'Current: Posted shows 0. Result: a live post is hidden. Expected: Posted shows it.', needsOwner: true, question: 'Should the desk fix this now?', decides: 'You decide, because it changes what your users see.', ifFix: 'One build ticket is filed and you see it fixed.', ifKeep: 'Nothing changes for you.', suggestion: 'Fix it' },
   { key: 'slow-list', title: 'Load the list in pages', problem: 'Current: 2,000 rows load at once. Result: 4 s. Expected: 50 at a time.', needsOwner: false },
 ];
-test('a design review with a failed gate asks the owner findings and files the others, whatever its words say', async () => {
+test('a design review with a failed gate asks the owner findings and stores the others for the review, whatever its words say', async () => {
   const seen = [];
   for (const result of WORDINGS) {
     const { go, made } = world(() => ({ status: 'done', result, gate: 'fail', finished: ['a fixture', 'a fault fixed'], findings: FINDINGS }));
@@ -46,6 +49,7 @@ test('a design review with a failed gate asks the owner findings and files the o
   }
   assert.equal(seen[0].length, 3);
   assert.equal(seen[0].filter(x => x.startsWith('gate:')).length, 2);
+  assert.equal(seen[0].filter(x => x.startsWith('stored:')).length, 1);
   for (const m of seen) assert.deepEqual(m, seen[0]);
 });
 
@@ -57,8 +61,8 @@ test('a gate field that says pass files nothing, whatever the words say', async 
   }
 });
 
-// Replay 2: a build with open work. Only its leftOut entries are filed, once.
-test('a build files its leftOut entries and nothing from its words', async () => {
+// Replay 2: a build with open work. Only its leftOut entries are stored for the review.
+test('a build stores its leftOut entries and nothing from its words', async () => {
   const seen = [];
   for (const result of WORDINGS) {
     const { go, made } = world(() => ({ status: 'done', result, finished: ['the list'], leftOut: [{ part: 'the export of the board to a file', state: 'new', repo: 'desk' }, { part: 'the date column', ticket: 'T-9' }] }));

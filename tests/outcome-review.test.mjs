@@ -106,7 +106,7 @@ test('a review that asks puts the question on the outcome; the answer starts the
   assert.equal(reviews, 2);
 });
 
-// Changed on purpose (owner, 2026-12-09): the review no longer fails and stops the outcome. With a Done-when line not met it files one ticket
+// Changed on purpose: the review no longer fails and stops the outcome. With a Done-when line not met it files one ticket
 // for that line (tests/review-trigger.test.mjs); with no line open it asks the owner. Either way it never loops on nothing: the review
 // runs once, and the owner's answer is what starts the next one.
 test('a review that wants more but writes no ticket and has no open line asks the owner once, so it never loops on nothing', async () => {
@@ -255,4 +255,17 @@ test('closing an outcome keeps the blocks it holds on other tickets: the tracker
   assert.deepEqual(calls, [], 'no relation is removed on the tracker');
   assert.deepEqual(r.released, [['G-1', 'X-1']]);
   assert.deepEqual(db.ticket('X-1').blockers, ['G-1'], 'the ticket still lists its blocker');
+});
+
+test('the done report of an outcome whose repository the engine no longer lists runs in the plain folder; a build there fails with its own cause code', async () => {
+  const { routedAgent } = await import('../src/engine.mjs');
+  let cwd;
+  const run = async (cmd, args, opts) => { cwd = opts.cwd; return 'RESULT: {"status":"done","result":"done"}'; };
+  const agent = routedAgent({}, { run, output: 'text', cwd: '/tmp' });
+  const out = await agent.run({ index: 'i.md', runbook: { id: 'report' }, ticket: { id: 'G', repo: 'retired-repo' }, outputs: {} });
+  assert.equal(out.result, 'done');
+  assert.equal(cwd, '/tmp');
+  const e = await agent.run({ index: 'i.md', runbook: { id: 'build' }, ticket: { id: 'G', repo: 'retired-repo' }, outputs: {} }).then(() => null, x => x);
+  assert.match(e.message, /no repo retired-repo in adapters.repos/);
+  assert.equal(e.faultCause, 'unknown-repo');
 });

@@ -125,7 +125,7 @@ export function settledFaults({ text, choices = [], multi = false, commands = nu
 }
 
 export const askSettled = (text, faults) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
-  + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. The engine opens the pull request and merges.';
+  + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. Land the work as your prompt says.';
 
 // A choice that has the engine act on the run's branch ("The engine resets the branch", "Let the engine force-push the clean
 // commit"). An answer is stored and handed to the build as words: no code resets, rewrites or force-pushes a branch for it. So the
@@ -153,3 +153,37 @@ export function reportFaults({ choices = [] } = {}, documents = 0) {
   const list = (choices ?? []).filter(c => typeof c !== 'string' && c?.label && String(c.description ?? '').trim());
   return list.length >= 2 && list.length === choices.length ? [] : ['the question carries a report and does not offer 2 to 4 ways to apply it, each {"label","description"} with its effort and its impact in the description, one of them "Keep the report, build nothing"'];
 }
+
+// A choice that only promises a fact the run lacks ("The file is at this path; use it", "I will give the path of the file"): the
+// fact is in no field of the choice, so taking it for the owner settles nothing and the run asks again (live, 2026-12-24, two rounds).
+// The engine never takes such a choice by itself (src/questions.mjs settleChoice); with no other choice left, he is asked.
+const FACT = '(?:path|value|address|url|link|id|number|name|location|folder|file|key|date|figure|answer)';
+const PROMISES_FACT = [
+  new RegExp(`\\bi\\s*(?:will|can|'ll|am going to)\\s+(?:give|provide|send|supply|share|tell|name|paste|upload|enter|type|write|attach)\\b[^.;?]{0,40}?\\b${FACT}\\b`, 'i'),
+  new RegExp(`\\b(?:is|are|lives?)\\s+(?:at|in|on|under)\\s+(?:this|that|the following|the above)\\s+${FACT}\\b`, 'i'),
+  new RegExp(`\\b(?:use|take)\\s+(?:this|that|the following|the above)\\s+${FACT}\\b`, 'i'),
+];
+export const promisesFact = c => PROMISES_FACT.some(p => p.test(typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`));
+
+// A question that asks to skip, bypass or turn off a commit check, a push check, a hook or a key scan is the owner's alone: only his own
+// words allow a skipped git hook (live, 2026-12-25: the engine answered two such questions itself). The engine never decides one,
+// whatever class the run gave it (src/questions.mjs settleChoice), and the run gets it back once with SKIP_BACK (src/runner.mjs).
+const GUARD = '(?:checks?|hooks?|scans?|gates?|screens?|verif\\w*|pre-?(?:commit|push))';
+const SKIP = '(?:skip(?:s|ped|ping)?|bypass(?:es|ed|ing)?|disabl(?:e|es|ed|ing)|turn(?:ed|ing)?\\s+off|switch(?:ed|ing)?\\s+off|ignor(?:e|es|ed|ing)|overrid(?:e|es|den|ing)|waive[sd]?|suppress(?:es|ed|ing)?)';
+const SKIPS_CHECK = [
+  new RegExp(`\\b${SKIP}\\b[^.;?]{0,60}?\\b${GUARD}\\b`, 'i'),
+  new RegExp(`\\b${GUARD}\\b[^.;?]{0,60}?\\b${SKIP}\\b`, 'i'),
+  /--no-verify\b|\bHUSKY\s*=\s*0\b|\bSKIP=/i,
+  // "Allow the merge commit; those keys are already on main": the scan is named in the question, the leave to commit in the choice.
+  /\b(?:allow|let|permit|accept|approve)\b[^.;?]{0,40}?\b(?:commit|push)\b/i,
+];
+const SCAN = /\b(?:key|secret|leak|word)\s+(?:scan|check|screen)|\b(?:pre-?(?:commit|push)|hooks?)\b/i;
+export function skipsCheck(q = {}) {
+  const parts = (c) => (typeof c === 'string' ? c : `${c?.label ?? ''}. ${c?.description ?? ''}`);
+  const asked = [q.text, q.body, q.suggestion].filter(Boolean).map(String);
+  const picks = (q.choices ?? []).map(parts);
+  const all = [...asked, ...picks];
+  if (all.some(t => SKIPS_CHECK.slice(0, 3).some(p => p.test(t)))) return true;
+  return SCAN.test(all.join('\n')) && all.some(t => SKIPS_CHECK[3].test(t));
+}
+export const SKIP_BACK = 'The check stays on. Fix what it names. If the finding is false, end with the rule and the file, and the check gets a ticket.';

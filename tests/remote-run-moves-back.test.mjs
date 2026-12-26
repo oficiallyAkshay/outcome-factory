@@ -55,18 +55,17 @@ test('the other machine is full and this one has a free slot: a run placed there
   await w.ctl.settle();
 });
 
-test('with work only on the other machine the run waits there, and the board names the reason', async () => {
+test('with work only on the other machine the run waits there and raises no alarm', async () => {
   const db = open(':memory:', { now: clock() });
-  const w = rig(db, { handBack: () => { throw new Error('a commit its step did not push'); } });
+  const w = rig(db, { handBack: () => { throw Object.assign(new Error('work of the run is only on the other machine: a commit its step did not push'), { stays: true }); } });
   w.full();
   const r = w.waiting('b1');
   db.kv(`${LEFT}${r}`, 'a commit its step did not push');
   await w.ctl.tick();
   assert.equal(db.run(r).state, 'waiting');
   assert.equal(db.kv(`${PLACE}${r}`), 'remote');
-  const said = db.alarms().find(a => a.key === `handback:${r}`);
-  assert.ok(said && /its work is only there/.test(said.text) && /did not push/.test(said.text), JSON.stringify(db.alarms()));
-  assert.equal(said.ticket, 'b1');
+  assert.equal(db.alarms().find(a => a.key === `handback:${r}`), undefined, JSON.stringify(db.alarms()));
+  assert.ok(w.logs.some(l => l.startsWith(`${r} stays on the other machine`) && /did not push/.test(l)), w.logs.join('\n'));
   assert.deepEqual(w.pushes, []);
 });
 
@@ -82,4 +81,16 @@ test('with both machines full it takes a free Railway cell', async () => {
   assert.equal(db.kv(`${PLACE}${r}`), 'burst:svc-1');
   assert.ok(w.logs.some(l => l.startsWith(`${r} finds no free slot on the other machine`) && l.endsWith('goes burst')), w.logs.join('\n'));
   await w.ctl.settle();
+});
+
+test('a lost network on the hand back is a wait the engine retries, never an alarm', async () => {
+  const db = open(':memory:', { now: clock() });
+  const w = rig(db, { handBack: () => { throw new Error("git exited 128: fatal: unable to access 'https://example.invalid/x.git/': Could not resolve host: example.invalid"); } });
+  w.full();
+  const r = w.waiting('c1');
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'waiting');
+  assert.equal(db.kv(`${PLACE}${r}`), 'remote');
+  assert.equal(db.alarms().find(a => a.key === `handback:${r}`), undefined, JSON.stringify(db.alarms()));
+  assert.ok(w.logs.some(l => l.startsWith(`${r} stays on the other machine`)), w.logs.join('\n'));
 });

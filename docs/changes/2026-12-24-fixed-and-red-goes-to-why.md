@@ -1,0 +1,1 @@
+An event proof that still misses after every fix ticket under its line is done now goes to the why step. Before, such a line waited for an event that never came: two lines of one audit parent stayed unmet for a month, though their fixes had merged and their proofs were wrong. The step can now correct the proof or file the next fix.

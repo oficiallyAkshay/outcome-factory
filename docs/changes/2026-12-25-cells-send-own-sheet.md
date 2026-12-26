@@ -1,0 +1,1 @@
+Every Railway cell that is up now sends its own sheet, even when its job runner leaves the build empty, and a cell record whose health nobody has read for 15 minutes no longer counts as up or owes a sheet.

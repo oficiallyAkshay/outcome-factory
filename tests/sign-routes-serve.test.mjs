@@ -21,9 +21,10 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   const env = { ...process.env, OF_HOME: home, OF_PORT: '0', OF_TOKEN: 't', OF_ENGINE_HOME: join(dir, 'eh'), OF_UPDATE_AUTO: '0' };
   delete env.OF_REPLACES_PID; delete env.OF_SUPERVISED;
   assert.equal(spawnSync(process.execPath, ['--no-warnings', bin, 'init', '.'], { cwd: work, env }).status, 0);
-  // A fake agent that marks its start and then works until it is stopped.
-  const started = join(dir, 'started'), agent = join(dir, 'agent.mjs');
-  writeFileSync(agent, `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(started)}, String(process.pid)); setTimeout(() => {}, 120000);\n`);
+  // A fake agent that marks its start and then works until it is stopped or the test is over: an agent started again after the
+  // sign was lifted would otherwise outlive the killed engine and hold its output pipes open for the whole timer.
+  const started = join(dir, 'started'), over = join(dir, 'over'), agent = join(dir, 'agent.mjs');
+  writeFileSync(agent, `import { writeFileSync, existsSync } from 'node:fs'; writeFileSync(${JSON.stringify(started)}, String(process.pid)); setInterval(() => { if (existsSync(${JSON.stringify(over)})) process.exit(0); }, 100); setTimeout(() => {}, 120000);\n`);
   const file = join(work, 'outcome-factory.json'), cfg = JSON.parse(readFileSync(file, 'utf8'));
   cfg.adapters.agent = { cmd: process.execPath, args: [agent], output: 'text' };
   // A busy or full CI machine must not hold the run back: the load and disk guards are off here.
@@ -40,12 +41,18 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   const engine = spawn(process.execPath, ['--no-warnings', bin, 'serve'], { cwd: work, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let out = '';
   for (const s of [engine.stdout, engine.stderr]) s.on('data', d => { out += d; });
-  t.after(() => { engine.kill('SIGKILL'); rmSync(dir, { recursive: true, force: true }); });
+  // 'close' comes once its output pipes are shut too: a pipe still open would count as a leak of the shared test process.
+  const closed = new Promise(ok => engine.once('close', ok));
+  t.after(async () => { writeFileSync(over, ''); engine.kill('SIGKILL'); await closed; rmSync(dir, { recursive: true, force: true }); });
   const claim = await until(() => readClaim(home));
   assert.ok(claim, `the engine claims its port:\n${out}`);
   const call = (method, path, b) => fetch(`http://127.0.0.1:${claim.port}${path}`, { method, headers: { authorization: 'Bearer t', 'content-type': 'application/json' }, ...(b && { body: JSON.stringify(b) }) });
   const runsOf = async id => (await (await call('GET', '/api/runs')).json()).filter(r => r.ticket === id);
-  const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  // A stopped agent whose parent never collects it stays a zombie, which a signal 0 still finds: it runs nothing, so it counts as stopped.
+  const alive = pid => {
+    try { process.kill(pid, 0); } catch { return false; }
+    try { return !/^\d+ \(.*\) [ZX]/.test(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return true; }
+  };
 
   // The lanes route.
   const lanes = await call('GET', '/api/lanes');
@@ -66,11 +73,15 @@ test('the serving engine answers the sign, blockers and lanes routes, and a sign
   assert.equal(signed.status, 200, out);
   assert.equal((await signed.json()).signed, true);
   assert.ok(await until(() => /O-1-1 withdrawn: a stop sign holds it/.test(out)), `the run under the sign stops:\n${out}`);
-  const pid = Number(readFileSync(started, 'utf8'));
-  assert.ok(await until(() => !alive(pid), 60000), 'the agent of the run is stopped');
+  // The agent writes its pid in one call, but the file exists a moment before it holds it: read it once it does.
+  const pid = Number(await until(() => readFileSync(started, 'utf8').trim()));
+  assert.ok(pid > 0, 'the agent wrote its pid');
+  assert.ok(await until(() => !alive(pid), 60000), `the agent of the run is stopped (pid ${pid}, state ${(() => { try { return readFileSync(`/proc/${pid}/stat`, 'utf8').replace(/^\d+ \(.*\) /, '').slice(0, 1); } catch { return 'gone'; } })()}):\n${out}`);
   assert.ok(await until(async () => (rs => rs.length > 0 && rs.every(r => !['running', 'cancelling'].includes(r.state)))(await runsOf('O-1-1')), 60000), 'the run is no longer running');
   assert.ok(await until(async () => (await (await call('GET', '/api/tickets/O-1-1')).json()).explain === 'held: the stop sign on O-1', 60000), 'the ticket waits on the sign');
   assert.equal((await call('PUT', '/api/tickets/O-1/sign', { signed: false })).status, 200);
+  // With the sign lifted the engine starts the run again: a slow machine kills the engine after that, so wait for it here.
+  assert.ok(await until(async () => (await runsOf('O-1-1')).some(r => r.state === 'running'), 30000), 'the run starts again once the sign is lifted');
 });
 
 test('docs/api.md and docs/openapi.json say a stop sign stops running work', () => {

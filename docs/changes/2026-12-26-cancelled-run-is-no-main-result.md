@@ -1,0 +1,1 @@
+A main whose whole CI run was cancelled is no longer read as red. Before, the gate job still ran after the cancel and failed on its cancelled needs, so the engine filed a repair ticket for a commit no test had failed. Now a failed required check of a run that ended cancelled is passed over like a cancelled one, and the next finished commit decides.

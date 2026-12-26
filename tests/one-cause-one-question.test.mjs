@@ -151,3 +151,36 @@ test('a cause asked again twice after an answer inside the window adds one, and 
   t += 25 * 3_600_000;
   assert.equal(duplicatesCount(db, 24), 1, 'outside the window only the open duplicate counts');
 });
+
+test('a single old open browser question has its cause stored at start, so the duplicates count goes from 1 to 0', async () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'O-1', source: 'local', title: 'O-1', job: 'build', blockers: [] });
+  const sees = { text: 'Can O-1 go on after you sign in to the browser?', choices: [{ label: 'Done', description: 'It runs again.' }], class: 'other', suggestion: 'Done', evidence: 'e', quoted: true };
+  // A question asked by an engine that stored no cause: the step waits with the browser fault.
+  ask(db, 'O-1', { need: { kind: 'ticket' }, ...sees, commands: ['open the browser'] });
+  db.kv('causes-since', String(db.now() - 1000));
+  const before = db.openQuestion('O-1').body;
+  // A newer question stores its cause in its body, so part 4 is met.
+  db.upsertTicket({ id: 'N-1', source: 'local', title: 'N-1', job: 'build', blockers: [] });
+  ask(db, 'N-1', { need: { kind: 'ticket' }, ...sees, text: 'Can N-1 go on?', cause: { kind: 'hand step', key: '["other"]' }, commands: ['other'] });
+  assert.equal(duplicatesCount(db, 24), 1);
+  assert.equal(mergeCauses(db), 0);
+  assert.equal(duplicatesCount(db, 24), 0);
+  assert.deepEqual(db.openQuestion('O-1').body, before, 'its text is unchanged');
+  assert.equal(mergeCauses(db), 0);
+  assert.equal(duplicatesCount(db, 24), 0);
+});
+
+test('a waiting run that joined a question by its step is held by that question and round alone', () => {
+  const db = open(':memory:');
+  start(db, 'Q-1');
+  const run = start(db, 'J-1'), other = start(db, 'J-2');
+  assert.deepEqual(holdsOf(db, 'Q-1', 1), ['Q-1']);
+  for (const [r, round] of [[run, 1], [other, 2]]) {
+    db.setStep(r, 'build/work', 'waiting', { joins: { ticket: 'Q-1', round }, until: { kind: 'question', ticket: 'Q-1', round } });
+    assert.ok(db.moveRun(r, ['running'], 'waiting'));
+  }
+  assert.deepEqual([holdsOf(db, 'Q-1', 1), holdsOf(db, 'Q-1', 2), holdsOf(db, 'J-1', 1)], [['Q-1', 'J-1'], ['Q-1', 'J-2'], ['J-1']]);
+  again(db, run);
+  assert.deepEqual(holdsOf(db, 'Q-1', 1), ['Q-1'], 'a run that goes on is held no more');
+});

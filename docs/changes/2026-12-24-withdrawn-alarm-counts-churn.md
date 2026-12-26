@@ -1,0 +1,1 @@
+The withdrawn alarm counts only stops that make the engine start work again and again (heat, order, signs, holds). A run that ended behind blockers, moved to another repository, or gave way to a fix ticket no longer counts, so a ticket that waited many times no longer raises it on one later stop.

@@ -8,6 +8,8 @@ Checks that every named step, wait, runbook and filed blocker exists and that th
 
 ## Board facts for a step on another machine
 
+An agent step may carry `"needs": [...]`: what it needs of the place it runs on, by name, such as `["signed-in-browser"]`. The run goes only to a place that has every name ([where a run may go](lanes.md#where-a-run-may-go)).
+
 An agent step may carry `"facts": [...]`. When the run's step goes to another machine (a remote slot or a Railway cell), the engine reads these facts, read only, and gives them in the step's prompt. The step then needs no door into the engine.
 
 | Fact | What the step reads |
@@ -23,3 +25,9 @@ A token, a secret, a key, a password or the whole settings file is never given: 
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+## The design runbook
+
+`template/runbooks/design.json` runs design work as steps: `brief` (rules read, approved work studied, real references, platform standard), `draw`, `review` (a fresh agent that did not draw), `seal` (the engine hashes the reviewed pictures) and `ask`. Each agent step reports its part in the `design` field of its RESULT line. In a run of this runbook the engine refuses a look question unless the brief, the reference board and a passed review of exactly the question's pictures are held, and it names what is missing. A picture changed after the review has another hash and needs a new review. A failed review goes back to `draw`; after three failed reviews of one direction the send-back says to drop it and draw a new idea. The question carries one line of the steps that ran. Every board takes this job by default, from the engine's own copy when its runbooks folder holds no `design.json`; `designJob` in the tracker config names another job, and a `job:` label wins. It is taken for a ticket whose text asks a person to pick a look.
+
+A page changed inside a normal build keeps the build job. Its runbook holds `pagebrief` (runs when the ticket text names a page), `pagereview` (runs when the branch changes a file that draws; a fresh agent reviews it) and `pagecheck`, which sends the build back to `make` until the brief, the reference board and a passed review are held.

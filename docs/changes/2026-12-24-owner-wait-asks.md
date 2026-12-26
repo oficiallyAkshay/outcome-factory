@@ -1,0 +1,1 @@
+A run that ends waiting for time while its reason says the owner must answer (an approval, a yes, a choice) is sent back once to end with a question; when it names none again, the engine opens the question on the ticket from the reason, so the owner sees it.

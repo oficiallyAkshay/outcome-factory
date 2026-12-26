@@ -1,0 +1,1 @@
+A proof that reads GitHub is now checked every hour, not every 15 minutes, when an agent writes it. All proofs and builds share one GitHub limit, so frequent checks could use it up and hold the work. A proof that reads a local source is still checked every 15 minutes or faster.

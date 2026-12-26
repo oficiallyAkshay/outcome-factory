@@ -1,0 +1,1 @@
+A push that this machine's own push check refuses no longer uses up one of the hour's turns for writes to GitHub. The check stops the push before it leaves the machine, so GitHub never sees it. Before, one branch that was refused again and again could use up nearly half of the 400 turns, and every other push waited. A push that GitHub itself refuses still counts.

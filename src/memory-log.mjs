@@ -11,18 +11,20 @@ export const OVERHEAD_MAX_MS = 7 * 24 * 3600_000;
 export const MIN_SPAN_MS = 20 * 3600_000;
 export const MIN_JOBS = 8;
 const KIB = 1024;
-const AGENT = p => p === 'agent (claude)' || p === 'agent commands';
+// A tool server runs under its agent and only while the agent does, so it is the agent's, never factory overhead.
+const AGENT = p => p === 'agent (claude)' || p === 'agent commands' || p.startsWith('tool server ');
 
 export const logFile = db => join(dirname(db), 'memory-log.jsonl');
 
 // One reading of groupMemory's result, in bytes: the engine's parts by name, the agents (and their commands) summed, the rest.
-export function reading(g, t = Date.now()) {
+// `cpu` is the engine's own CPU use since the last reading, in percent of one core (a number, or left out).
+export function reading(g, t = Date.now(), cpu) {
   const parts = {};
   let agents = 0;
   const add = (name, kib) => { if (AGENT(name)) agents += kib * KIB; else { const k = name.startsWith('wrapper helpers') ? 'wrapper helpers' : name; parts[k] = (parts[k] ?? 0) + kib * KIB; } };
   for (const p of g.parts) add(p.part, p.rss);
   for (const j of g.jobs) for (const p of j.parts) add(p.part, p.rss);
-  return { t, jobs: g.jobs.length, agents, parts };
+  return { t, jobs: g.jobs.length, agents, parts, ...(Number.isFinite(cpu) ? { cpu } : {}) };
 }
 
 export function readLog(file) {

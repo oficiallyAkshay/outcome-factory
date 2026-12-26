@@ -37,6 +37,13 @@ export async function running({ home = engineHome(), fetchImpl = fetch, except =
   } catch { return null; }
 }
 
+// The process that holds the claim or the lock, whether it answers or not (one that hangs or still boots does not); null when none lives.
+export function holder(home = engineHome()) {
+  const c = readClaim(home);
+  if (c && same(c.pid, c.procStart)) return c.pid;
+  try { const [pid, started] = readFileSync(lockFile(home), 'utf8').split('\n'); return Number(pid) > 0 && same(Number(pid), started?.trim()) ? Number(pid) : null; } catch { return null; }
+}
+
 // Written after the port is bound, so the port in it is the real one; one rename, so a reader never sees half of it.
 // It also holds the API token (the file is readable by its owner only): a local tool reads it from here.
 export const newToken = () => randomBytes(24).toString('hex');
@@ -57,14 +64,14 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
   mkdirSync(home, { recursive: true });
   const stamp = `${pid}\n${startOf(pid) ?? ''}\n`;
   const guardFile = `${lockFile(home)}.takeover`;
-  const holder = text => { const [h, st] = text.split('\n'); return [Number(h.trim()), st?.trim()]; };
+  const heldBy = text => { const [h, st] = text.split('\n'); return [Number(h.trim()), st?.trim()]; };
   const create = (file, text) => { const fd = openSync(file, 'wx', 0o600); writeSync(fd, text); closeSync(fd); };
   for (let i = 0; i < 5; i++) {
     try { create(lockFile(home), stamp); return true; }
     catch (e) {
       if (e.code !== 'EEXIST') throw e;
       let text; try { text = readFileSync(lockFile(home), 'utf8'); } catch { continue; } // gone meanwhile: try again
-      const [held, started] = holder(text);
+      const [held, started] = heldBy(text);
       if (held === pid) return true;
       // A file with no pid yet is a starter between its create and its write: it holds the lock. One that stays so is a dead starter's.
       if (!held && Date.now() - statSync(lockFile(home), { throwIfNoEntry: false })?.mtimeMs < 2000) return false;
@@ -72,7 +79,7 @@ export function lock({ home = engineHome(), pid = process.pid, except = [] } = {
       try { create(guardFile, stamp); }
       catch (g) {
         if (g.code !== 'EEXIST') throw g;
-        let other; try { other = holder(readFileSync(guardFile, 'utf8')); } catch { continue; }
+        let other; try { other = heldBy(readFileSync(guardFile, 'utf8')); } catch { continue; }
         if (other[0] !== pid && same(other[0], other[1])) return false; // another starter is taking it over now
         rmSync(guardFile, { force: true }); // its starter died
         continue;

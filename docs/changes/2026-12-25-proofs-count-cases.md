@@ -1,0 +1,1 @@
+A proof now says what it counts. Agents that write proofs are told to count one kind of thing, the same thing the card's goal names, to count 50 clean cases in a row and not hours, and to measure from the day the proof is filed. A new outcome is refused when a proof has no plain words for its goal, and any new proof is refused when its target is always true, such as 0 or more.

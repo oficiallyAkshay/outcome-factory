@@ -27,6 +27,17 @@ export function parseStream(text) {
   };
 }
 
+// The text of each assistant message of a stream, newest first. The final "result" text is empty when the session's last turn
+// held no words (a background task note, a tool call): the RESULT line the agent wrote sits in an earlier message (AST-3435 gave "no RESULT line" after every resend).
+export function assistantTexts(raw) {
+  const out = [];
+  for (const line of String(raw ?? '').split('\n')) {
+    if (!line.includes('"assistant"') || !line.includes('"text"')) continue;
+    try { const m = JSON.parse(line), t = m.type === 'assistant' && (m.message?.content ?? []).filter(b => b.type === 'text').map(b => b.text).join('\n').trim(); if (t) out.push(t); } catch {}
+  }
+  return out.reverse();
+}
+
 // Token counts by kind, their total (tokens) and the cost (cost_usd): the account pool can count any of them.
 function usageOf(u, cost) {
   const usage = {
@@ -36,12 +47,15 @@ function usageOf(u, cost) {
   return { ...usage, tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite, cost_usd: cost ?? 0 };
 }
 
+// A command cut to its first line and n characters says so with an ellipsis.
+const cut = (c, n) => { const l = c.split('\n')[0]; return l.length > n || l.length < c.trim().length ? `${l.slice(0, n)}…` : l; };
+
 // What an agent is doing, in a few plain words, from one tool call of the stream.
 export function actOf(name, input = {}) {
   const f = p => String(p ?? '').split('/').filter(Boolean).slice(-2).join('/');
   const t = { Read: () => `Reading ${f(input.file_path)}`, Edit: () => `Editing ${f(input.file_path)}`, Write: () => `Writing ${f(input.file_path)}`, MultiEdit: () => `Editing ${f(input.file_path)}`,
     Grep: () => `Searching for ${String(input.pattern ?? '').slice(0, 30)}`, Glob: () => `Finding ${String(input.pattern ?? '').slice(0, 30)}`,
-    Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${String(input.command ?? '').split('\n')[0].slice(0, 40)}`),
+    Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${cut(String(input.command ?? ''), 40)}`),
     WebFetch: () => 'Reading a web page', WebSearch: () => 'Searching the web', Task: () => 'Asking a helper', Agent: () => 'Asking a helper' }[name];
   return t ? t() : String(name ?? 'Working').replace(/^mcp__[^_]+__/, '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 }

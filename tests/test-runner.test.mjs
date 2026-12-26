@@ -206,3 +206,52 @@ test('a hook that sets a value and never undoes it fails and names the file', ()
   assert.notEqual(r.status, 0, r.out);
   assert.match(r.out, /MADE_UP_HOOK was added \(by (tests\/hooker\.test\.mjs, when it loaded|a hook of tests\/hooker\.test\.mjs)\)/);
 });
+
+test('a run that was killed and left its root is cleaned by the next one', async () => {
+  const { removeStaleRoots } = await import('../scripts/test.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-stale-'));
+  try {
+    const dead = spawnSync(process.execPath, ['-e', '0']).pid;
+    mkdirSync(join(dir, `oft-${dead}-abc123`));
+    mkdirSync(join(dir, `oft-${process.pid}-live00`));
+    mkdirSync(join(dir, 'other'));
+    assert.deepEqual(removeStaleRoots(dir), [`oft-${dead}-abc123`]);
+    assert.equal(existsSync(join(dir, `oft-${process.pid}-live00`)), true);
+    assert.equal(existsSync(join(dir, 'other')), true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a run that leaves an entry in the real temp folder fails when the leak check is on', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-leak-'));
+  try {
+    mkdirSync(join(dir, 'repo', 'tests'), { recursive: true });
+    mkdirSync(join(dir, 'tmp'));
+    writeFileSync(join(dir, 'repo', 'tests', 'a.test.mjs'),
+      `import { mkdirSync } from 'node:fs';\nmkdirSync(${JSON.stringify(join(dir, 'tmp', 'leak-one'))});\n`);
+    execFileSync('git', ['init', '-q', join(dir, 'repo')]);
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: join(dir, 'tmp'), OF_TEST_LEAK_CHECK: '1', OF_TEST_AGAIN: '1' };
+    const r = spawnSync(process.execPath, [runner], { cwd: join(dir, 'repo'), encoding: 'utf8', env });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /left 1 entry.*leak-one/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a system entry in the temp folder is no leak, a test folder is', async () => {
+  const { leftBehind } = await import('../scripts/test.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'sysname-'));
+  try {
+    for (const n of ['com.apple.made-up', 'daemonfolder']) mkdirSync(join(dir, n));
+    mkdirSync(join(dir, 'of-made-up-x'));
+    assert.deepEqual(leftBehind([], dir), ['of-made-up-x']);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a folder of another user in the temp folder is no leak', { skip: !process.getuid }, async () => {
+  const { leftBehind } = await import('../scripts/test.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'otheruser-'));
+  try {
+    mkdirSync(join(dir, 'systemd-private-made-up'));
+    assert.deepEqual(leftBehind([], dir), ['systemd-private-made-up']);
+    assert.deepEqual(leftBehind([], dir, process.getuid() + 1), []);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

@@ -8,7 +8,7 @@
 //   settings:<a>,<b>   the named settings only, each a path under a listed root (SETTINGS below)
 // Never read: a token, a secret, a key, a password, or the whole settings file. A name that asks for one is refused with its
 // reason, and nothing of it is read. Every text is masked like each other text that leaves (src/secrets.mjs).
-import { mask } from './secrets.mjs';
+import { mask, readCounts } from './secrets.mjs';
 import { cells } from './place.mjs';
 import { CELL, LIMIT } from './burst.mjs';
 
@@ -45,13 +45,13 @@ export function readFacts(names, { db, settings = {} } = {}) {
     const name = String(raw ?? '').trim();
     const [kind, ...rest] = name.split(':'), arg = rest.join(':').trim();
     if (kind === 'status' && !arg) {
-      out.push(`status: ${JSON.stringify({ stages: db.stageCounts(), guard: db.guardReason() ?? null, stopped: db.stoppedIds(), engineAlarms: db.alarms().filter(a => a.key.startsWith('engine:')).length })}`);
+      out.push(`status: ${JSON.stringify({ stages: db.stageCounts(), guard: db.guardReason() ?? null, stopped: db.stoppedIds(), engineAlarms: db.alarms().filter(a => a.key.startsWith('engine:')).length, opReads24h: readCounts() })}`);
     } else if (kind === 'alarms' && !arg) {
       out.push(`alarms: ${JSON.stringify(db.alarms().map(a => ({ key: a.key, ticket: a.ticket ?? null, text: String(a.text).slice(0, 500) })))}`);
     } else if (kind === 'cells' && !arg) {
       const c = cells(db), ids = l => l.map(r => r.id);
       const burst = db.kvKeys(CELL).map(k => { try { const { id, state, run } = JSON.parse(db.kv(k)); return { id, state, run: run ?? null }; } catch { return null; } }).filter(Boolean);
-      out.push(`cells: ${JSON.stringify({ local: ids(c.local), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
+      out.push(`cells: ${JSON.stringify({ local: ids(c["local"]), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
     } else if ((kind === 'ticket' || kind === 'outcome') && NAME.test(arg)) {
       const t = db.ticket(arg);
       if (!t) { no(name, 'no such ticket'); continue; }

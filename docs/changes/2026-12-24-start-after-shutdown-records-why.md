@@ -1,0 +1,1 @@
+A start that follows an engine shutdown or kill now continues the cut session or records why it did not, and a start after several saved stops writes a resumed record that names each of them, including a stop saved with no head and no commits.

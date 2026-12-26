@@ -1,0 +1,1 @@
+A step that ends moved to another repository while its run has an open pull request now keeps that pull request: the engine arms it, follows it to its merge and only then moves the ticket, or closes it with the reason when the step gives `notWanted`. A ticket does not finish done while a pull request of an earlier repository of it is open.

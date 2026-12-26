@@ -1,0 +1,1 @@
+`outcome-factory faults --closed-early` lists each wrongly closed fault fix with its id and a typed reason before the count, and a fix can no longer close as confirmed before its step ran or before the quiet hours passed.

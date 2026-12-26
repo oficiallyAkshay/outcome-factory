@@ -1,0 +1,1 @@
+A pull request whose head is the engine's push plus a stopped job's saver commit, with or without a pictures commit, no longer stops the merge with a fault: the branch goes back to the engine's push and the merge waits for its checks.

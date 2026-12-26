@@ -1,0 +1,1 @@
+An engine fault fix now stays open after its merge until the fault is shown gone. The ticket that broke runs again once the running engine holds the fix, and the fix closes after the broken step passes and a quiet day goes by.

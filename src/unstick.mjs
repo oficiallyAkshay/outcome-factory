@@ -1,4 +1,4 @@
-// Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
+// Bad ticket data never waits in silence. Two rules, plain code:
 // 1. A ticket with no repository takes one as src/child.mjs repoFrom says (its "Repository:" line, its parent, the tickets that serve
 //    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
 //    would start otherwise, the owner is asked which one, the repository its text names suggested first; his answer is written as
@@ -17,19 +17,19 @@
 // 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
 //    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
-import { OPEN_RUN } from './stage.mjs';
-import { unservedLines } from './filing-check.mjs';
-import { modeOf, streamOf, withStream } from './lanes.mjs';
+import { OPEN_RUN, CLOSED_TICKET } from './stage.mjs';
+import { unservedLines, ENGINE_ROLE } from './filing-check.mjs';
+import { modeOf, shownOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody, settleUnneeded } from './questions.mjs';
 import { openCause, joinHold, labelsOf } from './cause.mjs';
 import { holdsOf } from './holds.mjs';
 import { engineRepo } from './fixes.mjs';
-import { repoFrom } from './child.mjs';
+import { repoFrom, knownRepo } from './child.mjs';
 import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
-const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
+const open = t => !!t && !settled(t) && !CLOSED_TICKET.includes(t.intent);
 // A ticket whose text says it deletes, or cannot be undone: starting it is not the safe suggestion (owner ticket, 2026-12-22).
 const LOSS = /\b(delet|wip(e|es|ed|ing)\b|purg|eras(e|es|ed|ing)\b|destroy|irreversib|permanently|force[- ]push)|can(no|')t be undone/i;
 const lossy = t => LOSS.test(`${t.title ?? ''}\n${t.body ?? ''}`);
@@ -41,7 +41,7 @@ export function unstick(db, L, adapters = {}, rules = {}) {
   const all = db.tickets(), { byId, kids } = db.board(); // the board view of this ticket list: shared, read only
   const B = board(db, L, all);
   settleUnneeded(db); // a question whose repository, stream, blocker or parked tickets changed closes before the rules look at it
-  if (rules.repos?.length) { repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo); unknownRepoRule(db, all, rules.repos); }
+  if (rules.repos?.length) { repoRule(db, L, B, { byId, kids, all, moving }, adapters, rules, todo); unknownRepoRule(db, all, rules.repos, rules.repoInfo); }
   streamRule(db, L, B, { byId, kids }, adapters, rules, todo);
   parkedRule(db, L, B, { byId, kids, all }, adapters, rules, todo);
   blockerRule(db, { byId, all }, adapters, rules, todo);
@@ -180,10 +180,17 @@ function repoRule(db, L, B, idx, adapters, rules, todo) {
 // An open work ticket whose one repo: label names no repository of the engine has no job and would wait with "no job is set". It says
 // so on its card with the known names (a flag the router reads), and raises one alarm (the same key, so a repeat pass adds none).
 // The label made known, or changed to a known name, or the ticket closed, clears both.
-function unknownRepoRule(db, all, repos) {
+function unknownRepoRule(db, all, repos, info) {
   const bad = new Set();
   for (const t of all) {
-    if (t.job || !t.repo || repos.includes(t.repo) || isGate(t) || !open(t) || repoLabels(t).length !== 1) continue;
+    if (!t.repo || repos.includes(t.repo) || isGate(t) || !open(t) || repoLabels(t).length !== 1) continue;
+    // A ticket the engine filed itself gets the repository its name stands for (a GitHub name), else its parent's.
+    const right = (t.roles ?? []).includes(ENGINE_ROLE) ? knownRepo(t.repo, repos, info, db.ticket(t.parent)?.repo) : null;
+    if (right) {
+      db.upsertTicket({ id: t.id, source: t.source, repo: right }, { by: 'engine' });
+      db.addEntry({ ticket: t.id, kind: 'note', key: `repo-fixed:${t.id}`, body: { text: `Label repo:${t.repo} named no repository of the engine: set to ${right}.` } });
+      continue;
+    }
     bad.add(`unknownrepo:${t.id}`);
     const text = `held: repo:${t.repo} is no repository of the engine. Known: ${repos.join(', ')}. Change the label to one of them`;
     const key = UNKNOWN_REPO(t.id, t.repo);
@@ -338,10 +345,10 @@ function applyAnswers(db, L, adapters, rules, todo) {
     // failed write is tried again on the next pass. Any other answer keeps it waiting.
     // A stream named in his answer becomes the outcome's stream:<id> label (written to the tracker by streamLabels).
     if (what === 'stream') {
-      const stream = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id))?.id, t = db.ticket(e.ticket);
+      const picked = L.lanes.find(l => !l.catchAll && said.split(/[\s,:]+/).includes(l.id)), stream = picked?.id, t = db.ticket(e.ticket);
       if (stream && t) db.tx(() => {
         db.upsertTicket({ id: t.id, source: t.source, labels: withStream(t.labels, stream) }, { by: 'engine' });
-        db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${stream} work stream by the owner's answer.` } });
+        db.addEntry({ ticket: t.id, kind: 'note', key: streamSet(t.id, stream), body: { text: `Set to the ${shownOf(picked)} work stream by the owner's answer.` } });
       });
       mark();
       continue;

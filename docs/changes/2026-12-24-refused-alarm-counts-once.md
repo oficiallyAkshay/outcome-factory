@@ -1,0 +1,1 @@
+A call that GitHub refused as not found, or refused for permission, raises its alarm once. The engine tries it again after a start, a settings change or a sign-in change, and the same answer no longer adds to the alarm's count, so the retries check stays at 0.

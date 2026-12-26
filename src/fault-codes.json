@@ -31,6 +31,20 @@
     "remote-main-unread": { "place": "code", "checks": false, "engine": true },
     "worktree-branch": { "place": "code", "checks": false, "engine": true },
     "note-refused": { "place": "code", "checks": false, "engine": true },
-    "not-a-work-tree": { "place": "code", "checks": false, "engine": true }
+    "not-a-work-tree": { "place": "code", "checks": false, "engine": true },
+    "unknown-repo": { "place": "code", "checks": false, "engine": true },
+    "branch-unread": { "place": "code", "checks": false, "engine": true },
+    "pr-closed": { "place": "code", "checks": false, "engine": true },
+    "unknown-revision": { "place": "code", "checks": false, "engine": true },
+    "push-screen-unset": { "place": "code", "checks": false, "engine": true },
+    "filing-owed": { "place": "code", "checks": false, "engine": true },
+    "gate-no-findings": { "place": "code", "checks": false, "engine": true },
+    "push-screen-refused": { "place": "code", "checks": false, "engine": true },
+    "push-key-refused": { "place": "code", "checks": false, "engine": true },
+    "engine-file-missing": { "place": "code", "checks": false, "engine": true },
+    "pr-empty": { "place": "code", "checks": false, "engine": true },
+    "saved-commit-missing": { "place": "code", "checks": false, "engine": false },
+    "live-check-failed": { "place": "code", "checks": false, "engine": false },
+    "landing-unfinished": { "place": "code", "checks": false, "engine": false }
   }
 }

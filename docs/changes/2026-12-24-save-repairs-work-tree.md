@@ -1,0 +1,1 @@
+A save of a kept run folder repairs the folder's work-tree setting first, so a folder made before the repair no longer fails with "this operation must be run in a work tree" and no longer raises the saved alarm.

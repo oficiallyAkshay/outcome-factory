@@ -14,16 +14,14 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { newestTag } from './next-version.mjs';
+import { gateOf } from '../src/gate-of.mjs'; // the engine's adapter reads it too, so it lives in a leaf the package ships
 
 const WALK = 300; // with no release tag, how far back a hand start looks for a passed commit
 
-// The gate conclusion of a commit from GitHub: 'success', another conclusion, or null while no gate check finished.
+export { gateOf };
+
 export function githubGate(repo, run = (cmd, args) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 1 << 26 })) {
-  return sha => {
-    const rows = JSON.parse(run('gh', ['api', `repos/${repo}/commits/${sha}/check-runs?check_name=gate&per_page=100`, '--jq', '[.check_runs[] | {id, status, conclusion}]']) || '[]');
-    const last = rows.sort((a, b) => b.id - a.id)[0];
-    return last && last.status === 'completed' ? last.conclusion : null;
-  };
+  return sha => gateOf(JSON.parse(run('gh', ['api', `repos/${repo}/commits/${sha}/check-runs?per_page=100`, '--jq', '[.check_runs[] | {id, name, status, conclusion}]']) || '[]'));
 }
 
 // git(args): the output of a git command, throwing when it fails. gate(sha): the conclusion above (may throw).

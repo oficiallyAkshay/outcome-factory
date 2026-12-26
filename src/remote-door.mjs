@@ -2,6 +2,7 @@
 // (src/end-checks.mjs filePlan). This door sends the plan to the serving engine's POST /api/filing, the same call the
 // `outcome-factory file` command makes, and gives back the same answer: { status, faults, notes, receipt }.
 import { running } from './claim.mjs';
+import { sleep } from './time.mjs';
 
 // An engine that restarts for an update is not serving for a moment: wait and send again. The plan's key makes a second send
 // safe: it files nothing twice.
@@ -20,6 +21,6 @@ export const remoteDoor = ({ home, fetchImpl = fetch, wait = Number(process.env.
       }
     }
     if (Date.now() >= until) throw new Error('no engine serves here to file the plan');
-    await new Promise(ok => setTimeout(ok, poll));
+    await sleep(poll);
   }
 };

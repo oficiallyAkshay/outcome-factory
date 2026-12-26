@@ -1,0 +1,1 @@
+A commit on the base branch that a merged pull request made, but that GitHub has not yet linked to it, no longer stops a running step with the alarm `base-moved`. The check reads the leftover commits once more after a short wait (`settleMs`, 5 seconds by default), and only a commit that still has no merged pull request stops the run.

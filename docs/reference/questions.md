@@ -51,8 +51,10 @@ Before a ticket asks, the engine looks for an open question of another ticket wi
 ## Retry questions
 
 ```bash
-outcome-factory questions count --retry [--hours <n>] [--config <file>]
+outcome-factory questions count --retry [--terms] [--hours <n>] [--config <file>]
 ```
+
+`--terms` prints each term with its count and, under it, one line for each step it counts: the ticket and step id, then why nothing answers it (the ticket's stage and intent, the step's state, the last handling). The last line is the total.
 
 `questions count --retry` prints one number: whether the engine still waits on the owner to retry a failed step. The goal is 0. It reads the database and changes nothing. `--hours` is the window (default 24). A database it cannot read prints no number and exits 1.
 
@@ -60,8 +62,8 @@ It counts only records made since the engine first started with the retry rule. 
 
 | Part | Adds |
 | --- | --- |
-| Failed step with no answer | Each failed step of the last `--hours` with no later retry, hold, pass, linked fix ticket, dated next run, or owner-class question of the class the step stored. A ticket a person cancelled and a Stop on the outbound screen do not count. |
-| Too many retries | Each ticket step retried more than `limits.unknownTries` times before a fix ticket or a wait. |
+| Failed step with no answer | Each failed step of the last `--hours` with no later retry, hold, pass, linked fix ticket, dated next run, or owner-class question of the class the step stored. A ticket that is done or cancelled and a Stop on the outbound screen do not count. A park in Backlog answers the failure. |
+| Too many retries | Each ticket step retried more than `limits.unknownTries` times since it last passed, before a fix ticket or a wait. |
 | Question on a failed step | Each question that is open, or was asked in the last `--hours`, on a failed step of no owner class. It is found from the step that holds the failure, whatever its choices say. |
 | Rule not yet seen | 1 until one failed step has been retried by rule since the stored time. |
 
@@ -72,6 +74,7 @@ Each open question on a failed step closes when the class stored on the step (`f
 - The question closes with a `settled:<ticket>:<round>` note ("the engine retries this by rule now"), and the same words are posted on the ticket in the tracker.
 - The step runs again as one try under the retry rule. Each ticket that joined the question runs again the same way.
 - A question in an owner class (money, client data, brand, security, accounts, deletion, release, owner) stays open. So does a Stop on the outbound screen ("Let this change go out?").
+- A step already retried `limits.unknownTries` times since it last passed is not run again: its question stays open for the fix path.
 - A ticket in Canceled is not moved.
 - A second start changes nothing. A stop halfway is finished at the next start. An answer that arrives for a closed round is kept as a note.
 

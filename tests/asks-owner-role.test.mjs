@@ -18,10 +18,11 @@ test('asksOwner reads the ask from a ticket\'s own text', () => {
   for (const t of [
     { title: 'Plan the pause mark and bring the owner three options' },
     { title: 'Logo: four options for the owner\'s pick' },
+    { title: 'Draw three looks for the owner\'s pick' },
     { title: 'Fix it', body: 'Then ask the owner which findings to fix; file only the picked ones.' },
     { title: 'Look', body: 'Owner review: yes' },
   ]) assert.equal(asksOwner(t), true, t.title);
-  for (const t of [plain, about, { title: 'Fix it', body: 'Never ask him again. Ask him for a key when the read fails.' }, { title: 'Fix', body: 'The findings wait for his pick on another ticket.' }, {}])
+  for (const t of [plain, about, { title: 'A turned-down round never meets a line that waits for the owner\'s pick' }, { title: 'A hold that waited for his pick ends' }, { title: 'Never stay waiting for your pick' }, { title: 'Fix it', body: 'Never ask him again. Ask him for a key when the read fails.' }, { title: 'Fix', body: 'The findings wait for his pick on another ticket.' }, {}])
     assert.equal(asksOwner(t), false, t.title);
 });
 
@@ -42,7 +43,7 @@ test('a design-options ticket the engine files carries the role with no extra st
 });
 
 // AST-3002's goal: the owner rules from a written finding. Text that only tells of an earlier ruling, or quotes one, is a build.
-const ruling = { title: 'Investigate: do errands need DBOS?', body: '**Goal**\n\nThe owner rules keep or drop on DBOS for errands from one written finding. DBOS stays until he rules (owner, 2026-12-12).\n\n**Done when**\n\n* One finding in the repository holds the counts.\n* The finding goes to the owner as a ruling on this outcome.' };
+const ruling = { title: 'Investigate: do errands need DBOS?', body: '**Goal**\n\nThe owner rules keep or drop on DBOS for errands from one written finding. DBOS stays until he rules.\n\n**Done when**\n\n* One finding in the repository holds the counts.\n* The finding goes to the owner as a ruling on this outcome.' };
 
 test('a ticket whose goal is an owner ruling from a written finding asks the owner; one that tells of an earlier ruling does not', () => {
   assert.equal(asksOwner(ruling), true);
@@ -53,7 +54,7 @@ test('a ticket whose goal is an owner ruling from a written finding asks the own
     { title: 'Send the owner one review question with the full report and ways to apply it' },
   ]) assert.equal(asksOwner(t), true, t.body ?? t.title);
   for (const t of [
-    { title: 'Drop DBOS', body: 'DBOS stays until he rules (owner, 2026-12-12).' },
+    { title: 'Drop DBOS', body: 'DBOS stays until he rules.' },
     { title: 'Drop DBOS', body: 'The owner ruled drop on DBOS from the written finding (2026-12-12). Remove it.' },
     { title: 'Drop DBOS', body: 'Per the owner\'s ruling on the finding, remove DBOS.' },
     { title: 'Drop DBOS', body: 'His ruling said "The owner rules keep or drop on DBOS from one written finding" and he ruled drop.' },

@@ -1,0 +1,1 @@
+The owner can now mark one open proof line met by hand through the API, with a reason: the line shows who did it, when and why as a waived line, its proof stays as it was, and a build session cannot do it in the owner's name.

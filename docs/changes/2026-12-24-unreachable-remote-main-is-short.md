@@ -1,0 +1,1 @@
+A push whose remote main cannot be reached over the network is now tried again later as a short fault, and no longer stops the ticket with a refusal; an unreadable main of any other kind is still refused.

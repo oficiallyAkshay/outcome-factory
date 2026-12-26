@@ -1,4 +1,4 @@
-// The one door of every wait the engine writes (owner, 2026-12-21). A wait that would cross two outcomes is an outcome link
+// The one door of every wait the engine writes. A wait that would cross two outcomes is an outcome link
 // (src/ring.mjs waitLink), except where one end sits under the fix outcome HOME (config `filing.alarms.under`): HOME never takes an
 // outcome link, so the ticket under HOME moves to the outcome at the other end and the wait becomes a plain ticket link there.
 //  - planWait reads the board and says what to write: the link, the move (or null), the board as it would be after the move, and a

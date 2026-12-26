@@ -1,0 +1,1 @@
+At start the engine now stores the cause of every open question that has one, not only of questions that merge with another, so an older lone question no longer keeps `questions count --duplicates` above 0.

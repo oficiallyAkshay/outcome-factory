@@ -1,5 +1,5 @@
 // A build that ends with findings never closes with them dropped (src/build-findings.mjs): each finding that needs the owner is one
-// question of its own, each other one a build ticket on the build's line, once per finding key; a report that says Gate FAIL gives
+// question of its own, once per finding key, and each other one is stored on the ticket for the review; a report that says Gate FAIL gives
 // its findings or does not close; and the outcome review asks a child's findings that nobody asked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -8,7 +8,7 @@ import { runJob } from '../src/runner.mjs';
 import { answer } from '../src/questions.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { FIX_IT, KEEP, needsOwner, gateFailed, unaskedFindings, answerBuildFindings } from '../src/build-findings.mjs';
+import { FIX_IT, KEEP, needsOwner, gateFailed, unaskedFindings, answerBuildFindings, missingOf } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const RESULT = 'Design review of the desk, 40 screens. Fixed two faults. Three items are open.';
@@ -68,16 +68,16 @@ test('the build does not close while its questions cannot be filed', async () =>
   assert.equal(db.ticket('B-1').stage === 'done', false);
 });
 
-test('a finding that is not the owner\'s call becomes a build ticket on the same line', async () => {
+test('a finding that is not the owner\'s call is stored for the review, and no ticket is filed', async () => {
   const plain = { key: 'slow-list', needsOwner: false, title: 'Load the list in pages', problem: 'Current: the list loads 2,000 rows at once. Result: it takes 4 s. Expected: it loads 50 at a time.' };
   const { db, go, gates } = setup(() => out([OWNER[0], plain]));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(gates().length, 1);
-  const work = db.children('O-1').filter(t => t.kind !== 'gate' && t.id !== 'B-1');
-  assert.equal(work.length, 1);
-  assert.match(work[0].title, /Load the list in pages/);
-  assert.equal(work[0].line, 1);
-  assert.equal(work[0].repo, 'desk');
+  assert.deepEqual(db.children('O-1').filter(t => t.kind !== 'gate' && t.id !== 'B-1'), []);
+  const { findings } = missingOf(db, 'B-1');
+  assert.deepEqual(findings.map(f => [f.key, f.title, f.repo]), [['slow-list', 'Load the list in pages', 'desk']]);
+  assert.match(findings[0].text, /2,000 rows/);
+  assert.deepEqual(unaskedFindings(db, 'B-1'), [], 'it waits for no question');
 });
 
 test('a findings list with no Gate FAIL and no owner call files nothing, so a filed ticket never files more of its own', async () => {

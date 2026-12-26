@@ -121,3 +121,61 @@ test('a RESULT line with plain text after it is sent back with the contract exam
   await assert.rejects(stuck.a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /not JSON/.test(e.message));
   assert.equal(stuck.calls.length, 1 + RESULT_RESENDS);
 });
+
+// AST-3435 (run AST-3435#1798106611454-32, step build/make) ended on "agent gave no RESULT line" after every resend: the last turn of
+// the session held no words, so the final text was empty while an earlier message held the line.
+test('a RESULT line in an earlier message is read when the final text is empty, with no resend and no question', async () => {
+  const stream = (final, ...before) => [{ type: 'system', subtype: 'init', session_id: 's1' },
+    ...before.map(t => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } })),
+    { type: 'result', subtype: 'success', result: final, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }].map(o => JSON.stringify(o)).join('\n') + '\n';
+  const calls = [];
+  const a = cliAgent({ run: async () => { calls.push(1); return stream('', 'Batches are pushed.\n' + GOOD, 'Waiting on the helpers.'); } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+  const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
+  await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
+});
+
+// A build (step build/make) ended on "$.steps[0]: expected object, got string" after every resend.
+test('a walkthrough given as plain texts is read as steps with a text, with no resend; the note check then names the missing control', async () => {
+  const line = 'RESULT: {"status":"done","result":"built","prKind":"feature","steps":["Open the menu","Pick Export"]}';
+  const { a, calls } = agent([line]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(calls.length, 1, 'no resend');
+  assert.deepEqual(r.steps, [{ text: 'Open the menu' }, { text: 'Pick Export' }]);
+  assert.deepEqual(parseResult('RESULT: {"status":"done","steps":[{"target":"#a","text":"b"}]}').steps, [{ target: '#a', text: 'b' }]);
+  assert.equal(parseResult('RESULT: {"status":"done","steps":"none, the menu bar"}').steps, 'none, the menu bar');
+  assert.throws(() => parseResult('RESULT: {"status":"done","steps":[7]}'), /steps\[0\]/);
+});
+
+// A build gave "no RESULT line" after every resend: its answer held the result object in a form the line reader did not take.
+test('a result object that sits in a fence, after words or after a RESULT with no colon is read', () => {
+  const obj = '{"status":"done","result":"ok {braces} inside","leftOut":[]}';
+  for (const text of [`Done.\n\`\`\`json\n${JSON.stringify(JSON.parse(obj), null, 1)}\n\`\`\``, `All good. ${obj}`, `[RESULT] ${obj}`, `RESULT = ${obj}`, `RESULT:\n${obj}`]) {
+    assert.equal(parseResult(text, { build: true }).result, 'ok {braces} inside', text);
+  }
+  assert.throws(() => parseResult('Done, nothing to send.'), /no RESULT line/);
+  assert.throws(() => parseResult('All good. {"status":"done","result":"ok"}', { build: true }), /invalid result: \$\.leftOut/);
+});
+
+// A build gave "no RESULT line" after every resend: its result object sat after words and held a raw line break inside a text.
+test('a result object after words that holds a raw line break inside a text is read', () => {
+  const text = 'All done.\n```json\n{"status":"done","result":"first line\nsecond line","leftOut":[]}\n```';
+  assert.equal(parseResult(text, { build: true }).result, 'first line\nsecond line');
+  assert.throws(() => parseResult('Done.\n{"status":"maybe","result":"a\nb"}'), /no RESULT line/);
+});
+
+// A build step gave "no RESULT line" after every resend: the RESULT line sat in an assistant message of the stream,
+// followed by more messages than the engine looked back through, and the final text held none.
+test('a RESULT line in an assistant message far before the last words is found', async () => {
+  const lines = [{ type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: GOOD }] } },
+    ...Array.from({ length: 8 }, (_, i) => ({ type: 'assistant', message: { content: [{ type: 'text', text: `note ${i}` }] } })),
+    { type: 'result', subtype: 'success', result: 'finished', session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }];
+  const calls = [];
+  const a = cliAgent({ run: async (cmd, args, opts) => { calls.push(args); return lines.map(l => JSON.stringify(l)).join('\n') + '\n'; } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+});

@@ -20,3 +20,5 @@ It prints one row for each step, `done`, `already`, `skipped` or `not done`, the
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+With `--public`, the repository is made private first, Spillproof audits its first commit, and only a clean audit switches it to public (the `public` row). A find, or an audit that cannot run, leaves it private and the row says what to do. With `spillproof.enabled` false in the config, it is made public at once.

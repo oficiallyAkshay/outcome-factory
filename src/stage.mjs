@@ -11,9 +11,24 @@ export const faultOf = error => String(error ?? '').toLowerCase().replace(/\b[a-
 // stores none, and the stops count reads it (docs/reference/stops.md). The last row is the hold codes holdReason (src/router.mjs) returns.
 export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', 'renumbered', 'sign', 'blocker', 'outcome', 'waits', 'moved', 'fix', 'parked', 'settled',
   'stage', 'tracker', 'intent', 'gate', 'tworepos', 'unknownrepo', 'nojob', 'norepo', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'age'];
+// The withdrawals that are the engine stopping and starting work again: a hot Mac (heat) or work placed ahead of it (order). Every other
+// cause is a hold or a hand-off that keeps the ticket stopped until something changes (a blocker, a question, a stop sign, a pause, a person,
+// a fix, a move), and a run with no recorded cause is not proven churn; none of them counts toward the withdrawn alarm.
+export const CHURN = ['heat', 'order'];
+export const churned = runs => runs.filter(r => r.end_reason === 'withdrawn' && CHURN.includes(r.withdrawn_by));
 // The causes a caller of POST /api/runs/:id/cancel may name.
 export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
+// The one place that lists the states of a run and the closed states of a ticket (a leaf: tests/one-state-module.test.mjs).
 export const OPEN_RUN = ['running', 'interrupted', 'cancelling', 'waiting'];
+// A run that finished by itself or was cancelled; a superseded run is also ended.
+export const FINISHED_RUN = ['done', 'failed', 'cancelled'];
+export const ENDED_RUN = [...FINISHED_RUN, 'superseded'];
+export const CLOSED_TICKET = ['closed', 'cancelled'];
+// The ticket stages that end a ticket.
+export const CLOSED_STAGE = ['done', 'stopped'];
+// Ended: no such ticket, closed or cancelled in the tracker, or done or stopped on the board.
+export const ticketOver = t => !t || CLOSED_TICKET.includes(t.intent) || CLOSED_STAGE.includes(t.stage);
+export const sqlList = list => list.map(s => `'${s}'`).join(',');
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
 const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
@@ -79,7 +94,7 @@ export function stageFacts(raw, ids = null) {
   const args = ids ?? [];
   const facts = new Map();
   const of = id => facts.get(id) ?? facts.set(id, {}).get(id);
-  for (const r of raw.prepare(`SELECT ticket, state, state='waiting' AND EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='redo') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='waiting') redo FROM runs WHERE state IN (${OPEN_RUN.map(s => `'${s}'`).join(',')}) AND ${SIDE} ${only}
+  for (const r of raw.prepare(`SELECT ticket, state, state='waiting' AND EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='redo') AND NOT EXISTS (SELECT 1 FROM steps s WHERE s.run=runs.id AND s.state='waiting') redo FROM runs WHERE state IN (${sqlList(OPEN_RUN)}) AND ${SIDE} ${only}
     ORDER BY started, rowid`).all(...args)) {
     const f = of(r.ticket);
     // A working run counts before one that waits: the ticket shows what it does now.
@@ -87,7 +102,7 @@ export function stageFacts(raw, ids = null) {
   }
   for (const r of raw.prepare(`SELECT r.ticket, r.id, r.state, r.ended,
       r.end_reason='keep_open' keepOpen, r.end_reason='withdrawn' withdrawn
-    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN ('done','failed','cancelled') AND ${SIDE} ${only} GROUP BY ticket)`).all(...args))
+    FROM runs r WHERE r.rowid IN (SELECT max(rowid) FROM runs WHERE state IN (${sqlList(FINISHED_RUN)}) AND ${SIDE} ${only} GROUP BY ticket)`).all(...args))
     of(r.ticket).last = { ...r, keepOpen: !!r.keepOpen, withdrawn: !!r.withdrawn };
   // A question that holds no work (holdsNoWork: a missed-look alarm, a producer question) leaves the stage alone: its looks go on.
   for (const q of openQuestionRows(raw, ids)) if (!holdsNoWork(JSON.parse(q.body))) of(q.ticket).asked = true;

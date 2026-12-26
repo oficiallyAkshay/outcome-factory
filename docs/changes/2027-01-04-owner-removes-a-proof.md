@@ -1,0 +1,1 @@
+The owner can take a proof off a line that needs none, one line or a list at once, with a reason of at most 200 characters; the line keeps the reason and its check-ins, no check runs, and his recorded answer or the review meets it.

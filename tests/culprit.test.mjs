@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen } from '../scripts/culprit.mjs';
+import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -104,7 +104,7 @@ test('the failed legs and the pack steps that can run again become checks', asyn
     { id: 8, name: 'test (ubuntu-latest, 24, 2/5)', conclusion: 'success' },
     { id: 9, name: 'pack', conclusion: 'failure', steps: [{ name: 'Run node scripts/leak-scan.mjs', conclusion: 'failure' }] },
   ];
-  const log = 'x\n✖ parses a row (3ms)\n  test at file:///home/runner/work/r/r/tests/b.test.mjs:10:3\n';
+  const log = 'x\n✖ parses a row (3ms)\n  test at file:///srv/work/r/r/tests/b.test.mjs:10:3\n';
   const r = await parseFailed(jobs, async (id) => (id === 7 ? log : ''));
   assert.deepEqual(r.unrunnable, []);
   assert.deepEqual(r.checks[0], { job: 'test', os: 'ubuntu-latest', node: 22, shard: '2/5', tests: ['parses a row'], files: ['tests/b.test.mjs'] });
@@ -150,7 +150,70 @@ test('a culprit run stops when a newer commit of main passed the gate, and runs 
   assert.equal(newerGreen(main, 'C', ['A', 'D']), 'D', 'the repair on main is a newer green commit');
   assert.equal(newerGreen(main, 'C', ['A', 'B']), null, 'older passes say nothing');
   assert.equal(newerGreen(main, 'E', ['D']), null, 'the failed commit is the newest');
+  assert.equal(newerGreen(main, 'E', ['E']), 'E', 'the failed commit passed on a rerun of its gate run');
   assert.equal(newerGreen(main, 'Z', ['E']), null, 'a commit outside the list is not judged');
   assert.match(workflow, /again:\n    needs: plan\n    if: needs\.plan\.outputs\.again != '\[\]'/, 'no job runs after a stale plan');
   assert.match(workflow, /decide:\n    needs: \[plan, again\]/, 'decide waits for again, so it is skipped with it');
+});
+
+test('exec writes a result and exits 0 for a check that prints and fails, or passes', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const script = fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url));
+  const run = (body) => {
+    const dir = mkdtempSync(join(tmpdir(), 'culprit-exec-'));
+    mkdirSync(join(dir, 'scripts'));
+    writeFileSync(join(dir, 'scripts/leak-scan.mjs'), body);
+    const r = spawnSync('node', [script, 'exec', join(dir, 'out/r.json')], { cwd: dir, encoding: 'utf8', env: { ...process.env, CHECK: JSON.stringify({ job: 'pack', os: 'ubuntu-latest', node: '22', step: 'leak' }), SHA: 'a'.repeat(40), ENTRY: '0' } });
+    return { status: r.status, result: JSON.parse(read(join(dir, 'out/r.json'), 'utf8')) };
+  };
+  const bad = run("console.log('out'); console.error('err'); process.exit(1);");
+  assert.equal(bad.status, 0);
+  assert.equal(bad.result.reproduced, true);
+  const good = run("console.log('fine');");
+  assert.equal(good.status, 0);
+  assert.equal(good.result.reproduced, false);
+});
+
+test('a failed commit whose red is repaired still gets an answer from the culprit job', async () => {
+  const { repairedAnswer } = await import('../scripts/culprit.mjs');
+  assert.deepEqual(repairedAnswer('C', 'D'), { failed: 'C', culprit: 'repaired', pull: null, check: 'repaired by D' });
+  assert.match(workflow, /green: \$\{\{ steps\.plan\.outputs\.green \}\}/, 'plan hands the repairing commit on');
+  assert.match(workflow, /needs\.plan\.result == 'success'[^\n]*needs\.plan\.outputs\.again == '\[\]'/, 'the culprit job runs after a stale plan');
+  assert.match(workflow, /REPAIRED_BY: \$\{\{ needs\.plan\.outputs\.green \}\}/);
+  assert.match(readFileSync(fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'utf8'), /out\('green', green\)/);
+});
+
+test('a passed run that skipped its tests is not a pass: the range reaches back to the last tested commit and still names the culprit', async () => {
+  // main, newest first: F failed; S2 and S1 passed the gate with their tests skipped; B broke it; P was tested and green.
+  const commits = ['F', 'S2', 'S1', 'B', 'P'], passed = ['S2', 'S1', 'P'];
+  const asked = [];
+  const tested = async (sha) => { asked.push(sha); return sha === 'P'; };
+  const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
+  assert.deepEqual(order, ['B', 'S1', 'S2']);
+  assert.deepEqual(asked, ['S2', 'S1', 'P'], 'a commit that is not a pass is never asked');
+  const at = async (sha) => ['B', 'S1', 'S2', 'F'].includes(sha);
+  const a = await investigate({ failed: 'F', checks: [check], order, again: async () => true, at });
+  assert.equal(a.culprit, 'B', 'the bad commit among the skipped ones');
+});
+
+test('a skipped run is never a newer green, and an unreadable answer is not a pass', async () => {
+  const main = ['E', 'D', 'C', 'B'];
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => false)), null);
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => { throw new Error('x'); })), null);
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => true)), 'D');
+});
+
+test('a failed test-mac job of every name the gate emits becomes a check', async () => {
+  const jobs = [
+    { id: 1, name: 'test-mac (macos-latest, 22, 1/1, 25)', conclusion: 'failure' },
+    { id: 2, name: 'test-mac (macos-latest, 24, 1/1, tests/a.test.mjs tests/b.test.mjs, 5)', conclusion: 'timed_out' },
+    { id: 3, name: 'test-mac (macos-latest, 24, 3/5)', conclusion: 'failure' },
+  ];
+  const r = await parseFailed(jobs, async () => '');
+  assert.deepEqual(r.unrunnable, []);
+  assert.deepEqual(r.checks.map((c) => [c.os, c.node, c.shard]), [['macos-latest', 22, '1/1'], ['macos-latest', 24, '1/1'], ['macos-latest', 24, '3/5']]);
+  assert.ok(r.checks.every((c) => c.job === 'test'));
 });

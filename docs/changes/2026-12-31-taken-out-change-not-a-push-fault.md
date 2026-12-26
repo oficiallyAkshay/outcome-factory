@@ -1,0 +1,1 @@
+A change the owner had taken out whole is no longer sent back to the build as a push fault: the build gets his answer and his own words, and is told not to write the lines again. A protected file he had taken out, written again, goes back once with his answer and he is not asked the same thing twice; a new protected file still asks him.

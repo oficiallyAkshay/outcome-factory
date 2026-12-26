@@ -8,7 +8,7 @@ import { ticketFaults, ENGINE_LINE_TICKET, ENGINE_ROLE, engineLine } from './fil
 import { childRefusal } from './board-facts.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
 
-// The repository a ticket with none of its own takes (owner, 2026-12-10): a "Repository: <name>" line in its text, else its parent's,
+// The repository a ticket with none of its own takes: a "Repository: <name>" line in its text, else its parent's,
 // else the one shared by the tickets that serve its Done-when line, else the one shared by the tickets beside it. Only a name in
 // repos counts (null: any). None, or two that disagree: null.
 export function repoFrom(t, parent, beside, repos = null) {
@@ -20,17 +20,8 @@ export function repoFrom(t, parent, beside, repos = null) {
   return known(said) ?? known(parent?.repo) ?? (t.line != null ? one(work.filter(k => k.line === t.line)) : null) ?? one(work);
 }
 
-// The key a repository name stands for: a key of the config, else the one key whose GitHub name is the name (owner/name, or the name
-// alone: `outcome-factory` is the key `outcome-factory-engine` for owner/outcome-factory). info: the config's adapters.repos
-// ({ key: { github } }). None, or several keys with that GitHub name: null (a name that matches two is never guessed).
-export function repoKeyOf(name, info) {
-  const want = String(name ?? '').trim().toLowerCase();
-  if (!want || !info) return null;
-  const keys = Object.keys(info);
-  if (keys.includes(name)) return name;
-  const hit = keys.filter(k => { const g = String(info[k]?.github ?? '').toLowerCase(); return g && (g === want || g.split('/').pop() === want); });
-  return hit.length === 1 ? hit[0] : null;
-}
+import { repoKeyOf, knownRepo } from './repo-key.mjs';
+export { repoKeyOf, knownRepo };
 
 // The stream:<id> label of a ticket or the nearest ticket above it that has one, or null.
 export function streamAbove(db, id) {

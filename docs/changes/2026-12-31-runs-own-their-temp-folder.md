@@ -1,0 +1,1 @@
+Each agent run on this machine now gets its own short temp folder, set as `TMPDIR` and as Claude Code's scratch folder (`CLAUDE_CODE_TMPDIR`, checked in Claude Code 2.1.337), with a `mktemp` on its `PATH` that reads `TMPDIR`; the folder goes when the run ends, and at an engine start the folders of runs that are no longer open go too.

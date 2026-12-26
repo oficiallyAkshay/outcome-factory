@@ -13,28 +13,39 @@ export const TYPES = {
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon',
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.vtt': 'text/vtt',
 };
+// The no-token address a question's page opens at: its own host name, which reaches only that page and plays its videos. Never stored:
+// the engine's port can change. `port` is the engine's port, or empty.
+export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;
-// The local files a page or a style names.
-export function refsOf(text, name) {
+// Markup with the text of every script, comment and template blanked (newlines kept, so a line number still holds): code and strings
+// that only look like a link are no link. The tag of a script, and its `src`, stay.
+const blank = t => t.replace(/[^\n]/g, ' ');
+const tagsOnly = text => text
+  .replace(/<!--[\s\S]*?(?:-->|$)/g, blank)
+  .replace(/(<script\b[^>]*>)([\s\S]*?)(<\/script\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c)
+  .replace(/(<template\b[^>]*>)([\s\S]*?)(<\/template\s*>|$)/gi, (_, o, body, c) => o + blank(body) + c);
+// The local files a page or a style names, each with its line: [{ ref, line }].
+export function refLines(text, name) {
   const out = [];
-  const add = r => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push(v.split(/[?#]/)[0]); };
+  const src = MARKUP.test(name) ? tagsOnly(text) : text;
+  const add = (r, at) => { const v = String(r ?? '').trim(); if (v && !REMOTE.test(v)) out.push({ ref: v.split(/[?#]/)[0], line: src.slice(0, at).split('\n').length }); };
   if (MARKUP.test(name)) {
-    for (const m of text.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3]);
-    for (const m of text.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0]);
+    for (const m of src.matchAll(/\b(?:src|href|poster|data-src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) add(m[1] ?? m[2] ?? m[3], m.index);
+    for (const m of src.matchAll(/\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)')/gi)) for (const part of (m[1] ?? m[2]).split(',')) add(part.trim().split(/\s+/)[0], m.index);
   }
   if (MARKUP.test(name) || STYLE.test(name)) {
-    for (const m of text.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2]);
-    for (const m of text.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2]);
+    for (const m of src.matchAll(/url\(\s*(['"]?)(.*?)\1\s*\)/gi)) add(m[2], m.index);
+    for (const m of src.matchAll(/@import\s+(['"])(.*?)\1/gi)) add(m[2], m.index);
   }
-  return out.filter(Boolean);
+  return out.filter(o => o.ref);
 }
 
 // The page `path` of the folder `dir`, with `title`, kept. Returns { page } (the record for the question, files already in the blob
 // store) or { faults: { missing, outside, big, entry } } naming each file that stops it. `limit` is the size limit in bytes.
 export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } = {}) {
-  const faults = { missing: [], outside: [], big: null, entry: null };
+  const faults = { missing: [], outside: [], big: null, entry: null, where: {} };
   const fail = () => ({ faults });
   let top;
   try { top = realpathSync(dir); } catch { faults.entry = String(path ?? ''); return fail(); }
@@ -45,13 +56,13 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
   const seen = new Set();
   let bytes = 0;
   while (queue.length) {
-    const { abs, ref } = queue.shift();
+    const { abs, ref, at } = queue.shift();
     if (abs !== top && !abs.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let real;
-    try { real = realpathSync(abs); } catch { faults.missing.push(ref); continue; }
+    try { real = realpathSync(abs); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (real !== top && !real.startsWith(top + sep)) { faults.outside.push(ref); continue; }
     let st;
-    try { st = statSync(real); } catch { faults.missing.push(ref); continue; }
+    try { st = statSync(real); } catch { faults.missing.push(ref); if (at) faults.where[ref] ??= at; continue; }
     if (!st.isFile()) { if (ref === entry) faults.missing.push(ref); continue; }
     if (seen.has(real)) continue;
     seen.add(real);
@@ -61,10 +72,10 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
     files.set(rel, real);
     if (MARKUP.test(real) || STYLE.test(real)) {
       const text = readFileSync(real, 'utf8');
-      for (const r of refsOf(text, real)) {
+      for (const { ref: r, line } of refLines(text, real)) {
         let decoded = r;
         try { decoded = decodeURIComponent(r); } catch { /* keep as written */ }
-        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded });
+        queue.push({ abs: decoded.startsWith('/') ? resolve(top, `.${decoded}`) : resolve(dirname(real), decoded), ref: posix.normalize(`${posix.dirname(rel)}/${decoded}`).replace(/^\.\//, '') || decoded, at: `line ${line} of ${rel}` });
       }
     }
   }
@@ -77,9 +88,9 @@ export function keepPage(db, dir, { path, title } = {}, { limit = PAGE_BYTES } =
 }
 
 // What an agent reads when its page cannot be kept.
-export const pageFaults = ({ missing = [], outside = [], big = null, entry = null }, limit = PAGE_BYTES) => [
+export const pageFaults = ({ missing = [], outside = [], big = null, entry = null, where = {} }, limit = PAGE_BYTES) => [
   entry != null && `the page "${entry}" is not an HTML file of your folder`,
-  missing.length && `the page uses files that are not there: ${[...new Set(missing)].join(', ')}`,
+  missing.length && `the page uses files that are not there: ${[...new Set(missing)].map(m => (where[m] ? `${m} (${where[m]})` : m)).join(', ')}`,
   outside.length && `the page uses files outside your folder: ${[...new Set(outside)].join(', ')}`,
   big && `the page and its files are over ${limit / 1e6} MB (${Math.round(big.bytes / 1e6)} MB, ${big.files} files)`,
 ].filter(Boolean);
@@ -99,4 +110,30 @@ export function rangeOf(header, size) {
   let start, end;
   if (m[1] === '') { const n = Number(m[2]); if (n === 0) return 'bad'; start = Math.max(0, size - n); end = size - 1; } else { start = Number(m[1]); end = m[2] === '' ? size - 1 : Math.min(Number(m[2]), size - 1); }
   return start > end || start >= size ? 'bad' : { start, end };
+}
+
+// A question that asks the owner to judge a page or a site names one the owner can open: a kept page or a preview. A localhost
+// address or a path on this machine is no way to see the work (the owner's browser is not on this machine).
+const LOCAL = /(?:\b(?:https?:\/\/)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:\/[^\s"'`)]*)?|\bfile:\/\/[^\s"'`)]+|(?<![\w.])\/(?:Users|home|private|tmp|var\/folders)\/[^\s"'`)]+)/gi;
+const HTML_PATH = /[\w./-]+\.html?\b/i;
+const ABOUT_PAGE = /\b(?:pages?|sites?|web\s?sites?|screens?|layouts?|designs?|mock-?ups?|looks?)\b/i;
+export function pageLack({ text = '', body = '', choices = [], page = null, preview = null } = {}, { html = false } = {}) {
+  const all = [text, body, ...(choices ?? []).map(c => (typeof c === 'string' ? c : `${c?.label ?? ''} ${c?.description ?? ''}`))].map(String).join('\n');
+  const faults = [];
+  const local = [...new Set(all.match(LOCAL) ?? [])];
+  if (local.length) faults.push(`your question gives ${local.slice(0, 3).map(l => `"${l.slice(0, 80)}"`).join(', ')}, a localhost address or a path on this machine, and the owner cannot open that`);
+  const named = !!(page?.path || preview?.commit);
+  if (!named && (local.length || HTML_PATH.test(all) || (html && ABOUT_PAGE.test(all)))) faults.push('it asks him to judge or pick from a page or a site, and names no page and no preview');
+  return faults;
+}
+export const PAGE_ASK = (faults, text) => `The engine refused your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
+  + 'Ask it again (status blocked) with the page the owner opens: "page": {"path": "<the HTML file in your folder>", "title": "<a short title>"}, or "preview": {"commit": "<the commit sha you pushed>"} when the repository has a preview command. Give pictures beside it, never in its place, and write no localhost address or path of this machine in the question.';
+
+// The HTML files the branch adds or changes against the default branch, or [] when git cannot say.
+export async function changedHtml(dir, exec) {
+  if (!dir) return [];
+  for (const base of ['origin/main', 'main', 'origin/master', 'master']) {
+    try { return String(await exec(dir, ['diff', '--name-only', `${base}...HEAD`])).split('\n').filter(f => MARKUP.test(f)); } catch { /* next base */ }
+  }
+  return [];
 }

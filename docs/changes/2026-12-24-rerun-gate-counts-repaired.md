@@ -1,0 +1,1 @@
+A failed main commit whose own gate run was run again and passed no longer counts as unanswered in `releases check --culprits`: the culprit workflow cannot answer it, because its plan finds no failed job, and nothing is left to answer.

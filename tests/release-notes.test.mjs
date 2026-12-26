@@ -377,3 +377,12 @@ test('outcome states are read from the tracker by id, and no key or a failed rea
   assert.equal(seen.length, 5);
   assert.deepEqual(await outcomeStates(['OSS-1'], { fetch }), {});
 });
+
+test('a note that says "Steps: none, in the menu bar" reaches the feed with no steps, and the feed passes the schema', () => {
+  const body = 'Kind: feature\nTitle: Try again from menu\nNote: Try again from the menu bar when a run stops\nPicture: https://example.com/menu.svg\nSteps: none, in the menu bar';
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: [{ number: 375, merged_at: '2026-12-11T06:30:00Z', body }] });
+  const e = r.feed.entries[0];
+  assert.equal(e.sentence, 'Try again from the menu bar when a run stops');
+  assert.equal('steps' in e, false);
+  assert.deepEqual(validate('notes', r.feed), []);
+});

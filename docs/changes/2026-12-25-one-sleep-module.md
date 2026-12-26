@@ -1,0 +1,1 @@
+Every file in `src`, `bin` and `adapters` now takes its promise sleep and its `MINUTE`, `HOUR` and `DAY` constants from `src/time.mjs`, so the copies are gone. A test fails if a second file writes its own sleep. Each injected `sleep` parameter that tests pass in stays.

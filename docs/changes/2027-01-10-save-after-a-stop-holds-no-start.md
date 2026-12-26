@@ -1,0 +1,1 @@
+A run that left a big folder no longer holds the engine. The save after a stop runs beside the engine's pass, and a save that failed waits 10 minutes, then twice as long each time. Before, one folder of 2 GB stopped every new start for 2 minutes, again and again.

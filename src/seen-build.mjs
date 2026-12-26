@@ -11,7 +11,7 @@ import { inRunFolder } from './documents.mjs';
 // of a comparison of two data readers, 2026-12-22).
 const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
 const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
-const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|\.(rs|go|py|rb|java|kt|c|cc|cpp|h|hpp)$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
 const VIEWS = /(^|\/)(ui|pages|components|views?|screens|windows?)\//i;
 const DRAWS = /:\s*(?:[\w.]+\s*,\s*)*(?:some\s+)?View\b|\bsome\s+(?:View|Scene)\b|\b(?:NS|UI)(?:View|Window|Panel|ViewController|WindowController|HostingView|HostingController|StatusItem|Menu)\b|\b(?:MenuBarExtra|WindowGroup)\b/;
 export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };
@@ -52,33 +52,6 @@ export function seenFiles(files, read = () => null, lines = () => null) {
   }
   return { draws, maybe };
 }
-
-// The words of a ticket: a link's text stays and its address goes (the tracker makes a link of a ticket id, and the address holds that
-// ticket's title); a bare address is no words.
-export const wordsOf = text => String(text ?? '').replace(/\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/<?\bhttps?:\/\/[^\s>)]+>?/gi, ' ');
-// A line of a ticket that must run, build or photograph a Mac app: the Mac app (or its window, menu bar or screen) beside an act word.
-// "Shows" and "looks" are no act: a spec or a report may say them of anything, and a build that changes a Swift screen is sent to a
-// Mac by its own end check (seenMac, src/end-checks.mjs). A review is never held for its text (burstOk, src/place.mjs).
-export const macSeen = text => wordsOf(text).split('\n').some(l => /\bmac(os)? (app|window|menu bar|menu|popover|screen)\b/i.test(l) && /\b(screenshots?|photograph(s|ed)?|pictures? of|launch(es|ed)?|run(s|ning)?|build(s|ing)?|open(s|ed)?)\b/i.test(l));
-
-// A ticket that checks an app while signed in (a sign-in the owner did once, kept only in the engine machine's browser profile): such a
-// line says signed in / sign-in with an app, page, check or browser. The ticket starts here at once, so no remote or burst run is spent to find out.
-export const signedInSeen = text => wordsOf(text).split('\n').some(l => /\bsigned[- ]in\b|\bsign-in\b|\bbehind a (sign-?in|login)\b|\bOF_BROWSER_(CDP|ERROR)\b/i.test(l) && /\b(app|apps|page|pages|screen|browser|check|checks|checking|checked|account|session)\b/i.test(l));
-
-// A ticket whose text or proof commands need what only the engine machine holds: the board's own database or settings, the engine's own
-// API (its local address), the tracker read through the engine, or a skill or tool installed on that machine only. A line that names one
-// starts here at once, so no remote or burst run is spent to find out (OSS-4347, 2026-12-23: at least 8 steps went away, ran for
-// minutes and came back lacking it). Unclear text matches nothing and goes out as before.
-const ENGINE_ONLY = [
-  /\b(?:board|engine)(?:'s|s)?\s+(?:own\s+|live\s+)?(?:database|db|settings|api|state)\b/i,
-  /\bthe tracker(?:'s)?\s+(?:api|database|comments?|tickets?|board)\b/i,
-  /\b(?:skills?|tools?)\s+(?:that (?:is|are) )?installed (?:on|only on)\s+the engine\b|\binstalled (?:skills?|tools?) (?:of|on) the engine\b/i,
-];
-// The engine's own address is a bare link, which wordsOf drops, so it is read from the raw text.
-const LOCAL_API = /\b(?:localhost|127\.0\.0\.1):\d+\/api\b|\bGET \/api\/(?:tickets|runs|cells|settings)\b/i;
-export const engineSeen = text => LOCAL_API.test(String(text ?? '')) || wordsOf(text).split('\n').some(l => ENGINE_ONLY.some(re => re.test(l)));
-// One rule for every place that asks: must this ticket's runs stay on the engine machine, before any remote try?
-export const engineBound = text => signedInSeen(text) || engineSeen(text);
 
 // Does the build show its screens, and which files make it ask? `files`: the paths its branch changes (null when they cannot be
 // read). A build that says "seen": true always shows them. "seen": false with a line of reason in "seenWhy" is taken when no
@@ -123,14 +96,8 @@ export const SEEN_BACK = (lacks, { files = [], refused, mayDecline } = {}) => `Y
 
 // The last send-back for pictures: a fresh try of the step that does only this. Past it the run ends as an engine fault, never a question.
 export const SEEN_TRIES = 3, SEEN_ERROR = 'the build changes something the owner sees and ended without its pictures after every send-back';
-export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)}`;
+export const SEEN_LAST = (lacks, seen) => `This is a new try with one job. The built page is already in your worktree: open it, take the pictures, change no code. ${SEEN_BACK(lacks, seen)} When this machine cannot take them (a desktop app, no browser), do not wait for another one: give each as {"part":"<the screen, and what it must show>","state":"live"} in "leftOut", and the engine checks it on its own machine after the merge.`;
 
 // The lines a pull request body shows the screenshots with: each as a picture when the tracker gave it an address, else by name.
 export const screenLines = screens => screens.length ? ['Screens:', ...screens.map(s => (s.url ? `![${s.label}](${s.url})` : `- ${s.label}${s.name ? ` (${s.name})` : ''}`))] : [];
 export const mockLines = mock => (Array.isArray(mock) && mock.length ? ['Mock:', ...mock.map(l => `- ${String(l).replace(/\s+/g, ' ').trim()}`)] : []);
-
-// A build on a Linux cell cannot build or open a Mac app: its step runs again on a Mac, from the commits on its branch.
-export const MAC_BACK = (lacks, files = []) => `Your build changes something the owner sees in the Mac app, and your RESULT has no ${lacks.includes('images') ? 'screenshots of the built app ("images")' : 'comparison with the approved mock ("mock")'}. ` +
-  'The step ran on a Linux cell, which cannot build or open a Mac app, so it now runs again on a Mac, in a worktree that holds the commits of your branch. ' +
-  (files.length ? `These changed files made the engine ask: ${files.join(', ')}. ` : '') +
-  'Change no code unless the app does not build. Build and open the Mac app offscreen, take a screenshot of each screen your change touches, and send the whole RESULT line again with "images" (and "mock" when the ticket has an approved mock).';

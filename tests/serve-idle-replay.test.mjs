@@ -11,7 +11,8 @@ test(`a replay of the live board with one job running keeps the engine under ${B
   const r = await replay(base => {
     const stream = new AbortController();
     fetch(`${base}/api/stream`, { headers, signal: stream.signal }).then(r => r.body.pipeTo(new WritableStream())).catch(() => {});
-    const poll = async u => { try { await (await fetch(base + u, { headers })).arrayBuffer(); } catch {} };
+    // Each poll shares the stream's signal: a poll still connecting when the window ends would leave its socket open in the shared test process.
+    const poll = async u => { try { await (await fetch(base + u, { headers, signal: stream.signal })).arrayBuffer(); } catch {} };
     const t = setInterval(() => { for (const u of ['/api/tickets', '/api/lanes', '/api/stats']) poll(u); }, 1000);
     return () => { clearInterval(t); stream.abort(); };
   });

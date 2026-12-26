@@ -6,9 +6,13 @@ import { open } from '../src/db.mjs';
 import { hold, SERVICES } from '../src/limiter.mjs';
 import { writeKind, refuseSkipped, write } from '../src/github-write.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { fakeGithubIssues } from './fixtures/fake-github-issues.mjs';
+import { screened } from '../src/engine.mjs';
+
+useKernel(createKernel);
 
 const mk = () => { let t = 1_000_000_000_000; const db = open(':memory:', { now: () => t }); return { db, at: ms => { t += ms; } }; };
 
@@ -74,6 +78,12 @@ test('a merge or a status is held by the shared caps only, never behind a queue 
   assert.ok(held.at - g.db.now() > 50_000 && held.at - g.db.now() <= 60_000);
 });
 
+test('450 writes go out in an hour, under the 500 GitHub allows, and the next one waits', () => {
+  const f = mk();
+  for (let i = 0; i < 450; i++) { assert.equal(hold(f.db, 'github', 'status', `s${i}`), null, `write ${i + 1} goes at once`); f.at(7_000); }
+  assert.equal(hold(f.db, 'github', 'status', 'one more')?.kind, 'pace');
+});
+
 // A gh that answers every call, and keeps what it was asked.
 const fakeRun = () => { const calls = []; const run = async (cmd, args) => { calls.push([cmd, ...args]); return args[0] === 'release' && args[1] === 'view' ? Promise.reject(new Error('release not found')) : args[0] === 'api' && !args.some(a => a === '-X' || a === '-f') ? '{"allow_squash_merge":true}' : args[0] === 'pr' ? '{"state":"OPEN"}' : ''; }; return { run, calls }; };
 
@@ -84,11 +94,9 @@ test('each write of the GitHub adapter takes its turn, and is on the limiter rec
   await hub.startRelease();
   await hub.deleteBranch('b');
   await hub.release({ tag: 'v1' });
-  await hub.rerun('https://github.com/o/r/actions/runs/9/job/1');
-  await hub.disarmMerge(4);
-  await hub.updateBranch(4);
+  await hub.rerunMain(9);
   const turns = f.db.limitLogs({ service: 'github', event: 'turn' }).map(x => x.kind);
-  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun', 'pr.merge', 'pr.update']);
+  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun']);
   assert.equal(r.calls.filter(c => c[1] === 'pr' || c[1] === 'api' || c[1] === 'workflow' || c[1] === 'release' || c[1] === 'run').length > 0, true);
 });
 
@@ -106,4 +114,41 @@ test('a GitHub Issues write (a mutation) takes a turn; a read does not', async (
   assert.deepEqual(f.db.limitLogs({ service: 'github' }), [], 'a read takes no turn');
   await tracker.comment('GH-1', 'hello', 'k1');
   assert.ok(f.db.limitLogs({ service: 'github', event: 'turn' }).every(x => x.kind === 'graphql.mutation') && f.db.limitLogs({ service: 'github', event: 'turn' }).length >= 1);
+});
+
+test('a write that fails for another reason is on the limiter record with its kind and its cause', async () => {
+  const f = mk(), limiter = writeLimiter(f.db);
+  const run = async (cmd, args) => { if (args.includes('statuses/abc') || /statuses\/abc/.test(args.join(' '))) throw new Error('gh: No commit found for SHA: abc (HTTP 422)'); return ''; };
+  const hub = github({ repo: 'o/r', run, limiter });
+  await assert.rejects(() => hub.status({ branch: 'b', commit: 'abc', context: 'c' }), /No commit found/);
+  const faults = f.db.limitFaults({ service: 'github' });
+  assert.equal(faults.length, 1);
+  assert.equal(faults[0].kind, 'status');
+  assert.match(faults[0].cause, /http 422: .*No commit found/);
+  assert.equal(f.db.limitLogs({ event: 'turn' }).length, 1, 'the turn is on the record too');
+  // a pass and a refusal are no fault
+  limiter.settle('status', 'k1', null); limiter.settle('status', 'k2', new Error('was submitted too quickly'));
+  assert.equal(f.db.limitFaults().length, 1);
+});
+
+test('a branch that is already gone is not deleted again: no write, no turn', async () => {
+  const f = mk(), calls = [];
+  const run = async (cmd, args) => { calls.push(args.join(' ')); if (args.includes('-X')) return ''; throw new Error('gh: Not Found (HTTP 404)'); };
+  const hub = github({ repo: 'o/r', run, limiter: writeLimiter(f.db) });
+  await hub.deleteBranch('gone');
+  assert.equal(calls.some(c => c.includes('-X DELETE')), false, 'no delete went out');
+  assert.deepEqual(f.db.limitLogs({ event: 'turn' }), [], 'no turn was taken');
+});
+
+test('a head whose screen status failed is not posted again at the next tick', async () => {
+  const f = mk(), posted = [];
+  const hub = {
+    slug: 'o/r', prHeads: async () => [{ number: 7, commit: 'abc', branch: 'fork', contexts: [] }], fetchPr: async () => {},
+    diff: async () => '', tip: async () => 'abc',
+    status: async a => { posted.push(a.commit); throw new Error('No commit found for SHA (HTTP 422)'); },
+  };
+  const out = screened({ github: hub }, { screen: { status: 'public-scan', tracker: false }, db: f.db });
+  const quiet = console.error; console.error = () => {};
+  try { await out.screenOpen(); await out.screenOpen(); await out.screenOpen(); } finally { console.error = quiet; }
+  assert.equal(posted.length, 1, 'one try for this head, not one a tick');
 });

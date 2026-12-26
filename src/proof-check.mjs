@@ -9,10 +9,11 @@
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
-import { run as outboundRun, http } from '../adapters/outbound.mjs';
+import { http } from '../adapters/outbound.mjs';
 import { proofFaults, withEngine, selectFault, sourceText } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
 import { byCode } from './proof-read.mjs';
+import { processKernel, asksWho } from './github-process.mjs';
 import { settled, isGate } from './router.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { names } from './proof-unread.mjs';
@@ -53,7 +54,7 @@ export async function auditProofs(db, { machines = [], repos, reach = async () =
         if (!to || to.line === l.line) add(l.line, `the chained proof names line "${t.line}", ${to ? 'its own line' : 'which is not a line of this outcome'}`, FIX.chain);
         else if (!to.proof) add(l.line, `the chained proof names line ${to.line}, which has no proof`, FIX.chain);
       }
-      if (l.mark && l.state !== 'met' && l.mark.state !== 'met') {
+      if (l.mark && l.state !== 'met') {
         const had = l.mark.lock ?? 0, { waitsFor } = lockOn(db, o.id, l);
         if (had !== waitsFor) add(l.line, `the lock says ${had} open build ticket${had === 1 ? '' : 's'} under the line, but ${waitsFor} ${waitsFor === 1 ? 'is' : 'are'} open`, FIX.lock);
       }
@@ -116,6 +117,24 @@ export function judgedNumbers(db, { parentJob = 'review' } = {}) {
   return { ...n, total: n.still + n.converted + n.judged, rows };
 }
 
+// The judged proofs that name no evidence (`proof audit --no-evidence`): a judged-text proof (target "yes") with no `source.evidence` is read
+// at most once a day (src/proof-print.mjs decideRead). Over the open, waiting and met lines of open outcomes, read by shape. A line whose
+// reason names evidence is listed on the repair ticket and is an exception. rows: { outcome, line, hold } and the counts.
+export function noEvidence(db, { parentJob = 'review' } = {}) {
+  const rows = [];
+  for (const o of openOutcomes(db, { parentJob })) {
+    const why = reasonsOf(db, o.id);
+    for (const l of db.lines(o.id)) {
+      const p = l.proof;
+      if (!p || !['open', 'wait', 'met'].includes(l.state) || p.source?.type !== 'judged-text' || p.target !== 'yes') continue;
+      if (Array.isArray(p.source.evidence) && p.source.evidence.length) continue;
+      if (/(?<![\w-])evidence(?![\w-])/i.test(why.get(reasonKey(l.text)) ?? '')) continue;
+      rows.push({ outcome: o.id, line: l.line, hold: lockOn(db, o.id, l).open > 0 });
+    }
+  }
+  return { total: rows.length, held: rows.filter(r => r.hold).length, rows };
+}
+
 // One line for each fault (outcome, line, fault, fix), then one line for each bare line (`open`, outcome, line, title, fix), then the
 // count of faults alone on the last line.
 export function auditLines(faults, bare = []) {
@@ -156,4 +175,4 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     } catch (e) { return String(e.message ?? e).split('\n')[0]; }
   };
 }
-const ghRead = path => outboundRun({ call: 'proof-reach', target: path, named: true }, 'gh', ['api', path, '--silent'], { timeout: 20_000 }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);
+const ghRead = path => processKernel().gh(['api', path], { timeout: 20_000, own: asksWho(path) }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);

@@ -1,0 +1,1 @@
+The push screen fetches a run's branch from the remote when the checkout never saw it, and names the branch when it is nowhere. Before, a branch pushed from another machine ended with "outbound screen refused: the diff cannot be read: Needed a single revision". A test pushes a branch from a second clone and reads its tip.

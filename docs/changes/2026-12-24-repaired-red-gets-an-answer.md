@@ -1,0 +1,1 @@
+The culprit run now answers a failed main commit whose red a newer green commit already repaired. It used to stop with no answer, so `outcome-factory releases check --culprits` counted that commit as unanswered for 7 days. The run now writes the answer "repaired", names the green commit, and the count takes it as 0. The repair ticket reads "The failure is repaired" for it.

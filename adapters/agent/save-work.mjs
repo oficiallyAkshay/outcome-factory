@@ -7,9 +7,12 @@ import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
 import { screenDiff } from '../../src/screen.mjs';
 
+// Fewer deletions than this are a run's own, however small the repository.
+export const MIN_GONE = 5;
 export const BOARD_WIP = 'WIP: work of a run that ended before it finished';
 
-const copyFile = (from, to) => { mkdirSync(dirname(to), { recursive: true }); copyFileSync(from, to); };
+// The old copy goes first: a read-only one (a git object) cannot be written over, so the second save of a stop failed on it.
+const copyFile = (from, to) => { mkdirSync(dirname(to), { recursive: true }); rmSync(to, { force: true }); copyFileSync(from, to); };
 const same = (a, b) => { try { return readFileSync(a).equals(readFileSync(b)); } catch { return false; } };
 // Every file under dir, as paths relative to it.
 export function filesUnder(dir, rel = '') {
@@ -62,9 +65,18 @@ export async function saveWork({ path, git, words, kept, started = 0, copy = cop
 
   // Commit what may be committed.
   const nothing = !changed.length;
-  let stopped = new Set();
+  let stopped = new Set(), withheld = null, gone = 0;
   if (!nothing) {
     await git('add', '-A');
+    // A folder that is half removed (its git link gone, or most of its tracked files) is not a run's deletion: commit none of it.
+    const total = (await lines('ls-tree', '-r', '--name-only', '-z', 'HEAD')).length;
+    gone = (await lines('diff', '--cached', '--diff-filter=D', '--name-only', '-z', '--no-renames')).length;
+    const linked = existsSync(join(path, '.git'));
+    if (gone && (!linked || (gone >= MIN_GONE && gone * 2 > total))) {
+      withheld = { gone, total, linked };
+      await git('reset', '-q');
+      await git('add', '--ignore-removal', '.');
+    }
     await git('reset', '-q', '--', ...RUN_FOLDERS);
     const staged = await lines('diff', '--cached', '--name-status', '-z', '--no-renames');
     const adds = []; // staged files that are not deletions
@@ -86,23 +98,50 @@ export async function saveWork({ path, git, words, kept, started = 0, copy = cop
   }
 
   // Copy what the commit left out, then read every listed file back.
+  const noted = await blobsSame(git, path, copies.filter(([, why]) => why === 'run folder').map(([rel]) => rel));
   for (const [rel, why] of copies) {
+    // A note the saved commit already holds, with the same content, is the repository's own file: it is no note of this run.
+    if (why === 'run folder' && noted.get(rel) === true) continue;
     let ok = true;
     try { copy(join(path, rel), join(kept, rel)); } catch { ok = false; }
     if (!ok || !same(join(path, rel), join(kept, rel))) failed.add(rel);
     put(rel, failed.has(rel) ? 'failed' : 'kept', { why });
   }
   const head = String(await git('rev-parse', 'HEAD')).trim();
+  if (withheld) put(`not whole: ${withheld.gone} of ${withheld.total} tracked files are gone${withheld.linked ? '' : ' and the git link is gone'}`, 'failed', { why: 'no deletion was committed; the folder is kept as it is' });
+  const here = await blobsSame(git, path, changed.filter(p => existsSync(join(path, p)) && !stopped.has(p)), true);
   for (const p of changed) {
     if (stopped.has(p)) continue;
+    if (withheld && !existsSync(join(path, p))) continue;
     let ok;
-    if (existsSync(join(path, p))) {
-      try { ok = await blobSame(git, path, p); } catch { ok = false; }
-    } else ok = !(await git('cat-file', '-e', `HEAD:${p}`).then(() => true, () => false)); // a deletion is in the commit
+    if (existsSync(join(path, p))) ok = here.get(p) === true;
+    else ok = !(await git('cat-file', '-e', `HEAD:${p}`).then(() => true, () => false)); // a deletion is in the commit
     put(p, ok ? (existsSync(join(path, p)) ? 'commit' : 'deleted') : 'failed');
   }
   const commits = (await lines('rev-list', '-z', 'HEAD', '--not', '--remotes')).map(c => c.slice(0, 40));
   return { head, files, leftOut, kept: files.some(f => f.where === 'kept') ? kept : null, commits, whole: files.every(f => f.where !== 'failed') };
+}
+
+// blobSame for many files with two git calls for each 100 of them, not two for each file (live, 2026-12-26: the saves of stopped runs
+// were a tenth of the engine's time, most of it starting git). Map path -> true when the committed copy is the file. A chunk that
+// fails is read file by file, so one odd path costs only its own answer. `all`: every path is answered, else only the ones in HEAD.
+async function blobsSame(git, path, paths, all = false) {
+  const out = new Map();
+  for (let i = 0; i < paths.length; i += 100) {
+    const chunk = paths.slice(i, i + 100);
+    try {
+      const inHead = new Map();
+      for (const row of String(await git('ls-tree', '-z', 'HEAD', '--', ...chunk)).split('\0').filter(Boolean)) inHead.set(row.slice(row.indexOf('\t') + 1), row.split(/\s/)[2]);
+      const have = chunk.filter(p => inHead.has(p));
+      const sums = have.length ? String(await git('hash-object', '--', ...have.map(p => join(path, p)))).split('\n').filter(Boolean) : [];
+      if (sums.length !== have.length) throw new Error('hash count');
+      have.forEach((p, k) => out.set(p, sums[k] === inHead.get(p)));
+      if (all) for (const p of chunk) if (!inHead.has(p)) out.set(p, false);
+    } catch {
+      for (const p of chunk) out.set(p, await blobSame(git, path, p).catch(() => false));
+    }
+  }
+  return out;
 }
 
 // The committed copy of a file is the file: git hashes it the same way the working copy would be.

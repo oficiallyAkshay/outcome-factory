@@ -4,9 +4,8 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
-import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv } from '../src/secrets.mjs';
+import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
 import { remoteCall } from '../adapters/agent/remote.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -40,7 +39,7 @@ test('a named 1Password item reaches the run, and an item that is not named is r
   assert.deepEqual(await secretEnv(undefined, { reader: () => assert.fail('nothing is named, so nothing is read') }), {});
 });
 
-test('a secret value is masked in the run log, a commit message, a ticket comment, a question and a pull request body', async () => {
+test('a secret value is masked in the run log, a commit message, a ticket comment, a question and a release note', async () => {
   await secretEnv([ITEM], { vaults: ['Shared'], reader });
   const db = open();
   db.upsertTicket({ id: 'T-1', source: 't', job: 'build' });
@@ -54,19 +53,16 @@ test('a secret value is masked in the run log, a commit message, a ticket commen
   assert.match(log, /\[secret\] the right key/);
   assert.doesNotMatch(log, new RegExp(VALUE));
   assert.equal(mask(`job r1: agent stopped with ${VALUE}`), `job r1: agent stopped with ${MASK}`);
-  // The ticket comment and the pull request body leave masked.
-  const said = [], opened = [], pushed = [];
+  // The ticket comment and the release leave masked.
+  const said = [], pushed = [];
   const hub = { diff: async () => `\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nEngine <e@x>\nEngine <e@x>\nUse key ${VALUE}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
-    push: async a => { pushed.push(a.branch); return a.branch; }, release: async a => a.notes, openPr: async a => { opened.push(a); return 'https://github.com/o/r/pull/1'; } };
+    push: async a => { pushed.push(a.branch); return a.branch; }, release: async a => a.notes };
   const out = screened({ tracker: { comment: async (t, text) => { said.push(text); } }, github: hub }, { screen: {}, db });
   await out.tracker.comment('T-1', `The key is ${VALUE}.`, 'k1');
   assert.deepEqual(said, [`The key is ${MASK}.`]);
-  const { code } = builtins(out, {});
-  await code['github.pr.open']({ db, run: 'r1', ticket, outputs: {}, step: { branch: 'of/T-1', body: `Reads ${VALUE}` } });
-  assert.equal(opened[0].body, `Reads ${MASK}\n\nKind: fix`, 'a body with no kind is opened as a fix');
   assert.equal(await out.github.release({ ticket: 'T-1', tag: 'v1', title: 'One', notes: `Uses ${VALUE}` }), `Uses ${MASK}`);
   // A commit message cannot be written again after the fact: the push is refused, and the refusal shows the message masked.
-  const stop = await code['github.push']({ db, ticket, outputs: {}, step: { branch: 'of/T-1' } }).catch(x => x);
+  const stop = await out.github.push({ ticket: 'T-1', branch: 'of/T-1' }).catch(x => x);
   assert.match(stop.message, /a secret value read for a run is in \(commit message\): Use key \[secret\]/);
   assert.doesNotMatch(stop.message, new RegExp(VALUE));
   assert.deepEqual(pushed, []);
@@ -132,4 +128,36 @@ test('the value is in no prompt, log, board row or commit, and the missing item 
   assert.match(e.question.text, /"Absent"/);
   assert.equal(e.question.class, 'accounts');
   assert.ok(e.question.text.length <= 120);
+});
+
+test('after a refusal for the read limit, ten more reads make no call to 1Password and one alarm shows it', async () => {
+  forgetLimit();
+  const alarms = [], calls = [];
+  onLimit(a => alarms.push(a));
+  let t = 1_000_000;
+  const run = async (cmd, args) => { calls.push(args[2]); throw new Error('[ERROR] Too many requests. Your client has been rate-limited. Try again in  seconds.'); };
+  const read = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, now: () => t });
+  const ref = { vault: 'Shared', item: 'Railway token', field: 'credential' };
+  await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  for (let i = 0; i < 10; i++) await assert.rejects(read(ref), e => e.limited && e.retryAt > t);
+  assert.equal(calls.length, 1);
+  assert.equal(alarms.length, 1);
+  assert.match(alarms[0].text, /is tried before 1970-01-01T01:16:40/);
+  assert.ok(limitHeld(t));
+  t += 2 * 3600_000; // after the end, one read is tried again
+  await assert.rejects(read(ref), e => e.limited);
+  assert.equal(calls.length, 2);
+  onLimit(null); forgetLimit();
+});
+
+test('the count of reads names the reader and the item, never a value', async () => {
+  forgetLimit();
+  const run = async () => 'made-up-secret-value-9';
+  const a = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'step-grants' });
+  const b = opReader({ env: { [TOKEN_VAR]: 'made-up-service-token-1' }, run, by: 'railway-token' });
+  await a(ITEM); await a(ITEM); await b({ vault: 'Shared', item: 'Railway token', field: 'credential' });
+  const counts = readCounts();
+  assert.deepEqual(counts, { 'step-grants | Shared / Analytics (US, project 1)': 2, 'railway-token | Shared / Railway token': 1 });
+  assert.ok(!JSON.stringify(counts).includes('made-up-secret-value-9'));
+  forgetLimit();
 });

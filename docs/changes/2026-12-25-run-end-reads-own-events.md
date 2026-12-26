@@ -1,0 +1,1 @@
+A run that ends no longer holds up the whole engine. Each job used to read every event on the board while it held the database's write lock, which took up to four seconds on a large board, and the engine and every other job stood still for it. A job now reads only the events of its own ticket.

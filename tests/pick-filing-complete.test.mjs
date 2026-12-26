@@ -29,7 +29,7 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   // The owner's picks wait for the conductor's outcome review; one that gives no plan files them by the engine's fallback.
   const go = async () => { const r = await runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules }); await settle(db, adapters, rules, 'OF-1'); return r; };
   const pick = async text => { await go(); answer(db, 'OF-2', { round: db.openQuestion('OF-2').round, text }); return go(); };
-  // The fix tickets sit under the conductor, on the line the pick serves (owner, 2026-12-12); never a root outcome beside it.
+  // The fix tickets sit under the conductor, on the line the pick serves; never a root outcome beside it.
   const heads = () => db.tickets().filter(t => /^Fix the findings of /.test(t.title ?? ''));
   return { db, go, pick, heads, filed: () => db.children('OF-1').filter(t => db.entries(t.id, 'covers').length) };
 }

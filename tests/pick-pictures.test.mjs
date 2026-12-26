@@ -94,7 +94,7 @@ test('the merge question keeps the pictures of an earlier run when the redo name
   db.startRun({ id: 'A#2', ticket: 'A', job: 'build' });
   db.setPr('A#2', 7);
   const { code } = builtins({ github: { armMerge: async () => 'armed' } });
-  await assert.rejects(() => code['github.pr.arm']({ db, run: 'A#2', ticket: { ...db.ticket('A'), roles: ['owner-review'] }, outputs: {} }), e => e.question.attachments?.[0].name === 'gap.png');
+  await assert.rejects(() => code['github.pr.arm']({ db, run: 'A#2', ticket: { ...db.ticket('A'), roles: ['owner-review'] }, outputs: { make: { result: 'The gap pictures show on the page.' } } }), e => e.question.attachments?.[0].name === 'gap.png');
 });
 
 // A choice with several screens carries each as its own labeled picture, in order; a stitched strip goes back once to be split.

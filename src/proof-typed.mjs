@@ -12,7 +12,10 @@
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
 //   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
 //   state:    locked, waiting, met or not met                          (STATES)
-//   lock:     { locked, waitsFor }: locked while any build ticket under the proof's line is open (lockOf); a proof holds no tickets
+//   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
+//             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
+import { ticketOver } from './stage.mjs';
+
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
 export const NO_SELECT = new Set(['judged-text']);
@@ -50,7 +53,7 @@ export const SOURCES = {
   metric: { fields: ['provider', 'name'] , select: true },
   'judged-text': { fields: ['text', 'question'], evidence: true },
 };
-// The evidence a judged-text proof reads (owner, 2026-12-23): 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
+// The evidence a judged-text proof reads: 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
 // fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
 export const EVIDENCE_MAX = 5;
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
@@ -81,6 +84,7 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
+  if (select && neverMissed(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
   const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
@@ -108,6 +112,22 @@ export function judgedTargetFault(proof) {
   if (proof?.source?.type !== 'judged-text' || proof.target === 'yes') return null;
   return `a judged-text source takes the target "yes"; a number target is read by code from a typed source: ${Object.keys(SOURCES).filter(t => t !== 'judged-text').join(', ')}`;
 }
+
+const NON_NEGATIVE = ['count', 'bytes', 'percent', 'seconds', 'minutes', 'hours', 'days', 'dollars'];
+// Whether a number target is true for every value its unit can take: at least 0, or at most 100 percent.
+export function alwaysTrue(t) {
+  if (!t || typeof t !== 'object' || !NON_NEGATIVE.includes(t.unit) || !Number.isFinite(t.number)) return false;
+  const { comparison: c, number: n } = t;
+  if (c === '>=') return n <= 0;
+  if (c === '>') return n < 0;
+  if (c === '!=') return n < 0 || (t.unit === 'percent' && n > 100);
+  if (c === '<=') return t.unit === 'percent' && n >= 100;
+  if (c === '<') return t.unit === 'percent' && n > 100;
+  return false;
+}
+
+// A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
+const neverMissed = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
 
 function target(t, bad) {
   if (t === 'yes') return;
@@ -224,22 +244,31 @@ export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number'
 // under it is unlocked; one filed under it later locks it again until it is done.
 export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
 export function lockOf(children, line, except = new Set()) {
-  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !shut(t));
+  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !ticketOver(t));
   return { locked: open.length > 0, waitsFor: open.length };
 }
 const isBuild = t => typeof t.job === 'string' && t.job !== '' && !NOT_BUILD.includes(t.job) && t.kind !== 'gate';
-const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
 // The build tickets under line `line` that are done (merged), never stopped or cancelled ones: the fixes that landed under it.
 export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
   && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
 
-// Whether a proof is still read while its line is locked: a Clock proof whose source costs no model (a command) or that runs at most
-// once a day. Its check-ins are stored and shown, but never count: a locked line is never met and never closed (src/proof-watch.mjs).
-export function readsLocked(proof) {
+// Whether a proof's miss is red while build tickets are open under its line (src/proof-why.mjs afterFix): a Clock proof whose source costs
+// no model (a command) or that runs at most once a day. Its miss after a fix under the line merged is red once for each merged fix.
+export function redWhileOpen(proof) {
   const t = proof?.trigger;
   if (t?.type !== 'clock') return false;
   if (proof.source?.type === 'command') return true;
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
+}
+
+// Whether an open build ticket under a line stops its proof from being READ: only a judged-text proof that runs
+// more than once a day, because each of its reads pays for an agent. A clock of a day or slower, and every source code reads, are
+// never locked. An open ticket never stops, hides or restarts a proof's count: it only holds the line open (src/proof-watch.mjs closeMet).
+export function locksReads(proof) {
+  if (proof?.source?.type !== 'judged-text') return false;
+  const t = proof.trigger;
+  if (t?.type !== 'clock') return true;
+  return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) < MS.days : false;
 }
 
 // The check-ins of line l (its proof and mark) that count, of its stored ones (db.checkIns, each with `got`: when it was last read).
@@ -249,7 +278,7 @@ export function readsLocked(proof) {
 // is now, and no miss may be newer than it, by what it shows or by when it was read: a yes from before a no never counts. Its run must
 // have begun after the count did (`began`), and none counts on the pass where the lock opens, whose mark still holds the old count.
 export function countedOf(l, checkIns) {
-  const from = l.mark?.from ?? null, since = l.mark?.lock ? null : l.mark?.since ?? null;
+  const from = l.mark?.from ?? null, since = l.mark?.since ?? null;
   if (from == null) return checkIns;
   const isNow = !l.proof.window && since != null, source = isNow ? sourceText(l.proof) : null;
   const read = isNow ? checkIns.filter(x => !x.manual && x.source === source && checkInOf(x)?.kind === 'value') : [];
@@ -268,38 +297,49 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
-  let start = null;
+  // The run that stands now is judged: a met proof can wait at the close gate for its build tickets, so a miss after
+  // the run was long enough sets the count to 0.
+  let start = null, done = null;
   for (const c of values) {
-    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; continue; }
+    if (!meets(proof.target, valueOf(proof.target, c.value))) { start = null; done = null; continue; }
     start ??= c;
-    if (c.made - start.made >= span) return { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
+    if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
   }
+  if (done) return done;
   if (Number.isFinite(due) && now > due) return { state: 'not met', reason: `the due date ${iso(due)} passed` };
   if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}` };
   return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
-// How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. It sets no
-// window in its example: one check-in is the default, and a window is given only with its reason.
-export const PROOF_ASK = 'Every line has a proof or a reason. A line needs a proof when merged code alone cannot prove it: a count that grows, a value read from a live system, '
-  + 'a thing a person or time must do, or a state that must keep holding after the merge. A line a merged change shows by itself (a test, a file, a screen it adds) gets a short reason instead, one sentence on why merged code alone shows it; a line with neither is refused. '
+// How a prompt asks an agent for a proof (the planner, the review): one text, so each writes what proofFaults reads. Its standard
+// is that the cell counts what the goal names, cases are counted and not time, and a proof measures from its filing.
+export const PROOF_ASK = 'Every line has a proof or a reason; a line with neither is refused. Ask three questions of each line, in this order. '
+  + '(1) Does it need a proof? Could the claim still be false after its tickets merged and passed their tests and review? If not, it gets a reason and no proof: one short sentence that names what settles it (a test, the design review, a file the change adds, the owner\'s pick). '
+  + 'A screen that matches its design, a feature its tests cover, a one-time move or clean-up, a release or a hand-over needs no proof. A line needs one when only live use can show it: real cases, a value in a live system, a thing a person must do, or a state that can come back or break later. '
+  + '(2) What live thing can code count? Count real cases or things left, as they happen: messages sent, updates installed, old repositories still open. When nothing records the cases yet, a ticket of the line writes one record for each case, and the proof counts the records and reads 0 until then. '
+  + '(3) Only when nothing can be counted, ask a yes or no question of a judged-text source once a day, {"type":"clock","every":1,"unit":"days"}, or on an event. A clock faster than a day holds a judged-text proof until its tickets are done. A time window comes last. '
   + 'A proof is a JSON record, never text in a line: '
   + '{"target":"yes" or {"comparison":"=|!=|<|<=|>|>=","number":<n>,"unit":"<count|percent|seconds|minutes|hours|days|bytes|dollars>"},'
   + '"window":null,"trigger":{...},"source":{"type":"<type>",...its fields},"readOn":"anywhere" or "<machine>"}. '
-  + 'One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why it must hold that long>"}, '
-  + 'only when the claim must keep holding, and always with its reason. '
-  + 'Prefer an event trigger when the engine hears the change, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
-  + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof); '
-  + 'use a clock, {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"} or {"type":"clock","at":"HH:MM","day":"<weekday, optional>"}, only when nothing announces it. '
+  + 'A person reads it on a card: "Goal: <number> <measure>", then one cell for each check with the number it read. So the number each check reads is the very thing "measure" names. Count one kind of thing: never add different faults into one number, and never print 0 or 1 for a yes or no. '
+  + 'Prefer a count that moves (files left, machines ready, steps that work) to "yes", which shows no progress. Never set a target that is always true, such as 0 or more. '
+  + 'A claim that something never goes wrong is met by 50 real cases in a row with no fault: the command prints how many of the newest cases in a row were clean, with the target >= 50. When live cases are few, it replays recorded ones. '
+  + 'Count cases, not time. One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why no case can be counted>"}, '
+  + 'only when no case can be counted, as short as the claim allows, and never beside a command that already looks back over hours or days. '
+  + 'A proof measures from the day it is filed and never waits for a merge, a ticket or a release: before the work lands it reads the low number that is true now. '
+  + 'For a source code reads, use a clock of every 15 minutes or faster, or every hour when it calls GitHub (every proof and build shares one GitHub limit), {"type":"clock","every":<n>,"unit":"<minutes|hours|days>"}: code reads it, so it costs nothing. '
+  + 'Use an event trigger, {"type":"event","event":"<ticket-done|pr-merged|ci-finished|release-published|run-ended|report-landed>"} '
+  + '(or {"type":"event","event":"proof-met","line":"<line key>"} to wait for another line\'s proof), only for a judged-text source. '
+  + 'A proof never checks that a ticket closed. '
   + 'A proof that watches a live limit (free disk, memory, CPU, a queue that must stay under a bound) is a command source whose command prints only that number, with a number target and a clock of every 10 minutes or faster, {"type":"clock","every":5,"unit":"minutes"}, and a window with its reason when the limit must keep holding: on "engine Mac" the engine runs that command itself, with no model, so a fast clock costs nothing. '
   + 'The source types and their fields: pull-request (repo, number), ci-check (repo, workflow, branch), github-query (repo or owner, query: owner names a user or organisation for a search with no repository), web-page (url, read), '
   + 'file (path, read), command (command, read), board-query (query), metric (provider, name), judged-text (text, question, evidence). '
   + 'A judged-text source also gives "evidence": 1 to 5 typed sources, each with its fields and a selector, that code reads and fingerprints; an agent reads the question only when the fingerprint changed, so evidence code cannot read is refused. A file or command in it needs readOn "engine Mac". '
   + 'Every source except judged-text also gives "select", the selector code reads it by, so no model session reads it: number (a command that prints one number), field:<path> (a JSON field of what the source gives; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match); a proof with no selector is refused, and judged-text is only for what no selector can read. '
-  + 'Add "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
+  + 'Give "measure", at most 120 characters of plain words a person reads after "Goal:" without the line or the source. For a number target it follows the number ("emails sent to other people without your approval"); for "yes" it is the whole claim ("one fixed address opens any page with real data"). Name the thing and whom it touches, never a file, endpoint or ticket id, and never the number, the window or how often it is checked. '
   + 'A file or command source is read on a named machine of the engine\'s settings; every other source is read "anywhere". '
-  + 'For example {"target":"yes","window":null,"trigger":{"type":"event","event":"pr-merged"},"source":{"type":"pull-request","repo":"web","number":12,"select":"field:merged"},"readOn":"anywhere"}. '
+  + 'For example {"target":{"comparison":">=","number":50,"unit":"count"},"window":null,"trigger":{"type":"clock","every":15,"unit":"minutes"},"source":{"type":"command","command":"clean-pushes --in-a-row","read":"the newest pushes in a row with no leak","select":"number"},"readOn":"engine Mac","measure":"pushes in a row leak nothing private"}. '
   + 'A proof with a missing field, a source whose fields are not filled, a machine the engine does not know, or a window with no reason is refused.';
 
 // The faults of proofFaults as one sentence: "window.reason: missing: a window always gives its reason; readOn: ...".

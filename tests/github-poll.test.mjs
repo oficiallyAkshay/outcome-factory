@@ -1,10 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { githubPoll, watched } from '../src/github-poll.mjs';
 import { scratch } from '../src/proof-scenarios.mjs';
 import { tellStuckProofs } from '../src/proof-schedule.mjs';
 import { githubHook } from '../adapters/github.mjs';
-import { runCanary, runLiveCanary, canaryAfterUpdate, canaryLines } from '../src/proof-canary.mjs';
+import { kernelOn } from './fake-gh.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const on = (event, repo) => ({ target: 'yes', window: null, trigger: { type: 'event', event },
@@ -33,9 +36,11 @@ function github() {
   return { of, fetch, asked, pageSize,
     release: (name, id) => of(name).releases.push({ id, tag_name: `v${id}`, published_at: iso() }),
     merge: (name, number, branch) => of(name).pulls.push({ number, merged_at: iso(), head: { ref: branch } }),
-    run: (name, id, branch) => of(name).runs.push({ id, name: 'canary', path: '.github/workflows/canary.yml', head_branch: branch, updated_at: iso(), conclusion: 'success' }) };
+    run: (name, id, branch) => of(name).runs.push({ id, name: 'ci', path: '.github/workflows/ci.yml', head_branch: branch, updated_at: iso(), conclusion: 'success' }) };
 }
-const poller = gh => db => githubPoll(db, { fetch: gh.fetch, token: async () => 't' });
+// Each poll has a kernel of its own, so no kept answer passes from one test to another.
+const polls = (db, fetch, { lend, now, ...o } = {}) => githubPoll(db, { kernel: kernelOn(fetch, { lend }), ...(now && { now }), ...o });
+const poller = gh => db => polls(db, gh.fetch);
 
 test('a release wakes only the proofs of its repository, once, and an unchanged list answers 304', async () => {
   const gh = github(), read = [];
@@ -92,15 +97,15 @@ test('a poll follows the next page of CI runs while the oldest run is newer than
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
   await w.pass();
   for (let id = 1; id <= 4; id++) gh.run('o/a', id, 'main');
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   assert.equal(await p.pass(), 4);
-  assert.deepEqual(gh.asked.map(a => a.page), [1, 2]);
+  assert.deepEqual(gh.asked.map(a => a.page), [1, 2, 3], 'a full page asks for the next; the empty one ends it');
   // The cap: more newer pages than MAX_PAGES say so in the log.
   gh.of('o/a').runs.length = 0;
   for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
   const w2 = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w2.pass();
-  const q = githubPoll(w2.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const q = polls(w2.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   assert.equal(await q.pass(), 10);
   assert.ok(said.some(t => /stopped at 5 pages/.test(t)));
   assert.equal(w2.db.alarms().filter(a => a.key === 'ghpoll:short:o/a ci-finished').length, 1, 'one alarm for the list that stopped short');
@@ -113,7 +118,7 @@ test('a read pages back only to the last full read, and the short-read alarm cle
   gh.pageSize.set('o/a', 2);
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w.pass();
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   // Every item is newer than since, so the first read pages to the cap and alarms.
   for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
   await p.pass();
@@ -141,7 +146,7 @@ test('a list that stopped at the page cap goes on from where it stopped until it
   gh.pageSize.set('o/a', 2);
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w.pass();
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   // 24 runs newer than since, the newest first: the first cycle reads 5 pages of 2 and stops short.
   for (let id = 1; id <= 24; id++) gh.run('o/a', id, 'main');
   gh.of('o/a').runs.forEach((r, i) => { r.updated_at = new Date(Date.now() + (24 - i) * 5 * MIN).toISOString(); });
@@ -169,33 +174,6 @@ test('a run that arrived by the webhook is not stored again by the poll', async 
   const hooked = githubHook().event({ action: 'completed', repository: { full_name: 'o/a' }, workflow_run: gh.of('o/a').runs[0] }, { headers: { 'x-github-event': 'workflow_run' } });
   assert.ok(w.db.addEvent(hooked));
   assert.equal(await poller(gh)(w.db).pass(), 0);
-  w.db.close();
-});
-
-test('the canary runs once for each engine version, parks its outcome and alarms on a failed line', async () => {
-  const w = scratch({ lines: ['A releases [a]'], proofs: {}, read: () => ({ value: 1 }) }), ran = [];
-  let mode = 'off';
-  const go = version => canaryAfterUpdate(w.db, { repo: 'o/t' }, version, { api: async () => ({ lanes: [{ id: 'OF-System', mode }] }), repoName: 't',
-    run: async (repo, o) => { ran.push([version, o.restart]); return [{ name: 'release published', ok: false }]; } });
-  assert.equal(await go('1'), 'skipped', 'a stream that is off is recorded as a skip');
-  assert.equal(w.db.kv('proofcanary:version'), null, 'and tried again later');
-  mode = 'live';
-  assert.match(await go('1'), /release published/);
-  assert.equal(await go('1'), null);
-  assert.deepEqual(ran, [['1', false]]);
-  assert.equal(JSON.parse(w.db.kv('proofcanary:last')).ok, false);
-  assert.ok(w.db.alarms().some(a => a.key === 'proof-canary'));
-  w.db.close();
-});
-
-test('a passing canary run writes proofcanary:last with the version, the time and each wake type\'s result', async () => {
-  const w = scratch({ lines: ['A releases [a]'], proofs: {}, read: () => ({ value: 1 }) });
-  const res = await canaryAfterUpdate(w.db, { repo: 'o/t' }, '2', { api: async () => ({ lanes: [{ id: 'OF-System', mode: 'live' }] }), repoName: 't', now: () => Date.parse('2026-12-23T10:00:00Z'),
-    run: async () => [{ name: 'ticket done', ok: true, readings: 1, seconds: 4 }, { name: 'release published', ok: true, readings: 1, seconds: 9 }, { name: 'stream off', ok: false, skipped: true, readings: 0, seconds: null }] });
-  assert.equal(res, null);
-  assert.deepEqual(JSON.parse(w.db.kv('proofcanary:last')), { version: '2', at: '2026-12-23T10:00:00.000Z', ok: true, error: null,
-    results: [{ name: 'ticket done', result: 'pass', readings: 1, seconds: 4 }, { name: 'release published', result: 'pass', readings: 1, seconds: 9 }, { name: 'stream off', result: 'skip', readings: 0, seconds: null }] });
-  assert.ok(!w.db.alarms().some(a => a.key === 'proof-canary'));
   w.db.close();
 });
 
@@ -267,75 +245,31 @@ test('a stuck-proof alarm whose text changes updates in place and records no rec
   w.db.close();
 });
 
-test('the canary passes against a fake GitHub', { timeout: 120_000 }, async () => {
-  const gh = github();
-  let id = 0;
-  const side = { ready: async () => 'main', merge: async ticket => { gh.merge('o/c', ++id, `of/${ticket}`); gh.run('o/c', id, 'main'); return id; }, release: async () => gh.release('o/c', ++id) };
-  const results = await runCanary('o/c', { github: side, poll: poller(gh), every: 50, limit: 20_000 });
-  assert.equal(canaryLines(results).at(-1), 'yes', canaryLines(results).join('\n'));
+test('a stuck-proof alarm stays up while its stream is paused and records no recovery', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db);
+  const text = w.db.alarms().find(a => a.key === 'proofs-stuck').text;
+  tellStuckProofs(w.db, w.db.now(), { paused: () => true });
+  const row = w.db.alarms().find(a => a.key === 'proofs-stuck');
+  assert.equal(row.text, text);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), []);
+  w.db.close();
 });
 
-test('the live canary files one outcome and one build ticket, and reads one reading for each wake type', async () => {
-  let t = 1_000_000, mode = 'live', off = [];
-  const lines = new Map(), calls = [];
-  const read = n => { if (!lines.has(n)) lines.set(n, []); lines.get(n).push({ value: 1, made: t }); };
-  const github = { ready: async () => 'main', mergedAt: async () => t, release: async () => { if (lines.has(100)) (mode === 'off' ? off.push({ skipped: 'stream paused' }) : read(9)); } };
-  const api = async (method, path, body) => {
-    calls.push(`${method} ${path}`);
-    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
-    if (path === '/api/goals') { assert.equal(body.stream, 'OF-System'); return { id: 'OF-1' }; }
-    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); return { receipt: { rows: [{ row: 'outcome', id: 'OF-1' }, { row: 'ticket', id: 'OF-2' }] } }; }
-    if (path.endsWith('/proof') && method === 'GET') { const n = Number(path.split('/')[5]); return { checkIns: n === 9 ? [...off, ...lines.get(9) ?? []] : lines.get(n) ?? [] }; }
-    if (path.endsWith('/proof')) { lines.set(100, true); return {}; }
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
-    if (path.startsWith('/api/runs')) return [];
-    if (path.startsWith('/api/lanes/')) { mode = body.mode; if (mode === 'live' && off.length) read(9); }
-    return {};
-  };
-  const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
-  assert.equal(canaryLines(results).at(-1), 'yes', canaryLines(results).join('\n'));
-  assert.equal(results.length, 9);
-  assert.ok(calls.includes('POST /api/engine/restart'));
-  assert.equal(mode, 'live');
-});
-
-test('a live canary that fails part way puts its test outcome in Backlog', async () => {
-  const calls = [];
-  const api = async (method, path, body) => {
-    calls.push([method, path, body]);
-    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
-    if (path === '/api/goals') return { id: 'OF-1' };
-    if (path === '/api/filing') return { faults: ['the tracker is down'] };
-    return {};
-  };
-  const github = { ready: async () => 'main', release: async () => ({}) };
-  await assert.rejects(runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, sleep: async () => {} }), /build ticket was not filed/);
-  assert.deepEqual(calls.filter(([m, p]) => m === 'PUT' && p.endsWith('/sign')), [['PUT', '/api/tickets/OF-1/sign', { signed: true }]]);
-});
-
-test('a live canary delay runs from the source event to when the engine stored the reading', async () => {
-  let t = 1_000_000;
-  const PUBLISHED = 500_000, STORED = PUBLISHED + 53_000;
-  const lines = new Map();
-  const read = (n, made = t, got = t) => lines.set(n, [{ value: 1, made, got }]);
-  const github = { ready: async () => 'main', mergedAt: async () => t, release: async () => ({ published_at: new Date(PUBLISHED).toISOString() }) };
-  const api = async (method, path) => {
-    if (path === '/api/lanes') return { lanes: [{ id: 'OF-System', mode: 'live' }] };
-    if (path === '/api/goals') return { id: 'OF-1' };
-    // The reader gives the release's own time as `made`; the engine stored the reading 53 s after the release.
-    if (path === '/api/filing') { for (let n = 1; n <= 8; n++) read(n); read(7, PUBLISHED, STORED); return { receipt: { rows: [{ row: 'ticket', id: 'OF-2' }] } }; }
-    if (path.endsWith('/proof') && method === 'GET') return { checkIns: lines.get(Number(path.split('/')[5])) ?? [] };
-    if (path === '/api/tickets/OF-2') return { runs: [{ state: 'done', ended: t }] };
-    if (path.startsWith('/api/runs')) return [{ state: 'running', lane: 'OF-System', ticket: 'OF-9' }];
-    return {};
-  };
-  const results = await runLiveCanary('o/c', { api, repoName: 'c', github, every: 1, now: () => (t += 1), sleep: async () => {} });
-  assert.equal(results.find(r => r.name === 'release published').seconds, 53);
+test('a paused stream raises no new stuck-proof alarm', async () => {
+  const w = scratch({ proofs: { 1: on('report-landed', 'o/a') }, read: () => ({ value: 0 }) });
+  await w.pass();
+  w.clock.now += 3 * DAY;
+  tellStuckProofs(w.db, w.db.now(), { paused: () => true });
+  assert.equal(w.db.alarms().find(a => a.key === 'proofs-stuck'), undefined);
+  w.db.close();
 });
 
 test('the runs of a push are read for each repository with a required check, with no proof waiting: one page, each run and each rerun once', async () => {
   const gh = github(), w = scratch({ lines: ['A line [a]'], proofs: {}, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b' } }) });
+  const p = polls(w.db, gh.fetch, { repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b' } }) });
   const finished = () => w.db.pendingEvents().filter(e => e.type === 'check.finished').map(e => [e.payload.repo, e.payload.run, e.payload.attempt]);
   gh.run('o/a', 1, 'main'); gh.run('o/b', 2, 'main');
   assert.equal(await p.pass(), 1);
@@ -359,7 +293,7 @@ test('with no webhook, the poll of a red repository lists the culprit workflow r
     const runs = culprit ? [{ id: 9, name: 'culprit', display_title: 'culprit of c1', head_branch: 'main', updated_at: iso, conclusion: 'success' }, { id: 8, name: 'other', updated_at: iso, conclusion: 'success' }] : [];
     return new Response(JSON.stringify({ workflow_runs: runs }), { headers: { 'x-ratelimit-remaining': '4000' } });
   };
-  const p = githubPoll(w.db, { fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
+  const p = polls(w.db, fetch, { repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
   const listed = repo => urls.filter(u => u.includes(`repos/${repo}/`) && u.includes('event=workflow_run'));
   w.db.kv('mainred:o/a', JSON.stringify({ red: true, sha: 'c1' }));
   await p.pass();
@@ -399,7 +333,7 @@ test('a lent sign-in with 100 calls left does not stop the lists, and the next r
   const g = byToken({ lentA: 100 }), spent = [];
   const queue = ['lentA', 'lentB'];
   const lend = async () => { const token = queue[0]; return { token, spent: () => { spent.push(token); queue.shift(); }, low: () => {} }; };
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
+  const p = polls(w.db, g.fetch, { lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
   await p.pass();
   await p.pass();
   assert.deepEqual(spent, ['lentA'], 'the pool is told the sign-in is spent');
@@ -413,27 +347,109 @@ test('a request that never answers ends at its time limit and the next pass runs
   const w = waiting('o/a', 'release-published');
   await w.pass();
   const hang = new Set(['login']), g = byToken({}, hang);
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', requestMs: 20 });
-  await assert.rejects(p.pass(), e => e.timedOut && /no answer/.test(e.message));
+  const p = polls(w.db, g.fetch, { requestMs: 20 });
+  await assert.rejects(p.pass(), e => e.timedOut && /no answer|timed out/.test(e.message));
   hang.clear();
   await p.pass();
   assert.equal(g.used.length, 2, 'the second pass made its request');
   w.db.close();
 });
 
-test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+test('a spent limit raises no silent alarm, however long it lasts', async () => {
   const w = waiting('o/a', 'release-published');
   await w.pass();
   let t = Date.now();
   const g = byToken({ login: 100 });
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', now: () => t });
-  await p.pass(); // answered: the login has 100 left and holds its own reads
+  const p = polls(w.db, g.fetch, { now: () => t });
+  await p.pass(); // answered: the login has 100 left, so the kernel holds its next reads
+  t += MIN;
+  await p.pass(); // the spent limit waits and is no failure
   t += 6 * MIN;
   await p.pass();
+  assert.ok(!w.db.alarms().some(a => a.key === 'ghpoll:silent'), 'no alarm is raised');
+  assert.equal(g.used.length, 1, 'no call is made while the limit is spent');
+  w.db.close();
+});
+
+test('a poll with no answer for over 5 minutes raises an alarm that names the cause', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const p = polls(w.db, async () => { throw new Error('socket closed'); }, { now: () => t });
+  await assert.rejects(p.pass());
+  t += 6 * MIN;
+  await assert.rejects(p.pass());
   const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
   assert.ok(alarm, 'an alarm is raised');
-  assert.match(alarm.text, /no answer for \d+ minutes: the login sign-in held by its allowance; it starts again/);
-  await p.pass();
-  assert.equal(g.used.length, 2, 'the poll read again after the restart');
+  assert.match(alarm.text, /no answer for \d+ minutes: the last failure was: .*socket closed.*; it keeps asking/);
+  w.db.close();
+});
+
+// Recorded GitHub answers on a fake GitHub: every wake a proof waits for, with no network and no agent.
+test('a merged pull request, a finished CI run and a release wake their proofs once each, and a list read again whole wakes nothing twice', async () => {
+  for (const [trigger, arrive] of [['pr-merged', gh => gh.merge('o/a', 5, 'of/G-s1')], ['ci-finished', gh => gh.run('o/a', 6, 'main')], ['release-published', gh => gh.release('o/a', 7)]]) {
+    const gh = github(), ci = trigger === 'ci-finished', seen = [];
+    // A CI proof is a ci-check, read by its selector: a finished run of its workflow wakes it (src/proof-schedule.mjs).
+    const proof = ci ? { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'event', event: trigger }, readOn: 'anywhere',
+      source: { type: 'ci-check', repo: 'o/a', workflow: 'ci.yml', branch: 'main', select: 'field:workflow_runs.0.conclusion=success' } } : on(trigger, 'o/a');
+    const w = scratch({ lines: ['A line [a]'], proofs: { 1: proof }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } },
+      ...(ci && { proofRead: { slug: n => n, gh: async () => { seen.push(1); return '{"workflow_runs":[{"conclusion":"failure"}]}'; } } }) });
+    const p = poller(gh)(w.db), readings = () => (ci ? seen.length : w.reads().length);
+    await w.pass();
+    await p.pass(); await w.pass();
+    assert.equal(readings(), 0, `${trigger}: nothing happened yet`);
+    arrive(gh);
+    await p.pass(); await w.pass();
+    assert.equal(readings(), 1, `${trigger}: the event woke its proof once`);
+    for (const k of w.db.kvKeys('ghpoll:').filter(k => k !== 'ghpoll:repos')) w.db.kvDelete(k);
+    await p.pass(); await w.pass(); await p.pass(); await w.pass();
+    assert.equal(readings(), 1, `${trigger}: the same event read again is not a second reading`);
+    w.db.close();
+  }
+});
+
+test('a poll event of a stream that is off survives an engine restart and is read once when the stream turns on', async () => {
+  const gh = github(), file = join(mkdtempSync(join(tmpdir(), 'of-poll-')), 'work.db'), clock = { get now() { return Date.now(); } };
+  const make = slots => scratch({ lines: ['A line [a]'], proofs: { 1: on('release-published', 'o/a') }, read: () => ({ value: 1 }), slots, clock, file });
+  let w = make(0);
+  await w.pass();
+  gh.release('o/a', 1);
+  await poller(gh)(w.db).pass(); await w.pass();
+  assert.equal(w.reads().length, 0);
+  w.db.close();
+  w = make(2);
+  const p = poller(gh)(w.db);
+  await w.pass(); await p.pass(); await w.pass(); await w.pass();
+  assert.equal(w.reads().length, 1, 'read once after the restart');
+  await p.pass(); await w.pass();
+  assert.equal(w.reads().length, 1);
+  w.db.close();
+});
+
+test('a change another reader saw first still reaches the poll, though GitHub then answers it 304', async () => {
+  const gh = github(), w = waiting('o/a', 'release-published');
+  await w.pass();
+  const kernel = kernelOn(gh.fetch), p = githubPoll(w.db, { kernel });
+  assert.equal(await p.pass(), 0);
+  gh.release('o/a', 3);
+  const other = await kernel.get('repos/o/a/releases?per_page=100');
+  assert.equal(other.changed, true);
+  gh.asked.length = 0;
+  assert.equal(await p.pass(), 1, 'the poll had not handled this answer');
+  assert.deepEqual(gh.asked.map(a => a.status), [304], 'GitHub said not modified to the poll');
+  assert.equal(await p.pass(), 0, 'handled once');
+  w.db.close();
+});
+
+test('a read whose events could not be stored is handled again, though GitHub then answers it 304', async () => {
+  const gh = github(), w = waiting('o/a', 'release-published');
+  await w.pass();
+  const p = poller(gh)(w.db);
+  gh.release('o/a', 4);
+  const tx = w.db.tx;
+  w.db.tx = () => { throw new Error('the database is locked'); };
+  await assert.rejects(p.pass(), /locked/);
+  w.db.tx = tx;
+  assert.equal(await p.pass(), 1);
   w.db.close();
 });

@@ -1,0 +1,1 @@
+When heat must stop a running build, it now stops the ticket with the fewest heat stops in the last hour first, so one ticket no longer takes every stop. A heat alarm for a ticket now recovers once fewer than 3 of its stops are left in the hour, and a new burst raises it again.

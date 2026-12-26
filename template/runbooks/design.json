@@ -1,0 +1,10 @@
+{ "id": "design", "description": "Design work as steps: the brief, the drawing, a review by a fresh agent, then the question. The engine refuses a look question until the brief, the reference board and a passed review of exactly its pictures are held.",
+  "steps": [
+    { "id": "brief", "label": "Writing the design brief", "kind": "agent", "index": "index/design-brief.md", "retries": 1 },
+    { "id": "draw", "label": "Drawing the look", "kind": "agent", "index": "index/design-draw.md", "retries": 1 },
+    { "id": "review", "label": "Reviewing the drawing", "kind": "agent", "index": "index/design-review.md", "retries": 1, "description": "A fresh session: it does not follow the drawing step's session." },
+    { "id": "seal", "label": "Sealing the reviewed pictures", "kind": "code", "run": "design.seal", "onFail": "draw", "maxRedo": 9,
+      "description": "A review that did not pass, or did not cover each picture, goes back to the drawing; after three failed reviews of one direction it is dropped and a new idea is drawn." },
+    { "id": "ask", "label": "Asking the owner", "kind": "agent", "index": "index/design-ask.md", "retries": 1 },
+    { "id": "report", "label": "Writing the report", "kind": "code", "run": "tracker.comment" }
+  ] }

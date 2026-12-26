@@ -82,6 +82,7 @@ export function mergeCauses(db) {
   for (const t of db.openQuestionIds()) {
     const q = db.openQuestion(t), c = q && causeFor(db, t, q);
     if (!c?.key) continue;
+    if (!storedCause(db, t, q)) db.kv(`cause:${t}:${q.round}`, JSON.stringify(c)); // an older lone question stores its cause too, once; its text stays
     const k = JSON.stringify([c.kind, c.key, classOfBody(q.body), labelsOf(q.body?.choices)]);
     (groups.get(k) ?? groups.set(k, []).get(k)).push({ t, q, c });
   }

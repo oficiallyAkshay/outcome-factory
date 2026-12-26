@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { writeReasons } from '../src/proof-write.mjs';
 import { ENGINE_MACHINE } from '../src/proof-typed.mjs';
-import { judgedNumbers } from '../src/proof-check.mjs';
+import { judgedNumbers, noEvidence } from '../src/proof-check.mjs';
 
 const trig = { type: 'clock', every: 5, unit: 'minutes' };
 const num = { comparison: '<', number: 3, unit: 'count' };
@@ -54,4 +54,15 @@ test('converted: a code reading of any typed source counts by its source, never 
   const r = judgedNumbers(db);
   assert.deepEqual(r.rows.map(x => x.line), [2, 4], 'line 1 and the suffixed command line have a code reading of the current source; line 2 read another source');
   assert.deepEqual(r.rows[0], { outcome: 'G', line: 2, part: 'converted', type: 'github-query' });
+});
+
+test('no evidence: a judged proof with the target yes and no evidence counts; one with evidence, a number target or a closed line does not', () => {
+  const ev = [{ type: 'command', command: 'echo 2', read: 'the number', select: 'number' }];
+  const db = board([judged('yes'), judged('yes', { source: { type: 'judged-text', text: 't', question: 'q?', evidence: ev } }), judged(num), cmd, judged('yes')]);
+  db.judgeLines('G', null, [{ line: 5, state: 'not met', value: null, evidence: 'x' }]);
+  const r = noEvidence(db);
+  assert.deepEqual(r.rows, [{ outcome: 'G', line: 1, hold: false }]);
+  assert.equal(r.total, 1);
+  writeReasons(db, 'G', [{ line: 1, reason: 'No evidence source can show this.' }], ['Line 1']);
+  assert.equal(noEvidence(db).total, 0, 'a reason that names the evidence lists it as an exception');
 });

@@ -126,8 +126,8 @@ test('each edit is recorded on the line: who, when and what changed', async t =>
   ]);
   assert.deepEqual(card.typedProof.lock, { locked: false, waitsFor: 0 });
   w.db.upsertTicket({ id: 'B', source: 's', parent: 'G', job: 'build', intent: 'open', title: 'Build it', line: 1 });
-  assert.deepEqual((await w.card()).typedProof.lock, { locked: true, waitsFor: 1 }, 'the lock with its ticket count');
-  assert.equal((await w.card()).typedProof.state, 'locked');
+  assert.deepEqual((await w.card()).typedProof.lock, { locked: false, waitsFor: 1 }, 'the open ticket count; a typed source is read through it');
+  assert.equal((await w.card()).typedProof.state, 'waiting');
   w.db.upsertTicket({ id: 'G', source: 's', body: `${BODY}\n- A third line` });
   assert.equal(w.db.lines('G')[0].edits.length, 2, 'a read of the text keeps the edits');
 });

@@ -95,7 +95,7 @@ test('an audit that is sent back for an undone part and gives a new list keeps t
   assert.deepEqual(db.openQuestion('A').body.picks.map(p => p.key), [...FIRST, ...OTHERS].map(f => f.key), 'the 3 of the first list and the 7 new ones');
   assert.match(db.openQuestion('A').body.picks[1].text, /step 2 is slow/, 'a finding of the first list keeps its first form');
   const text = undoneBack(db);
-  assert.match(text, /as open: "The second page is not checked"/);
+  assert.match(text, /leaves open: "The second page is not checked"/);
   assert.match(text, /The engine holds the 3 findings you gave: slow-step-1; slow-step-2; slow-step-3\./, 'the send-back names what is held');
   assert.doesNotMatch(text, /\{"key"/, 'and sends no list');
   assert.match(db.entries('A', 'note').find(x => x.key.startsWith('pick-kept:')).body.text, /left out 3 of the 3 findings held/);
