@@ -742,6 +742,33 @@ let writes = 0;
 
 // check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
 export const CACHE_KIB = job => (job ? -2_048 : -16_384); // page cache of one connection, in KiB (negative = KiB): a job reads little, serve rereads the same hot pages
+// How much of the file serve reads as mapped memory. SQLite drops a connection's page cache each time another process writes, and jobs write
+// all the time, so a larger page cache gave nothing on a live board. Mapped pages stay, and the system takes them back when it needs room.
+export const MAP_BYTES = job => (job ? 0 : 4 * 2 ** 30);
+
+// node:sqlite gives each row as an object with no prototype, which V8 keeps as a slow hash table: a copy of one takes 10 to 80 times as long
+// as of a plain object. So a SELECT's rows are read as arrays and built here as plain objects, by one function for each list of columns.
+const makers = new Map();
+const makerOf = cols => {
+  const key = JSON.stringify(cols);
+  if (!makers.has(key)) { if (makers.size > 1000) makers.clear(); makers.set(key, new Function('r', `return {${cols.map((c, i) => `${JSON.stringify(c)}:r[${i}]`).join(',')}}`)); }
+  return makers.get(key);
+};
+export function plainRows(p) {
+  p.setReturnArrays(true);
+  let make, width = -1;
+  const row = r => {
+    if (r === undefined) return r;
+    if (r.length !== width) { make = makerOf(p.columns().map(c => c.name)); width = r.length; } // the first row, or a table that got a column
+    return make(r);
+  };
+  const [get, all, iterate] = ['get', 'all', 'iterate'].map(k => p[k].bind(p));
+  p.get = (...a) => row(get(...a));
+  p.all = (...a) => { const rows = all(...a); for (let i = 0; i < rows.length; i++) rows[i] = row(rows[i]); return rows; };
+  p.iterate = function* (...a) { for (const r of iterate(...a)) yield row(r); };
+  return p;
+}
+
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -763,10 +790,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     throw e;
   }
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
-  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}`);
+  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}; PRAGMA mmap_size=${MAP_BYTES(job)}`);
   let ticketsCache = null, tracker;
-  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`);
-  const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
+  const endedMarks = plainRows(db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`));
+  const ticketsAfter = plainRows(db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?'));
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = { ...t }; for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -792,7 +819,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   db.prepare = sql => {
     const p = prepare(sql);
     if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return f(...a); } finally { writes++; } }; }
-    return p;
+    return /^\s*SELECT\b/i.test(sql) ? plainRows(p) : p;
   };
   const stampRows = db.prepare('SELECT tbl, n FROM stamps');
   const TABLES = new Set(stampRows.all().map(r => r.tbl)), ANY = '';
@@ -908,10 +935,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const openByTicket = () => memo('openBy', ASKS, () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
     const deps = depsOf(sql);
-    // A row comes from node:sqlite with no prototype, which the JavaScript engine keeps as a slow hash table: each copy of one took ten
-    // times as long as of a plain object, and copies were over a quarter of the engine's work on a live board. So the kept row is made
-    // plain once.
-    const plain = r => r && Object.freeze({ ...r });
+    const keep = r => r && Object.freeze(r);
     const copy = r => r && { ...r };
     const take = (how, a) => {
       if (a.some(x => x !== null && typeof x === 'object')) return p[how](...a); // named or binary values: read as asked
@@ -920,7 +944,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
       let e = view.rows.get(sql);
       if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
-      if (!e.rows.has(key)) { const v = p[how](...a); e.rows.set(key, how === 'all' ? v.map(plain) : plain(v)); view.n++; }
+      if (!e.rows.has(key)) { const v = p[how](...a); e.rows.set(key, how === 'all' ? v.map(keep) : keep(v)); view.n++; }
       return e.rows.get(key);
     };
     // one and rows: the kept rows themselves, frozen, with no copy (api.shared).
