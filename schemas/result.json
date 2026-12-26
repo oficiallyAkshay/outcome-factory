@@ -27,6 +27,7 @@
  "noChange":{"type":"boolean"},
  "commit":{"type":["string","null"],"description":"A step on another machine: the id of the last commit it made, or null when it made none (adapters/agent/remote.mjs)."},
  "conflict":{"type":["string","null"],"description":"A step on another machine whose commits conflict with its branch, which moved while it ran: the conflicting files, the branch and both commits (adapters/agent/remote.mjs)."},
+ "faultTest":{"type":"object","required":["file","name"],"properties":{"file":{"type":"string","minLength":1},"name":{"type":"string","minLength":1}},"description":"A fault fix's result: the test that reproduces the cause and passes, in a file the change holds."},
  "prKind":{"type":"string","enum":["feature","fix"]},
  "title":{"type":"string"},
  "note":{"type":"string","maxLength":300},
