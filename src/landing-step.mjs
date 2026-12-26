@@ -10,6 +10,14 @@ export const landsLater = (runbook, step) => {
 export const heldFile = settings => `${settings}.held`;
 export const LAND_MARK = 'Land the work yourself';
 export const LAND_END = 'None of this is a question to the owner.';
+// A send-back keeps the landing text as it was that day. Each start puts today's in its place, so a new version reaches the work an older
+// one sent back. Only the last copy of all the texts stays.
+export const currentLanding = (texts, landing) => {
+  if (!landing) return texts;
+  const block = new RegExp(`${LAND_MARK}\\. (?:(?!${LAND_MARK}\\. )[\\s\\S])*?${LAND_END.replaceAll('.', '\\.')}`, 'g');
+  let left = texts.reduce((n, t) => n + (String(t).match(block)?.length ?? 0), 0);
+  return texts.map(t => String(t).replace(block, () => (--left ? '' : landing)));
+};
 // The least time of a step that lands its work.
 export const LAND_LIMIT_MS = 2 * 60 * 60_000;
 // A step that only lands what an earlier step built: its result is no build of its own. When that step (its `session`) ended while its
