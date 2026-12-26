@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import { exec } from './lib.mjs';
 
-export const cellVersion = (root = new URL('..', import.meta.url)) => Number(fs.readFileSync(new URL('VERSION', root), 'utf8').trim());
+export const cellVersion = (root = new URL('..', import.meta.url)) => fs.readFileSync(new URL('VERSION', root), 'utf8').trim();
 export const toolList = (root = new URL('..', import.meta.url)) => JSON.parse(fs.readFileSync(new URL('tools.json', root), 'utf8'));
 
 const first = text => String(text).match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? null;

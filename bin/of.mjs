@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
+import { cleanRepos } from '../src/git-cleanup.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
@@ -562,6 +563,7 @@ const commands = {
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
+    const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
@@ -601,6 +603,7 @@ const commands = {
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
+      gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       clonometer: { hours: () => 1, first: 60_000, run: work.track('clonometer', clonometerJob) },

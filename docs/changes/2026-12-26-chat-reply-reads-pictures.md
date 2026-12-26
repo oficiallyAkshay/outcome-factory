@@ -1,0 +1,1 @@
+The question chat reply now says when it read only part of a session, because any cut transcript or step text counts. It reads every step's transcript of each run, sees the question's pictures as images, and labels a run on any place other than `here` as run on another machine.

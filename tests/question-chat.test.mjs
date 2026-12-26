@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { ask, answer, takeNote, answerInstruction } from '../src/questions.mjs';
-import { readChat, sendChat, sessionRead, chatPrompt } from '../src/question-chat.mjs';
+import { readChat, sendChat, sessionRead, chatPrompt, chatImages } from '../src/question-chat.mjs';
 
 const Q = text => ({ text, choices: ['Blue', { label: 'Green', description: 'darker' }], need: { kind: 'ticket' }, suggestion: 'Blue', evidence: ['a test'] });
 const agentSays = (reply = 'It is blue because of the document.') => ({ prompts: [], complete(p) { this.prompts.push(p); return JSON.stringify({ reply }); } });
@@ -140,7 +140,7 @@ test('the reply prompt holds each source with its fact: option, document, sessio
   const p = chatPrompt(db, 'A-1', q, [{ from: 'owner', text: 'Why?' }]);
   assert.match(p, /\[document plan\.md\]\n# Plan\nThe palette has 7 hues/);
   assert.match(p, /\[option 2\] Green: darker/);
-  assert.match(p, /\[session A-1#1, ran on another machine\] transcript, its end:\nThe agent chose blue because the grid is cold/);
+  assert.match(p, /\[session A-1#1\/make, ran on another machine\] transcript, its end:\nThe agent chose blue because the grid is cold/);
   assert.match(p, /Built the blue theme/);
   assert.match(p, /Pictures: shot\.png/);
   assert.match(p, /Round 1: Which colour\? Options: Blue \| Green\. Answer: Blue/);
@@ -166,6 +166,58 @@ test('a long transcript is cut to its newest part and the reply is told it is a 
   assert.match(s.text, /Built the blue theme/);
   const p = chatPrompt(db, 'A-1', db.openQuestion('A-1'), []);
   assert.match(p, /NEWEST/);
+});
+
+test('a cut transcript sets partial, and every step of a run is read, not only the last', () => {
+  const db = board();
+  assert.ok(db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('A-1#1', 'make', { transcript: `${'old '.repeat(2000)}END-MAKE` });
+  db.recordInputs('A-1#1', 'check', { transcript: 'short check log END-CHECK' });
+  db.setStep('A-1#1', 'make', 'done', { result: 'made it' });
+  db.setStep('A-1#1', 'check', 'done', { result: 'checked it' });
+  const s = sessionRead(db, 'A-1');
+  assert.equal(s.partial, true);
+  assert.match(s.text, /END-MAKE/);
+  assert.match(s.text, /END-CHECK/);
+  assert.match(s.text, /made it/);
+  assert.match(s.text, /checked it/);
+  const whole = board();
+  withSession(whole, { transcript: 'a short log' });
+  assert.equal(sessionRead(whole, 'A-1').partial, false);
+});
+
+test('a step text cut at its limit sets partial, and a run placed on a burst cell is labelled as another machine', () => {
+  const db = board();
+  withSession(db, { result: 'r'.repeat(900) });
+  assert.equal(sessionRead(db, 'A-1').partial, true);
+  const far = board();
+  withSession(far);
+  far.kv('place:A-1#1', 'burst:cell-1');
+  assert.match(sessionRead(far, 'A-1').text, /ran on another machine/);
+  const here = board();
+  withSession(here);
+  here.kv('place:A-1#1', 'here');
+  assert.doesNotMatch(sessionRead(here, 'A-1').text, /another machine/);
+});
+
+test('the question pictures reach the reply agent as images, and only then', async () => {
+  const db = board();
+  const png = Buffer.from('89504e470d0a1a0a', 'hex');
+  const a = db.putBlob(png, 'image/png'), b = db.putBlob(Buffer.from('89504e470d0a1a0b', 'hex'), 'image/png');
+  const q = db.openQuestion('A-1');
+  q.body.attachments = [{ hash: a, name: 'shot.png', type: 'image/png' }];
+  q.body.choices = [{ label: 'Blue', image: 'shot.png' }, { label: 'Green', images: [{ label: 'wide', image: b }] }];
+  const imgs = chatImages(db, q.body);
+  assert.deepEqual(imgs.map(i => [i.type, i.caption]), [['image/png', 'shot.png'], ['image/png', 'Green: wide']]);
+  assert.equal(Buffer.from(imgs[0].data, 'base64').equals(png), true);
+  const calls = [];
+  const agent = { complete(...x) { calls.push(x); return JSON.stringify({ reply: 'ok' }); } };
+  db.addEntry({ ticket: 'A-1', kind: 'chat', round: 1, key: 'x', body: { from: 'owner', text: 'seen' } });
+  const withPics = board();
+  const q2 = withPics.openQuestion('A-1');
+  assert.deepEqual(chatImages(withPics, q2.body), []);
+  await sendChat(withPics, agent, 'A-1', { text: 'hi' });
+  assert.equal(calls[0][1].images, undefined);
 });
 
 test('a reply that arrives after the answer is in the chat and not in the instruction', async () => {

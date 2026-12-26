@@ -361,7 +361,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
           // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
           // Cut at the limit here, the job was cancelled first and the run went back there (live, 2026-12-22).
-          const farGrace = isAway(db, run) ? REMOTE_GRACE + 60_000 : 0;
+          const farGrace = isAway(db, run) || adapters.agent.remoteSlots?.receiver ? REMOTE_GRACE + 60_000 : 0;
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's

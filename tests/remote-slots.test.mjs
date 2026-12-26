@@ -13,7 +13,7 @@ import { needRow, NEED } from '../src/needs.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { jobRepos } from '../adapters/agent/remote.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, DIRECT, RECEIVER, RECEIVER_DOWN, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
 import { farFailed, OUT, dropWrongStays } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
@@ -659,6 +659,87 @@ test('a step placed on a Railway cell with no address, or held by another run, i
       assert.equal(rig.db.kv(`${PLACE}T-1#1`), null, `${name}: the run is placed again`);
     } finally { rig.done(); }
   }
+});
+
+// The job receiver of this machine (remoteSlots.receiver): the run has a local slot and no place mark; the other machine's command would fail.
+const receiverRig = (w, mode, answer, set = {}) => {
+  const rig = agentRig(w, mode, answer, undefined, { cmd: ['false'], receiver: { cmd: w.cmd }, ...set });
+  rig.db.kvDelete(`${PLACE}T-1#1`);
+  return rig;
+};
+
+test('the receiver of this machine: a step of a run in a local slot goes to it, its commits come back, and the slot stays a local one', async () => {
+  const w = world(), rig = receiverRig(w, 'ok');
+  try {
+    const out = await rig.go();
+    assert.equal(out.result, 'added made-there.txt');
+    assert.deepEqual(rig.here, [], 'the engine started no agent itself');
+    assert.ok(existsSync(join(rig.agent.dir({ run: 'T-1#1' }), 'made-there.txt')));
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null);
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a step the engine alone can host is started by the engine', async () => {
+  const cases = {
+    'a need by name': r => r.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'b', labels: ['needs:signed-in-browser'] }),
+    'a run that stays here': r => r.db.kv(`${PLACE}T-1#1`, STAYS),
+    'an earlier failure there': r => r.db.kv(`${DIRECT}T-1#1`, 'it failed'),
+    'a receiver that is down': r => r.db.kv(RECEIVER_DOWN, r.now() + 1000),
+    'a branch to rewrite': r => r.db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'i1', body: { text: 'rebase', rewrites: true } }),
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const w = world(), rig = receiverRig(w, 'ok');
+    try {
+      set(rig);
+      assert.equal((await rig.go()).result, 'ran here', name);
+      assert.equal(w.said().filter(l => l.startsWith('run ')).length, 0, name);
+    } finally { rig.done(); }
+  }
+});
+
+test('the receiver of this machine takes no job: the step goes on here with no try charged, and the other machine is not held', async () => {
+  const w = world(), rig = receiverRig(w, 'closed');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.retryAt, rig.now());
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes runs');
+    assert.equal(Number(rig.db.kv(RECEIVER_DOWN)), rig.now() + 300_000);
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a job that failed is tried next by the engine, and a stop cancels the job there', async () => {
+  let w = world(), rig = receiverRig(w, 'fail');
+  try {
+    assert.match((await rig.go().catch(x => x)).message, /model call failed/);
+    assert.ok(rig.db.kv(`${DIRECT}T-1#1`));
+    assert.equal(rig.db.kv(FAILS), null, 'it counts as no failure of the other machine');
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+  w = world(); rig = receiverRig(w, 'hang');
+  try {
+    const stop = new AbortController();
+    const p = rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's1' }, ticket: rig.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(x => x);
+    assert.ok(await until(() => w.said().some(l => l.startsWith('run '))));
+    await until(() => /job abc12345/.test(JSON.stringify(rig.db.run('T-1#1'))), 2000);
+    stop.abort();
+    assert.ok((await p).aborted);
+    assert.ok(await until(() => w.said().includes('cancel abc12345')));
+    assert.equal(JSON.parse(rig.db.kv('stopped:T-1#1')).cell, RECEIVER);
+    assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null, 'a stop is no fault of the receiver');
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a job that says it needs the signed-in browser goes on here, and nobody is asked', async () => {
+  const w = world(), rig = receiverRig(w, 'browser');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.lacks, true, e.message);
+    assert.deepEqual(needRow(rig.db, 'T-1').needs, ['signed-in-browser']);
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
 });
 
 test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {

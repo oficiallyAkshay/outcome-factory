@@ -226,9 +226,10 @@ test('a Mac settles the way for its installed copy; with no list command it take
 test('the screen refuses a public push with no list, an empty list, or a command that fails or is slow, and says why', async t => {
 	const w = world(t, []), ran = [];
 	const run = (cmd, args, o) => (cmd === '/bin/sh' ? spawnSync(cmd, args, o) : (ran.push(args[0]), { status: 0 }));
-	const push = (command, ask = 'public') => screen({ url: 'https://github.com/example/app.git', lines: `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${'0'.repeat(40)}\n`, use: { cli: import.meta.filename, kind: 'command', command, path: process.env.PATH, home: w.base }, listMs: 300, env: {}, ask: async () => ask, run });
+	const push = (command, ask = 'public', listMs = 30_000) => screen({ url: 'https://github.com/example/app.git', lines: `refs/heads/a ${'a'.repeat(40)} refs/heads/a ${'0'.repeat(40)}\n`, use: { cli: import.meta.filename, kind: 'command', command, path: process.env.PATH, home: w.base }, listMs, env: {}, ask: async () => ask, run });
 	for (const [command, why] of [[undefined, 'is missing on this cell'], ['exit 3', 'failed'], ['true', 'gave an empty list'], ['sleep 5; echo x', 'gave no answer in 0.3 s']]) {
-		for (const seen of ['public', 'unknown']) assert.deepEqual(await push(command, seen), { code: 1, why: `the command for the private list ${why}` });
+		// Only the slow command gets the short limit: on a loaded machine a shell alone can take longer than it.
+		for (const seen of ['public', 'unknown']) assert.deepEqual(await push(command, seen, /^sleep/.test(command) ? 300 : undefined), { code: 1, why: `the command for the private list ${why}` });
 		assert.deepEqual(await push(command, 'private'), { code: 0 });
 	}
 	assert.deepEqual(ran, [], 'the scanner did not start');
