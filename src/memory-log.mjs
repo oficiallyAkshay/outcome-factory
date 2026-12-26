@@ -11,7 +11,8 @@ export const OVERHEAD_MAX_MS = 7 * 24 * 3600_000;
 export const MIN_SPAN_MS = 20 * 3600_000;
 export const MIN_JOBS = 8;
 const KIB = 1024;
-const AGENT = p => p === 'agent (claude)' || p === 'agent commands';
+// A tool server runs under its agent and only while the agent does, so it is the agent's, never factory overhead.
+const AGENT = p => p === 'agent (claude)' || p === 'agent commands' || p.startsWith('tool server ');
 
 export const logFile = db => join(dirname(db), 'memory-log.jsonl');
 
