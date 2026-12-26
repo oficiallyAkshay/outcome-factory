@@ -705,3 +705,19 @@ test('replay of run OSS-5112#1798163642917-19: an agent on of/OSS-5112 whose wor
   assert.equal(out.branch, own);
   assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current']).toString().trim(), own);
 });
+
+test('complete with images sends one stream-json user message with image blocks on the claude preset, and text alone on a preset that cannot read them', async () => {
+  const seen = [];
+  const run = (cmd, args, opts) => { seen.push({ args, input: opts.input }); return '{"type":"result","result":"ok","is_error":false}\n'; };
+  const images = [{ caption: 'a', type: 'image/png', data: 'AAAA' }];
+  await cliAgent({ run }).complete('look', { images });
+  assert.ok(seen[0].args.join(' ').includes('--input-format stream-json'));
+  const msg = JSON.parse(seen[0].input);
+  assert.equal(msg.type, 'user');
+  assert.deepEqual(msg.message.content, [{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]);
+  await cliAgent({ run }).complete('plain');
+  assert.equal(seen[1].input, 'plain');
+  assert.ok(!seen[1].args.includes('--input-format'));
+  await cliAgent({ preset: 'codex', run }).complete('look', { images });
+  assert.equal(seen[2].input, 'look');
+});

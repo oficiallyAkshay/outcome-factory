@@ -351,8 +351,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const withRemote = (local, there) => !there ? local : { ...(local ?? {}), ...there, head: local?.head ?? there.head, commits: local?.commits ?? [], leftOut: local?.leftOut ?? [], kept: local?.kept ?? null,
     files: [...(local?.files ?? []), ...there.files.filter(f => !local?.files?.some(x => x.path === f.path))], whole: (local?.whole ?? true) && there.whole };
 
-  function argv({ maxTurns, permissionMode, model, resume, denyServers }) {
-    const a = [...spec.args];
+  function argv({ maxTurns, permissionMode, model, resume, denyServers, images }) {
+    const a = [...spec.args, ...(images ? spec.images : [])];
     if (resume && spec.resume) a.push(spec.resume, String(resume));
     if (model && spec.model) a.push(spec.model, String(model));
     if (maxTurns && spec.maxTurns) a.push(spec.maxTurns, String(maxTurns));
@@ -363,7 +363,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
 
   const limitMs = (step = {}) => (step.timeout ?? cfg.timeout ?? policy.stepTimeout / 1000) * 1000;
 
-  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', onAct, onText, onInit, resume, away, db } = {}) {
+  async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
     if (away) {
@@ -375,7 +375,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       return { text, raw: text };
     }
     const deny = !denyOn || denyOn();
-    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: deny ? set('denyServers') : undefined });
+    // Pictures go only to a preset that reads them (spec.images), as image blocks beside the prompt in one user message; any other preset gets the text alone.
+    const pictured = !!(images?.length && spec.images && !away);
+    const input = pictured ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }, ...images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: i.data } }))] } })}\n` : prompt;
+    const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: deny ? set('denyServers') : undefined, images: pictured });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
     // An account may run the CLI through its own launcher (cswap run <n> --), which starts `claude` itself.
@@ -389,7 +392,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     markUsed(cfg.browser);
     const keep = cfg.browser?.app ? setInterval(() => markUsed(cfg.browser), 5 * 60_000) : null;
     keep?.unref();
-    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...browserVars(settingsEnv(cfg.environment, inherited), shimFolder), ...browser, ...limiterVars(), ...vars }, bare: true, input: prompt, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
+    const go = () => run(cmd, [...head, ...args], { cwd: dir ?? cwd ?? repo, timeout, grace: policy.killGrace, silent, env: { ...inherited, ...keys, ...browserVars(settingsEnv(cfg.environment, inherited), shimFolder), ...browser, ...limiterVars(), ...vars }, bare: true, input, signal, ...((onAct || onText || onInit) && spec.output === 'stream-json' && { onStdout: actWatcher(onAct ?? (() => {}), { onText, onInit }) }) });
     const once = async () => {
       try { return await go(); }
       catch (e) { if (spec.output === 'stream-json' && /"type"\s*:\s*"result"/.test(e.out ?? '')) return e.out; throw e; }
@@ -854,8 +857,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         `Open question to them: ${JSON.stringify(question && { ...question, choices: wordsOf(question.choices), picks: wordsOf(question.picks)?.map(({ picture, ...p }) => p) })}.\nTheir question: ${JSON.stringify(text)}\nAnswer it in a few plain lines.`;
       return env(async (vars, account) => (await call(prompt, { vars, account, purpose: 'interpret', step: { timeout: policy.pushTimeout / 1000 } })).text.trim());
     },
-    async complete(prompt, { signal } = {}) {
-      return (await env((vars, account) => call(prompt, { vars, account, signal, purpose: 'plan', step: { maxTurns: 1, timeout: completeTimeout } }))).text.trim();
+    async complete(prompt, { signal, images } = {}) {
+      return (await env((vars, account) => call(prompt, { vars, account, signal, images, purpose: 'plan', step: { maxTurns: 1, timeout: completeTimeout } }))).text.trim();
     },
     // Read a note for what it asks. It never matches the note to the offered choices.
     async interpret(note, question) {
