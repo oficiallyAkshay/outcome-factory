@@ -168,7 +168,7 @@ export function pickQuestion(findings, { again = false, repo = null, shots = [] 
 
 // Which findings an answer picked. Words other than a label name nothing; "None of these" wins over any label. An answer may name a
 // finding by its label or by its old slug; keys are returned. A label with a comma in it is read whole.
-// none: the owner said "None of these". unread: the answer named no finding and no words to file, so nothing is decided yet.
+// none: the owner picked the none choice. unread: the answer named no finding and no words to file, so nothing is decided yet.
 export function picksOf(question, a) {
   const labels = (question?.choices ?? []).map(c => (typeof c === 'string' ? c : c?.label)).filter(Boolean);
   const picks = question?.picks ?? [];

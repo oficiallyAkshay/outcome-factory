@@ -40,7 +40,7 @@ const ASKS = [
   /^[^\n]*(?<!\bwait(?:s|ed|ing)? )\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
   /^\s*[-*]\s*\[[ xX]\]\s*(?:The owner|He) (?:picks?|picked|chooses|chose)\b/im,
   // His ruling from a written finding is the goal ("The owner rules keep or drop on X from one written finding"); "until he rules",
-  // "the owner ruled", "per his ruling" and "a goal that says the owner rules" only tell of a ruling.
+  // the owner ruled, per his ruling and "a goal that says the owner rules" only tell of a ruling.
   /(?<!\b(?:says|said|that) )\b(?:the owner|he) (?:rules|decides)\b[^.\n]*?\bfrom (?:a|one|the|this) (?:short |written )*(?:finding|report)\b/i,
   /\bgoes to (?:the owner|him) as a ruling\b/i,
   /^[^\n]*\b(?:send|put) (?:the owner|him) (?:one |a )?(?:review )?question\b/i, // the title only, as "for his pick"
