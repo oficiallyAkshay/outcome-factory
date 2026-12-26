@@ -1897,7 +1897,9 @@ export function createController(db0, cfg) {
     for (const r of paused || idle ? [] : db.runsIn('waiting')) {
       if ((r.job !== PROOF_JOB && holdsWork(db, r.ticket)) || !moves(r)) continue;
       const held = db.waitingStep(r.id);
-      if ((mayAnswers.has(r.id) ? mayAnswers.get(r.id) : mayGo(r, held)) !== true) continue;
+      // A run the pass did not ask (its wait is not over, or its job still ends) asks for no plan now: its time is listed as it is, and the
+      // tick at that time asks mayGo. A run whose job still ends is settled by that exit.
+      if (mayAnswers.has(r.id) ? mayAnswers.get(r.id) !== true : live.has(r.id)) continue;
       if (Number.isFinite(waitAt(held, r.id))) at.push(waitAt(held, r.id));
     }
     return at.length ? Math.max(0, Math.min(...at) - now) : null;
