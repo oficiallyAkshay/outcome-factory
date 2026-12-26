@@ -774,7 +774,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         if (!said || (said.stream?.isError && said.stream.turns === 0)) said = away ? await farStep() : await call(sent + placeNote, opts);
         // A RESULT line of the wrong shape goes back to the same agent session with the reason, so the agent sends it again with
         // nothing redone (OSS-2709 lost a finished 2-hour run to one, 2026-12-17). Only a repeat after RESULT_RESENDS reaches the owner.
+        const earlierTexts = []; // the assistant messages of every answer so far, newest first: a resend that comes back with no words must not lose a RESULT line an earlier answer held
         for (let resends = 0; ; resends++) {
+          earlierTexts.unshift(...assistantTexts(said.raw));
           const text = mask(said.text), raw = mask(said.raw), stream = said.stream && { ...said.stream, result: mask(said.stream.result) };
           if (db && runId) db.recordInputs(runId, step.id ?? '', { transcript: String(raw).slice(-256 * 1024) }); // the end holds the result; the proof entry holds cost and usage
           proof = undefined;
@@ -800,7 +802,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
-              for (const t of assistantTexts(raw).slice(0, 5)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
+              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
               if (!r) throw e;
             }
             break;
