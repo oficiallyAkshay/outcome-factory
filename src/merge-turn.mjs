@@ -20,6 +20,18 @@ export function laterAt(db, what) {
   return 0;
 }
 
+// The deadline of `what` that still runs, or 0: a look with no right to ask yet reads it and starts no new one.
+export function pendingLater(db, what) {
+  for (let i = 0; i < LATER_MINUTES.length; i++) {
+    const a = db.alarmed(`held:later:${what}:${i}`);
+    if (!a.count) break;
+    if (a.until > db.now()) return a.until;
+  }
+  return 0;
+}
+// A merge refused because the base branch was modified is a race: nothing asks to merge that head again until this passes.
+export const raceKey = (run, head) => `race:${run}:${head}`;
+
 export const repairTicket = t => (t?.roles ?? []).includes('main-repair');
 export const urgentTicket = (db, t) => {
   for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }

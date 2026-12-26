@@ -225,6 +225,8 @@ function pushError(e, branch) {
 
 const NOT_ALLOWED = /merge method \w+ merging is not allowed|\w+ merges are not allowed/i;
 const METHODS = ['squash', 'rebase', 'merge'];
+// GitHub's refusal of a merge that raced another one: it passes by itself (src/steps.mjs waits before it asks again).
+export const BASE_MOVED = /base branch was modified/i;
 
 export const NO_CHANGE = 'no-change';
 // armMerge's answer when the repo allows no auto-merge and checks still run: the merged wait merges once they pass.
@@ -712,12 +714,40 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     } catch { return false; }
   };
   const openPulls = () => paged(`${api}/pulls?state=open&per_page=100`);
+  // The merge methods GitHub takes: the repository's flags, less what a ruleset of the base branch leaves out (a ruleset can
+  // allow rebase only while the flags still say squash). The flags are read with the login: GitHub shows them only to a token that
+  // may push. Kept a day; an answer that could not be read whole stays with this adapter only. A method GitHub refused by name is
+  // left out for a day, and both are read again.
   let methods;
-  // The merge methods are read with the login: GitHub shows them only to a token that may push.
-  const allowed = async () => methods ??= await ghOwn('api', api).then(t => JSON.parse(t || 'null')).then(r => {
-    const ok = METHODS.filter(m => r?.[m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`] !== false);
-    return ok.length ? ok : METHODS;
-  }, e => { if (isRateFault(e)) throw e; return METHODS; });
+  const flagOf = m => (m === 'merge' ? 'allow_merge_commit' : `allow_${m}_merge`);
+  const readMethods = async () => {
+    let whole = true;
+    const fault = e => { if (isRateFault(e) || e.rateLimited) throw e; whole = false; return null; };
+    const r = await ghOwn('api', api).then(t => JSON.parse(t || 'null')).catch(fault);
+    let ok = METHODS.filter(m => r?.[flagOf(m)] !== false);
+    // Flags the answer does not show are no answer: nothing more is read and nothing kept.
+    const shown = METHODS.some(m => typeof r?.[flagOf(m)] === 'boolean');
+    const branch = shown && (baseName ?? r.default_branch);
+    const rules = branch ? [(await get(`${api}/rules/branches/${encodeURIComponent(branch)}`).catch(fault)) ?? []].flat() : [];
+    for (const rule of rules) {
+      const only = rule?.type === 'pull_request' && rule.parameters?.allowed_merge_methods;
+      if (only) ok = ok.filter(m => only.includes(m));
+      if (rule?.type === 'required_linear_history') ok = ok.filter(m => m !== 'merge');
+    }
+    if (!ok.length) return METHODS;
+    return whole && shown ? facts.set(repo, 'methods', ok) : ok;
+  };
+  const refusedMethods = () => Object.entries(facts.get(repo, 'refused-methods')?.value ?? {}).filter(([, at]) => Date.now() - at < FACT_DAY);
+  const refuseMethod = m => {
+    facts.set(repo, 'refused-methods', Object.fromEntries([...refusedMethods(), [m, Date.now()]]));
+    facts.drop(repo, 'methods');
+    methods = undefined;
+  };
+  const allowed = async () => {
+    const all = facts.get(repo, 'methods', FACT_DAY)?.value ?? await (methods ??= readMethods().catch(e => { methods = undefined; throw e; }));
+    const refused = new Set(refusedMethods().map(([m]) => m)), left = all.filter(m => !refused.has(m));
+    return left.length ? left : all;
+  };
   return {
     name: 'github',
     slug: repo,
@@ -1555,6 +1585,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         });
       } catch (e) {
         // A refusal of this one merge holds this ticket only; a branch GitHub cannot rebase is marked for squashOrBack.
+        if (NOT_ALLOWED.test(String(e.message))) refuseMethod(method);
+        if (BASE_MOVED.test(String(e.message))) e.head = ours; // the race of this head: its wait asks again later
         if (isMergeRefusal(e) && !isServerFault(e) && !isRateFault(e) && !NOT_ALLOWED.test(String(e.message))) Object.assign(e, { kind: 'refused', ...(NO_REBASE_TEXT.test(String(e.message)) && { noRebase: true, pr: number, head: ours, title: p.title }) });
         throw e;
       }
@@ -1570,9 +1602,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // Arms auto-merge, trying each method the repository allows in turn: a ruleset can refuse one the flags allow.
     // Without auto-merge it merges now when the checks pass, or answers MERGE_LATER while they run. A conflict or a
     // red main also answers MERGE_LATER: the merged wait looks again (and sends a conflict back to rebase).
-    async armMerge(number, method, { repair = false } = {}) {
+    async armMerge(number, method, { repair = false, onRace } = {}) {
       // A conflict, or a race with another merge (the base moved): the merged wait looks again and retries.
-      const conflict = m => /not mergeable|cannot be cleanly created|base branch was modified/i.test(m);
+      const conflict = m => /not mergeable|cannot be cleanly created/i.test(m) || BASE_MOVED.test(m);
+      const later = e => { if (BASE_MOVED.test(String(e.message))) onRace?.(e.head); return MERGE_LATER; };
       let last;
       const tried = new Set();
       for (const m of method ? [method] : await allowed()) {
@@ -1585,7 +1618,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           if (e.mainRed || e.notGreen) return MERGE_LATER;
           if (NOT_ALLOWED.test(msg)) continue;
           if (e.noRebase) return this.squashOrBack(number, e, tried, { auto: true });
-          if (conflict(msg)) return MERGE_LATER;
+          if (conflict(msg)) return later(e);
           if (!/auto.?merge/i.test(msg)) throw e;
           const { state, failing } = await this.checks(number);
           if (state === 'pending') return MERGE_LATER;
@@ -1596,7 +1629,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
             if (e2.notGreen) return MERGE_LATER;
             if (NOT_ALLOWED.test(String(e2.message))) continue;
             if (e2.noRebase) return this.squashOrBack(number, e2, tried);
-            if (conflict(String(e2.message))) return MERGE_LATER;
+            if (conflict(String(e2.message))) return later(e2);
             throw e2;
           }
         }

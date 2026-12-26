@@ -15,9 +15,9 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { mergeTurn, releaseTurn, turnHolder, laterAt, repairTurn, dropRepair } from './merge-turn.mjs';
+import { mergeTurn, releaseTurn, turnHolder, laterAt, pendingLater, raceKey, repairTurn, dropRepair } from './merge-turn.mjs';
 import { groupTurn, GROUP_HOLD_MS, GROUP_LOOK_MS } from './merge-group.mjs';
-import { NO_CHANGE, MERGE_LATER } from '../adapters/github.mjs';
+import { NO_CHANGE, MERGE_LATER, BASE_MOVED } from '../adapters/github.mjs';
 import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
@@ -309,7 +309,8 @@ export function builtins(adapters, rules = {}) {
       // Main changed a file of this pull request since its checks ran (or the files cannot be read): never armed. The merged wait brings
       // it up to date, arms it and merges it once its checks pass again (OSS-5217).
       if (await clashOf(hub(ticket, run), n)) return MERGE_LATER;
-      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }));
+      const onRace = head => laterAt(db, raceKey(run, head));
+      return emptyIsDone(db, run, ticket, () => hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket), onRace }));
     },
     'github.pr.merge': async ({ db, run, ticket, step }) => emptyIsDone(db, run, ticket, () => hub(ticket, run).merge(pullOf(db, run), { auto: !!step.auto, repair: isRepair(ticket) })),
     // Each child carries its kind: work, or gate (a closing ticket or round review that closes with the outcome), and
@@ -387,9 +388,13 @@ export function builtins(adapters, rules = {}) {
       const rerunOf = (id, pr) => hub(db.ticket(id) ?? ticket, db.runsOf(id).findLast(r => db.pr(r.id))?.id ?? run).rerunFailed(pr);
       const { state, conflicting, behind, checks, branch, head, armed: armedOn, changed, unknown } = await hub(ticket, run).pr(n);
       ctx.said = { pr: n, on: checks.pending.length ? 'checks' : 'merge' };
+      // After a race with another merge the next ask waits for its time; the look before it has read the state again.
+      const race = raceKey(run, head);
+      const raced = () => laterAt(db, race);
       // The host refuses to arm a pull request that changes no file (cause code pr-empty): it is closed and the run goes on as merged.
       const arm = async () => {
-        try { return await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket) }); }
+        if (pendingLater(db, race)) return MERGE_LATER;
+        try { return await hub(ticket, run).armMerge(n, undefined, { repair: isRepair(ticket), onRace: raced }); }
         catch (e) { if (e?.faultCause === 'pr-empty') return EMPTY; throw e; }
       };
       const closeEmpty = async () => {
@@ -520,7 +525,7 @@ export function builtins(adapters, rules = {}) {
         db.meta(`clash:${run}`, null);
         const armed = await arm();
         if (armed === EMPTY) return closeEmpty();
-        ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`)].filter(Boolean));
+        ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES), pendingLater(db, race) || (armed === MERGE_LATER && laterAt(db, `arm:${run}:${head}`))].filter(Boolean));
         return false;
       }
       const claimed = Object.values(outputs).includes('armed') && !Object.values(outputs).includes(MERGE_LATER);
@@ -606,9 +611,9 @@ export function builtins(adapters, rules = {}) {
       const armed = Object.values(outputs).some(o => o === 'armed' || o === MERGE_LATER);
       // Armed and green, the host merges in seconds and the engine's look sees it. The grace is the deadline for one that does not.
       const green = armed && !checks.pending.length && !checks.failing.length;
-      if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES)) {
-        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); } }
-        catch (e) { if (e.faultCause === 'pr-empty') return closeEmpty(); if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
+      if (green && past(`green:${run}:${head}`, MERGE_GRACE_MINUTES) && !pendingLater(db, race)) {
+        try { const said = await hub(ticket, run).mergeIfReady?.(n, { repair: isRepair(ticket) }); if (said && said !== 'merged') { why = said; later ||= /unknown|base branch was modified/i.test(said); if (BASE_MOVED.test(said)) raced(); } }
+        catch (e) { if (e.faultCause === 'pr-empty') return closeEmpty(); if (e.kind === 'transient' || e.noRebase || e.checksFailed) throw e; why = e.message; if (BASE_MOVED.test(why)) raced(); } // a branch GitHub cannot rebase goes back to its build (src/diagnose.mjs)
       }
       // A required check that never started is named: the host only says the merge is blocked.
       if (checks.missing?.length) {
@@ -639,7 +644,7 @@ export function builtins(adapters, rules = {}) {
       // change of the pull request may say when, so it is tried again, later each time. The end of a red main wakes it by itself.
       const passAt = green && later && !ctx.said.red ? laterAt(db, `merge:${run}:${head}`) : 0;
       const named = [green && `green:${run}:${head}`, checks.missing?.length && `nostart:${run}:${head}`, !repairFiled && `hour:${run}:${head}`];
-      ctx.soon = soonest([rearmAt, passAt, ...named.filter(Boolean).map(dueAt)]);
+      ctx.soon = soonest([rearmAt, passAt, pendingLater(db, race), ...named.filter(Boolean).map(dueAt)]);
       return false;
     }),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
