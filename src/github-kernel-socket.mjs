@@ -10,7 +10,7 @@ import { sleep } from './time.mjs';
 
 export const SOCKET_ENV = 'OF_GITHUB_SOCKET';
 const MAX_PATH = 100, MAX_REQUEST = 32 * 1024 * 1024;
-const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw', 'shared'];
+const PASSED = ['repo', 'cwd', 'own', 'timeout', 'action', 'input', 'fresh', 'raw', 'shared'];
 const FIELDS = ['message', 'name', 'out', 'err', 'status', 'kind', 'rateLimited', 'retryAt', 'github', 'timedOut', 'code', 'signIn', 'lentTried', 'conflict', 'faultCause'];
 const uid = () => process.getuid?.() ?? 0;
 const shortDir = () => `/tmp/of-gh-${uid()}`;
@@ -65,11 +65,10 @@ export async function serveKernel(kernel, socketPath) {
       taken = true;
       if (closing) return c.end(`${JSON.stringify({ notStarted: true })}\n`);
       busy.add(c);
-      let reply, noted = false;
+      let reply;
       try {
         const { op, args, path, opts } = JSON.parse(text.slice(0, end));
         const o = Object.fromEntries(PASSED.filter(k => opts?.[k] !== undefined).map(k => [k, opts[k]]));
-        o.onNote = () => { noted = true; };
         if (op === 'gh') reply = { out: await kernel.gh(args, o) };
         else if (op === 'get' && typeof path === 'string') reply = { out: await kernel.get(path, o) };
         else throw new Error('unknown request');
@@ -79,7 +78,7 @@ export async function serveKernel(kernel, socketPath) {
       if (c.destroyed) return done();
       c.once('finish', done);
       c.once('close', done);
-      c.end(`${JSON.stringify({ ...reply, ...(noted && { noted }) })}\n`);
+      c.end(`${JSON.stringify(reply)}\n`);
     });
   });
   await new Promise((ok, no) => {
@@ -132,9 +131,7 @@ export function createKernelClient(socketPath, { wait = 60_000, now = Date.now, 
     }
   }
   const request = async (body, opts, again) => {
-    const { onNote, ...o } = opts;
-    const reply = await send({ ...body, opts: o }, again, (o.timeout ?? callMs) + 60_000);
-    if (reply.noted) try { onNote?.('merge-no-access'); } catch {}
+    const reply = await send({ ...body, opts }, again, (opts.timeout ?? callMs) + 60_000);
     if (!reply.error) return reply.out;
     const { rateLimited, retryAt, message, ...fields } = reply.error;
     const e = rateLimited ? new RateLimited(retryAt) : new Error(message);

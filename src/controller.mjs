@@ -38,13 +38,13 @@ import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
-import { executeRun, backoff, bundleOf, kindOf, cancelRun, withDeadline } from './runner.mjs';
+import { executeRun, backoff, bundleOf, cancelRun, withDeadline } from './runner.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './questions.mjs';
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms, clearEndedMergeAlarms, releaseOldLookHolds } from './step-fails.mjs';
+import { recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
@@ -1208,7 +1208,7 @@ export function createController(db0, cfg) {
     for (const key of known) db.clearAlarm(key);
     releaseOldLookHolds(db); // a hold from the old look-again shape fault ends now
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
-    clearEndedMergeAlarms(db); // a merge-stuck alarm goes when its ticket ends, whatever way it ended
+    clearOldMergeAlarms(db);
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
     for (const a of db.alarms().filter(x => x.key.startsWith('engine:ask:'))) if (!OPEN_RUN.includes(db.run(a.key.slice('engine:ask:'.length))?.state)) db.clearAlarm(a.key);
     // A busy machine starts no new slots this tick. A guard that hangs or fails reads as not busy: one stuck read must not stall the tick chain.

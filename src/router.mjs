@@ -7,14 +7,13 @@ import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
 import { isGate, faultFree } from './board-facts.mjs';
-import { isPrPace, isRepoFault, prTurnCause, BUDGET_WORDS } from './error-kind.mjs';
+import { isPrPace, isRepoFault, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { HERE, NOCELL, PLACE, STAYS, STAYWHY, REWRITE_WHY } from '../adapters/agent/remote.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
-import { turnHolder } from './merge-turn.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
@@ -698,21 +697,6 @@ function slotWhy(db, r, t, need, full) {
   if (!why || isAway(db, r.id)) return `waits for a free slot to go on${place}`;
   const held = [...new Set(workingRuns(db).filter(x => !SIDE_JOBS.has(x.job) && !isAway(db, x.id)).map(x => x.ticket).filter(x => x !== t.id))];
   return `waits for a free slot on this machine: ${why}${held.length ? `. Its slots are held by ${held.join(', ')}` : ''}${place}`;
-}
-
-// A wait for a turn to open a pull request, as fields (the words of waitWhy stay): { turn: true, service, kind, since, until, ms,
-// problem, cause }. cause is 'queue' (the engine's own pace) or 'refusal' (GitHub's limit); a wait over TURN_PROBLEM_MS is a
-// problem and carries it, else cause is null. It is a wait, never a fault or blocked work. Null when the ticket waits for no turn.
-export const TURN_PROBLEM_MS = 30 * 60_000;
-export function turnWait(db, t) {
-  if (t.stage !== 'waiting') return null;
-  for (const r of db.runsOf(t.id).filter(x => x.state === 'waiting')) {
-    const step = db.waitingStep(r.id), o = step?.output, u = o?.until, cause = o?.kind === 'transient' && u?.kind === 'time' ? prTurnCause({ message: o.error }) : null;
-    if (!cause) continue;
-    const ms = Math.max(0, u.at - step.at), problem = ms > TURN_PROBLEM_MS;
-    return { turn: true, service: 'github', kind: 'pr.new', since: step.at, until: u.at, ms, problem, cause: problem ? cause : null };
-  }
-  return null;
 }
 
 // need: why a run that needs a slot finds none that has what its ticket needs, or null (src/place.mjs needWhy).

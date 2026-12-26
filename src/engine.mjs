@@ -102,14 +102,12 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const agentCfg = { recordFault, ...(db && { limiter: writeLimiter(db) }), spillproof: cfg.spillproof, factsText, guard, policy: pol, linearFor, linear: () => linearFor(), words: agentWords(cfg.screen ?? {}, () => [adapters.github, ...(adapters.githubs ?? [])], openNames), completeTimeout: Math.max(1, (cfg.apiLimits?.model ?? MODEL_MS) / 1000 - 20), ...(cfg.db && { worktrees: join(dirname(cfg.db), 'worktrees.noindex') }), ...(a.agent ?? {}), ...(cfg.db && jobsSwitch(cfg.db, db)), abilities: Object.fromEntries((cfg.lanes ?? []).filter(l => l.abilities).map(l => [l.id, l.abilities])), env: async go => { const p = await poolOf(); return p ? p.env(go) : go({}); } };
   // adapters.github.readToken: a pool lends the token the REST reads go with (adapters/github.mjs lender); one for this process.
   const lend = a.github?.readToken ? lender(a.github.readToken) : null;
-  // adapters.github.mergeToken: the same, for the merge, the auto-merge and the branch update only (never read, never written to a job).
-  const lendMerge = a.github?.mergeToken ? lender(a.github.mergeToken) : null;
   const keepDir = cfg.db ? join(dirname(resolve(cfg.db)), 'github-reads') : null;
   // Every GitHub call goes through one kernel (src/github-kernel.mjs). A job of a serving engine asks that engine's over its socket
   // (`serve` names it in the environment); every other process has its own.
   kernel ??= job && cfg.db && process.env[SOCKET_ENV] === socketPathFor(cfg.db) ? createKernelClient(process.env[SOCKET_ENV], { callMs: lim.callMs })
-    : createKernel({ ...(lend && { lend }), ...(lendMerge && { lendMerge }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
+    : createKernel({ ...(lend && { lend }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const adapters = {
@@ -136,7 +134,6 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     ...(cfg.lanes && { lanes: cfg.lanes }),
     base: cfg.webhooks?.publicUrl?.replace(/\/+$/, '') || `http://127.0.0.1:${cfg.port}`,
     ...(cfg.classes && { classes: cfg.classes }),
-    generated: a.github?.generated,
     ...(a.repos && { repos: names, repoInfo: repoMap }),
     ...(cfg.web && { web: cfg.web }), // the app page it serves: the close step of page work checks it (src/page-source.mjs)
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,

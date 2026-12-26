@@ -40,10 +40,9 @@ import { proveLines, lineStates } from './proof-watch.mjs';
 import { readAfterRow } from './after.mjs';
 import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
-import { asksOwner, noPick } from './roles.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
-import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 

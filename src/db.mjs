@@ -1749,10 +1749,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return proofEventList().filter(e => e.at > since && (!want || want.has(e.ticket)));
     },
     eventSeen: (ticket, since, types) => !!st(`SELECT 1 FROM events WHERE ticket=? AND at>=? AND type IN (SELECT value FROM json_each(?))`).get(ticket, since, JSON.stringify(types)),
-    // A pull request of another ticket of the same repository merged since `since`: main moved, so this ticket's pull request may now
-    // conflict or be behind, and a conflicting one runs no checks that would wake its merge wait.
-    mergedBeside: (ticket, since) => !!st(`SELECT 1 FROM events e JOIN tickets o ON o.id=e.ticket JOIN tickets t ON t.id=?
-      WHERE e.type='pr.merged' AND e.at>=? AND e.ticket<>t.id AND t.repo IS NOT NULL AND o.repo=t.repo`).get(ticket, since),
     pendingEvents: (at = now()) => st('SELECT * FROM events WHERE handled=0 AND (retry_at IS NULL OR retry_at<=?) ORDER BY at, rowid').all(at)
       .map(r => ({ ...r, payload: JSON.parse(r.payload) })),
     // after: the time the last read of the pending events used; a retry at or before it was read then, or skipped.
@@ -1840,7 +1836,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // so it is one kept query for the few steps that join: 100 questions that each read 290 waiting runs took 230 ms (2026-12-25).
     joins: () => st(`SELECT r.ticket AS by, json_extract(s.output,'$.joins.ticket') AS ticket, json_extract(s.output,'$.joins.round') AS round
       FROM runs r JOIN steps s ON s.run=r.id WHERE r.state='waiting' AND s.state='waiting' AND json_type(s.output,'$.joins')='object' ORDER BY r.rowid`).all(),
-    armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
@@ -1919,8 +1914,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
-        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {

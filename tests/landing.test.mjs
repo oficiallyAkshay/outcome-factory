@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
+import { rewriteDue } from '../src/rewrite-due.mjs';
 import { createController } from '../src/controller.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -237,4 +238,12 @@ test('an open pull request of a ticket that ended brings it back when it is of t
 test('a session that goes on is told to go on, not that its answer was refused', () => {
   assert.doesNotMatch(sendBackPrompt([LAND({ branch: 'b' })]), /Do not redo any work/);
   assert.match(sendBackPrompt(['leftOut is missing']), /Do not redo any work/);
+});
+
+test('a stored conflict instruction of the older engine never keeps a run on this machine', () => {
+  const { db } = world();
+  db.addEntry({ ticket: 'A-1', kind: 'instruction', key: 'diagnosed:r:build/merged:update-conflict', body: { text: 'The step broke. Fetch origin, rebase this branch on origin/main and resolve the conflicts.', rewrites: true } });
+  assert.equal(rewriteDue(db, 'A-1'), false);
+  db.addEntry({ ticket: 'A-1', kind: 'instruction', key: 'cleared:1', body: { text: 'Squash the commit that holds the word.', rewrites: true } });
+  assert.equal(rewriteDue(db, 'A-1'), true, 'a real rewrite stays');
 });
