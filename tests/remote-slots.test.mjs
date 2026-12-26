@@ -1756,3 +1756,20 @@ test('slots check --unnamed does not count a step sent before the first try was 
   db.tryOpen({ run: 'T-1#1', step: 'new', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
   assert.equal(checkUnnamed(db), 0, 'the step sent before the first try is not counted');
 });
+
+test('a refusal of the one question stops both the start pass and the step send: nothing is sent to the machine that lacked', async () => {
+  const { mayTake } = await import('../src/may-host.mjs');
+  const { inputsHash } = await import('../src/tries.mjs'), { hashOf } = await import('../src/sheets.mjs');
+  const w = world(), rig = agentRig(w, 'ok');
+  try {
+    sheetsFor(rig.db, ['engine Mac', 'other Mac']);
+    const ticket = rig.db.ticket('T-1'), remote = { cmd: w.cmd, slots: 1, repos: ['r'], timeoutMin: 90, home: 'r', has: { here: [], other: [], cells: [] } };
+    assert.equal(mayTake(rig.db, 'other Mac', ticket, remote), true, 'before the refusal the start pass may take it');
+    const id = rig.db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'other Mac', sheet: hashOf(JSON.parse(rig.db.sheetRows().find(r => r.machine === 'other Mac').body)), needs: [], inputs: inputsHash(rig.db, ticket) });
+    rig.db.tryEnd(id, 'lacked', 'it needs the engine', 'ticket');
+    assert.equal(mayTake(rig.db, 'other Mac', ticket, remote), false, 'the start pass refuses');
+    const out = await rig.go().catch(e => e);
+    assert.deepEqual(w.said().filter(l => l.startsWith('run ')), [], 'the step send sent nothing to the other Mac');
+    assert.ok(out, 'the step ended here or waited, never there');
+  } finally { rig.done(); }
+});
