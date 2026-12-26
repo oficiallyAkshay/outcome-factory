@@ -846,7 +846,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     // into its worktree. Work only there (a commit or an edit its step did not push) is thrown with its words: the run keeps its place.
     async handBack({ db, run: runId, ticket }) {
       const left = db?.kv(`${LEFT}${runId}`);
-      if (left) throw new Error(`work of the run is only on the other machine: ${left}`);
+      if (left) throw Object.assign(new Error(`work of the run is only on the other machine: ${left}`), { stays: true });
       if (!wt || !runId || !existsSync(wt.path(runId))) return true;
       await farSync(wt.path(runId), wt.branch(runId, ticket?.id));
       return true;

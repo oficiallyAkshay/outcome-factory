@@ -136,3 +136,15 @@ test('a RESULT line in an earlier message is read when the final text is empty, 
   const none = cliAgent({ run: async () => stream('', 'Nothing to report.') });
   await assert.rejects(none.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /no RESULT line/.test(e.message));
 });
+
+// A build (step build/make) ended on "$.steps[0]: expected object, got string" after every resend.
+test('a walkthrough given as plain texts is read as steps with a text, with no resend; the note check then names the missing control', async () => {
+  const line = 'RESULT: {"status":"done","result":"built","prKind":"feature","steps":["Open the menu","Pick Export"]}';
+  const { a, calls } = agent([line]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(calls.length, 1, 'no resend');
+  assert.deepEqual(r.steps, [{ text: 'Open the menu' }, { text: 'Pick Export' }]);
+  assert.deepEqual(parseResult('RESULT: {"status":"done","steps":[{"target":"#a","text":"b"}]}').steps, [{ target: '#a', text: 'b' }]);
+  assert.equal(parseResult('RESULT: {"status":"done","steps":"none, the menu bar"}').steps, 'none, the menu bar');
+  assert.throws(() => parseResult('RESULT: {"status":"done","steps":[7]}'), /steps\[0\]/);
+});

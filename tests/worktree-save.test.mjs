@@ -119,6 +119,7 @@ test('save keeps its own lines when the other machine moved the branch and edite
     return exec(cmd, args, o);
   };
   const wt = worktrees({ repo, dir: join(root, 'wt'), base: 'HEAD', run });
+  g(root, 'init', '-q', '--bare', join(root, 'remote.git'));
   const path = await wt.open('T-7#1', 'T-7');
   g(remote, 'fetch', '-q', path, `HEAD:refs/heads/${b7}`);
   g(root, 'clone', '-q', remote, other);
@@ -310,4 +311,17 @@ test('save sends the branch a third time, with no hook, when two pushes failed o
   const saved = await wt.save('T-12#1', 'T-12');
   assert.equal(saved.whole, true);
   assert.equal(n, 3);
+});
+
+test('save records a push the guard refuses for a key once as not whole and does not throw, so the sweep never retries it', async () => {
+  const { root, wt } = withRemote(async () => { throw Object.assign(new Error('push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)'), { faultCause: 'push-key-refused' }); });
+  g(root, 'init', '-q', '--bare', join(root, 'remote.git'));
+  const path = await wt.open('T-7#1', 'T-7');
+  writeFileSync(join(path, 'a.txt'), 'work\n');
+  const saved = await wt.save('T-7#1', 'T-7');
+  assert.equal(saved.whole, false);
+  assert.equal(saved.record, true);
+  assert.equal(saved.refused, 'push-key-refused');
+  assert.match(saved.files.find(f => f.where === 'failed').why, /1 key found/);
+  assert.ok(saved.commits.length >= 1, 'the commit stays in the kept folder');
 });
