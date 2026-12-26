@@ -75,24 +75,29 @@ exec "$real" "$@"
 // The command runs from the home folder, so `node tests/x.mjs` or `node bin/of.mjs` cannot find its script there and node ends with a module-not-found
 // error. The shim looks for a relative script that is missing in the current folder in the engine's folders, and runs the first it finds.
 export const NODE_SHIM = (node, roots) => `#!/bin/sh
-seen=0; skip=0
+seen=0; skip=0; test=0
+find_in_roots() {
+  [ -e "$1" ] && return 0
+  for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
+    if [ -e "$d/$1" ]; then found="$d/$1"; return 0; fi
+  done
+  return 1
+}
 for a in "$@"; do shift
+  found="$a"
   if [ $seen = 0 ]; then
     if [ $skip = 1 ]; then skip=0
     else case "$a" in
       -e|-p|--eval|--print|-i|--interactive) seen=1 ;;
-      -r|--require|--import|--loader|--experimental-loader) skip=1 ;;
+      --test) test=1 ;;
+      -r|--require|--import|--loader|--experimental-loader|--test-name-pattern|--test-skip-pattern|--test-reporter|--test-reporter-destination|--test-concurrency|--test-timeout) skip=1 ;;
       -*) ;;
       /*|~*) seen=1 ;;
-      *) seen=1
-         if [ ! -e "$a" ]; then
-           for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
-             if [ -e "$d/$a" ]; then a="$d/$a"; break; fi
-           done
-         fi ;;
+      *) [ $test = 0 ] && seen=1
+         find_in_roots "$a" ;;
     esac; fi
   fi
-  set -- "$@" "$a"
+  set -- "$@" "$found"
 done
 exec '${node.replace(/'/g, `'\\''`)}' "$@"
 `;
@@ -151,6 +156,8 @@ export const defaultContext = (extra = {}) => ({
   ...extra,
 });
 
+// The error text keeps only the last 500 characters of stderr, which drop the line that names a missing module: it leads the reason.
+const moduleLine = e => { const m = /Cannot find module '[^'\n]*'/.exec(String(e?.err ?? '')); return m ? `${m[0]}; ` : ''; };
 
 // The check-in of one due proof by code: { value } when its source gave the number, else { unread: reason }. Never starts an agent.
 export async function readByCode(p, ctx) {
@@ -161,6 +168,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}` }; } catch (e) { return { unread: true, reason: e.message }; }
 }

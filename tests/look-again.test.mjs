@@ -13,6 +13,7 @@ import { local } from '../adapters/tracker/local.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame, namesOwner, ownerQuestion } from '../src/look-again.mjs';
 import { builtins } from '../src/steps.mjs';
+import { missingOf } from '../src/build-findings.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
 import { releaseOldLookHolds } from '../src/step-fails.mjs';
 
@@ -181,12 +182,11 @@ test('a ticket filed from a part left undone that ends with the same part open s
   assert.match(s.told[1], /say the same as this ticket's own Done when: "the export of the archive finishes and is checked"/);
 });
 
-test('a part that is other work is still filed beside a part that still runs, and the ticket waits for the one that runs', async () => {
+test('a part that is other work is stored for the review beside a part that still runs, and the ticket waits for the one that runs', async () => {
   const s = world([{ result: 'Started the export.', leftOut: [{ part: 'the size report page for the archive', state: 'new', repo: 'desk' }, { part: 'the job still runs', state: 'running' }] }]), { db } = s;
   await s.turn();
-  const kids = s.filed();
-  assert.equal(kids.length, 1);
-  assert.match(kids[0].title, /size report page for the archive/);
+  assert.deepEqual(s.filed(), []);
+  assert.deepEqual(missingOf(db, 'W-1').missing.map(m => m.part), ['the size report page for the archive']);
   assert.ok(s.held(), 'the ticket waits');
 });
 
