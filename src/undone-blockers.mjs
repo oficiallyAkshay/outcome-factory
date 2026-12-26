@@ -3,9 +3,10 @@
 // is left alone. Returns the ids it linked.
 import { sourceOf } from './build-findings.mjs';
 import { ringOf } from './ring.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
 const DONE = 'undone-blockers:done';
-const settled = t => ['done', 'stopped'].includes(t.stage);
+const settled = t => CLOSED_STAGE.includes(t.stage);
 export async function blockUnbuiltLeftovers(db, adapters) {
   if (db.kv(DONE)) return [];
   const linked = [];

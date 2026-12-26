@@ -29,7 +29,7 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless, CANCEL_CAUSES, CLOSED_TICKET } from './stage.mjs';
+import { keyless, CANCEL_CAUSES, ticketOver, FINISHED_RUN } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
@@ -471,7 +471,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const gone = [], still = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            (t && (['done', 'stopped'].includes(t.stage) || CLOSED_TICKET.includes(t.intent)) ? gone : still).push(b);
+            (t && ticketOver(t) ? gone : still).push(b);
           }
           if (gone.length && !still.length) {
             const state = gone.map(b => {
@@ -487,7 +487,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const loose = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            if (t && !['done', 'stopped'].includes(t.stage) && !CLOSED_TICKET.includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
+            if (t && !ticketOver(t) && inNoStream(db, rules.lanes, t)) loose.push(b);
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;
@@ -1359,7 +1359,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else { db.moveRun(runId, ['running'], 'interrupted'); res = { ...res, state: 'interrupted' }; } // a failure not dropped never ends the run: it resumes and asks
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
-  if (['done', 'failed', 'cancelled'].includes(res.state)) {
+  if (FINISHED_RUN.includes(res.state)) {
     try {
       // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
       const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });

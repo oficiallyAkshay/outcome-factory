@@ -21,7 +21,7 @@ import { NO_CHANGE, MERGE_LATER, BASE_MOVED } from '../adapters/github.mjs';
 import { prLimitHold, prLimitSettle, rankOf } from './pr-limit.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
-import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked } from './stage.mjs';
+import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
 import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
@@ -1025,7 +1025,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
       throw reask('the review said more with no ticket', `Your verdict is "more" but you named no ticket. Send the whole RESULT line again with every ticket of your plan in "tickets": each one with a title and a body that names the work.`);
     // A line an open child already serves gets no second ticket: its work is on the way. With every unmet line served, the review
     // waits for that work (OSS-2399 filed a fresh ticket for lines whose tickets were still running, 2026-12-12).
-    const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+    const busy = new Set(db.children(ticket.id).filter(k => k.kind !== 'gate' && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
     const todo = untried(db, ticket.id, run, unmet.filter(l => !busy.has(l.line)));
     if (!todo.length) return { verdict: 'more', made: [], keepOpen: true };
     r = { ...r, tickets: todo.map(l => lineTicket(l, lastRepoOf(db, ticket.id, l.line, rules.repos), String(r.result ?? '').slice(0, 600),
@@ -1054,7 +1054,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   }
   // The filing check: a line judged not met that no ticket of this review and no open child serves, and that gives no wait reason,
   // was missed by the filing. It goes back once; on the second miss the engine files its ticket.
-  const open = db.children(ticket.id).filter(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage));
+  const open = db.children(ticket.id).filter(k => k.kind !== 'gate' && !CLOSED_STAGE.includes(k.stage));
   const serves = n => [...r.tickets, ...open].some(t => [t.line].flat().includes(n));
   const unfiled = judged.filter(l => l.state === 'not met' && l.waits == null && !serves(l.line));
   if (unfiled.length) {
@@ -1131,7 +1131,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A moved line leaves this outcome once no open ticket here serves it; the last line stays, so the outcome keeps a Done-when list.
   for (const l of gone) {
     const now_ = db.lines(ticket.id), n = now_.find(x => x.text === l.text)?.line;
-    if (!n || now_.length < 2 || db.children(ticket.id).some(k => k.kind !== 'gate' && !['done', 'stopped'].includes(k.stage) && [k.line].flat().includes(n))) continue;
+    if (!n || now_.length < 2 || db.children(ticket.id).some(k => k.kind !== 'gate' && !CLOSED_STAGE.includes(k.stage) && [k.line].flat().includes(n))) continue;
     const body = withoutLine(db.ticket(ticket.id).body, n, l.text);
     if (body !== null) db.rebody(ticket.id, body);
   }

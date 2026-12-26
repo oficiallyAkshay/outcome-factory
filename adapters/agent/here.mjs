@@ -8,6 +8,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { HERE } from './remote.mjs';
 import { DAY } from '../../src/time.mjs';
+import { ENDED_RUN } from '../../src/stage.mjs';
 
 export const HEREMETA = 'heremeta:'; // heremeta:<ticket id> = { kind, thing, step, at, engine, runner, repos, has, text, answers }
 export const HERETRY = 'heretry:'; // heretry:<ticket id> = { sig, n }: how often the same cause (kind, thing lacked, step; no version) was marked since a change that can cure it
@@ -67,7 +68,7 @@ const answersOf = (db, id) => { try { return db.entries(id, 'answer').length; } 
 // The step the ticket's open run is in, or null.
 export function stepOf(db, id) {
   try {
-    const run = db.runsOf(id).filter(r => !['done', 'failed', 'cancelled', 'superseded'].includes(r.state)).at(-1);
+    const run = db.runsOf(id).filter(r => !ENDED_RUN.includes(r.state)).at(-1);
     return run ? db.runSteps(run.id).at(-1)?.id ?? null : null;
   } catch { return null; }
 }

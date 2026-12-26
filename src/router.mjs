@@ -15,6 +15,7 @@ import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
 export { signOf };
 
@@ -192,7 +193,7 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
   const all = db.lines(t.id);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
   return all.filter(l => {
     if (l.proof) return false;
     const mine = work.filter(k => [k.line].flat().includes(l.line));
@@ -209,7 +210,7 @@ function staleLeft(db, t, kids) {
   if (!stale.length) return false;
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+  const served = new Set(kids.filter(k => !isGate(k) && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
@@ -242,7 +243,7 @@ export const NO_LINE = 'Not running: no line';
 export const UNPLACED_WHY = `${NO_LINE}. Put its outcome in a work stream (a stream:<id> label) to run it`;
 export const NO_LANE_WHY = `${NO_LINE}. No work stream takes its job`;
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
-export const settled = t => ['done', 'stopped'].includes(t.stage);
+export const settled = t => CLOSED_STAGE.includes(t.stage);
 // A stopped ticket the tracker cancelled, not one that failed or gave up.
 export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
 // The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
