@@ -670,6 +670,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return !!theirs.length && theirs.length === mine.length && theirs.every(l => l.startsWith('-'));
     } catch { return false; }
   };
+  // Whether `head` is `ours` with the saver's "of: unfinished" commits taken out (dropUnfinished): the commits before the first one keep
+  // their ids and the ones after it are written again. Every commit of ours that head lacks is a saver's or has its changes in head, and
+  // every commit of head that ours lacks has its changes in ours: nothing was dropped, added or changed beside the savers.
+  const savedFrom = async (ours, head) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      await git('fetch', '--quiet', cfgRemote, head);
+      if (String(await git('rev-list', '--merges', '-n', '1', `${head}..${ours}`, `${ours}..${head}`)).trim()) return false;
+      const lines = async (...a) => String(await git('cherry', ...a)).split('\n').filter(Boolean);
+      const lacking = (await lines(head, ours)).filter(l => l.startsWith('+')).map(l => l.slice(2).trim());
+      const added = await lines(ours, head);
+      if (!lacking.length || !added.every(l => l.startsWith('-'))) return false;
+      const savers = new Set(String(await git('log', '--format=%H', `--grep=^${UNFINISHED_MARK}$`, `${head}..${ours}`)).split('\n').filter(Boolean));
+      return lacking.every(id => savers.has(id));
+    } catch { return false; }
+  };
   // A branch rebased by one update and brought up to date by a merge after it (or the other way round, when the allowed methods changed
   // between two looks): clean merge updates on top, then a replay of our commits below them.
   const updatedAfterRebase = async (ours, head, base = baseName) => {
@@ -1488,6 +1504,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true, head: ours });
       // Any commit on top of the engine's push is taken, whoever made it; the checks below read that head.
       if (ours && p?.headRefOid && ours !== p.headRefOid && await builtOn(ours, p)) ours = p.headRefOid;
+      // The engine took a saver's commit out of the branch (dropUnfinished): the head is ours with the saver gone and the rest written again.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await savedFrom(ours, p.headRefOid)) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'}) and does not hold it`, { kind: 'refused', faultCause: 'head-moved' });
       // Held until every check of the head has reported and passed, and every workflow GitHub started for it has finished. With no
       // branch protection GitHub merges at once on any merge call (gh's --auto included), and right after a push the head has no
