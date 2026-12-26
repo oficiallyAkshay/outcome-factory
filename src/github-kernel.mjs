@@ -93,7 +93,12 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
       const a = (into[k] ??= { calls: 0, notModified: 0 });
       a.calls += v.calls; a.notModified += v.notModified;
       if (v.unbilled) a.unbilled = (a.unbilled ?? 0) + v.unbilled;
-      if (v.github != null) a.github = v.github; // GitHub's own count at the last answer: a later one replaces it
+      if (v.github != null) {
+        // GitHub's own count at the start of the token's window (its first answer, with its own call in it) and at the last answer.
+        // A new window (another reset time) starts again from its first answer.
+        if (a.github == null || (v.reset && a.reset && v.reset !== a.reset)) a.githubStart = v.githubStart ?? v.github;
+        a.github = v.github; a.reset = v.reset ?? a.reset;
+      }
     }
     return into;
   };
@@ -129,7 +134,7 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     add((pending[h] ??= {}), { [`${action}|${signIn}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }) } });
     if (more.sign) {
       const label = more.sign === 'login' ? 'login' : `${signIn}-${more.sign.slice(0, 6)}`;
-      add((pendingB[h] ??= {}), { [`${label}|${more.lim?.resource ?? more.res}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }), ...(more.lim?.used != null && { github: more.lim.used }) } });
+      add((pendingB[h] ??= {}), { [`${label}|${more.lim?.resource ?? more.res}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }), ...(more.lim?.used != null && { github: more.lim.used, githubStart: more.lim.used, reset: more.lim.reset || undefined }) } });
     }
     if (!timer) { timer = setTimeout(flush, FLUSH_MS); timer.unref?.(); }
   }
@@ -400,7 +405,7 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     // budgets: the same calls for each sign-in and budget ('<sign-in>|<budget>'), each with GitHub's own count at its last answer.
     counts() {
       const h = hourOf(now()), by = countsOf(h), budgets = {};
-      for (const [k, v] of Object.entries(countsOf(h, BUDGETS_KEY))) budgets[k] = { calls: v.calls, notModified: v.notModified, unbilled: v.unbilled ?? 0, counted: v.calls - v.notModified - (v.unbilled ?? 0), github: v.github ?? null };
+      for (const [k, v] of Object.entries(countsOf(h, BUDGETS_KEY))) budgets[k] = { calls: v.calls, notModified: v.notModified, unbilled: v.unbilled ?? 0, counted: v.calls - v.notModified - (v.unbilled ?? 0), github: v.github ?? null, githubStart: v.githubStart ?? null, githubReset: v.reset ?? null };
       return { hour: h, ...sum(by), by, budgets };
     },
     close() { flush(); },

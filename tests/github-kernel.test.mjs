@@ -473,8 +473,19 @@ test('the count leaves out what GitHub does not count, and shows each sign-in an
   await assert.rejects(kernel.gh(['api', 'repos/o/r/denied']));
   const c = kernel.counts();
   assert.deepEqual([c.total, c.counted, c.notModified, c.unbilled], [5, 2, 0, 3]);
-  assert.deepEqual(c.budgets['login|core'], { calls: 4, notModified: 0, unbilled: 3, counted: 1, github: 42 });
-  assert.deepEqual(c.budgets['login|graphql'], { calls: 1, notModified: 0, unbilled: 0, counted: 1, github: 7 });
+  assert.deepEqual(c.budgets['login|core'], { calls: 4, notModified: 0, unbilled: 3, counted: 1, github: 42, githubStart: 42, githubReset: RESET * 1000 });
+  assert.deepEqual(c.budgets['login|graphql'], { calls: 1, notModified: 0, unbilled: 0, counted: 1, github: 7, githubStart: 7, githubReset: RESET * 1000 });
+});
+
+test("GitHub's counter is kept at the start and the end of a window, and starts again in a new one", async () => {
+  let used = 10, reset = 1000;
+  const { kernel } = world(async () => answer({ n: 1 }, { resource: 'core' }).replace(`Reset: ${RESET}`, `Reset: ${reset}`).replace('\n\n', `\nX-Ratelimit-Used: ${used}\n\n`));
+  for (const n of [1, 2, 3]) { used = 10 + n; await kernel.gh(['api', `repos/o/r/pulls/${n}`]); }
+  let b = kernel.counts().budgets['login|core'];
+  assert.deepEqual([b.githubStart, b.github, b.githubReset, b.counted], [11, 13, 1_000_000, 3]);
+  used = 1; reset = 5000; await kernel.gh(['api', 'repos/o/r/pulls/9']);
+  b = kernel.counts().budgets['login|core'];
+  assert.deepEqual([b.githubStart, b.github, b.githubReset], [1, 1, 5_000_000]);
 });
 
 test('two lent sign-ins are counted apart', async () => {
