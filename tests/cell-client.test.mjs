@@ -236,15 +236,15 @@ if (argv[0] === 'run') {
   };
   const said = () => readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map(l => JSON.parse(l));
   const git2 = async (cmd, args, o) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
-  const rig = (where, body = 'Add a file') => {
+  const rig = (where, body = 'Add a file', ref = null, railway = null) => {
     const db = open(':memory:', { now: () => 1e12 }), acts = [], note = db.noteAct;
     db.noteAct = (id, t) => { acts.push(t); note(id, t); };
     db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body });
     assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
-    if (where === 'cell') db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: `https://cell-1.${EDGE}`, startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+    if (where === 'cell') db.kv(`${CELL}cell-1`, JSON.stringify({ ...(ref && { ref }), id: 'cell-1', state: 'up', url: `https://cell-1.${EDGE}`, startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
     db.kv(`${PLACE}T-1#1`, where === 'cell' ? 'burst:cell-1' : 'remote');
     const agent = cliAgent({ repo, worktrees: join(root, `wt-${where}-${body.length}`), base: 'origin/main', run: git2, git: git2, output: 'text', timeout: 600, secretVaults: ['Builds'],
-      remoteSlots: { cmd: runner('remote'), slots: 1, repos: ['r'] }, burst: { cmd: runner('cells'), railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF } } }, { secretReader: async () => TOKEN });
+      remoteSlots: { cmd: runner('remote'), slots: 1, repos: ['r'] }, burst: { ...(!railway && { cmd: runner('cells') }), railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF, ...railway } } }, { secretReader: async () => TOKEN });
     return { db, agent, acts, go: signal => agent.run({ db, run: 'T-1#1', step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {}, signal }) };
   };
   return { rig, said };
@@ -271,6 +271,27 @@ test('a stop of a step on a cell cancels through the cell command, with the toke
   assert.equal((await going).aborted, true);
   assert.ok(await until(() => w.said().some(c => c.argv[0] === 'status')));
   for (const c of w.said().filter(c => c.argv[0] !== 'run')) assert.deepEqual([c.who, c.argv[1], c.token], ['cells', 'abcdef012345', TOKEN]);
+});
+
+test('across a change of the settings a cell keeps the command its jobs were sent with: a step, its cancel and its status', async () => {
+  const w = world(), old = w.rig('cell', 'HANG', 'a1b2c3d4', { image: { name: 'img', version: 2 } }), stop = new AbortController();
+  const going = old.go(stop.signal).catch(e => e);
+  assert.ok(await until(() => w.said().some(c => c.argv[0] === 'run')));
+  assert.ok(await until(() => old.acts.some(a => /abcdef012345/.test(a))));
+  stop.abort();
+  await going;
+  assert.ok(await until(() => w.said().some(c => c.argv[0] === 'status')));
+  assert.ok(w.said().some(c => c.argv[0] === 'cancel'));
+  assert.ok(w.said().every(c => c.who === 'remote' && c.token === null), 'a cell from an upload: the remote command, as before the change');
+  const far = { cmd: ['far'] }, run = burst => cellRunner({ burst, reader: async () => TOKEN, vaults: ['Builds'] });
+  const image = run({ railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF, image: { name: 'img', version: 2 } } }), back = run({ railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF } });
+  for (const r of [image, back]) {
+    assert.deepEqual([(await r(far, 'a1b2c3d4')).cmd, (await r(far, 'before')).cmd], [['far'], ['far']]);
+    const mine = await r(far, '2');
+    assert.match(mine.cmd[1], /cell\/client\.mjs$/);
+    assert.equal(mine.env.CELL_TOKEN, TOKEN);
+  }
+  assert.deepEqual((await run({ cmd: ['x'], railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF } })(far, 'a1b2c3d4')).cmd, ['x'], 'a command of the owner serves every cell');
 });
 
 test('a cell token from the Keychain: read once through the runner, masked, given to the command only as CELL_TOKEN', async () => {

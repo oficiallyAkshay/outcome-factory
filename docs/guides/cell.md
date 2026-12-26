@@ -32,7 +32,7 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 
 ## The client
 
-`cell/client.mjs` sends the engine's jobs to a cell. With `burst.railway.image` set the engine uses it for every call about a cell; `burst.cmd` names another command in its place, with the same shape (`run`, `status <id>`, `cancel <id>`, `sheet --host <address>`; the header of `adapters/agent/remote.mjs`). Calls to the other machine still go through `remoteSlots.cmd`.
+`cell/client.mjs` sends the engine's jobs to a cell. With `burst.railway.image` set the engine uses it for every call about a cell; `burst.cmd` names another command in its place, with the same shape (`run`, `status <id>`, `cancel <id>`, `sheet --host <address>`; the header of `adapters/agent/remote.mjs`). Calls to the other machine still go through `remoteSlots.cmd`. A cell that an upload built also keeps `remoteSlots.cmd` for as long as it lives, so a change of the settings, or back, loses sight of no running job.
 
 - The token is `burst.railway.cellToken`: `{ vault, item, field }` (the vault in `secretVaults`), or `{ keychain: { service, account } }` for the macOS login Keychain. The command gets it as `CELL_TOKEN`, never as an argument. It goes only to a `https://<name>.up.railway.app` address.
 - A job is sent once. After a lost answer or a dropped connection the client asks for it by its id.

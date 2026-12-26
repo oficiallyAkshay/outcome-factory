@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 // the owner starts it again (`outcome-factory burst start`). No burst block: nothing here runs or writes.
 export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
+export const CELL_CLIENT = fileURLToPath(new URL('../cell/client.mjs', import.meta.url)); // the command of the cells from the image
 export const CELL = 'burst:cell:'; // burst:cell:<id>: one Railway cell (adapters/agent/railway.mjs)
 export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's limit from the app (src/place.mjs limitOf)
 export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)
@@ -44,7 +45,7 @@ export function burstOf(b, now = Date.now()) {
   if (b.cmd != null) {
     if (!Array.isArray(b.cmd) || !b.cmd.length || !b.cmd.every(x => typeof x === 'string' && x)) throw new Error(`${at('cmd')} must be a list of the command and its arguments`);
     s.cmd = [...b.cmd];
-  } else if (s.railway?.image) s.cmd = [process.execPath, fileURLToPath(new URL('../cell/client.mjs', import.meta.url))];
+  } else if (s.railway?.image) s.cmd = [process.execPath, CELL_CLIENT];
   if (s.cells > s.maxCells) throw new Error(`${at('cells')} (${s.cells}) is over ${at('maxCells')} (${s.maxCells})`);
   const ends = typeof (b.endsAt ?? ENDS_AT) === 'string' ? Date.parse(b.endsAt ?? ENDS_AT) : NaN;
   if (!Number.isFinite(ends)) throw new Error(`${at('endsAt')} must be an ISO time`);
