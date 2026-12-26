@@ -2,7 +2,7 @@
 // Starting the session that checks them is not done here; a check that ends calls checkEnded.
 //   - Only unlocked proofs of open outcomes count. Open build tickets under a line lock its proof only when its reads cost an agent: a
 //     judged-text proof on a clock faster than a day (the engine's one lock rule, src/proof-look.mjs lockOn). Every other proof is read
-//     on its clock through open tickets, and the clock keeps the time it was first watched (owner, 2026-12-24).
+//     on its clock through open tickets, and the clock keeps the time it was first watched.
 //   - Clock: due when its clock time comes, counted from the unlock ("every 2 hours" is due 2, 4, 6 hours after the unlock).
 //   - Event: due when its typed event (src/proof-typed.mjs EVENTS) arrives after the proof's last check. The events are what the
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
@@ -36,7 +36,7 @@ export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 export const FIRST_AFTER = 30 * 60_000;
 // A clock proof slower than an hour is also read once this long after it unlocked, so a new line never waits hours for a number.
 export const FIRST_CLOCK = 5 * 60_000;
-// No clock proof waits longer than this between check-ins, whatever interval it names (owner, 2026-12-22).
+// No clock proof waits longer than this between check-ins, whatever interval it names.
 export const MAX_GAP = 6 * 3_600_000;
 // The names a proof may call a workflow run by.
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
@@ -101,7 +101,7 @@ const met = l => l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock);
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
 const num = v => (v == null ? null : Number(v));
 
-// The time a line's clock began, kept in the store. Open build tickets never move it (owner, 2026-12-24): the clock runs on.
+// The time a line's clock began, kept in the store. Open build tickets never move it: the clock runs on.
 function unlockOf(db, outcome, l, now) {
   const key = UNLOCK + lid(outcome, l);
   if (db.kv(key) === null) db.kv(key, String(now));
@@ -185,7 +185,7 @@ export function spent(db, outcome, l) {
 }
 
 // A line whose last ticket was done after its last check, with no ticket holding it: it is read at once, so the one good reading the
-// close gate wants never waits for the proof's own clock (owner, 2026-12-24). That reading counts but files nothing (an extra one).
+// close gate wants never waits for the proof's own clock. That reading counts but files nothing (an extra one).
 const afterMerge = (l, last, lock) => last != null && l.mark?.merged != null && l.mark.merged > last && !lock.holding;
 
 const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;

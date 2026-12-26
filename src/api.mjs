@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { watchingLabel } from './fault-watch.mjs';
 import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -33,7 +34,7 @@ import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneS
 import { assertValid } from './schema.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
-import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN } from './stage.mjs';
+import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
 import { typedView, withEngine } from './proof-typed.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
@@ -105,7 +106,7 @@ function labeler(db) {
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
+    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 
@@ -399,7 +400,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     for (const { ticket } of db.raw.prepare('SELECT DISTINCT r.ticket FROM steps s JOIN runs r ON r.id = s.run WHERE s.change > ?').all(change)) out.add(ticket);
     return out;
   };
-  const CLOSED = new Set(['done', 'stopped']);
+  const CLOSED = new Set(CLOSED_STAGE);
   // A read writes nothing: the rows a catch-up found moved are counted by the engine's own timer, never inside the read that found them.
   let catchupPending = null;
   const noteCatchup = (at, moved) => {
@@ -443,7 +444,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // reads it as a blocker from these fields alone, and its text, lines and reasons are most of the list's bytes (a board of 3,200
   // tickets, most of them closed, is about 12.5 MB whole). Every ticket stays in the list at its place, so the total and the pages
   // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
-  const closedRow = t => (!['done', 'stopped'].includes(t.stage) || t.now ? t
+  const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
   const listPage = (offset, limit, short = false) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
@@ -639,7 +640,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const c = await caller(req);
       if (c) throw httpError(403, `only the owner removes a proof: a build session may not (run ${c.run})`, { code: 'owner_only' });
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
-      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
       try { removeLineProof(db, params.id, l, { by: b.by, reason: b.reason, pick: b.pick }); }
       catch (e) { if (e.code) throw httpError({ owner_only: 403, no_reason: 400, reason_long: 400 }[e.code] ?? 409, e.message, { code: e.code }); throw e; }
       db.wake();
@@ -654,7 +655,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!t) throw httpError(404, 'no ticket');
       if (b.by !== 'owner') throw httpError(403, 'only the owner removes a proof', { code: 'owner_only' });
       if (!Array.isArray(b.lines) || !b.lines.length) throw httpError(400, 'lines is a list of { line, reason }');
-      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
       const results = b.lines.map(x => {
         const key = x?.line;
         try {
@@ -675,7 +676,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id);
       if (b.by !== 'owner') throw httpError(403, 'only the owner marks a line met by hand: send by "owner"', { code: 'owner_only' });
       if (typeof b.reason !== 'string' || !b.reason.trim()) throw httpError(400, 'reason is required: why the owner marks this line met', { code: 'no_reason' });
-      if (['done', 'stopped'].includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
+      if (CLOSED_STAGE.includes(t.stage)) throw httpError(409, `${t.id} is ${t.stage}: its lines are closed`);
       if (l.state === 'met') throw httpError(409, `line ${l.line} is already met`);
       const reason = b.reason.trim(), at = db.now();
       db.judgeLines(params.id, 'owner', [{ line: l.line, state: 'met', value: 'waived', evidence: `Marked met by the owner on ${new Date(at).toISOString()}: ${reason}`, settled: { kind: 'waived', ticket: params.id, round: null, by: 'owner', at, reason }, at }]);
@@ -787,7 +788,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!['ready', 'running', 'waiting'].includes(t.stage)) {
         const b = t.stage === 'done' ? await body(req) : {}, note = typeof b.note === 'string' ? b.note.trim() : '';
         if (t.stage === 'done' && !note) throw httpError(409, 'a done ticket goes back to work with a note that says what is missing');
-        if (t.stage !== 'stopped' && t.stage !== 'done') throw httpError(409, 'the ticket is not stopped');
+        if (!CLOSED_STAGE.includes(t.stage)) throw httpError(409, 'the ticket is not stopped');
         db.addEvent({ key: `restart:${t.id}:${db.now()}`, source: 'ui', type: 'restart', ticket: t.id, ...(note ? { payload: { note: note.slice(0, 4000) } } : {}) });
       }
       json(res, 200, placed([t])[0]);
@@ -797,11 +798,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/tickets/:id/report', handler: ({ params, url, res }) => {
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
-      if (url.searchParams.get('preview') && !['done', 'stopped'].includes(t.stage)) {
+      if (url.searchParams.get('preview') && !CLOSED_STAGE.includes(t.stage)) {
         db.addEvent({ key: `report:${t.id}:${db.now()}`, source: 'ui', type: 'report', ticket: t.id, payload: { preview: true } });
         return json(res, 202, { ok: true, ticket: t.id, preview: true });
       }
-      if (!['done', 'stopped'].includes(t.stage)) throw httpError(409, `the ticket is ${t.stage}: only a closed outcome gets a report`);
+      if (!CLOSED_STAGE.includes(t.stage)) throw httpError(409, `the ticket is ${t.stage}: only a closed outcome gets a report`);
       db.addEvent({ key: `report:${t.id}:${db.now()}`, source: 'ui', type: 'report', ticket: t.id });
       json(res, 202, { ok: true, ticket: t.id });
     } },
@@ -1375,7 +1376,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const { B, all } = ctx, rates = ratesNow(), hours = rates.hours, rank = Object.fromEntries([...L.lanes, ...L.pools].map(x => [x.id, x.rank ?? 0]));
       const route = t => B.route(t), streamOf = t => B.place.get(outcomeKey(t))?.lane ?? null, byId = ctx.byId;
       // Urgent (priority 1) goes first, with its open blockers and parents; then the lane's rank and the outcome's turn (src/router.mjs).
-      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || ['done', 'stopped'].includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
+      const urgent = new Set(), lift = t => { if (!t || urgent.has(t.id) || CLOSED_STAGE.includes(t.stage)) return; urgent.add(t.id); for (const b of t.blockers ?? []) lift(byId.get(b)); lift(byId.get(t.parent)); };
       const going = new Set(db.openRuns().map(r => r.ticket));
       for (const t of all) if (urgentCounts(B, L, t, going.has(t.id))) lift(t);
       const turn = (a, b) => { const pa = B.place.get(outcomeKey(a)), pb = B.place.get(outcomeKey(b)); return pa.order - pb.order || pa.created - pb.created || b.rank - a.rank || a.id.localeCompare(b.id); };

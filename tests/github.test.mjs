@@ -603,7 +603,7 @@ test('files that came in with a merge of main never count as the build\'s own ch
   assert.equal(await hub.changed({ branch: 'of/m' }), true);
 });
 
-// A failed check's log names the failing tests; the redo text carries them (owner, 2026-12-10).
+// A failed check's log names the failing tests; the redo text carries them.
 const NODE_LOG = [
   'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:00.0000000Z ✔ other test (1.2ms)',
   'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:01.0000000Z ✖ the kernel imports only leaves (3.4ms)',

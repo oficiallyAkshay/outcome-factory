@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -274,6 +274,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			} finally {
 				clearInterval(reading);
 				readSteps(job);
+				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
+				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
+				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
 			answer = readOutput(id, r, job);

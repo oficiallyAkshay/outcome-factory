@@ -1,5 +1,5 @@
 // The code readers of the typed proof sources (src/proof-select.mjs holds the selector grammar): the text each source type gives, then
-// the number its selector takes from it. No agent session is started for a typed source (owner, 2026-12-23).
+// the number its selector takes from it. No agent session is started for a typed source.
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';

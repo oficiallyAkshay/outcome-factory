@@ -4,6 +4,7 @@
 import { spawn } from 'node:child_process';
 import { HERE, NOCELL } from './remote.mjs';
 import { NEED, needRow } from '../../src/needs.mjs';
+import { ENDED_RUN } from '../../src/stage.mjs';
 
 export const HEREMETA = 'heremeta:'; // heremeta:<ticket id> = { kind, step, at, ... }: what is known of an old hold; { step } alone for one that had no such row
 export function metaOf(db, id) { try { return JSON.parse(db.kv(`${HEREMETA}${id}`) ?? 'null'); } catch { return null; } }
@@ -11,7 +12,7 @@ export function metaOf(db, id) { try { return JSON.parse(db.kv(`${HEREMETA}${id}
 // The step the ticket's open run is in, or null.
 export function stepOf(db, id) {
   try {
-    const run = db.runsOf(id).filter(r => !['done', 'failed', 'cancelled', 'superseded'].includes(r.state)).at(-1);
+    const run = db.runsOf(id).filter(r => !ENDED_RUN.includes(r.state)).at(-1);
     return run ? db.runSteps(run.id).at(-1)?.id ?? null : null;
   } catch { return null; }
 }

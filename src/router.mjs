@@ -6,7 +6,7 @@ import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
-import { isGate } from './board-facts.mjs';
+import { isGate, faultFree } from './board-facts.mjs';
 import { isPrPace, isRepoFault, prTurnCause, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
@@ -15,6 +15,7 @@ import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 
@@ -129,10 +130,10 @@ function blockHold(db, t, ctx) {
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
-  // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
+  // A blocker the tracker cancelled holds nothing: its work will never be done, so waiting on it waits forever.
   // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
   // whose state it never said, still holds.
-  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || (!get(b) && closed.includes(b)) ? [] : [b])))];
+  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b, ctx) || (!get(b) && closed.includes(b)) ? [] : [b])))];
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
@@ -194,7 +195,7 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
   const all = db.lines(t.id);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
   return all.filter(l => {
     if (l.proof) return false;
     const mine = work.filter(k => [k.line].flat().includes(l.line));
@@ -211,7 +212,7 @@ function staleLeft(db, t, kids) {
   if (!stale.length) return false;
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+  const served = new Set(kids.filter(k => !isGate(k) && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
@@ -244,7 +245,7 @@ export const NO_LINE = 'Not running: no line';
 export const UNPLACED_WHY = `${NO_LINE}. Put its outcome in a work stream (a stream:<id> label) to run it`;
 export const NO_LANE_WHY = `${NO_LINE}. No work stream takes its job`;
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
-export const settled = t => ['done', 'stopped'].includes(t.stage);
+export const settled = t => CLOSED_STAGE.includes(t.stage);
 // A stopped ticket the tracker cancelled, not one that failed or gave up.
 export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
 // The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
@@ -667,7 +668,7 @@ export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
-// The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
+// The order in which waiting runs take a slot: Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
 // Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays

@@ -39,6 +39,7 @@ import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
+import { CLOSED_TICKET } from '../../src/stage.mjs';
 
 export { PRESETS };
 
@@ -825,7 +826,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     async save(ctx) { return withRemote(await this.saveLocal(ctx), await remoteSaved(ctx.db, ctx.run, ctx.ticket, false)); },
     async finishLocal({ run: runId, done = false, ticket }) {
       if (runId) removeRunTmp(runId); // its process group is gone: the call that ran it has ended
-      const over = ticket?.intent === 'closed' || ticket?.intent === 'cancelled';
+      const over = CLOSED_TICKET.includes(ticket?.intent);
       if (wt) {
         const saved = await wt.close(runId, { done, ticket: ticket?.id });
         if (over && ticket?.id) wt.dropKept(ticket.id);

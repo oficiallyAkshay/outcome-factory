@@ -13,7 +13,7 @@
 // Proof checks, watcher looks, reports and filing runs run on their own clocks and are never judged.
 import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
-import { OPEN_RUN, ENDED_RUN } from './stage.mjs';
+import { OPEN_RUN, ENDED_RUN, CLOSED_STAGE } from './stage.mjs';
 export { OPEN_RUN };
 export const THIS_MACHINE = 'this machine'; // the name a heat stop gives the machine the engine runs on (src/controller.mjs)
 export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runbook as the engine runs it now (src/controller.mjs writes it)
@@ -21,8 +21,8 @@ export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runboo
 const ok = rule => ({ ok: true, rule });
 const closedAfter = (db, id, at) => {
   const t = db.ticket(id);
-  if (!t || !['done', 'stopped'].includes(t.stage)) return false;
-  const said = db.entries(id, 'stage').filter(e => ['done', 'stopped'].includes(e.body?.stage)).at(-1);
+  if (!t || !CLOSED_STAGE.includes(t.stage)) return false;
+  const said = db.entries(id, 'stage').filter(e => CLOSED_STAGE.includes(e.body?.stage)).at(-1);
   return (said?.at ?? t.updated ?? 0) > at;
 };
 
