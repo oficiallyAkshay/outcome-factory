@@ -193,11 +193,12 @@ export function createWatcher(db, { view = rows => rows, label = () => null, max
       if (d) changes.fault?.(new Error(detail));
     } catch (e) { log(`the check of the held rows failed: ${e?.message ?? e}`); }
   }
+  const busy = e => /database is locked|SQLITE_BUSY/i.test(`${e?.code ?? ''} ${e?.message ?? e}`);
   let catchup = null, scheduled = false;
   const schedule = () => {
     if (scheduled) return;
     scheduled = true;
-    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); if (isOn()) changes.fault?.(e); /* a busy database; the kinds stay dirty and the next change or catchup reads again */ } });
+    setImmediate(() => { scheduled = false; try { read(); } catch (e) { log(`stream read failed: ${e?.message ?? e}`); /* a busy database is no fault of the change: the kinds stay dirty and the next change or catchup reads again */ if (isOn() && !busy(e)) changes.fault?.(e); } });
   };
   const onChange = kind => {
     for (const k of kind === undefined ? Object.keys(sources) : sources[kind] ? [kind] : []) dirty.add(k);
