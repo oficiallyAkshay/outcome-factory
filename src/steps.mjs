@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, waitMinutes, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -318,7 +318,7 @@ export function builtins(adapters, rules = {}) {
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
-        return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
+        return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {

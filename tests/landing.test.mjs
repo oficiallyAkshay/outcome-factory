@@ -67,9 +67,9 @@ test('the shipped runbook: one agent writes and merges, and the engine pushes, o
   assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
   assert.equal(w.calls.length, 1, 'no second agent: the work is on main');
   assert.match(w.calls[0].landing, new RegExp(LAND_MARK));
-  assert.match(w.calls[0].landing, /wait 10 minutes.*`gh pr checks <number>`.*Never read them more often/);
+  assert.match(w.calls[0].landing, /Do not wait for the checks and do not read them/);
   assert.ok(w.calls[0].landing.includes(`HEAD:${branchFor('A-1')}`));
-  assert.equal(w.calls[0].step.lands, true, 'it has the time to wait for its checks');
+  assert.equal(w.calls[0].step.lands, true, 'it has the time to land');
   assert.deepEqual(w.engine, []);
   assert.equal(w.db.pr('r1'), 7);
   assert.equal(mergesOf(w.db, 'A-1').length, 1);
@@ -167,12 +167,14 @@ test('nothing that differs from main ends the run with no pull request', async (
   assert.equal(w.calls.length, 1);
 });
 
-test('an agent that waited long enough is started again to finish, and a round whose checks only run is not counted', async () => {
-  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: ['gate'], cancelled: [] } }); return waiting(); }, waiting, waiting, waiting, merges()] });
+test('while the checks run no agent is started, and the agent is started again to merge once they ended', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: ['gate'], cancelled: [] } }); return waiting(); }, merges()] });
   let r = await w.job(SHIPPED);
-  for (let i = 0; i < 6 && r.state !== 'done'; i++) { assert.equal(r.state, 'waiting'); w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  for (let i = 0; i < 3; i++) { assert.equal(r.state, 'waiting'); w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(w.calls.length, 1, 'no agent only to wait');
+  w.prs[7] = PR(); w.later(15 * 60_000); r = await w.job(SHIPPED);
   assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
-  assert.equal(w.calls.length, 5);
+  assert.equal(w.calls.length, 2);
 });
 
 test('a landing that fails the same way three times stops, and does not loop', async () => {

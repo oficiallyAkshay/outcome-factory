@@ -15,9 +15,6 @@ export const LAND_LIMIT_MS = 2 * 60 * 60_000;
 // A step that only lands what an earlier step built: its result is no build of its own. When that step (its `session`) ended while its
 // checks still ran, it gave no result of the build (`landing`), so the landing step's result is the build's.
 export const onlyLands = (step, outputs = {}) => step?.when === 'github.unlanded' && outputs?.[step.session]?.landing !== true;
-// Step 3 of the landing text for an agent whose session goes on here later: it ends its turn, and the engine hears from GitHub.
-const WAIT_HERE = `3. Do not wait for the checks and do not read them. After each push, and after each check you start again, end your turn at once with RESULT: {"status":"waiting","waitsFor":"${CHECK}","result":"<what you pushed>"}. The engine hears from GitHub when the checks end, starts you again in this session and says what they gave, also when the pull request is in conflict, merged or closed.`;
-export const landHere = text => String(text).replace(/^3\. Wait for the checks yourself: .*$/gm, () => WAIT_HERE);
 const LANDS = 'land:';
 // Set once the work passed every look before the landing: from then on each start of the agent lands.
 export const landNow = (db, run) => db.meta(`${LANDS}${run}`, '1');

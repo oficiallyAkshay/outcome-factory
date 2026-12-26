@@ -17,7 +17,7 @@ import { run as outboundRun } from '../adapters/outbound.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, waitMinutes, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
+import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -371,7 +371,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
           // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
-          landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix), minutes: waitMinutes(adapters.agent, step) });
+          landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix) });
           if (landing) endLandWait(db, run); // the agent goes on: what the engine waited for is over
           const does = landing?.startsWith(LAND_MARK) ? { ...step, lands: true } : step;
           lands = does.lands === true;
@@ -473,11 +473,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.tx(() => { db.setStep(run, sid, 'done', o); keepLook(db, run, step.id, o); }); outputs[step.id] = o;
           break;
         }
-        // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish. One whose session
-        // can go on here (`resumes`, the agent adapter) is started again only when GitHub says that something ended (src/landing.mjs).
+        // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish when
+        // GitHub says that something ended (src/landing.mjs). One whose text said nothing of landing gets it at the first look.
         if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
-          if (e.waiting.resumes && lands) holdLanding(db, run);
+          if (lands) holdLanding(db, run);
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
