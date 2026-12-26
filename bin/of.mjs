@@ -93,7 +93,7 @@ import { repeats } from '../src/stops.mjs';
 import { noCauseCount, canceledCount } from '../src/stops-count.mjs';
 import { typedCount, unchangedCount, unreadRepeatsCount } from '../src/proof-reads.mjs';
 import { untypedCount, unknownCount } from '../src/fault-untyped.mjs';
-import { closedEarly } from '../src/fault-watch.mjs';
+import { closedEarlyList } from '../src/fault-watch.mjs';
 import { installFilingHooks } from '../src/filing-hook.mjs';
 import { prepareClaudeEnv, claudeStatus, findClaude } from '../adapters/agent/claude-env.mjs';
 import { noteRunnerFile } from '../src/caller.mjs';
@@ -995,7 +995,7 @@ const commands = {
   },
   // The count of untyped fault records, fix tickets and events (src/fault-untyped.mjs): read only, one number.
   async faults() {
-    if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { return console.log(closedEarly(db, { policy: cfg.policy })); } finally { db.close(); } }
+    if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsNow(db)); } finally { db.close(); } return; }
     if (!(o.untyped || o.unknown) || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early');
