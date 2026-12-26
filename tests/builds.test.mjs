@@ -478,6 +478,27 @@ test('the sweep moves its watermark only after it has handled the runs, so a cra
   assert.ok(Number(db.meta('swept_at')) > 1);
 });
 
+test('one pass spends a bounded time on the folders of ended runs, and later passes remove the rest', async () => {
+  const db = open(':memory:'), gone = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { gone.push(run); await new Promise(ok => setTimeout(ok, 30)); } };
+  for (const n of [1, 2, 3]) {
+    db.upsertTicket({ id: `T-${n}`, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+    db.startRun({ id: `T-${n}#1`, ticket: `T-${n}`, job: 'build' });
+    db.moveRun(`T-${n}#1`, ['running'], 'cancelled');
+  }
+  db.meta('swept_at', 1);
+  const ctl = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, sweepPassMs: 20, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } });
+  const first = ctl();
+  await first.tick();
+  assert.equal(gone.length, 1, 'the first pass stops at its limit');
+  assert.equal(JSON.parse(db.meta('unswept')).length, 2, 'and keeps the rest, also over a restart');
+  const next = ctl();
+  await next.tick();
+  await next.tick();
+  assert.deepEqual([...gone].sort(), ['T-1#1', 'T-2#1', 'T-3#1'], 'each is removed once');
+  assert.equal(db.meta('unswept'), null);
+});
+
 test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {
   const db = open(':memory:');
   const calls = [];

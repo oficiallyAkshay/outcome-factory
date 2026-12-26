@@ -6,7 +6,7 @@
 // A run goes only to a place that has what its ticket needs (src/needs.mjs mayRun).
 import { OPEN_RUN } from './stage.mjs';
 import { workingRuns, sideRuns, cancelled, GOES } from './router.mjs';
-import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, BOUND } from '../adapters/agent/remote.mjs';
+import { PLACE, DOWN, DOWN_WHY, HERE, NOCELL, STAYS, BOUND, DIRECT } from '../adapters/agent/remote.mjs';
 import { MOVED, burstCells, limitOf, placeOf, isAway, farLost, jobLeft, backgroundOn, PUSHFAULTS } from '../adapters/agent/cells.mjs';
 import { openBurst, railwayHeld, noRoomHold, noRoomRecheck, CELL, SLOT } from './burst.mjs';
 import { SIDE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
@@ -41,7 +41,7 @@ export function cells(db) {
   // A side job holds no local cell. One that an earlier version sent to another machine holds its cell there until it ends.
   const working = [...counted, ...going].filter(r => !SIDE_JOBS.has(r.job) || isAway(db, r.id)), open = new Set(working.map(r => r.id)), far = new Set();
   dropMarks(db);
-  for (const mark of [MOVED, BOUND]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
+  for (const mark of [MOVED, BOUND, DIRECT]) for (const key of db.kvKeys(mark)) if (!KEPT.includes(db.run(key.slice(mark.length))?.state)) db.kvDelete(key);
   for (const key of db.kvKeys(PLACE)) {
     const id = key.slice(PLACE.length);
     if (open.has(id)) { if (db.kv(key) !== STAYS) far.add(id); }
@@ -65,7 +65,7 @@ export function longestAgentMs(runbook, limitMs) {
 export function remoteHold(meter, guard, now) {
   if (!guard || !meter?.host?.cores || !meter.load || !meter.memory?.total) return null;
   if (!(now - meter.asOf <= 3 * (meter.everySec ?? 15) * 1000)) return null;
-  const why = busyReason({ load: meter.load.one / meter.host.cores, freeRatio: meter.memory.free / meter.memory.total }, { maxLoad: guard.loadPerCore ?? Infinity, minFree: guard.freeRatio ?? 0 });
+  const why = busyReason({ load: meter.load.one / meter.host.cores, freeRatio: meter.memory.free === null ? null : meter.memory.free / meter.memory.total }, { maxLoad: guard.loadPerCore ?? Infinity, minFree: guard.freeRatio ?? 0 });
   return why ? 'load' : null;
 }
 

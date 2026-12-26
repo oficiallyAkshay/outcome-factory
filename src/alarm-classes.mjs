@@ -39,7 +39,7 @@ export const ALARM_CLASSES = {
   'restuck': WAIT,
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
-  'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:job-refused': FIX, 'engine:browser': FIX,
+  'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:receiver': FIX, 'engine:job-refused': FIX, 'engine:browser': FIX,
   'engine:tick': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
   'engine:github-poll': FIX, 'engine:webhook-door': FIX, 'hook-lost': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:ci-runner': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
   'fix-release': FIX, 'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
