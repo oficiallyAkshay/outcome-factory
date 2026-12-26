@@ -116,6 +116,10 @@ for each part ([file](reference/file.md)).
   - "Never goes wrong" is met by 50 real cases in a row with no fault when the case happens many times a day. Replay recorded cases when live ones are few.
   - Size the count by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50.
   - A new proof reads not met on the day it is filed. A proof that counts faults or misses passes when nothing has happened, so count good cases instead.
+  - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
+  - A rare event: when the case is an emergency or needs a stranger, count a harmless planted case that runs on a clock, together with the real ones. Leave out a real case the system could not have acted on. When no case can be planted, count the state that makes the fault possible.
+  - Unread is never 0: a command exits with an error when it cannot read its source, when a search hits its result limit (1,000 on GitHub), or when most of the things it adds up are not measured yet.
+  - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
 
@@ -125,6 +129,7 @@ for each part ([file](reference/file.md)).
   | 0 faults, held for 3 days | 50 pushes in a row leak nothing private |
   | 0, where the command prints failed parts plus stale machines | 4 machines refuse every planted leak |
   | 0 missed weeks, where no round has run yet | 4 weekly rounds in a row finished on time |
+| 0 unanswered emergencies, where none has happened | 4 planted harmless emergencies in a row answered within 10 minutes |
 
 Before a reviewer reads the outcome, its text can be checked alone: `node scripts/check-filing.mjs --draft <file>` (`-` reads
 stdin). It names a line title that is too long or too short, a line with no sentence under it, each
@@ -295,7 +300,11 @@ line the ticket serves reads "skipped" by the owner, never met. An entry whose m
 A result whose `gate` is `fail` with no `findings` list, an empty one or a finding with no `needsOwner` is sent back once with the field
 to give; a result with no `gate` field (a run that started before the field) ends as it is. `finished` lists finished work for people.
 A `new` part is sent back once to carry on, and a part it still lists is then filed in its `repo` under the build's parent, on the
-build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. An entry
+build's line, with "Left undone by" and the build's id; the build's done comment names each filed ticket before it closes. The parts
+one build leaves open in one repository share one such ticket, one Done-when line each, up to `filing.leftoverParts` (1 to 5,
+default 3; 1 files one ticket for each part). A later end of the same build adds to that ticket only while it is open, not held,
+has no run, has room and waits for the build, and the build is not done. In a long chain of left-over tickets a part goes into an
+unstarted ticket of the chain only when that ticket is of the part's repository. An entry
 that an open ticket already holds is `{"part", "ticket"}` and is not filed. A `new` part whose text equals the build's title or one
 of its Done-when lines exactly is never filed: a ticket never files itself. For a `running` or `own` part the build is asked once to
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the

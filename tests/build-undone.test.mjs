@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
+import { doneWhenDetail } from '../src/stage.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { undoneEntries, sameLine } from '../src/build-findings.mjs';
 import { cliAgent, RESULT_RESENDS } from '../adapters/agent/cli.mjs';
@@ -101,8 +102,9 @@ test('words that say the opposite of the fields decide none of the four things',
   const res = await go('B-1#1');
   assert.equal(res.state, 'done', res.error);
   const kids = filed().filter(t => t.id !== 'T-7');
-  assert.equal(kids.length, 3, 'all three are new work and are filed');
-  assert.deepEqual(kids.map(k => k.repo).sort(), ['desk', 'desk', 'phone'], 'the repo field, never the ticket id in the words');
+  assert.equal(kids.length, 2, 'all three are new work: the two of one repository share a ticket');
+  assert.deepEqual(kids.map(k => k.repo).sort(), ['desk', 'phone'], 'the repo field, never the ticket id in the words');
+  assert.equal(doneWhenDetail(kids.find(k => k.repo === 'desk').body).length, 2);
   // The opposite way: state running with words that say it is done, state own with words that say it is new work.
   const s2 = setup([{ result: 'The job ended and the page is new work.', leftOut: [{ part: 'the export job has ended', state: 'running' }, { part: 'a brand new page for another team', state: 'own' }] }]);
   const r2 = await s2.go('B-1#1');

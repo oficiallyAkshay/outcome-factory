@@ -1,0 +1,415 @@
+// The job service of a cell: a client sends a job, this machine runs it with `poolshark run`, which picks the Claude account.
+//
+//   GET  /health   no auth: { ok, draining, cell }; 503 with `failed` when the cell cannot work
+//   GET  /version  no auth: { cell, protocol }
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
+//                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
+//                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
+//   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
+//   POST /jobs/<id>/cancel | /message      stop it, or give its agent a message before its next tool call
+//   GET  /repos, /room, /sheet
+// Every route but /health and /version needs the bearer token. Every refusal is { ok: false, error }.
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import fs from 'node:fs';
+import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { LIST_HEADER } from './screen.mjs';
+
+export const MAX_BODY_BYTES = 2 * 1024 * 1024;
+export const RETRY_AFTER_S = 30;
+// Under the client's 30 s request limit: the longest a GET or a POST at capacity is held.
+export const HOLD_MAX_MS = 25_000;
+const DEFAULT_TIMEOUT_MIN = 15;
+const TIMEOUT_GRACE_MS = 30_000;
+const KEEP_MS = 14 * 24 * 3600 * 1000;
+const STEP_READ_MS = 500;
+const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
+const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
+const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
+const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
+
+// What a job gets of the receiver's environment. Anything not here never reaches it: the service token, the key store's sign-in,
+// the logins and the hash list among them.
+const JOB_ENV = ['HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'TMPDIR', 'GH_TOKEN', 'RUSTUP_HOME', 'CARGO_HOME', 'CARGO_TARGET_DIR', 'PLAYWRIGHT_BROWSERS_PATH',
+	'SPILLPROOF_CLI', 'SPILLPROOF_HOME', 'POOLSHARK_CONFIG', 'POOLSHARK_STATE_DIR', 'DISABLE_AUTOUPDATER'];
+const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
+// A key list can never hand a job one of the receiver's own secrets.
+const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
+export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
+export const keyNames = (config, repo) => [...new Set([...(config.keys ?? []), ...(Object.hasOwn(config.repoKeys ?? {}, repo ?? '') ? config.repoKeys[repo] : [])])].filter(n => !NEVER_A_KEY.test(n));
+
+const SHAPES = [/sk-ant-[A-Za-z0-9_-]{8,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\bgh[pousr]_[A-Za-z0-9]{20,}/g, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, /\bops_[A-Za-z0-9_-]{20,}/g];
+export function redact(text, values = []) {
+	let out = String(text ?? '');
+	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
+	for (const re of SHAPES) out = out.replace(re, '[redacted]');
+	return out;
+}
+const sha256 = text => createHash('sha256').update(String(text)).digest();
+const refuse = (status, error, extra = {}, headers = {}) => ({ status, body: { ok: false, error, ...extra }, headers });
+
+export function validBranch(b) {
+	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock') && !['main', 'master'].includes(b);
+}
+
+// Why a /run body cannot be taken, or null.
+export function bodyError(body, repos) {
+	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
+	const { kind, prompt, model, timeoutMin, repo, branch, permissionMode, detach, steps, caller, parent, jobId } = body;
+	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
+	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
+	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
+	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
+	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
+	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
+	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
+	if ((repo === undefined) !== (branch === undefined)) return refuse(400, 'repo and branch go together');
+	if (repo !== undefined && !repos.includes(repo)) return refuse(400, `repo must be one of ${repos.join(', ') || '(none)'}`, { code: 'repo-not-listed' });
+	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name other than main or master');
+	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
+	return null;
+}
+
+/** The `poolshark run` arguments of one job; the prompt goes on stdin. */
+export function runArgs(body, dir) {
+	const args = ['run', '--kind', body.kind, '--json', '--caller', body.caller ?? 'service', '--timeout', String(body.timeoutMin ?? DEFAULT_TIMEOUT_MIN)];
+	if (body.model) args.push('--model', body.model);
+	if (dir) args.push('--cwd', dir, ...(body.permissionMode ? ['--permission-mode', body.permissionMode] : []));
+	return args;
+}
+
+/**
+ * config: { stateDir, scratch, slots, keys, repoKeys }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself).
+ */
+export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = 0,
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, log = () => {} }) {
+	if (!token) throw new Error('the service needs a token');
+	const jobsDir = path.join(config.stateDir, 'jobs');
+	const runDir = path.join(config.stateDir, 'run');
+	const listFile = path.join(config.stateDir, 'spillproof', 'list');
+	stateFolder(jobsDir);
+	fs.rmSync(runDir, { recursive: true, force: true });
+	stateFolder(runDir);
+	const fileOf = id => path.join(jobsDir, `${id}.json`);
+	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
+	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
+	const finishedAs = (status, body) => ({ state: 'done', status, body, endedAt: new Date(now()).toISOString() });
+	const prune = () => {
+		for (const name of fs.readdirSync(jobsDir)) {
+			const id = name.replace(/\.json$/, '');
+			if (live.has(id)) continue;
+			const rec = read(id);
+			if (rec?.state === 'done' && now() - Date.parse(rec.endedAt) > KEEP_MS) fs.rmSync(fileOf(id), { force: true });
+		}
+	};
+	const live = new Map(); // id -> the running job
+	// A record a restart cut off is stored as failed: the job is never started again.
+	for (const name of fs.readdirSync(jobsDir)) {
+		const id = name.replace(/\.json$/, '');
+		if (!JOB_ID_RE.test(id) || read(id)?.state === 'done') continue;
+		write(id, finishedAs(200, { jobId: id, exitCode: 1, reason: 'the job service restarted while this job ran; it was not started again' }));
+	}
+	prune();
+
+	let draining = false, closed = false, onIdle = null;
+	const slotWaiters = new Set();
+	const wakeSlots = () => { for (const wake of [...slotWaiters]) wake(); };
+	// One event or the time limit, whichever comes first.
+	const wait = (set, ms) => new Promise(resolve => {
+		const done = () => { clearTimeout(timer); set.delete(done); resolve(); };
+		const timer = setTimeout(done, ms);
+		set.add(done);
+	});
+	const wake = job => { for (const release of [...job.waiters]) release(); };
+
+	let healthAt = null, healthNow = null;
+	const unhealthy = () => {
+		if (healthAt === null || now() - healthAt >= healthTtlMs) {
+			healthAt = now();
+			healthNow = Promise.resolve().then(health).catch(e => [`the health check failed: ${String(e?.message ?? e).slice(0, 100)}`]);
+		}
+		return healthNow;
+	};
+
+	// The step lines the hook has written since the last read, masked and cut.
+	function readSteps(job) {
+		let lines;
+		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
+		const fresh = lines.slice(job.stepsRead);
+		if (!fresh.length) return;
+		job.stepsRead = lines.length;
+		for (const line of fresh) {
+			try { addStep(job, JSON.parse(line)); } catch { /* a torn line */ }
+		}
+		wake(job);
+	}
+	function addStep(job, text) {
+		if (job.steps.length < STEPS_MAX) job.steps.push(redact(text, job.secrets).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim().slice(0, STEP_MAX));
+	}
+
+	// The hooks of this job (its steps and messages), as a settings file Pool Shark adds to Claude's --settings.
+	function settingsFile(job) {
+		const q = s => `'${String(s).replaceAll("'", "'\\''")}'`;
+		const at = n => path.join(job.dir, n);
+		const command_ = [process.execPath, HOOK, job.inbox, at('read'), job.stepFile, at('seen')].map(q).join(' ');
+		const hook = [{ hooks: [{ type: 'command', command: command_ }] }];
+		const file = at('settings.json');
+		writeState(file, JSON.stringify({ hooks: { PreToolUse: hook, PostToolUse: hook, Stop: hook } }));
+		return file;
+	}
+
+	async function runJob(job, body) {
+		const { id } = job;
+		const signal = job.ac.signal;
+		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
+		let work = null, given = {}, answer;
+		try {
+			if (body.repo) {
+				work = await checkouts.prepare({ jobId: id, repo: body.repo, branch: body.branch, listFile, step: text => { addStep(job, text); wake(job); } });
+				if (work.error) { const error = redact(work.error, job.secrets); work = null; return { status: 422, body: { jobId: id, error } }; }
+			}
+			if (signal.aborted) return fail('cancelled before it started');
+			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
+			const names = keyNames(config, body.repo);
+			given = await keys.load(names).catch(() => null);
+			if (!given) { given = {}; return fail('the keys could not be read'); }
+			job.secrets.push(...Object.values(given));
+			const missing = names.filter(n => !(n in given));
+			if (missing.length) return fail(`key ${missing.join(', ')} is missing`);
+			const cwd = work?.dir;
+			const scratch = path.join(config.scratch, 'jobs', id);
+			if (!cwd) stateFolder(scratch);
+			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_JOB_SETTINGS: settingsFile(job) };
+			job.state = 'running';
+			write(id, { state: 'running' });
+			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
+			let r;
+			try {
+				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
+					env: childEnv, cwd: cwd ?? scratch, input: `${work?.brief ?? ''}${body.prompt}`, signal, killGraceMs,
+					timeoutMs: (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 + TIMEOUT_GRACE_MS,
+				});
+			} finally {
+				clearInterval(reading);
+				readSteps(job);
+				if (!cwd) fs.rmSync(scratch, { recursive: true, force: true });
+			}
+			answer = readOutput(id, r, job.secrets);
+			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
+		} catch (e) {
+			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
+		} finally {
+			if (work) job.finish = () => work.finish({ stopped: signal.aborted || /timed out$/.test(answer?.reason ?? ''), exitCode: answer?.exitCode ?? 1, keys: given });
+		}
+	}
+
+	function readOutput(id, r, secrets) {
+		let rec = null;
+		try { rec = JSON.parse(String(r.stdout).trim()); } catch { /* a crash prints no JSON */ }
+		const exitCode = r.timedOut || r.aborted ? 1 : (r.code ?? 1);
+		let reason = r.timedOut ? 'timed out' : r.aborted ? 'aborted' : '';
+		if (!reason && exitCode !== 0) reason = typeof rec?.reason === 'string' ? rec.reason : String(r.stderr).split('\n').filter(Boolean).slice(-5).join(' | ');
+		reason = redact(reason, secrets).slice(0, 600);
+		const model = rec?.model_run ?? rec?.model;
+		return { jobId: id, lane: rec?.lane ?? null, account: rec?.account ?? null, exitCode, result: typeof rec?.result === 'string' ? redact(rec.result, secrets) : '', ...(model ? { model } : {}), ...(reason ? { reason } : {}) };
+	}
+
+	// Runs a job to its stored answer. The slot is taken before this is called and freed whatever happens.
+	async function carry(job, body) {
+		let out;
+		try {
+			out = await runJob(job, body);
+			if (job.finish) {
+				const done = await job.finish().catch(e => ({ pushRefused: true, note: `the job's work could not be saved: ${String(e?.message ?? e).slice(0, 200)}` }));
+				const note = redact(done?.note ?? '', job.secrets);
+				if (note) out.body.reason = [out.body.reason, note].filter(Boolean).join('; ');
+				// Commits that did not reach origin are lost with the checkout: the job then reads as failed, never as done.
+				if (done?.pushRefused && out.body.exitCode === 0) out.body.exitCode = 1;
+				if (done?.patch) out.body.patch = done.patch;
+			}
+			if (job.cancelled) out = { status: 200, body: { ...out.body, jobId: job.id, exitCode: 1, state: 'cancelled', reason: ['cancelled by the caller', out.body.reason].filter(Boolean).join('; ') } };
+			const messages = readMessages(job);
+			if (messages.length) out.body.messages = messages;
+			if (body.steps) out.body.steps = job.steps;
+			write(job.id, finishedAs(out.status, out.body));
+			log(`job ${job.id} ended: exit ${out.body.exitCode ?? '-'} status ${out.status}`);
+			return out;
+		} finally {
+			live.delete(job.id);
+			fs.rmSync(job.dir, { recursive: true, force: true });
+			wake(job);
+			wakeSlots();
+			if (live.size === 0) onIdle?.();
+			prune();
+		}
+	}
+	const readMessages = job => { try { return fs.readFileSync(job.inbox, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)); } catch { return []; } };
+
+	// The caller's private list, as salted hashes. Equal to the stored one: nothing moves. Else 409 asks for it.
+	function takeWords(words) {
+		if (words === null || typeof words !== 'object' || !/^[0-9a-f]{64}$/.test(words.sha256)) return refuse(400, 'words must be {sha256, text?}');
+		let held = null;
+		try { held = sha256(fs.readFileSync(listFile, 'utf8')).toString('hex'); } catch { /* no list yet */ }
+		if (held === words.sha256) return null;
+		if (words.text === undefined) return refuse(409, "the job service's private list differs from the caller's; send it", { wordsWanted: true });
+		if (typeof words.text !== 'string' || sha256(words.text).toString('hex') !== words.sha256) return refuse(400, 'words.text does not match its sha256');
+		if (!words.text.startsWith(LIST_HEADER)) return refuse(400, 'words.text is not a Spillproof hash list');
+		writeState(listFile, words.text);
+		return null;
+	}
+
+	const drainingAnswer = () => {
+		const left = Math.max(0, ...[...live.values()].map(j => j.deadline - now()));
+		return refuse(503, 'restarting: running jobs are finishing first', { draining: true }, { 'retry-after': String(left ? Math.ceil(left / 1000) : RETRY_AFTER_S) });
+	};
+
+	async function postRun(req, res, send) {
+		const raw = await readBody(req);
+		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
+		let body;
+		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
+		const bad = bodyError(body, checkouts?.names() ?? []);
+		if (bad) return send(bad);
+		// A caller that lost our answer sends its own id again: the job runs once.
+		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
+		if (seen()) return send(seen());
+		if (draining) return send(drainingAnswer());
+		if (body.repo !== undefined && body.words !== undefined) {
+			const no = takeWords(body.words);
+			if (no) return send(no);
+		}
+		const unfit = await Promise.resolve().then(preflight).catch(e => [String(e?.message ?? e).slice(0, 100)]);
+		if (unfit.length) return send(refuse(503, `this cell cannot take a job: ${unfit.join('; ')}`, { code: 'cell-unfit', failed: unfit }));
+		// At capacity the request is held until a job ends, then refused with no wait named: the caller asks again on its own event.
+		const until = now() + holdMs;
+		while (live.size >= config.slots && !draining && !res.destroyed && until > now() && live.size > 0) await wait(slotWaiters, until - now());
+		if (res.destroyed) return;
+		if (draining) return send(drainingAnswer());
+		if (live.size >= config.slots) return send(refuse(429, 'at capacity'));
+		if (seen()) return send(seen());
+		let id = body.jobId ?? randomBytes(6).toString('hex');
+		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
+		const dir = path.join(runDir, id);
+		const job = { id, dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		stateFolder(dir);
+		write(id, { state: 'queued' });
+		live.set(id, job);
+		if (body.detach) {
+			send({ status: 202, body: { jobId: id, status: 'queued' } });
+			return carry(job, body).catch(e => log(`job ${id} could not be stored: ${String(e?.message ?? e).slice(0, 200)}`));
+		}
+		// A caller that hangs up cannot read the answer, so the job stops.
+		res.on('close', () => { if (!res.writableEnded) job.ac.abort(); });
+		return send(await carry(job, body));
+	}
+
+	async function getJob(id, url, res, send) {
+		const seconds = Number(url.searchParams.get('hold'));
+		const hold = seconds > 0 ? Math.min(seconds * 1000, holdMs) : 0;
+		const raw = url.searchParams.get('steps');
+		const from = raw !== null && /^\d{1,6}$/.test(raw) ? Number(raw) : null;
+		const steps = list => (from === null || !list ? {} : { steps: list.slice(from) });
+		const until = now() + hold;
+		let job = live.get(id);
+		while (job && !closed && !res.destroyed && until > now() && !(from !== null && job.steps.length > from)) {
+			await wait(job.waiters, until - now());
+			job = live.get(id);
+		}
+		if (job) return send({ status: 202, body: { jobId: id, status: job.state, ...(hold ? { held: true } : {}), ...steps(job.steps) } });
+		const rec = read(id);
+		if (rec?.state !== 'done') return send(refuse(404, 'no such job'));
+		const { steps: stored, ...body } = rec.body;
+		return send({ status: rec.status, body: { ...body, ...steps(stored ?? (from === null ? null : [])) } });
+	}
+
+	async function action(id, what, req, send) {
+		const job = live.get(id);
+		if (!job && !read(id)) return send(refuse(404, 'no such job'));
+		if (what === 'cancel') {
+			if (!job) return send({ status: 200, body: { jobId: id, state: 'already-done' } });
+			job.cancelled = true;
+			job.ac.abort();
+			return send({ status: 200, body: { jobId: id, state: 'cancelled' } });
+		}
+		if (!job) return send(refuse(409, 'the job is not running'));
+		const raw = await readBody(req);
+		if (raw === null) return send(refuse(413, 'the body is too big'));
+		let text;
+		try { text = JSON.parse(raw).text; } catch { return send(refuse(400, 'body is not JSON')); }
+		text = typeof text === 'string' ? text.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '').trim() : '';
+		if (!text) return send(refuse(400, 'text must be a non-empty string'));
+		if (Buffer.byteLength(text) > MESSAGE_MAX_BYTES) return send(refuse(413, `text is over ${MESSAGE_MAX_BYTES} bytes`));
+		if (!live.has(id)) return send(refuse(409, 'the job is not running'));
+		fs.appendFileSync(job.inbox, `${JSON.stringify({ at: new Date(now()).toISOString(), text })}\n`, { mode: 0o600 });
+		return send({ status: 200, body: { jobId: id, state: 'delivered' } });
+	}
+
+	// The body, or null when it is over the limit.
+	const readBody = req => new Promise(resolve => {
+		let size = 0;
+		const chunks = [];
+		req.on('data', c => { size += c.length; if (size <= MAX_BODY_BYTES) chunks.push(c); });
+		req.on('end', () => resolve(size > MAX_BODY_BYTES ? null : Buffer.concat(chunks).toString('utf8')));
+		req.on('error', () => resolve(''));
+	});
+
+	const want = sha256(`Bearer ${token}`);
+	async function handle(req, res) {
+		const url = new URL(req.url, 'http://service');
+		const send = ({ status, body, headers = {} }) => {
+			if (res.destroyed || res.writableEnded) return;
+			res.writeHead(status, { 'content-type': 'application/json', ...headers });
+			res.end(JSON.stringify(body));
+		};
+		const get = req.method === 'GET';
+		const route = url.pathname;
+		if (get && route === '/health') {
+			const failed = await unhealthy();
+			return send({ status: failed.length ? 503 : 200, body: { ok: !failed.length, draining, cell: cellVersion, ...(failed.length ? { failed } : {}) } });
+		}
+		if (get && route === '/version') return send({ status: 200, body: { cell: cellVersion, protocol: PROTOCOL_VERSION } });
+		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
+		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
+		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
+		if (get && route === '/repos') return send({ status: 200, body: { repos: checkouts?.names() ?? [] } });
+		if (get && route === '/sheet') {
+			const body = await sheet();
+			return send(body ? { status: 200, body } : refuse(404, 'not found'));
+		}
+		if (get && route === '/room') {
+			const why = draining ? 'the service is restarting' : live.size >= config.slots ? 'at capacity' : (await unhealthy()).join('; ');
+			return send({ status: 200, body: why ? { room: false, reason: why } : { room: true } });
+		}
+		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
+		if (m && get && !m[2]) return getJob(m[1], url, res, send);
+		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], req, send);
+		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
+		return send(refuse(404, 'not found'));
+	}
+
+	const server = http.createServer((req, res) => {
+		handle(req, res).catch(e => {
+			log(`request failed: ${redact(e?.message ?? e, [token]).slice(0, 200)}`);
+			if (res.headersSent) return res.destroy();
+			res.writeHead(500, { 'content-type': 'application/json' });
+			res.end(JSON.stringify({ ok: false, error: 'internal error' }));
+		});
+	});
+	// Takes no new job; resolves once every running one has ended.
+	const drain = () => {
+		draining = true;
+		wakeSlots();
+		return live.size === 0 ? Promise.resolve() : new Promise(resolve => (onIdle = resolve));
+	};
+	const stopAll = () => { for (const job of live.values()) job.ac.abort(); };
+	const close = () => new Promise(resolve => {
+		closed = true;
+		for (const job of live.values()) wake(job);
+		server.close(resolve);
+		server.closeIdleConnections();
+	});
+	return { server, drain, stopAll, close, jobs: live };
+}

@@ -29,12 +29,12 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless, CANCEL_CAUSES } from './stage.mjs';
+import { keyless, CANCEL_CAUSES, CLOSED_TICKET } from './stage.mjs';
 import { createHash } from 'node:crypto';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
-import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText } from './step-fails.mjs';
+import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict } from './step-fails.mjs';
 import { diagnose, fileFix, retryTag, retryInstruction, shapeCause, noRebaseKey, settledMergeKey } from './diagnose.mjs';
 import { releaseAsk, releaseCame } from './release-wait.mjs';
 import { time, question, event, backoff as capped } from './until.mjs';
@@ -471,7 +471,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const gone = [], still = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            (t && (['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent)) ? gone : still).push(b);
+            (t && (['done', 'stopped'].includes(t.stage) || CLOSED_TICKET.includes(t.intent)) ? gone : still).push(b);
           }
           if (gone.length && !still.length) {
             const state = gone.map(b => {
@@ -487,7 +487,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const loose = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            if (t && !['done', 'stopped'].includes(t.stage) && !['closed', 'cancelled'].includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
+            if (t && !['done', 'stopped'].includes(t.stage) && !CLOSED_TICKET.includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;
@@ -725,10 +725,16 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     // engine makes elsewhere is recorded, and never uses up the build's one send-back for a branch GitHub cannot rebase (src/diagnose.mjs).
     const cwd = e?.conflict && (await adapters.agent?.dir?.({ run, ticket }));
     const hub = () => adapters.githubFor?.(ticket) ?? adapters.github;
+    let screened = null; // the push screen refused the engine's own push: no conflict is left to settle, the build must change its text
     if (cwd && transientLeft(prior, policy, e) && (await settleGenerated({ cwd, timeout: policy.pushTimeout, branch: branchFor(ticket.id, adapters.agent.branchPrefix), generated: rules.generated, base: rules.agentBase, remote: rules.agentRemote,
       rebase: !!(await Promise.resolve(hub()?.rebaseOnly?.()).catch(() => false)),
       merged: commit => { const k = settledMergeKey(run); db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, commit } }); },
-      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+      push: ({ lease } = {}) => hub().push({ branch: branchFor(ticket.id, adapters.agent.branchPrefix), cwd, base: rules.agentBase, remote: rules.agentRemote, ticket: ticket.id, ...(lease !== undefined && { lease }) }) }).catch(err => { if (err?.faultCause === 'push-screen-refused') screened = err; const k = `settle-failed:${run}:${sid}:`; db.addEntry({ ticket: ticket.id, kind: 'finding', key: `${k}${db.keyed(k).length + 1}`, body: { run, step: sid, error: String(err?.message ?? err) } }); return false; }))) return holdTransient(db, { run, sid, prior, e, policy });
+    if (screened) {
+      const to = step.onConflict ?? runbook.steps.slice(0, runbook.steps.indexOf(step)).findLast(x => x.kind === 'agent')?.id;
+      const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: screened.sendBack, owner: screened.ownerKey });
+      return back || failStep(db, run, sid, screened, rules.classes);
+    }
     // A branch GitHub cannot rebase, in a repository that takes only rebase merges: the engine makes its one commit on main itself,
     // with no agent step and no slot. Once for each head; what it cannot do (a conflict, a branch that moved) goes to the build.
     if (e?.noRebase && e.head && !db.entrySeq(`own-commit:${run}:${e.head}`)) {
@@ -1170,6 +1176,7 @@ const ONE_COMMIT = 'Make this branch one commit on top of the newest main with t
 // Null when it cannot act (an owner's cause, no tracker or no outcome to file in): the caller asks him.
 async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, adapters, rules) {
   if (found.where === 'owner') return null;
+  if (found.where === 'verdict') return holdFailure(db, { ticket, run, sid, error, failed }, found.cause, db, adapters);
   if (found.where === 'archived') return holdArchived(db, { ticket, run, sid, error });
   if (found.where === 'rebase') {
     const step = runbook.steps.find(s => `${runbook.id}/${s.id}` === sid);
@@ -1217,11 +1224,17 @@ async function actOn(db, { ticket, run, sid, error, runbook, found, failed }, ad
 function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, retryAt: named }, policy) {
   // A stop fault (a refusal or a repository that is not there) cannot succeed on a retry: no timed retry, it goes on to its fix or its question.
   if (shape || ownerClass(cls) || OWNER_STOP.test(String(error ?? '')) || isStopFault(new Error(String(error ?? '')))) return null;
+  // The agent's own verdict that the work cannot be done as written: no retry and no unblock ticket; the reason goes on the ticket itself.
+  if (isVerdict(failed)) {
+    const cause = `The agent ended the step as failed and says the work cannot be done as written. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}`;
+    db.addEntry({ ticket, kind: 'note', key: `verdict:${run}:${sid}`, body: { text: `${cause}. What it tried: ${String(failed.tried ?? 'it did not say').slice(0, 500)}. What it suggested: ${String(failed.suggestion ?? 'nothing').slice(0, 500)}. No ticket was filed to unblock it.` } });
+    return { found: { where: 'verdict', kind: 'verdict', cause } };
+  }
   const n = handledSince(db, ticket, sid, 'retry').length, max = policy.unknownTries ?? DEFAULT_POLICY.unknownTries;
   if (n >= max) {
     return failed
       ? { found: { where: 'engine', kind: 'unfinished', cause: `The agent ended the step as failed ${n + 1} times. It ran again ${n} times with what it tried, and could not finish. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}` } }
-      : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
+      : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. Last error: ${String(error ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || 'none'}. It ran again ${n} times, each after a longer wait, and broke the same way` } };
   }
   const retryAt = Math.max(db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax), Number.isFinite(named) ? named : 0); // never before the time the fault names
   db.tx(() => {

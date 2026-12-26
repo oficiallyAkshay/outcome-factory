@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
@@ -33,8 +33,7 @@ const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met
 
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
-const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded']; // the states of a run that has ended (the ENDED list, as values)
-const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
+const OPEN = sqlList(OPEN_RUN), ENDED = sqlList(ENDED_RUN);
 const ADDED = {
   tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
     'priority INTEGER NOT NULL DEFAULT 0', `labels TEXT NOT NULL DEFAULT '[]'`],
@@ -170,6 +169,8 @@ function addExtras(db) {
     db.exec('DROP TRIGGER alarms_change_update');
     db.exec(changeTriggers('alarms')[1]);
   }
+  // A commit's file names and message, as GitHub told them once (adapters/github.mjs): a commit never changes.
+  db.exec('CREATE TABLE IF NOT EXISTS commit_files (repo TEXT NOT NULL, sha TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (repo, sha))');
   db.exec('CREATE TABLE IF NOT EXISTS question_views (ticket TEXT NOT NULL, round INTEGER NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (ticket, round))');
   // The done report of each outcome (schemas/report.json): one row per outcome, the newest written wins.
   db.exec(`CREATE TABLE IF NOT EXISTS reports (outcome TEXT PRIMARY KEY, kind TEXT NOT NULL CHECK (kind IN ('full','short')), at TEXT NOT NULL, body TEXT NOT NULL)`);
@@ -363,7 +364,7 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
 // migration climb, the rest on a timer (bin/of.mjs).
-const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000;
+const KEEP = 5, KEEP_DAYS = 7, DAY = 86_400_000, COMMIT_DAYS = 30;
 const snapDir = path => `${path}.snapshots`;
 // A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
 const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;
@@ -764,7 +765,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
   db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}`);
   let ticketsCache = null, tracker;
-  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
+  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = { ...t }; for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
@@ -1033,6 +1034,24 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // One after another: a second folder is never pruned while the copies of the last snapshot still go into it.
       api.packed = Promise.resolve(api.packed).then(() => packAll(snapDir(path))).then(async () => { prune(snapDir(path)); await mirrorPacked(); }).catch(e => log(`snapshot pack failed: ${e.message}`));
       return copy;
+    },
+    // Gives the empty pages of the file back to the disk (VACUUM) when more than half of it is empty. Meant for an engine start,
+    // before any job runs. It skips, and says why, when a job is open or the disk lacks room for the rewrite, and it takes a
+    // snapshot first. Returns { done, why, before, after }.
+    shrinkQuiet: async ({ free = () => Infinity, log: say = log } = {}) => {
+      if (path === ':memory:') return { done: false, why: 'in memory' };
+      const size = statSync(path).size, [pages, empty] = ['page_count', 'freelist_count'].map(k => Object.values(db.prepare(`PRAGMA ${k}`).get())[0]);
+      const skip = why => { say(`shrink skipped: ${why}`); return { done: false, why, before: size }; };
+      if (!pages || empty * 2 <= pages) return { done: false, why: 'not half empty', before: size };
+      const open = db.prepare(`SELECT count(*) n FROM runs WHERE state IN (${OPEN})`).get().n;
+      if (open) return skip(`${open} job${open === 1 ? ' is' : 's are'} open`);
+      const need = 2 * (size - empty * (size / pages)) + 64e6, room = free(); // the same room the manual `files shrink` asks for
+      if (room < need) return skip(`too little free disk space (${(room / 2 ** 30).toFixed(2)} GB free, ${(need / 2 ** 30).toFixed(2)} GB needed)`);
+      try { await api.snapshot(); } catch (e) { return skip(`no snapshot was taken (${e.message})`); }
+      try { files.shrink(); } catch (e) { return skip(`the rewrite failed (${e.message})`); }
+      const after = statSync(path).size;
+      say(`shrink: the database file went from ${(size / 2 ** 20).toFixed(0)} MB to ${(after / 2 ** 20).toFixed(0)} MB`);
+      return { done: true, before: size, after };
     },
     on: (name, fn) => { listen(); return bus.on(name, fn); },
     off: (name, fn) => bus.off(name, fn),
@@ -1800,7 +1819,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
-    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
@@ -1877,7 +1896,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
         'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'kvKeys', 'kvPrefixed', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'armedRuns', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
-        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
+        'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'mergedBeside', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
@@ -1888,7 +1907,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const { putBlob, recordInputs } = h;
       h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
       h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
-      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink']) delete h[m]; // the engine's and the command line's, never a job's
+      for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink', 'shrinkQuiet']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
       return h;
@@ -2018,6 +2037,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (value === undefined) return st('SELECT value FROM intake WHERE name=?').one(name)?.value ?? null;
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
+    },
+    commitFiles: (repo, sha) => { const r = st('SELECT body FROM commit_files WHERE repo=? AND sha=?').get(String(repo).toLowerCase(), sha); return r ? JSON.parse(r.body) : null; },
+    // Keeps one commit's { files, message }; rows older than COMMIT_DAYS go.
+    keepCommitFiles(repo, sha, body) {
+      const t = now();
+      st('INSERT OR IGNORE INTO commit_files (repo,sha,body,at) VALUES (?,?,?,?)').run(String(repo).toLowerCase(), sha, JSON.stringify(body), t);
+      st('DELETE FROM commit_files WHERE at<?').run(t - COMMIT_DAYS * DAY);
     },
     // The slot counts (src/slot-counts.mjs): the newest value of a name, all rows oldest first, and one new row.
     slotCount: name => st('SELECT new FROM slot_counts WHERE name=? ORDER BY id DESC LIMIT 1').get(name)?.new ?? null,

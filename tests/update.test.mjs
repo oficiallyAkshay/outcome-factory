@@ -108,6 +108,18 @@ test('an app-managed engine unpacks the new version beside the old one and switc
   assert.equal(JSON.parse(readFileSync(join(home, 'current', 'package.json'), 'utf8')).version, '0.2.0');
 });
 
+test('a download that stops half way ends the update as failed, and the next one installs', async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-')), good = await tarball();
+  const stuck = async url => (url.includes('api.github.com') ? good(url) : { ok: true, arrayBuffer: () => new Promise(() => {}) });
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl: stuck, downloadMs: 30 });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /the download did not finish/);
+  assert.equal((await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl: good })).state, 'installed');
+});
+
 test('install and update leave an outcome-factory command on PATH that runs the current engine, and a command of another program stays', async () => {
   const { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, readFileSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
