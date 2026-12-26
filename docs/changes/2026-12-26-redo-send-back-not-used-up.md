@@ -1,0 +1,1 @@
+A step that ends with no RESULT line after a redo is no longer blamed on a send-back that was used up. A redo that was given its own send-back of the same kind did not find it used up, so the fault is named as a wrong result shape. Before, the run record named a once-only fault and filed an engine fix for the wrong cause.

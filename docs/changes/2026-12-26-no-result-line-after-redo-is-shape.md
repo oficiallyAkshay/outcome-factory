@@ -1,0 +1,1 @@
+A redo whose answer has no RESULT line, after an earlier round used its send-back, is named a wrong result shape, not a used-up send-back. Before, the run record named a once-only fault for an agent answer that never held a result line.
