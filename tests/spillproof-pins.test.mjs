@@ -156,3 +156,27 @@ test('a repository that does not allow auto-merge keeps a pin pull request whose
   await pinOne('o/R', rel, f.kernel);
   assert.ok(!f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
 });
+
+test('a green pin pull request that will not merge puts the reason in the alarm', async () => {
+  const db = open(':memory:');
+  const seen = [];
+  const kernel = {
+    get: async () => ({ body: { login: 'o' } }),
+    gh: async args => {
+      const p = args[1];
+      if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository');
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'CLEAN' });
+      if (args[0] === 'pr' && args[1] === 'merge') throw new Error('Resource not accessible by personal access token\nmore');
+      if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+      if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+      if (p === 'repos/o/R') return JSON.stringify({ default_branch: 'main' });
+      if (p.startsWith('repos/o/R/contents/.github/workflows?')) return JSON.stringify([{ name: 'ci.yml', path: '.github/workflows/ci.yml' }]);
+      if (p.startsWith('repos/o/R/contents/.github/workflows/')) return JSON.stringify({ content: b64(wf(OLD)), sha: 'blob1' });
+      if (p.startsWith('repos/o/R/pulls?')) return JSON.stringify([{ number: 5, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }]);
+      seen.push(args);
+      return JSON.stringify([{ nameWithOwner: 'o/R' }]);
+    },
+  };
+  await watchPins(db, { kernel, log() {} });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9\.9\.9 \(its pin pull request did not merge: Resource not accessible by personal access token\)/);
+});
