@@ -58,7 +58,7 @@ export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x,
   let slugs, whole;
   try {
     const list = await listOwned(kernel);
-    if (!list) return [];
+    if (!list) return withUnread([], ['no signed-in GitHub user was read']); // a read that gave no user is no pass: read again soon
     ({ slugs, whole } = list);
   } catch (e) { return withUnread([], [e?.message ?? 'the list']); }
   const raised = [], unread = [], seen = new Set();
