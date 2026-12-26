@@ -122,6 +122,16 @@ export const dropGnuTarOptions = (command, platform = process.platform) => platf
 // Python syntax error is run again without them, so a command that really holds `\[` (a grep pattern) is read as written.
 export const unescapeMarkdown = command => command.replace(/\\([[\]])/g, '$1');
 const SCRIPT_SYNTAX = /(?:SyntaxError|IndentationError)/;
+// A script piped in by heredoc can come back with its block bodies flush with their header (the tracker drops indents). Python names the header's
+// line (line 1 is the first line after the heredoc opener) and the body line that failed: that one body line gets four spaces, once per failure.
+export function indentLostBody(command, err) {
+  const m = /expected an indented block after [^\n]*? on line (\d+)/.exec(String(err));
+  const lines = command.split('\n'), open = lines.findIndex(l => /<<-?\s*['"]?\w+['"]?/.test(l));
+  const at = m && open >= 0 ? open + Number(m[1]) + 1 : -1;
+  if (at < 0 || at >= lines.length) return null;
+  lines[at] = `    ${lines[at]}`;
+  return lines.join('\n');
+}
 
 export const defaultContext = (extra = {}) => ({
   gh: path => processKernel().gh(['api', path], { timeout: CODE_TIMEOUT, own: asksWho(path) }),
@@ -130,7 +140,12 @@ export const defaultContext = (extra = {}) => ({
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
   shell: command => {
     const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
-    return run(command).catch(e => unescapeMarkdown(command) !== command && SCRIPT_SYNTAX.test(String(e?.err ?? '')) ? run(unescapeMarkdown(command)) : Promise.reject(e))
+    // A script that fails with a syntax error is run again after each repair that applies, up to five times: the brackets first, then one lost indent.
+    const again = (c, e, n = 0) => {
+      const next = SCRIPT_SYNTAX.test(String(e?.err ?? '')) && n < 5 ? (unescapeMarkdown(c) !== c ? unescapeMarkdown(c) : indentLostBody(c, e.err)) : null;
+      return next ? run(next).catch(e2 => again(next, e2, n + 1)) : Promise.reject(e);
+    };
+    return run(command).catch(e => again(command, e))
     .catch(e => { if (e?.code === 1 && String(e.out ?? '').trim() && !String(e.err ?? '').trim()) return e.out; throw e.code === 1 && !String(e.out ?? '').trim() && !String(e.err ?? '').trim() ? Object.assign(new Error('/bin/sh exited 1 with no output and no error text: the command found nothing, or failed without saying why'), { silentExit1: true }) : e; });
   },
   ...extra,

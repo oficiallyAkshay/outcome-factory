@@ -349,3 +349,15 @@ test('a command source that pipes an indented python script into the interpreter
   if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
   assert.equal(got.value, 2);
 });
+
+test('a heredoc script whose loop body lost its indent is read again with the body indented', async t => {
+  const { readByCode, defaultContext, indentLostBody } = await import('../src/proof-code-read.mjs');
+  const command = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nfor j in range(len(k)):\nif k[j][1] > 4: break\nprint(j)\nPY";
+  const err = 'File "<stdin>", line 3\n    if k[j][1] > 4: break\n    ^^\nIndentationError: expected an indented block after \'for\' statement on line 2';
+  assert.equal(indentLostBody(command, err).split('\n')[3], '    if k[j][1] > 4: break');
+  assert.equal(indentLostBody('echo hi', err), null);
+  assert.equal(indentLostBody(command, 'SyntaxError: x'), null);
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
+});
