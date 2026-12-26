@@ -7,12 +7,12 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { HERE } from './remote.mjs';
+import { DAY } from '../../src/time.mjs';
 
 export const HEREMETA = 'heremeta:'; // heremeta:<ticket id> = { kind, thing, step, at, engine, runner, repos, has, text, answers }
 export const HERETRY = 'heretry:'; // heretry:<ticket id> = { sig, n }: how often the same cause (kind, thing lacked, step; no version) was marked since a change that can cure it
 export const VERSIONS = 'versions:'; // versions:engine, versions:runner, versions:repos, versions:has = what each part has now (noteVersions)
 export const KINDS = ['runner', 'data', 'tool', 'signin', 'mac', 'limit', 'other'];
-const DAY = 86_400_000;
 // What takes a mark away, by kind. A real Mac need goes only with its step: the rest of the ticket may run on a cell.
 const TRIGGERS = {
   runner: ['runner', 'repos', 'step', 'text', 'answers', 'day'],

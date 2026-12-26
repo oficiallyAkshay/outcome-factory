@@ -33,11 +33,13 @@ import { runTree } from '../exec.mjs';
 import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT, LOST, JOB, COST, HELD } from '../../src/burst.mjs';
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
+import { sleep } from '../../src/time.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
 const HOUR = 3_600_000, MIN = 60_000;
 const CHECK = { starting: 30_000, up: MIN }; // how often a cell's health is read
+const LEAK_GRACE = 15 * 60_000; // Railway lists a removed instance for a while: no alarm for a cell until its stop is this old
 const STOPS = new Set(['stopping', 'leaked', 'dead']); // a cell told to stop that is not confirmed gone yet
 const PENDING = 'burst:railway:pending'; // { before, at, nextAt }: a start that asked for a copy and did not see it; the next sweeps look for it
 const IMAGE = 'burst:image'; // { good, bad }: the last ref whose cell came up, and the newest ref whose image build failed
@@ -171,7 +173,7 @@ export function railwayApi({ api = API, project, environment, service, token, fe
         let id = null;
         for (let i = 0; i < tries && !id; i++) {
           id = [...await ids()].find(x => x && x !== service && !before.has(x)) ?? null;
-          if (!id) await new Promise(r => setTimeout(r, wait));
+          if (!id) await sleep(wait);
         }
         if (!id) throw new Error(`Railway made no copy of the service in ${Math.round(tries * wait / 1000)} seconds`);
         try {
@@ -255,7 +257,7 @@ function gated(db, api, say) {
 }
 
 // The cell is told to stop: the next sweep asks Railway to remove it. A cell already told keeps its wait.
-const mark = (db, c, why) => { if (!STOPS.has(c.state)) save(db, { ...c, state: 'stopping', why, tries: 0, nextAt: db.now() }); };
+const mark = (db, c, why) => { if (!STOPS.has(c.state)) save(db, { ...c, state: 'stopping', why, tries: 0, nextAt: db.now(), stopAt: db.now() }); };
 
 // Each cell told to stop whose wait is over (every one with `all`) is asked to stop, then one read of the project confirms which
 // are gone. Gone: its record goes. Not gone: one alarm, and it is asked again after 1, 2, 4 ... minutes, at most one hour. A record
@@ -287,12 +289,12 @@ async function sweep(db, api, say, all = false) {
     }
     const tries = (c.tries ?? 0) + 1;
     save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
-    if (ids && tries >= 3 &&!db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
+    if (ids && tries >= 3 && now - (c.stopAt ?? 0) >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
   if (look && ids) {
     const known = new Set(burstCells(db).map(c => c.id)), copies = [...ids].filter(x => x && x !== api.template && !known.has(x) && !lost.before.includes(x));
-    if (copies.length === 1) save(db, { id: copies[0], state: 'stopping', why: 'its start was cut off', url: null, startedAt: lost.at, upAt: null, idleSince: null, run: null, tries: 0, nextAt: now });
+    if (copies.length === 1) save(db, { id: copies[0], state: 'stopping', why: 'its start was cut off', stopAt: now, url: null, startedAt: lost.at, upAt: null, idleSince: null, run: null, tries: 0, nextAt: now });
     else if (copies.length > 1) say(`a burst cell start was cut off, and ${copies.length} services in the Railway project are new: none is stopped; check the project`);
     if (copies.length || now - lost.at >= 10 * MIN) db.kvDelete(PENDING);
     else db.kv(PENDING, JSON.stringify({ ...lost, nextAt: now + MIN }));
@@ -344,6 +346,7 @@ function starved(db, burst) {
   const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
   if (now - since < 2 * MIN || db.alarms().some(a => a.key === STARVED || a.key === FAILING)) return; // the failing alarm says why
   const stops = cells.filter(c => STOPS.has(c.state)).length;
+  if (stops && !railwayHeld(db) && !db.kv(FAIL) && cells.every(c => !STOPS.has(c.state) || now - (c.stopAt ?? 0) < LEAK_GRACE)) return; // cells still listed after a recent stop are lag: the wait clears itself
   const why = railwayHeld(db)?.why ?? db.kv(FAIL) ?? (stops ? `${stops} cell${stops === 1 ? ' is' : 's are'} not confirmed gone and count against maxCells (${burst.maxCells})` : 'no start was asked for on the last ticks');
   db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MIN)} minutes for a Railway cell and none started: ${why}` });
 }
