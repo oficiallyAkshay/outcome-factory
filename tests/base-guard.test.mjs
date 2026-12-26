@@ -661,3 +661,25 @@ test('a pull request that changes no files is refused with its own cause code, n
     ? { title: 'Do it', state: 'OPEN', headRefName: 'of/b-cd4a8a25abc2', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, changedFiles: 0, statusCheckRollup: [] } : null));
   await assert.rejects(g.merge(1328, { method: 'squash' }), e => e.kind === 'refused' && e.faultCause === 'pr-empty' && /pull request 1328 not merged: it changes no files/.test(e.message));
 });
+
+// Replay of AST-4439 step build/merged: the engine took a saver's "of: unfinished" commit out of the branch, which wrote the commits
+// after it again on new ids. The head is the engine's work with no saver, not a commit that holds the engine's old tip.
+test('base-guard: a branch with the saver\'s commit taken out is no moved head', async () => {
+  const { clone, commit, tip } = repos();
+  const engine = clone('engine'), host = clone('host');
+  git(engine, 'checkout', '-q', '-b', 'of/b-d7ed5f2abae9');
+  commit(engine, 'b.txt', '2\n', 'the work');
+  commit(engine, 'saved.txt', 'half\n', 'of: unfinished');
+  commit(engine, 'c.txt', '3\n', 'more work');
+  git(engine, 'push', '-q', 'origin', 'of/b-d7ed5f2abae9');
+  git(host, 'fetch', '-q', 'origin');
+  git(host, 'checkout', '-q', '-B', 'of/b-d7ed5f2abae9', 'origin/of/b-d7ed5f2abae9~2'); // the commit before the saver keeps its id
+  git(host, 'cherry-pick', 'origin/of/b-d7ed5f2abae9'); // the one after it is written again
+  git(host, 'push', '-q', '--force', 'origin', 'of/b-d7ed5f2abae9');
+  const head = tip('refs/heads/of/b-d7ed5f2abae9');
+  const { g } = adapter(engine, line => {
+    if (line.includes('title,state')) return { title: 'Do it', state: 'OPEN', headRefName: 'of/b-d7ed5f2abae9', headRefOid: head, baseRefName: 'main', isCrossRepository: false, changedFiles: 2, statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS' }] };
+    return null;
+  });
+  await assert.rejects(g.merge(9, { method: 'squash' }), e => e.faultCause !== 'head-moved' && /checks/.test(e.message));
+});

@@ -1,0 +1,1 @@
+A new engine version reads again, at once, every proof whose source could not be read, not only those blocked by an unreleased option. Before, a proof that failed from a fixed engine fault waited out its backoff, up to a day, after the fix was installed.

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS } from './needs.mjs';
 import { CELL } from './burst.mjs';
+import { sleep } from './time.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -98,6 +99,8 @@ export function repoKeysAlarm(db, far, repoKeys) {
 // A repos name of a sent sheet that remoteSlots.repos leaves out is left out of the stored sheet. That is the owner's choice of which
 // repositories a burst machine takes, so it is no fault and raises no alarm. The alarm the older code raised is cleared when seen.
 const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}`);
+// An alarm of a machine that is gone (a cell that was stopped) is never asked again, so it is swept at every ask.
+const sweepNamesAlarms = db => { for (const a of db.alarms?.() ?? []) if (a.key?.startsWith('sheet-names:') && a.count > 0) db.clearAlarm(a.key); };
 
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
@@ -117,10 +120,11 @@ async function one(db, machine, host, ctx, ask, build = null) {
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
 // A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
 // and the next ask always starts.
-const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+const within = (p, ms) => { const nap = sleep(ms); Promise.resolve(p).catch(() => {}).finally(() => nap.wake()); return nap; };
 export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
   putEngine(db, ctx);
+  sweepNamesAlarms(db);
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
   await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);

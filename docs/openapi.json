@@ -425,6 +425,8 @@
           "inputs": { "type": ["string", "null"], "description": "The record of what the run was started on, taken when it ended (the restart rule: a ticket starts the same job again only when something changed). Null before the rule." },
           "inputs_until": { "type": ["integer", "null"], "description": "The time after which a person's words were left out of the record." },
           "allowed": { "type": ["string", "null"], "description": "The rule that let the run start: first, new job, or a to f. Null before the rule." },
+          "slot": { "type": ["string", "null"], "description": "The slot the run holds now: local, remote, burst:<cell>, a stays value, or null. A run that went on into work and has no job yet ends with +goes." },
+          "machine": { "type": ["string", "null"], "description": "The machine of the run's last try: engine Mac, other Mac or cell:<id>. Null before a step was sent." },
           "withdrawn_by": { "type": ["string", "null"], "description": "Which rule withdrew the run: heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled, or the code of another hold. Null when the run was not withdrawn." },
           "claim_until": {
             "type": [

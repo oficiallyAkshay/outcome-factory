@@ -7,7 +7,8 @@ import { triggerOf } from './proof-schedule.mjs';
 import { faultOf } from './stage.mjs';
 import { lockOn } from './proof-look.mjs';
 
-const HOUR = 3_600_000, UNIT = { minute: 60_000, hour: HOUR, day: 24 * HOUR };
+import { MINUTE, HOUR, DAY } from './time.mjs';
+const UNIT = { minute: MINUTE, hour: HOUR, day: DAY };
 const isOpen = t => t?.intent === 'open' && t.stage !== 'done';
 const when = c => (Number.isFinite(c.began) ? c.began : c.made);
 const TYPED = new Set(Object.keys(SOURCES).filter(t => t !== 'judged-text'));

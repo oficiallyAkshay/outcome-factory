@@ -117,8 +117,8 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
       const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
-      let paced = null;
-      const say = e => { if (isPrPace(e)) paced = e; return String(e?.message ?? e).slice(0, 200); };
+      let paced = null, refused = null;
+      const say = e => { if (isPrPace(e)) paced = e; if (['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) refused = e; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
       // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
       // branch's first creation): it is tried twice more, the second time with no hook, before the branch is taken for moved apart.
@@ -144,6 +144,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       }
       if (paced) throw Object.assign(new Error(String(paced.message ?? paced)), { kind: 'transient', ...(paced.retryAt && { retryAt: paced.retryAt }) });
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
+      // A push the screen or the key guard refused is refused again on every try: the commits stay in the kept folder and the stop is
+      // recorded once as not whole (`record`), so the sweep neither retries it nor raises the same alarm for each retry.
+      if (sent && refused) { made.record = true; made.refused = refused.faultCause; return made; }
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;

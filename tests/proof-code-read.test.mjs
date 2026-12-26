@@ -245,6 +245,14 @@ test('on a Mac the GNU tar options are dropped from the command text, so an abso
   const script = "python3 - <<'EOF'\nfor f in fs:\n    if ok(f):\n        n += 1\nEOF";
   assert.equal(dropGnuTarOptions(script, 'darwin'), script);
   assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
+  // An option that starts its own line takes only itself: the blanks before it are the indent of that line.
+  assert.equal(dropGnuTarOptions('for f in a; do\n    --wildcards x\ndone', 'darwin'), 'for f in a; do\n     x\ndone');
+});
+
+test('on a Mac a script with nested indexes and a loop body keeps its indent', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4]]\nfor j in range(1):\n    if late(j, k[j + 1][1]): break\nPY";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
 });
 
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
@@ -358,6 +366,18 @@ test('a command source that pipes an indented python script into the interpreter
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nn = 0\nfor j in range(len(k)):\n    if k[j][1] > 4: break\n    n += 1\nprint(n)\nPY";
   const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: script, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
+});
+
+test('a heredoc script whose loop body lost its indent is read again with the body indented', async t => {
+  const { readByCode, defaultContext, indentLostBody } = await import('../src/proof-code-read.mjs');
+  const command = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nfor j in range(len(k)):\nif k[j][1] > 4: break\nprint(j)\nPY";
+  const err = 'File "<stdin>", line 3\n    if k[j][1] > 4: break\n    ^^\nIndentationError: expected an indented block after \'for\' statement on line 2';
+  assert.equal(indentLostBody(command, err).split('\n')[3], '    if k[j][1] > 4: break');
+  assert.equal(indentLostBody('echo hi', err), null);
+  assert.equal(indentLostBody(command, 'SyntaxError: x'), null);
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
   if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
   assert.equal(got.value, 2);
 });

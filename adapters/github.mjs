@@ -4,7 +4,7 @@ import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { run as outboundRun } from './outbound.mjs';
 // The commands of this adapter go through src/outbound.mjs: a refused answer of `gh` or `git` is logged with its target.
 const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' ? 'git' : 'gh', target }, cmd, args, opts);
-import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
+import { runsCounter } from '../src/clonometer-check.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -493,6 +493,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     let whole;
     return async name => (names.length > 1 ? (await (whole ??= checkRunsAt(sha, '', opts))).filter(r => r.name === name) : checkRunsAt(sha, `check_name=${encodeURIComponent(name)}&`, opts));
   };
+  // Whether the workflow run a check run belongs to ended cancelled. A read that fails says no: the check then counts as it reported.
+  const runCancelled = async r => {
+    const id = runIdOf(r.details_url);
+    if (!id) return false;
+    try { return String((await json('api', `${api}/actions/runs/${id}`))?.conclusion).toLowerCase() === 'cancelled'; } catch { return false; }
+  };
   // The newest finished run of each named check at a commit (a cancelled run is no result): { name, run } for each, run null when none.
   // kept: what was kept of the commit, by check name; keep(name, what): told each answer that may be kept.
   const finishedAt = async (sha, names, opts, { kept, keep, old } = {}) => {
@@ -500,7 +506,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     for (const name of names) {
       const k = kept?.[name];
       if (k?.run || k?.none > Date.now()) { out.push({ name, run: k.run ?? null, empty: !!k.empty }); keep(name, k); continue; }
-      const runs = await read(name), run = finishedOf(runs);
+      const runs = await read(name);
+      // A red check of a workflow run that was cancelled as a whole (its jobs never got a runner, then the gate step ran and failed on
+      // the cancelled needs) is no result: the run is passed over like a cancelled one, and the next finished run decides.
+      let run = null;
+      for (let rest = runs; (run = finishedOf(rest)) && !PASSED_RUN.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
       out.push({ name, run, empty: !runs.length });
       if (!keep) continue;
       if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
@@ -673,6 +683,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return !!theirs.length && theirs.length === mine.length && theirs.every(l => l.startsWith('-'));
     } catch { return false; }
   };
+  // Whether `head` is `ours` with the saver's "of: unfinished" commits taken out (dropUnfinished): the commits before the first one keep
+  // their ids and the ones after it are written again. Every commit of ours that head lacks is a saver's or has its changes in head, and
+  // every commit of head that ours lacks has its changes in ours: nothing was dropped, added or changed beside the savers.
+  const savedFrom = async (ours, head) => {
+    const git = (...a) => run('git', a, cwd ? { cwd } : undefined);
+    try {
+      await git('fetch', '--quiet', cfgRemote, head);
+      if (String(await git('rev-list', '--merges', '-n', '1', `${head}..${ours}`, `${ours}..${head}`)).trim()) return false;
+      const lines = async (...a) => String(await git('cherry', ...a)).split('\n').filter(Boolean);
+      const lacking = (await lines(head, ours)).filter(l => l.startsWith('+')).map(l => l.slice(2).trim());
+      const added = await lines(ours, head);
+      if (!lacking.length || !added.every(l => l.startsWith('-'))) return false;
+      const savers = new Set(String(await git('log', '--format=%H', `--grep=^${UNFINISHED_MARK}$`, `${head}..${ours}`)).split('\n').filter(Boolean));
+      return lacking.every(id => savers.has(id));
+    } catch { return false; }
+  };
   // A branch rebased by one update and brought up to date by a merge after it (or the other way round, when the allowed methods changed
   // between two looks): clean merge updates on top, then a replay of our commits below them.
   const updatedAfterRebase = async (ours, head, base = baseName) => {
@@ -780,9 +806,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = e => { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; };
       const files = (await json('api', `${api}/contents/.github/workflows?${ref}`).catch(missing)) ?? [];
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
-        if (!text(await json('api', `${api}/contents/${f.path}?${ref}`)).includes(CLONOMETER_ACTION)) continue;
-        const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=1`))?.workflow_runs?.[0];
-        seen.workflows.push({ path: f.path, conclusion: run?.conclusion ?? null });
+        if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
+        const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
+        seen.workflows.push({ path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null });
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
@@ -1491,6 +1517,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       if (ours && p?.headRefOid && ours !== p.headRefOid && await picturesOnTop(ours, p)) refuse(`its head ${p.headRefOid} held only the pictures of a step on top of the engine's push: the branch is back on the commit under them, and the merge waits for its checks`, { kind: 'transient', notGreen: true, head: ours });
       // Any commit on top of the engine's push is taken, whoever made it; the checks below read that head.
       if (ours && p?.headRefOid && ours !== p.headRefOid && await builtOn(ours, p)) ours = p.headRefOid;
+      // The engine took a saver's commit out of the branch (dropUnfinished): the head is ours with the saver gone and the rest written again.
+      if (ours && p?.headRefOid && ours !== p.headRefOid && await savedFrom(ours, p.headRefOid)) ours = p.headRefOid;
       if (!ours || ours !== p?.headRefOid) refuse(`its head ${p?.headRefOid} is not the commit the engine pushed (${ours || 'none'}) and does not hold it`, { kind: 'refused', faultCause: 'head-moved' });
       // Held until every check of the head has reported and passed, and every workflow GitHub started for it has finished. With no
       // branch protection GitHub merges at once on any merge call (gh's --auto included), and right after a push the head has no
@@ -1603,12 +1631,29 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       throw last;
     },
+    // Blocked with every check green is a rule the engine cannot meet by itself: a missing approving review is the usual one. Named, so the alarm
+    // says what to do instead of only that the host refuses. A read that fails adds nothing.
+    async blockedBy(number) {
+      try {
+        const q = await prView(number, 'baseRefName');
+        const need = Math.max(0, ...[(await get(`${api}/rules/branches/${encodeURIComponent(q.baseRefName)}`)) ?? []].flat()
+          .filter(r => r?.type === 'pull_request').map(r => Number(r.parameters?.required_approving_review_count) || 0));
+        if (!need) return '';
+        const latest = new Map();
+        for (const r of (await get(`${api}/pulls/${number}/reviews`)) ?? []) if (r?.user?.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(String(r.state).toUpperCase())) latest.set(r.user.login, String(r.state).toUpperCase());
+        const has = [...latest.values()].filter(x => x === 'APPROVED').length;
+        return has >= need ? '' : `: the branch rules need ${need} approving review${need > 1 ? 's' : ''}, and it has ${has}`;
+      } catch { return ''; }
+    },
     // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
     // in turn. Answers 'merged', or in words why it is not ready.
     async mergeIfReady(number) {
       const p = await prView(number, 'mergeStateStatus', { settle: true });
       // UNSTABLE: a check the host does not require failed; merge() reads whether it counts (red on main too, or not).
-      if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) return `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+      if (!['CLEAN', 'UNSTABLE'].includes(p?.mergeStateStatus)) {
+        const said = `the host says ${String(p?.mergeStateStatus ?? 'nothing').toLowerCase()}`;
+        return p?.mergeStateStatus === 'BLOCKED' ? `${said}${await this.blockedBy(number)}` : said;
+      }
       let last;
       const tried = new Set();
       for (const m of await allowed()) {
