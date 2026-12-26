@@ -66,7 +66,7 @@ test('the shipped runbook: one agent writes and merges, and the engine pushes, o
   assert.equal(r.state, 'done', JSON.stringify([r, w.db.waitingStep('r1')?.output]));
   assert.equal(w.calls.length, 1, 'no second agent: the work is on main');
   assert.match(w.calls[0].landing, new RegExp(LAND_MARK));
-  assert.match(w.calls[0].landing, /gh pr checks <number> --watch --interval 120/);
+  assert.match(w.calls[0].landing, /wait 10 minutes.*`gh pr checks <number>`.*Never read them more often/);
   assert.ok(w.calls[0].landing.includes(`HEAD:${branchFor('A-1')}`));
   assert.equal(w.calls[0].step.lands, true, 'it has the time to wait for its checks');
   assert.deepEqual(w.engine, []);

@@ -211,9 +211,13 @@ says `kind: "gate"`.
 ## How a build lands
 
 The agent that writes a change also lands it. It pushes the branch and fixes what a push hook refuses. It opens the pull
-request with `gh`, watches the checks, fixes a red one and resolves a conflict by a merge of main. Then it merges. It
-keeps its slot while the checks run, and it waits for no other pull request. After about 90 minutes of waiting it ends
-its turn, and the engine starts it again. When main already holds the work, it closes its pull request and says so.
+request with `gh`, fixes a red check and resolves a conflict by a merge of main. Then it merges. It waits for no other
+pull request. When main already holds the work, it closes its pull request and says so.
+
+While the checks run, the agent ends its turn and the run holds no slot. GitHub's messages tell the engine when the
+checks end or the pull request closes. The engine then starts the agent again in the same session, before any new work.
+With no message for 15 minutes the engine reads the pull request once. An agent on another machine cannot go on in its
+session: it waits itself, and it reads the checks at most once in 10 minutes.
 
 The engine makes no push, pull request or merge for a build. At the `landed` step (`until: github.pr.merged`) it reads
 GitHub. Merged: the run goes on. Nothing that main lacks: the run ends with no pull request. Anything else goes back to

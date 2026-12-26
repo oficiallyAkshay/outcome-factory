@@ -16,6 +16,7 @@ import { budgetPass } from './actions-budget.mjs';
 import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
+import { mayLand } from './landing.mjs';
 import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
@@ -1136,7 +1137,7 @@ export function createController(db0, cfg) {
     // at: where the run may really go. 'local': it can run nowhere else (seats().only), so it holds no slot of the other machine or of
     // Railway; 'any': it may take a cell of another kind. far: it may take a slot of the other machine now (seats().far).
     await gap('walk');
-    const lacking = [];
+    const lacking = [], landers = []; // landers: runs that go on to land a finished change and found no slot in this walk
     looksWait = false;
     const seatNow = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() });
     const lack = (r, who, ms) => { markSlotWait(db, r.id); lacking.push({ r, at: seatNow.only(who, ms) ? 'local' : 'any', far: seatNow.far(who, ms) }); };
@@ -1170,6 +1171,7 @@ export function createController(db0, cfg) {
       // 'cell': ready, and no free cell of its kind. It is kept in `lacking` like any run without a cell, with its mark of when it began
       // to wait, so a slot that frees up after this walk goes to it, not to a new build (live, 2026-12-23, OSS-4412). Any other no is not.
       if (may === 'cell') { const w = db.ticket(r.ticket) ?? { id: r.ticket }; lack(r, w, longestOf(r)); continue; }
+      if (!may && mayLand(db, r.id)) landers.push({ r, held });
       if (!may) continue;
       const look = !resumesIntoWork(db, r, held);
       // Too many looks go now: this one keeps its wait, and goes when one of them ends (its exit wakes the loop).
@@ -1266,6 +1268,9 @@ export function createController(db0, cfg) {
       // With remote slots on, the run takes a cell: on the other machine, or here. The plan saw a free cell of its kind; when that
       // cell is gone by now, the run waits (src/place.mjs).
       const longestMs = longestFor(ticket);
+      // A slot that came free after the walk is left to a run that can now go on to land its finished change: it takes it on the next pass.
+      const lander = !side && landers.find(x => mayGo(x.r, x.held) === true);
+      if (lander) { saidLeft(ticket.id, `land:${lander.r.id}`, `${ticket.id} leaves a free slot to ${lander.r.ticket}, which lands its change`); db.wakeSoon?.(); continue; }
       let where = placeRun(db, ticket, { remote: far, total: layoutOf(lanes, slots, pools).total, longestMs, held: farHeld, caps: caps(), full: !!over });
       if (!where) { if (burstOk(db, ticket, adapters.agent?.remoteSlots, longestMs)) wanted++; continue; }
       // A cell that frees up after the walk goes to a run that waits for one, unless this ticket is Urgent and that run is not.
@@ -1276,7 +1281,7 @@ export function createController(db0, cfg) {
       const pickSince = Number(db.kv(`${PICK_WAIT}${ticket.id}`) ?? Infinity);
       const older = x => Number(db.kv(`${SLOT_WAIT}${x.r.id}`) ?? Infinity) < pickSince;
       const markPick = () => { if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
-      const ahead = side ? [] : lacking.filter(x => urgentTicket(ticket.id) ? urgentRun(x.r) : older(x));
+      const ahead = side ? [] : lacking.filter(x => mayLand(db, x.r.id) || (urgentTicket(ticket.id) ? urgentRun(x.r) : older(x)));
       // A waiting run that may use a free Railway cell goes there: it keeps no remote slot from a ticket that cannot use Railway.
       const onRailway = x => !!freeCell(db) && burstOk(db, db.ticket(x.r.ticket), far, longestFor(db.ticket(x.r.ticket) ?? ticket));
       const keep = where === 'local' ? ahead.filter(x => hereOk(x.r)).length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far && !(!burstOk(db, ticket, far, longestMs) && onRailway(x))).length : 0;
@@ -1528,8 +1533,7 @@ export function createController(db0, cfg) {
     if (spread && spread.at === held.at) return Math.max(spread.from, waitAt(held));
     return u?.kind === 'time' ? u.at : u?.kind === 'event' ? Math.min(Number.isFinite(u.at) ? u.at : Infinity, u.recheck !== false ? held.at + recheck : Infinity) : Infinity;
   }
-  // A run at the check of its landing (src/landing.mjs). It waits there only for the Actions budget, or for a short while when its checks
-  // still run after its agent ended; one of an older engine waits for its merge. Each ends by time or by an event of its pull request, and
+  // A run at the check of its landing (src/landing.mjs). It waits there for its checks, with no agent and no slot, or for the Actions budget; one of an older engine waits for its merge. Each ends by time or by an event of its pull request, and
   // the check then sends unfinished work to its agent.
   const mergeWait = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged');
   // Main may turn red, or pass again, with no event to say so (src/main-red.mjs lookMain): the main of each repository with a live run is
@@ -1566,7 +1570,7 @@ export function createController(db0, cfg) {
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }
     if (u?.kind === 'event') {
-      return (u.events.length > 0 && db.eventSeen(r.ticket, held.at, u.events))
+      return (u.events.length > 0 && db.eventSeen(r.ticket, u.since ?? held.at, u.events))
         || db.entries(r.ticket, 'answer').some(a => a.at >= held.at);
     }
     return u?.kind !== 'time'; // no way out named: the writer refuses it (src/db.mjs setStep)

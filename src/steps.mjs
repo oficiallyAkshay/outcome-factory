@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, waitMinutes, needsLook, branchOf, LAND, STILL_RUNS_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, waitMinutes, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { fileChild, repoFrom } from './child.mjs';
 import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mjs';
@@ -42,6 +42,7 @@ import { meets, valueOf, checkInOf, withEngine } from './proof-typed.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
+import { event } from './until.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
@@ -112,8 +113,9 @@ const REPORT_ROOM = 30_000; // characters of the children's reports a review rea
 export function builtins(adapters, rules = {}) {
   const hub = (ticket, run) => hubFor(adapters, ticket, run);
   // Is work of this ticket still off main: its own, or an open pull request of an earlier run?
-  const stateOf = ctx => landingState({ ...ctx, adapters, claims: noPr(ctx.outputs) });
+  const stateOf = (ctx, known) => landingState({ ...ctx, adapters, claims: noPr(ctx.outputs), known });
   const unlanded = async ctx => {
+    if (landWait(ctx.db, ctx.run)) return true; // its agent just said that its checks run: nothing to ask GitHub
     const s = await stateOf(ctx);
     return !['merged', 'nothing'].includes(s.on) || (await openBefore({ ...ctx, adapters, pr: s.pr ?? null })).length > 0;
   };
@@ -296,18 +298,30 @@ export function builtins(adapters, rules = {}) {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
     // lacks: the run ends with no pull request. Anything else goes back to the agent that lands it, with the exact state (landingFault).
     // While the run waits here (a used-up Actions budget, or checks its agent was just sent back for) ctx.said names what for.
-    'github.pr.merged': wakesOn(['pr.merged', 'check.finished'], async ctx => {
-      const { db, run, ticket } = ctx, had = db.pr(run), s = await stateOf(ctx), n = s.pr ?? null, own = n === null ? null : n === had ? hub(ticket, run) : hub(ticket); // a ticket with no repository has no hub
+    'github.pr.merged': wakesOn(LAND_NEWS, async ctx => {
+      const { db, run, ticket } = ctx, had = db.pr(run), w = landWait(db, run), looked = db.now();
+      // The engine waits for the checks (no slot, no agent): it asks GitHub only at a message about this commit, or after QUIET_MS of none.
+      const holdOn = (more = {}) => {
+        const now = holdLanding(db, run, { ...more, since: looked });
+        ctx.said = { pr: now.pr ?? had, on: 'checks' };
+        ctx.until = event(LAND_NEWS, { recheck: false, at: now.next, since: looked });
+        return false;
+      };
+      if (w?.next && looked < w.next && !landNews(db, ticket.id, w)) return holdOn();
+      const s = await stateOf(ctx, w?.pr ?? null), n = s.pr ?? null, own = n === null ? null : n === had ? hub(ticket, run) : hub(ticket); // a ticket with no repository has no hub
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
       const back = (state, failure) => {
+        const free = freeRound(db, { run, ticket, state, waited: !!w });
         landNow(db, run);
-        return landingFault(state, { failure, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
+        endLandWait(db, run);
+        return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
         await earlier();
+        endLandWait(db, run);
         if (n !== null) await own.deleteBranch?.(s.p.branch ?? s.branch);
         return none(db, ticket);
       }
@@ -316,6 +330,7 @@ export function builtins(adapters, rules = {}) {
         await noteMerge(ctx, own, s);
         await earlier();
         await faultTested(ctx, own, s, back);
+        endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
         return `https://github.com/${own.slug}/pull/${n}`;
       }
@@ -327,6 +342,7 @@ export function builtins(adapters, rules = {}) {
         catch (e) {
           if (!e?.budget) throw e;
           const { soon, until } = await budgetHold(db, { ticket, pr: n, rerun: rerunOf, adapters, rules });
+          if (w) holdLanding(db, run, { pr: n, head: s.p.head, next: null }); // the next look reads again
           ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon; ctx.until = until;
           return false;
         }
@@ -337,7 +353,11 @@ export function builtins(adapters, rules = {}) {
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (n !== null) await budgetOver(db, { ticket, rerun: rerunOf });
-      if (s.on === 'checks') {
+      if (w) {
+        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
+      }
+      if (s.on === 'checks' && !w) {
         const last = db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`) && x.body?.free)?.at ?? -Infinity;
         if (db.now() < last + STILL_RUNS_MS) { ctx.soon = last + STILL_RUNS_MS - db.now(); return false; }
       }
@@ -1048,7 +1068,7 @@ const wakesOn = (wake, check) => Object.assign(check, { wake });
 
 function report(outputs, page = null) {
   const vals = Object.values(outputs);
-  const result = vals.find(v => v && typeof v.result === 'string')?.result;
+  const result = (vals.find(v => v && typeof v.result === 'string' && !v.landing) ?? vals.find(v => typeof v?.result === 'string'))?.result; // an agent that only waited for its checks gave no result yet
   const pr = vals.find(v => typeof v === 'string' && /\/pull\/\d+/.test(v));
   return [`${page && !page.live ? 'Not live' : 'Done'}: ${result ?? 'the runbook finished'}`, pr === undefined ? (vals.includes(NO_CHANGE) ? (vals.some(v => v?.noChange === true) ? 'No pull request: the build changed nothing.' : 'No pull request: main already held the work.') : null) : `Pull request: ${pr}`,
     page && (page.live ? `Live: ${page.why}` : page.why)].filter(Boolean).join('\n');

@@ -934,7 +934,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -1336,6 +1336,8 @@ export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
 const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
 export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
   payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
+export const closedEvent = (repo, p, ticketFor) => stored(p.closed_at, { key: `github:${repo}#${p.number}:closed:${p.closed_at ?? ''}`, type: 'pr.closed', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
+  payload: { repo, number: p.number, branch: p.head?.ref, url: p.html_url } });
 // A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
 const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
 export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
@@ -1376,6 +1378,8 @@ export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}
       const repo = names ? names().find(n => n.toLowerCase() === String(said).toLowerCase()) : said;
       if (!repo) return null;
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) return prEvent(repo, body.pull_request, ticketFor);
+      // One of a ticket closed with no merge: its run waits for it at the check of the landing (src/landing.mjs). Each close is its own event.
+      if (kind === 'pull_request' && body.action === 'closed' && body.pull_request) { const ev = closedEvent(repo, body.pull_request, ticketFor); return ev.ticket ? ev : null; }
       if (kind === 'workflow_run' && body.action === 'completed') {
         const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
         return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;

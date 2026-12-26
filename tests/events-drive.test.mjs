@@ -83,7 +83,7 @@ test('a wait no event woke is checked again after the slow fallback', async () =
 
 test('the GitHub waits name the events that wake them', () => {
   const { waits } = builtins({});
-  assert.deepEqual(waits['github.pr.merged'].wake, ['pr.merged', 'check.finished']);
+  assert.deepEqual(waits['github.pr.merged'].wake, ['pr.merged', 'pr.closed', 'check.finished']);
 });
 
 test('a GitHub event finds its ticket in a branch named by ticket', () => {

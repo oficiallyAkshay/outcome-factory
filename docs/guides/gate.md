@@ -6,4 +6,4 @@ The engine also reads the required checks on the main branch (`src/main-red.mjs`
 
 Back to the [README](../../README.md) · [all workflows](./)
 
-The engine makes no merge. The agent that wrote the change watches the checks of its pull request and merges it with `gh`. When the agent ends, the engine reads the pull request and its checks. A failed check that is red on main too is not held against the pull request. A pull request that is not merged goes back to the agent.
+The engine makes no merge. The agent that wrote the change opens its pull request, is started again when the checks end, and merges it with `gh`. When the agent ends, the engine reads the pull request and its checks. A failed check that is red on main too is not held against the pull request. A pull request that is not merged goes back to the agent.

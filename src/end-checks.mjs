@@ -79,7 +79,7 @@ export function noteProof(db, ticket, at, proof) {
 }
 
 const doneAgent = c => c.step.kind === 'agent' && c.out?.status === 'done';
-const laterSteps = c => c.runbook.steps.slice(c.runbook.steps.indexOf(c.step) + 1);
+const laterSteps = c => c.runbook.steps.slice(c.runbook.steps.findIndex(s => s.id === c.step.id) + 1);
 // The step after which this step's work is on main, or null: what a build must bring is asked of it here. A step that only lands was asked before.
 const pushAfter = c => onlyLands(c.step, c.outputs) ? null : landsLater(c.runbook, c.step);
 const nowTicket = c => c.db.ticket(c.ticket.id) ?? c.ticket;

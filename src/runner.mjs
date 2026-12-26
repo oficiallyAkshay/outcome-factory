@@ -17,7 +17,7 @@ import { run as outboundRun } from '../adapters/outbound.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, waitMinutes, MERGE_WAIT, LAND_MARK } from './landing.mjs';
+import { landingText, landsLater, landerOf, landingWait, waitMinutes, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -202,12 +202,16 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
     // The once-only send-backs of this try (src/diagnose.mjs retryTag): each "Try again" of the owner gives them once more.
     const at = `${run}:${sid}${retryTag(db, ticket.id, run, sid)}`;
     const ctx = { db, run, ticket, outputs, key: `${run}/${sid}`, step: { ...step.with, ...step } };
+    // The agent before it landed the change as far as its checks: the run waits for them at the check of the landing, with no agent.
+    if (!scope && step.kind === 'agent' && onlyLands(step) && landWait(db, run)) { db.setStep(run, sid, 'done', { skipped: true }); outputs[step.id] = { skipped: true }; continue; }
     // A step with `when` runs only when that code check says yes; else it is done with nothing to give.
     if (step.when) {
       const go = code[step.when];
       if (!go) throw new Error(`no code step: ${step.when}`);
-      let due;
-      try { due = await go(ctx); }
+      // A landing the check just sent back is not on main: that check read GitHub a moment ago, and it is not asked again.
+      const sent = prior?.state === 'redo' && onlyLands(step) && !!db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`))?.body?.landing;
+      let due = sent;
+      if (!sent) try { due = await go(ctx); }
       catch (e) {
         // A read that faults is held on this step like any fault of it; what a waiting step already waits for stays beside the new time.
         if (isLocalFault(e)) throw e;
@@ -296,7 +300,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return false;
     };
     const lookAfter = (minutes, reason, thing = null) => ({ ...(thing ? { thing } : {}), lookIn: Number.isFinite(minutes) ? minutes : null, reason: String(reason ?? '').replace(/\s+/g, ' ').trim().slice(0, 300), n: (look?.n ?? 0) + 1 });
-    let tries = 0;
+    let tries = 0, lands = false; // lands: the agent of this start was told to land its work
     const dirOf = async () => adapters.agent?.dir?.({ run, ticket });
     // Findings held while the agent was asked for their pictures: a second pass that fails or reports none never loses them.
     const heldKey = `pick-pictures:${at}`;
@@ -334,6 +338,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       why = 'send-back';
       try {
         let out, live = null, since = null, landing = null;
+        lands = false;
         if (step.kind === 'code') {
           const fn = code[step.run];
           if (!fn) throw new Error(`no code step: ${step.run}`);
@@ -365,7 +370,9 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
           // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
           landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix), minutes: waitMinutes(adapters.agent, step) });
+          if (landing) endLandWait(db, run); // the agent goes on: what the engine waited for is over
           const does = landing?.startsWith(LAND_MARK) ? { ...step, lands: true } : step;
+          lands = does.lands === true;
           const ownMs = adapters.agent.limitMs?.(does);
           const agentLimit = Number.isFinite(ownMs) ? ownMs : step.timeout ? step.timeout * 1000 : policy.stepTimeout;
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
@@ -464,9 +471,11 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
-        // The agent waited long enough for its checks: the run goes on to the check of the landing, which starts it again to finish.
+        // The agent waits for its checks: the run goes on to the check of the landing, which starts it again to finish. One whose session
+        // can go on here (`resumes`, the agent adapter) is started again only when GitHub says that something ended (src/landing.mjs).
         if (e?.waiting?.condition === MERGE_WAIT && step.kind === 'agent' && !scope && landsLater(runbook, step)) {
           const o = { status: 'done', result: String(e.waiting.reason ?? ''), landing: true };
+          if (e.waiting.resumes && lands) holdLanding(db, run);
           db.setStep(run, sid, 'done', o); outputs[step.id] = o;
           break;
         }
