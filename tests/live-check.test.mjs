@@ -1,0 +1,111 @@
+// The last live check of a build (src/live-check.mjs): the build ships its code and names the check, a proof check makes it on the
+// engine machine after the merge, and the ticket is done only when it was seen.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { local } from '../adapters/tracker/local.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
+import { PROOF_JOB, PROOF_RUNBOOK } from '../src/proof-read.mjs';
+import { liveParts } from '../src/live-check.mjs';
+import { undoneEntries } from '../src/build-findings.mjs';
+import { layoutOf } from '../src/lanes.mjs';
+import { explainer, usage } from '../src/router.mjs';
+import { needsNote, remoteOf } from '../adapters/agent/remote.mjs';
+import { readFileSync } from 'node:fs';
+
+const PART = 'Does the board show the new badge on a live card?';
+const LEFT = { leftOut: [{ part: PART, state: 'live' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'ship', kind: 'code', run: 'ship' }] };
+
+// checks: what each proof check answers, in order (a check-in's fields, or an Error).
+function world({ makes = [LEFT], checks = [{ value: 1, saw: 'the badge is on card 4' }] } = {}) {
+  const clock = { now: 1_800_000_000_000 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'T', source: 's', job: 'build', intent: 'open', title: 'Add the badge', repo: 'desk', blockers: [], labels: [] });
+  const calls = { make: [], check: [], ship: 0 }, adapters = { tracker: local({ db }) };
+  adapters.agent = { run: async a => {
+    if (a.runbook.id === 'build') { calls.make.push(a); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'built', ...(makes[calls.make.length - 1] ?? makes.at(-1)) })}`, { build: true }), proof: { sessionId: `m${calls.make.length}`, turns: 1 } }; }
+    calls.check.push(a);
+    const c = checks[calls.check.length - 1] ?? checks.at(-1);
+    if (c instanceof Error) throw c;
+    return { status: 'done', result: 'looked', proof: { sessionId: `c${calls.check.length}`, turns: 1 }, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, ...c })) };
+  } };
+  const { code, waits } = builtins(adapters), lanes = [{ id: 'main', catchAll: true, slots: 1 }];
+  const ctl = createController(db, { lanes, slots: 1, minFreeGb: 0, disk: () => 1e12, runbooks: { build: BUILD, [PROOF_JOB]: structuredClone(PROOF_RUNBOOK) }, code: { ...code, ship: async () => `shipped ${++calls.ship}` }, waits, adapters });
+  const pass = async (n = 1) => { for (let i = 0; i < n; i++) { clock.now += 1000; await ctl.tick(); await ctl.settle(); } };
+  return { db, clock, calls, pass, L: layoutOf(lanes, 1, []), runs: job => db.runsOf('T').filter(r => r.job === job) };
+}
+
+test('the build ships, its live check goes to a proof check here, and the ticket is done only after it passed', async () => {
+  const w = world();
+  await w.pass();
+  assert.deepEqual([w.calls.make.length, w.calls.ship, w.calls.check.length], [1, 1, 0], 'the code went out first, and nobody was sent back');
+  const [run] = w.runs('build');
+  assert.equal(run.state, 'waiting');
+  assert.equal(w.db.ticket('T').stage, 'waiting', 'not done yet');
+  assert.equal(explainer(w.db, w.L)(w.db.ticket('T')), `waits for its live check on the engine machine: ${PART}`);
+  assert.deepEqual(usage(w.db, w.L), { main: 0 }, 'it holds no slot');
+  await w.pass();
+  assert.equal(w.runs(PROOF_JOB).length, 1);
+  const [proof] = w.calls.check[0].outputs.due.proofs;
+  assert.deepEqual([proof.live, proof.readOn, proof.source.question, w.calls.check[0].outputs.due.live], [true, 'engine Mac', PART, true]);
+  await w.pass(2);
+  assert.equal(w.db.run(run.id).state, 'done');
+  assert.equal(w.db.ticket('T').stage, 'done');
+  assert.equal(w.calls.make.length, 1, 'no agent of the build ran again');
+  assert.match(w.db.entries('T', 'note').find(e => e.key.startsWith('live-check:')).body.text, /seen: Does the board show .*card 4/);
+});
+
+test('a check that did not pass goes back to the build with what was seen, and the fix is checked again', async () => {
+  const w = world({ checks: [{ value: 0, saw: 'no badge on any card' }, { value: 1, saw: 'the badge is there' }] });
+  await w.pass(4);
+  assert.equal(w.calls.make.length, 2);
+  assert.match(w.calls.make[1].instructions.join('\n'), /did not pass\. "Does the board show[^"]*": no badge on any card/);
+  assert.equal(w.calls.ship, 2, 'the fix goes out as a second change');
+  assert.notEqual(w.db.ticket('T').stage, 'done');
+  await w.pass(3);
+  assert.equal(w.calls.check.length, 2);
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
+test('a check whose run fails is asked again, and one that never reads goes back with the reason', async () => {
+  const once = world({ checks: [new Error('the reader fell over'), new Error('the reader fell over'), { value: 1 }] });
+  await once.pass(7);
+  assert.equal(once.db.ticket('T').stage, 'done', 'the check was not lost');
+  const never = world({ checks: [new Error('the reader fell over')], makes: [LEFT, { leftOut: [] }] });
+  await never.pass(4);
+  assert.notEqual(never.db.ticket('T').stage, 'done');
+  await never.pass(8);
+  assert.equal(never.runs(PROOF_JOB).length, 3, 'three tries');
+  assert.match(never.calls.make[1].instructions.join('\n'), /not checked: the proof check ended 3 times before it read anything/);
+});
+
+test('three checks that did not pass stop the build for a person, and a new round asks again', async () => {
+  const w = world({ checks: [{ value: 0, saw: 'nothing' }] });
+  await w.pass(12);
+  assert.equal(w.calls.check.length, 3);
+  assert.notEqual(w.db.ticket('T').stage, 'done');
+  const [run] = w.runs('build');
+  assert.match(JSON.stringify(w.db.runSteps(run.id)), /the live check did not pass 3 times/);
+});
+
+test('a cancelled ticket needs no check', async () => {
+  const w = world();
+  await w.pass();
+  w.db.setIntent('T', 'cancelled');
+  await w.pass(2);
+  assert.equal(w.calls.check.length, 0);
+  assert.equal(w.db.kvKeys('proofsched:pending:').length, 0);
+});
+
+test('the shape and the words: live is a state of leftOut, no other machine is asked for it, and the brief says so', () => {
+  assert.deepEqual(liveParts({ status: 'done', leftOut: [{ part: ` ${PART} `, state: 'live' }, { part: PART, state: 'live' }, { part: 'x', state: 'own' }, { part: 'held', state: 'live', ticket: 'T-2' }] }), [PART]);
+  assert.deepEqual(liveParts({ status: 'blocked', leftOut: LEFT.leftOut }), []);
+  assert.equal(undoneEntries({ status: 'done', ...LEFT })[0].state, 'live');
+  assert.throws(() => parseResult('RESULT: {"status":"done","leftOut":[{"part":"x","state":"later"}]}', { build: true }), /leftOut/);
+  assert.match(needsNote(remoteOf({ cmd: ['x'], slots: 1, repos: [] }), 'other'), /"leftOut" with the state "live"/);
+  const brief = readFileSync(new URL('../template/index/build.md', import.meta.url), 'utf8');
+  assert.match(brief, /you never wait for the engine machine to make a last check there/);
+  assert.match(brief, /end blocked and name that thing in `needs`/);
+});

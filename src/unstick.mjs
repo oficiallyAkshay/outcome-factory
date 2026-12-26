@@ -1,4 +1,4 @@
-// Bad ticket data never waits in silence (owner, 2026-12-10). Two rules, plain code:
+// Bad ticket data never waits in silence. Two rules, plain code:
 // 1. A ticket with no repository takes one as src/child.mjs repoFrom says (its "Repository:" line, its parent, the tickets that serve
 //    its Done-when line, the tickets beside it), and the tracker ticket gets it as a repo:<name> label. With none, and only when it
 //    would start otherwise, the owner is asked which one, the repository its text names suggested first; his answer is written as
@@ -17,7 +17,7 @@
 // 5. Once, the open outcomes that have a Done-when line with no session ticket are named in one question (unfiledPass): the engine
 //    no longer writes an outcome's first tickets, so each waits as "Not fully filed" until a session files them.
 import { board, holdReason, mayMove, isGate, settled, cancelled, repoLabels, NO_REPO, NO_REPO_TEXT, NOT_FILED, UNKNOWN_REPO } from './router.mjs';
-import { OPEN_RUN } from './stage.mjs';
+import { OPEN_RUN, CLOSED_TICKET } from './stage.mjs';
 import { unservedLines, ENGINE_ROLE } from './filing-check.mjs';
 import { modeOf, streamOf, withStream } from './lanes.mjs';
 import { raise, titleBody, settleUnneeded } from './questions.mjs';
@@ -29,7 +29,7 @@ import { revertRepo } from './watch.mjs';
 import { handParked, commentSince, HAND_QUIET_MS } from './hand-park.mjs';
 
 const DROP = 'Drop it', NOW = 'Do them now', DROP_ALL = 'Drop them', KEEP = 'Leave them parked', UNBLOCK = 'Drop the blocker', WAIT = 'Keep waiting';
-const open = t => !!t && !settled(t) && !['closed', 'cancelled'].includes(t.intent);
+const open = t => !!t && !settled(t) && !CLOSED_TICKET.includes(t.intent);
 // A ticket whose text says it deletes, or cannot be undone: starting it is not the safe suggestion (owner ticket, 2026-12-22).
 const LOSS = /\b(delet|wip(e|es|ed|ing)\b|purg|eras(e|es|ed|ing)\b|destroy|irreversib|permanently|force[- ]push)|can(no|')t be undone/i;
 const lossy = t => LOSS.test(`${t.title ?? ''}\n${t.body ?? ''}`);

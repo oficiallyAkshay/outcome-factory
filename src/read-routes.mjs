@@ -3,7 +3,7 @@
 // stays with the engine, with the reason it cannot move. tests/read-routes.test.mjs fails when a read route is in neither group.
 export const FROM_DATABASE = [
   '/api/version', '/api/update', '/api/tickets', '/api/tickets/:id', '/api/tickets/:id/lines/:line/proof',
-  '/api/tickets/:id/why', '/api/questions', '/api/blobs/:hash', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
+  '/api/tickets/:id/why', '/api/questions', '/api/blobs/:hash', '/api/questions/:ticket/chat', '/api/questions/:ticket/:round/page', '/api/questions/:ticket/:round/preview',
   '/api/runs', '/api/runs/:id', '/api/lanes', '/api/push', '/api/streams/:id/layout', '/api/next', '/api/stats', '/api/throughput',
   '/api/meters', '/api/stream', '/api/lessons', '/api/config', '/api/config/slots', '/api/config/models', '/api/outcomes/:id/lines', '/api/metrics',
 ];

@@ -27,7 +27,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
     'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
@@ -86,11 +86,6 @@ test('seenRead: a build whose changed files draw nothing is not asked for screen
   const { c } = mk({ adapters: { github: { changedFiles: async () => ['README.md'] } } });
   assert.deepEqual(await entry('seenRead')(c), GO);
   assert.equal(c.seen, null);
-});
-
-test('seenMac: only a Linux cell sends a Mac screen back to a Mac', () => {
-  const { c } = mk({ seen: { lacks: ['screenshots'], gave: false, ask: { files: ['App.swift'] } } });
-  assert.deepEqual(entry('seenMac')(c), GO);
 });
 
 test('seenBuild: a seen change without its screenshots is sent back each time, the last a fresh try, then fails', () => {
@@ -318,6 +313,15 @@ test('filingOwed: the same result a second time raises one alarm naming the goal
   assert.match(al[0].text, /goal G-1/);
 });
 
+test('filingOwed: a redo of the run opens the send-back once more and raises no alarm', async () => {
+  const { c, db } = owing({});
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'filing-owed:r1:build/make', body: { text: 'x' } });
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'redo:r1:1', body: { text: 'y' } });
+  const a = await entry('filingOwed')(c);
+  assert.equal(a.back.key, 'filing-owed:r1:build/make:redo1');
+  assert.equal(db.alarms().filter(x => x.key === 'filing-owed:T-1').length, 0);
+});
+
 test('filingOwed: a result with a filing receipt closes as before', async () => {
   const { c } = owing({ filingReceipt: ['G-2'] });
   assert.deepEqual(await entry('filingOwed')(c), GO);
@@ -333,6 +337,21 @@ test('filingOwed: an alarm-fix ticket whose text says the engine files no other 
   c.db.upsertTicket({ id: 'T-9', source: 'test', title: 'Fix the recurring alarm x', body: 'Goal\n\n## Done when\n- The engine files no other ticket for filing-owed while this one is open\n- The alarm stops being raised', job: 'build', intent: 'open' });
   c.ticket = c.db.ticket('T-9');
   assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a goal with no line left without a ticket owes nothing, whatever the ticket says', async () => {
+  const { c, db } = owing({});
+  db.upsertTicket({ id: 'T-2', source: 'test', title: 'Line two', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 2 });
+  db.upsertTicket({ id: 'T-3', source: 'test', title: 'Line three', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 3 });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a line that asks for a test of the filing code is no promise to file (the lines of OSS-5714 and OSS-5862)', async () => {
+  const { owesFiling } = await import('../src/filing-check.mjs');
+  for (const line of ['An answer the engine decides still files the ticket after its ruling, with a test', 'A test shows that the ruling still files the build tickets']) {
+    assert.equal(owesFiling({ body: `Goal\n\n## Done when\n- ${line}` }), false, line);
+  }
+  assert.equal(owesFiling({ body: 'Goal\n\n## Done when\n- After his ruling it files the build tickets for the next lines' }), true);
 });
 
 test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
@@ -412,4 +431,26 @@ test('noPickFindings: a ruled ticket with the role audit-pick asks as before', a
   assert.equal(c.found.length, 3);
   await entry('pickPictures')(c);
   assert.equal(c.pick, true);
+});
+
+test('undoneBack: a second end that gives a new part names each ticket already filed, with its state', async () => {
+  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app' }] } });
+  db.upsertTicket({ id: 'T-9', source: 'test', title: 'filed before', body: '', job: 'build', intent: 'closed', repo: 'app' });
+  db.addEntry({ ticket: 'T-1', kind: 'note', key: 'undone-filed:T-1:T-9', body: { text: 'Filed T-9 for the part left undone: the peak footprint of /bin/ps as root' } });
+  const a = await entry('undoneBack')(c);
+  assert.match(a.back.text, /already filed: T-9 \(\w+\): "the peak footprint of \/bin\/ps as root"/);
+  assert.match(a.back.text, /"ticket": "<its id>"/);
+  assert.deepEqual(c.undone.parts.map(e => e.part), ['the peak footprint of the tool as root'], 'a part still given as new stays to be filed');
+});
+
+test('undoneBack: the first end of a build adds no list of filed tickets', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'a new part', state: 'new', repo: 'app' }] } });
+  assert.doesNotMatch((await entry('undoneBack')(c)).back.text, /already filed/);
+});
+
+test('undoneFile: an entry that names a filed ticket files nothing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app', ticket: 'T-9' }] } });
+  await entry('undoneBack')(c);
+  assert.deepEqual(c.undone.parts, []);
+  assert.deepEqual(await entry('undoneFile')(c), GO);
 });

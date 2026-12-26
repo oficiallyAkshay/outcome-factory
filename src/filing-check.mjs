@@ -2,7 +2,7 @@
 // rules, with no agent. `GET /api/filing/check/:outcome` answers it and `scripts/check-filing.mjs <outcome id>` prints that answer.
 // Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
-import { doneWhenDetail } from './stage.mjs';
+import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
 import { crossingAdvice, ringOf } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 
@@ -120,7 +120,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
-    const w = byId.get(b), s = w && !['done', 'stopped'].includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
+    const w = byId.get(b), s = w && !CLOSED_STAGE.includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
     if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${s.id}, which is off: the wait ends only when that work stream is live again` }); }
   }
   const session = sessionTickets(tickets);
@@ -227,7 +227,8 @@ export function looseFaults(t) {
 // leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
 const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
 // A line that says no ticket is filed, or that has no ruling, yes or approval in it, owes nothing (an alarm-fix ticket says "files no other ticket").
-const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b/i;
+const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b|\btests?\b/i;
+// A line that names a test is about what the code does, not a promise to file (live, 2026-12-25: two code tickets failed 15 times).
 const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
 export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
 

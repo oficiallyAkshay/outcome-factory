@@ -1,4 +1,4 @@
-// A review's pick is asked once: a later ticket of the same review never asks it again (owner, 2026-12-10).
+// A review's pick is asked once: a later ticket of the same review never asks it again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';

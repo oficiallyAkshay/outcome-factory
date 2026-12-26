@@ -348,7 +348,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
   await g.merge(4);
   assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject t (#4) --body  --repo o/r'));
   await assert.rejects(gh([head({ isCrossRepository: true }), ours]).g.merge(4), e => e.kind === 'refused' && /fork/.test(e.message));
-  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours, ['merge-base --is-ancestor', Object.assign(new Error('git exited 1'), { code: 1 })]]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });
 
 test('the merge step refuses a pull request with zero changed files', async () => {
@@ -603,7 +603,7 @@ test('files that came in with a merge of main never count as the build\'s own ch
   assert.equal(await hub.changed({ branch: 'of/m' }), true);
 });
 
-// A failed check's log names the failing tests; the redo text carries them (owner, 2026-12-10).
+// A failed check's log names the failing tests; the redo text carries them.
 const NODE_LOG = [
   'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:00.0000000Z ✔ other test (1.2ms)',
   'test (ubuntu-latest, 22)\tRun tests\t2026-12-10T10:00:01.0000000Z ✖ the kernel imports only leaves (3.4ms)',
@@ -1213,6 +1213,7 @@ test('a required aggregate with no entry while the other checks of the head stil
   const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
   assert.equal('missing' in running, false);
   assert.deepEqual(running.pending, ['gate']);
+  assert.deepEqual(running.running, ['test (ubuntu-latest, 24, 1/5)']);
   const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);

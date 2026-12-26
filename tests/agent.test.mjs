@@ -679,7 +679,7 @@ test('a worktree the agent left on the branch named for its ticket (of/T-9) goes
   const { repo } = gitRepo();
   const dir = mkdtempSync(join(tmpdir(), 'of-agent-wt-'));
   let head;
-  const named = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { if (c === 'git') return execFileSync(c, a).toString(); execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']); execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t@t.invalid', 'commit', '-q', '--allow-empty', '-m', 'work']); head = execFileSync('git', ['-C', o.cwd, 'rev-parse', 'HEAD']).toString().trim(); return sample; } });
+  const named = cliAgent({ repo, worktrees: dir, run: async (c, a, o) => { if (c === 'git') return execFileSync(c, a).toString(); execFileSync('git', ['-C', o.cwd, 'checkout', '-q', '-b', 'of/T-9']); execFileSync('git', ['-C', o.cwd, '-c', 'user.name=t', '-c', 'user.email=t', 'commit', '-q', '--allow-empty', '-m', 'work']); head = execFileSync('git', ['-C', o.cwd, 'rev-parse', 'HEAD']).toString().trim(); return sample; } });
   const out = await named.run({ run: 'T-9#1-2', index: 'i.md', ticket: { id: 'T-9', title: 'Do it' }, outputs: {} });
   assert.equal(out.branch, 'of/b-f5d132d4bb1d');
   assert.equal(execFileSync('git', ['-C', join(dir, 'T-9-1-2'), 'rev-parse', 'HEAD']).toString().trim(), head);
@@ -704,4 +704,20 @@ test('replay of run OSS-5112#1798163642917-19: an agent on of/OSS-5112 whose wor
   const out = await agent.run({ run: id, index: 'i.md', ticket: { id: 'OSS-5112', title: 'Do it' }, outputs: {} });
   assert.equal(out.branch, own);
   assert.equal(execFileSync('git', ['-C', wt, 'branch', '--show-current']).toString().trim(), own);
+});
+
+test('complete with images sends one stream-json user message with image blocks on the claude preset, and text alone on a preset that cannot read them', async () => {
+  const seen = [];
+  const run = (cmd, args, opts) => { seen.push({ args, input: opts.input }); return '{"type":"result","result":"ok","is_error":false}\n'; };
+  const images = [{ caption: 'a', type: 'image/png', data: 'AAAA' }];
+  await cliAgent({ run }).complete('look', { images });
+  assert.ok(seen[0].args.join(' ').includes('--input-format stream-json'));
+  const msg = JSON.parse(seen[0].input);
+  assert.equal(msg.type, 'user');
+  assert.deepEqual(msg.message.content, [{ type: 'text', text: 'look' }, { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } }]);
+  await cliAgent({ run }).complete('plain');
+  assert.equal(seen[1].input, 'plain');
+  assert.ok(!seen[1].args.includes('--input-format'));
+  await cliAgent({ preset: 'codex', run }).complete('look', { images });
+  assert.equal(seen[2].input, 'look');
 });

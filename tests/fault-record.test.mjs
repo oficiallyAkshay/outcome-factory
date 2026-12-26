@@ -15,7 +15,7 @@ const TABLE = {
   loop: ['none', false, true], stuck: ['none', false, true], idle: ['none', false, true], 'agent-failed': ['none', false, false], 'owner-stop': ['none', false, false], 'owner-class': ['none', false, false], 'result-field': ['none', false, true],
   'agent-killed': ['code', false, true], 'behind-base': ['code', false, true], 'branch-parted': ['code', false, true], 
   'base-moved': ['code', false, true], 'head-moved': ['code', false, true], 'diff-unreadable': ['code', false, true], 'audit-no-findings': ['code', false, true],
-  'no-filing-door': ['code', false, true], 'remote-main-unread': ['code', false, true], 'worktree-branch': ['code', false, true], 'note-refused': ['code', false, true], 'not-a-work-tree': ['code', false, true], 'unknown-repo': ['code', false, true], 'branch-unread': ['code', false, true], 'pr-closed': ['code', false, true], 'unknown-revision': ['code', false, true], 'push-screen-refused': ['code', false, true], 'pr-empty': ['code', false, true], 'saved-commit-missing': ['code', false, false],
+  'no-filing-door': ['code', false, true], 'remote-main-unread': ['code', false, true], 'worktree-branch': ['code', false, true], 'note-refused': ['code', false, true], 'not-a-work-tree': ['code', false, true], 'unknown-repo': ['code', false, true], 'branch-unread': ['code', false, true], 'pr-closed': ['code', false, true], 'unknown-revision': ['code', false, true], 'push-screen-unset': ['code', false, true], 'filing-owed': ['code', false, true], 'gate-no-findings': ['code', false, true], 'push-screen-refused': ['code', false, true], 'push-key-refused': ['code', false, true], 'engine-file-missing': ['code', false, true], 'pr-empty': ['code', false, true], 'saved-commit-missing': ['code', false, false],
 };
 
 const rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run: 'make' }] };
@@ -118,4 +118,16 @@ test('a record write that throws leaves the step failed with its event, no recor
   assert.ok(db.event('engine:step.failed:S-1#1:build/make:1'));
   assert.equal(db.alarmed('fault-record').count, 1);
   assert.notEqual(db.runSteps('S-1#1').find(s => s.id === 'build/make')?.state, 'done');
+});
+
+test('a step that fails from waiting twice keeps a record of each cause, the newest last', () => {
+  const { db } = board(() => {});
+  db.setStep('S-1#1', 'build/merged', 'waiting', { until: { kind: 'time', at: db.now() + 60000 } });
+  db.setStep('S-1#1', 'build/merged', 'failed', { error: 'merge conflict on pull request 210' });
+  recordFailedStep(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/merged', e: new Error('merge conflict on pull request 210'), found: { where: 'rebase', kind: 'update-conflict' } });
+  db.setStep('S-1#1', 'build/merged', 'waiting', { until: { kind: 'time', at: db.now() + 60000 } });
+  db.setStep('S-1#1', 'build/merged', 'failed', { error: 'checks failed on pull request 210: ci' });
+  const e = Object.assign(new Error('checks failed on pull request 210: ci'), { failing: ['ci'], failedLog: 'x' });
+  recordFailedStep(db, { ticket: 'S-1', run: 'S-1#1', sid: 'build/merged', e, found: { where: 'engine', kind: 'checks-failed' } });
+  assert.deepEqual(faults(db).map(f => f.body.code), ['update-conflict', 'checks-failed']);
 });

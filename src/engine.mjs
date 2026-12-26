@@ -42,8 +42,9 @@ import { remoteDoor } from './remote-door.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { dropWrongStays, dropLeftoverStays } from '../adapters/agent/cells.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
-import { remoteOf } from '../adapters/agent/remote.mjs';
+import { remoteOf, reachOf } from '../adapters/agent/remote.mjs';
 import { burstOf } from './burst.mjs';
+import { jobNeedsOf } from './needs.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
@@ -108,18 +109,18 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // (`serve` names it in the environment); every other process has its own.
   kernel ??= job && cfg.db && process.env[SOCKET_ENV] === socketPathFor(cfg.db) ? createKernelClient(process.env[SOCKET_ENV], { callMs: lim.callMs })
     : createKernel({ ...(lend && { lend }), ...(lendMerge && { lendMerge }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db) }) }; // every GitHub write takes a turn from the kernel limiter
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
-      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names }), ...a.tracker })
+    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
+      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -127,6 +128,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     // The fix outcome, which never takes an outcome link (src/wait-link.mjs): every ticket filed through src/child.mjs reads it here.
     ...(cfg.filing?.alarms?.under && { home: cfg.filing.alarms.under }),
   };
+  adapters.agent.setRunbooks?.(cfg.runbooks);
   db?.setTracker?.(adapters.tracker?.name ?? null); // with an outside tracker, the board holds only its tickets (src/db.mjs upsertTicket)
   const rules = {
     screen: cfg.screen ?? {},
@@ -160,7 +162,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
 }
 
 // The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
-// A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
+// A public repository's name is no private word, anywhere: a listed word that is just that name is not read.
 // ghs: the GitHub adapters whose public names are taken out. The answer is kept an hour. With `batch` (many slugs -> Map of
 // visibility, adapters/github.mjs visibilities) all repositories are read in one call; when that fails each is asked by itself, as
 // with no batch. With `store` ({ get, set }, the database) every process of the engine shares the one answer: a job process reads
@@ -238,10 +240,27 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         try { diff = await g.diffChunks(a); }
         catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
+      const held = async list => {
+        // A protected line the base already holds (a '+' line it has, a '-' line it lacks) is the base's own text, replayed under another
+        // commit id: it is no stop of this branch. Only the protected rule is lightened; every other rule still reads every line.
+        const paths = [...new Set(list.flatMap(s => s.rule === 'protected' ? s.lines.filter(l => l.sign === '+' || l.sign === '-').map(l => l.path) : []))];
+        if (!paths.length || !g.baseLines) return list;
+        let base;
+        try { base = await g.baseLines({ ...a, paths }); } catch { return list; }
+        return list.map(s => {
+          if (s.rule !== 'protected') return s;
+          const lines = s.lines.filter(l => { const f = base[l.path]; return !(f && (l.sign === '+' ? f.has(l.text) : l.sign === '-' && !f.has(l.text))) && !(l.sign === '-' && f === null); });
+          if (lines.length === s.lines.length) return s;
+          const { whole, ...rest } = s;
+          return { ...rest, lines };
+        }).filter(s => s.lines.length);
+      };
+      const more = [];
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
-        for (const piece of diff) stops.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
-      } else stops.push(...await screenDiff(diff, opts));
+        for (const piece of diff) more.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
+      } else more.push(...await screenDiff(diff, opts));
+      stops.push(...await held(more));
     }
     return { a, stops };
   };
@@ -370,19 +389,22 @@ export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
     // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: repoOf(repos, cfg.remoteSlots.home)?.path } }) }, cfg.cwd ? {} : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo') }));
+    const home = !name && cfg.remoteSlots?.home ? repoOf(repos, cfg.remoteSlots.home) : null;
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github }));
     const r = repoOf(repos, name);
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, needs: r.needs }));
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
-  const nameOf = ctx => (ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
-  let far = remoteOf(cfg.remoteSlots);
+  // A build's last live check reads the live system, never the branch: it runs there too, so the build's worktree stays as it is.
+  const nameOf = ctx => (ctx.outputs?.due?.live ? '' : ctx.runbook?.id === 'report' && ctx.ticket?.repo && !repoOf(repos, ctx.ticket.repo) ? '' : ctx.ticket?.repo);
+  let far = remoteOf(cfg.remoteSlots), jobNeeds = {};
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
-    get remoteSlots() { return far; },
+    get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
+    setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
     // repository's agent is made anew at its next step. A run already on the other machine keeps its place: a lower count stops
     // nothing, the cells empty as runs end. True when they changed.
@@ -403,6 +425,7 @@ export function routedAgent(repos, cfg) {
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
+      if (ctx.ticket?.repo) await forRepo('').finishLocal?.({ ...ctx, ticket: { id: ctx.ticket.id }, done: true }); // the plain folder of a run that used one
       if (!ctx.ticket?.repo || repoOf(repos, ctx.ticket.repo)) return forRepo(ctx.ticket?.repo).finish?.(ctx);
       let saved = null;
       for (const a of Object.values(made)) saved = (await a.finish?.(ctx)) ?? saved;
