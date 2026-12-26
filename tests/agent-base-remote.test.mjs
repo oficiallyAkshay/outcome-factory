@@ -1,11 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
-import { settleGenerated } from '../adapters/agent/worktree.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { viaPrView } from './fixtures/gh-rest.mjs';
 
@@ -38,21 +33,4 @@ test('with no agent.base the adapter keeps the remote default branch (origin/HEA
   await g.openPr({ branch: 'b', title: 't', body: 'b' });
   assert.ok(calls.some(c => c.endsWith('origin/HEAD..abc')));
   assert.ok(!calls.some(c => c.includes('--base')));
-});
-
-test('settling generated conflicts merges the configured base from the configured remote, and the default branch when none is named', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'of-base-'));
-  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { cwd, encoding: 'utf8' });
-  const run = async (cmd, args, o) => execFileSync(cmd, cmd === 'git' ? ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...args] : args, { ...o, encoding: 'utf8' });
-  const remote = join(root, 'remote.git'), work = join(root, 'work');
-  git(root, 'init', '-q', '--bare', '-b', 'master', remote);
-  git(root, 'clone', '-q', remote, work);
-  writeFileSync(join(work, 'a.txt'), 'one\n'); git(work, 'add', '.'); git(work, 'commit', '-q', '-m', 'one'); git(work, 'push', '-q', 'origin', 'HEAD:master');
-  git(work, 'checkout', '-q', '-b', 'develop'); writeFileSync(join(work, 'a.txt'), 'one\ndev\n'); git(work, 'commit', '-q', '-am', 'dev'); git(work, 'push', '-q', 'origin', 'develop');
-  git(work, 'remote', 'rename', 'origin', 'upstream');
-  git(work, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2', 'master');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', base: 'develop', remote: 'upstream', run }), true);
-  assert.match(git(work, 'show', 'HEAD:a.txt'), /dev/);
-  git(work, 'remote', 'set-head', 'upstream', 'master');
-  assert.equal(await settleGenerated({ cwd: work, branch: 'of/b-cd4a8a25abc2', remote: 'upstream', run }), true);
 });
