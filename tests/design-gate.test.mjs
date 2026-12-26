@@ -122,3 +122,25 @@ test('the build runbook holds the page brief and review as steps that run only f
   assert.equal(code['design.pageCheck']({ outputs: { pagereview: { skipped: true } } }), 'no page changed');
   assert.throws(() => code['design.pageCheck']({ outputs: { pagereview: ok(PASS) } }), e => /brief lacks/.test(e.reask));
 });
+
+test('a board that never set designJob still gives a look ticket the design job when it holds the design runbook', async () => {
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const look = { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' };
+  const job = designJobFor({ kind: 'linear' }, { build: {}, design: {} });
+  assert.equal(job, 'design');
+  assert.equal(ticketRules({ designJob: job }).jobOf([], look), 'design');
+  assert.equal(designJobFor({ kind: 'linear' }, { build: {} }), null, 'no design runbook, no design job');
+  assert.equal(designJobFor({ designJob: 'looks' }, { design: {} }), 'looks', 'the config wins');
+});
+
+test('a board whose runbooks folder lacks the design file still loads the design runbook, so its look tickets take the design job', async () => {
+  const { loadConfig } = await import('../src/config.mjs');
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
+  const cfg = loadConfig(join(dir, 'outcome-factory.json'));
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'report']);
+  assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(dir), 'the instruction file resolves under the board folder');
+  assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
+});

@@ -47,6 +47,7 @@ import { jobNeedsOf } from './needs.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
+import { designJobFor } from './design-gate.mjs';
 
 // The "jobs" switch: the lighter start (denied servers) runs only while its trial record is valid and on; a fault puts the old start back.
 function jobsSwitch(file, db) {
@@ -111,10 +112,11 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
+  const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
-      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
+    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker, designJob })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker, designJob })
+      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker, designJob })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
