@@ -1406,7 +1406,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return sum;
     },
     // The failing tests named in the logs of the failed jobs, as [{ name, file }]: at most 3 runs are read, and a read that
-    // fails is skipped, so the answer is only ever shorter (owner, 2026-12-10).
+    // fails is skipped, so the answer is only ever shorter.
     async failedTests(number) {
       const rollup = await rollupOf(number);
       const { failing } = summarizeChecks(rollup);
@@ -1802,11 +1802,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
     async ownCommits(dir, from) {
       // A step that rebased or fast-forwarded onto a moved base holds the other writers' commits above `from` too: those are no
-      // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge.
+      // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge (a fast-forward onto the moved base is no merge of its own).
       try {
         const above = String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean);
         const made = new Set(String(await run('git', ['reflog', '--format=%H %gs', 'HEAD'], { cwd: dir })).split('\n')
-          .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l)).map(l => l.split(' ')[0]));
+          .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l) && !/: Fast-forward$/.test(l)).map(l => l.split(' ')[0]));
         return above.filter(sha => made.has(sha));
       } catch { return []; }
     },
@@ -1833,7 +1833,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
 
 // The failing tests in a CI log: node:test's "✖ name" lines (its "failing tests:" block names the file in "test at path:1:1"),
 // TAP "not ok N - name", and "FAIL path" lines. The host's "job<TAB>step<TAB>time " prefix is dropped first.
-// Bounded: the first 20 names, 300 characters each (owner, 2026-12-10).
+// Bounded: the first 20 names, 300 characters each.
 export const MAX_FAILED_TESTS = 20;
 export function failedTestsIn(log) {
   const lines = String(log ?? '').split('\n').map(l => l.replace(/^[^\t\n]*\t[^\t\n]*\t/, '').replace(/^\d{4}-\d\d-\d\dT[\d:.]+Z\s?/, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());

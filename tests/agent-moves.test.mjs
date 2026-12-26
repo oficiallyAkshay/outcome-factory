@@ -1,5 +1,5 @@
 // An agent run that finds the work belongs in another repository ends with status moved: the ticket takes that repository's label,
-// here and in the tracker, and the run is withdrawn, so the ticket starts again there. Nothing is asked (owner, 2026-12-12).
+// here and in the tracker, and the run is withdrawn, so the ticket starts again there. Nothing is asked.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';

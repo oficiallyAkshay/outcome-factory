@@ -29,9 +29,10 @@ import { openCause, joinHold, labelsOf, blockedCause } from './cause.mjs';
 import { fault } from './engine-alarm.mjs';
 import { causeOf, causeKey, grantedRound, unperformed, askUnperformed } from './ask-cause.mjs';
 import { PROOF_JOB } from './proof-read.mjs';
-import { keyless, CANCEL_CAUSES, CLOSED_TICKET } from './stage.mjs';
+import { liveCheck } from './live-check.mjs';
+import { keyless, CANCEL_CAUSES, ticketOver, FINISHED_RUN } from './stage.mjs';
 import { createHash } from 'node:crypto';
-import { seenAsk, seenFaults, hasMock, SEEN_BACK, MAC_BACK } from './seen-build.mjs';
+import { seenAsk, seenFaults, hasMock, SEEN_BACK } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, needsOwner } from './build-findings.mjs';
 import { recordFailedStep, recordFault } from './fault-record.mjs';
 import { ownerClass, OWNER_STOP, handledSince, recordFail, recordHandled, retryText, isVerdict } from './step-fails.mjs';
@@ -187,7 +188,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       // An answer on another ticket reaches this ticket's agent as its own instruction.
       if (said.where.ticket !== ticket.id) db.addEntry({ ticket: ticket.id, kind: 'instruction', key: `answer:${ticket.id}:${said.where.ticket}:${said.where.round}`, body: { text: answerInstruction(db.entries(said.where.ticket, 'question').find(x => x.round === said.where.round)?.body?.text, said.choice, said.words) } });
       // "Try again" on a step that sends work back to an agent step (onConflict, onFail) starts a new agent round with the failure and his
-      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds (owner, 2026-12-10).
+      // words, and the redo count starts again from his answer; before, the wait only looked again and asked again in seconds.
       const back = step.onConflict ?? step.onFail;
       if (back && !failure.failed) {
         const r = redo(db, { run, runbook, ticket, step, sid, scope, to: back, owner: `redo:${run}:${sid}:retry:${said.where.ticket}:${said.where.round}`,
@@ -360,7 +361,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A run placed on the other machine waits past the limit as long as its remote call does, and a minute more: the job service
           // there stops the job at the same limit, saves its edits and pushes them, and only then does the step go on here from them.
           // Cut at the limit here, the job was cancelled first and the run went back there (live, 2026-12-22).
-          const farGrace = isAway(db, run) ? REMOTE_GRACE + 60_000 : 0;
+          const farGrace = isAway(db, run) || adapters.agent.remoteSlots?.receiver ? REMOTE_GRACE + 60_000 : 0;
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
@@ -471,7 +472,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const gone = [], still = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            (t && (['done', 'stopped'].includes(t.stage) || CLOSED_TICKET.includes(t.intent)) ? gone : still).push(b);
+            (t && ticketOver(t) ? gone : still).push(b);
           }
           if (gone.length && !still.length) {
             const state = gone.map(b => {
@@ -487,7 +488,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           const loose = [];
           for (const b of on) {
             const t = await adapters?.tracker?.read?.(b) ?? db.ticket(b);
-            if (t && !['done', 'stopped'].includes(t.stage) && !CLOSED_TICKET.includes(t.intent) && inNoStream(db, rules.lanes, t)) loose.push(b);
+            if (t && !ticketOver(t) && inNoStream(db, rules.lanes, t)) loose.push(b);
           }
           if (loose.length) {
             const under = ticket.parent ?? ticket.id;
@@ -615,7 +616,12 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       return { state: 'waiting', step: sid };
     }
   }
-  return (!scope && lookAfterMerge(db, { run, runbook, ticket, outputs })) || { state: 'done', outputs };
+  const looks = !scope && lookAfterMerge(db, { run, runbook, ticket, outputs });
+  if (looks) return looks;
+  // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
+  const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
+  if (live?.fail) return failStep(db, run, live.step, new Error(live.fail), rules.classes);
+  return live ?? { state: 'done', outputs };
 }
 
 // The pull request of this run when it is still open: { n, hub }, else null. A read that fails counts as not open.
@@ -1359,7 +1365,7 @@ export async function executeRun(db, runId, engine, { ttl = (engine.policy ?? DE
   else { db.moveRun(runId, ['running'], 'interrupted'); res = { ...res, state: 'interrupted' }; } // a failure not dropped never ends the run: it resumes and asks
   // A run that ended (done, failed or cancelled) gives its worktree back; its
   // branch stays for the open pull request. A removal that fails changes nothing about how the run ended.
-  if (['done', 'failed', 'cancelled'].includes(res.state)) {
+  if (FINISHED_RUN.includes(res.state)) {
     try {
       // What the save of this stop did is kept for the sweep, whose own call finds the folder gone and would otherwise record an empty save.
       const saved = await engine.adapters?.agent?.finish?.({ run: runId, done: res.state === 'done', ticket });

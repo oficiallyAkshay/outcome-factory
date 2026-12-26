@@ -125,7 +125,7 @@ test('an owner order the report leaves out is sent back once, then saved as a co
   assert.deepEqual(db.report('G').constraints, [{ text: 'Keep the old command working.', result: 'Not checked: the report did not say whether this held.' }]);
 });
 
-const RULED = `${BODY}\n\n## Rulings (owner, 2026-12-11)\n\n* Reports are saved in the engine's database.\n* The Chat tab uses [the AI SDK](<https://example.com/x>) parts:\n  * not built from scratch.\n\n## Design\n\n* Not a ruling.`;
+const RULED = `${BODY}\n\n## Rulings\n\n* Reports are saved in the engine's database.\n* The Chat tab uses [the AI SDK](<https://example.com/x>) parts:\n  * not built from scratch.\n\n## Design\n\n* Not a ruling.`;
 
 test('the rulings of the outcome\'s ticket text are its constraints, in plain words, with nested bullets joined', () => {
   assert.deepEqual(rulings(RULED), ["Reports are saved in the engine's database.", 'The Chat tab uses the AI SDK parts: not built from scratch.']);

@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec } from '../exec.mjs';
+import { exec, gitEnv } from '../exec.mjs';
 
 const HOOK = fileURLToPath(new URL('../../src/agent-push.mjs', import.meta.url));
 const COMMIT = fileURLToPath(new URL('../../src/agent-commit.mjs', import.meta.url));
@@ -32,5 +32,5 @@ export async function pushGuard(dir, settings) {
   const node = `${quoted(process.execPath)} --no-warnings ${quoted(COMMIT)} ${quoted(join(hooks, 'settings.json'))}`;
   for (const n of ['pre-commit', 'commit-msg']) write(n, `${theirs(n)}\nif [ -x "$h" ]; then "$h" "$@" || exit 1; fi\nexec ${node} ${n} "$@"`);
   write('pre-push', `refs=$(cat)\nprintf '%s\\n' "$refs" | ${quoted(process.execPath)} --no-warnings ${quoted(HOOK)} ${quoted(join(hooks, 'settings.json'))} "$@" || exit 1\n${theirs('pre-push')}\n[ -x "$h" ] || exit 0\nprintf '%s\\n' "$refs" | "$h" "$@"`);
-  return { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks };
+  return gitEnv(hooks);
 }

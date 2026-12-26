@@ -3267,6 +3267,14 @@
                   ],
                   "properties": {
                     "heat": { "$ref": "#/components/schemas/Heat" },
+                    "side": {
+                      "type": "object",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "properties": {
+                        "limit": { "type": "integer" },
+                        "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
+                      }
+                    },
                     "local": {
                       "type": "array",
                       "items": {
@@ -3373,29 +3381,13 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets kept on the engine machine, counted by the kind of the reason: runner, data, tool, signin, mac, limit and other.",
-                      "properties": {
-                        "runner": { "type": "integer" },
-                        "data": { "type": "integer" },
-                        "tool": { "type": "integer" },
-                        "signin": { "type": "integer" },
-                        "mac": { "type": "integer" },
-                        "limit": { "type": "integer" },
-                        "other": { "type": "integer" }
-                      }
+                      "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
+                      "additionalProperties": { "type": "integer" }
                     },
                     "pinned": {
                       "type": "object",
-                      "description": "The same tickets by kind, each with the thing it lacks, its step and the time.",
-                      "properties": {
-                        "runner": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "data": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "tool": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "signin": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "mac": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "limit": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "other": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } }
-                      }
+                      "description": "The same tickets by the same names.",
+                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
                     },
                     "remoteHeldFor": {
                       "type": "string",

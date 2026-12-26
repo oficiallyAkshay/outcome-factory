@@ -1,7 +1,7 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { release } from './limiter.mjs';
 import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { setPriority } from 'node:os';
@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, FINISHED_RUN, CLOSED_STAGE, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
@@ -343,7 +343,7 @@ function gatherCheckIns(entries, manual = false, first = false) {
   }
   return [...by.values()].sort((a, b) => a.made - b.made);
 }
-// A changed proof never deletes a check-in (owner, 2026-12-20). The line's new mark and edits after its stored proof becomes `proof`,
+// A changed proof never deletes a check-in. The line's new mark and edits after its stored proof becomes `proof`,
 // by `by` at `at`: a new source or machine makes every earlier check-in history (the count restarts after `at`); a new target judges
 // the stored check-ins again, those since the last source change; any other change (window, trigger) keeps the mark. The edit, with
 // what changed (`changes`), is added to the line's edits; a first proof is no edit.
@@ -742,6 +742,33 @@ let writes = 0;
 
 // check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
 export const CACHE_KIB = job => (job ? -2_048 : -16_384); // page cache of one connection, in KiB (negative = KiB): a job reads little, serve rereads the same hot pages
+// How much of the file serve reads as mapped memory. SQLite drops a connection's page cache each time another process writes, and jobs write
+// all the time, so a larger page cache gave nothing on a live board. Mapped pages stay, and the system takes them back when it needs room.
+export const MAP_BYTES = job => (job ? 0 : 4 * 2 ** 30);
+
+// node:sqlite gives each row as an object with no prototype, which V8 keeps as a slow hash table: a copy of one takes 10 to 80 times as long
+// as of a plain object. So a SELECT's rows are read as arrays and built here as plain objects, by one function for each list of columns.
+const makers = new Map();
+const makerOf = cols => {
+  const key = JSON.stringify(cols);
+  if (!makers.has(key)) { if (makers.size > 1000) makers.clear(); makers.set(key, new Function('r', `return {${cols.map((c, i) => `${JSON.stringify(c)}:r[${i}]`).join(',')}}`)); }
+  return makers.get(key);
+};
+export function plainRows(p) {
+  p.setReturnArrays(true);
+  let make, width = -1;
+  const row = r => {
+    if (r === undefined) return r;
+    if (r.length !== width) { make = makerOf(p.columns().map(c => c.name)); width = r.length; } // the first row, or a table that got a column
+    return make(r);
+  };
+  const { prototype: own } = StatementSync; // looked up at each call, so a test that counts reads there still sees every one
+  p.get = (...a) => row(own.get.apply(p, a));
+  p.all = (...a) => { const rows = own.all.apply(p, a); for (let i = 0; i < rows.length; i++) rows[i] = row(rows[i]); return rows; };
+  p.iterate = function* (...a) { for (const r of own.iterate.apply(p, a)) yield row(r); };
+  return p;
+}
+
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -763,10 +790,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     throw e;
   }
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
-  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}`);
+  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}; PRAGMA mmap_size=${MAP_BYTES(job)}`);
   let ticketsCache = null, tracker;
-  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`);
-  const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
+  const endedMarks = plainRows(db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`));
+  const ticketsAfter = plainRows(db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?'));
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = { ...t }; for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
   // The board view when it is current: built for this ticket stamp. A lookup never builds it alone, as one row costs less than every row.
@@ -792,7 +819,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   db.prepare = sql => {
     const p = prepare(sql);
     if (!/^\s*(SELECT|PRAGMA)\b/i.test(sql)) for (const how of ['run', 'get', 'all', 'iterate']) { const f = p[how].bind(p); p[how] = (...a) => { wrote = true; try { return f(...a); } finally { writes++; } }; }
-    return p;
+    return /^\s*SELECT\b/i.test(sql) ? plainRows(p) : p;
   };
   const stampRows = db.prepare('SELECT tbl, n FROM stamps');
   const TABLES = new Set(stampRows.all().map(r => r.tbl)), ANY = '';
@@ -908,10 +935,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   const openByTicket = () => memo('openBy', ASKS, () => new Map(openQuestionRows(reads).map(r => [r.ticket, r])));
   const inView = (sql, p) => {
     const deps = depsOf(sql);
-    // A row comes from node:sqlite with no prototype, which the JavaScript engine keeps as a slow hash table: each copy of one took ten
-    // times as long as of a plain object, and copies were over a quarter of the engine's work on a live board. So the kept row is made
-    // plain once.
-    const plain = r => r && Object.freeze({ ...r });
+    const keep = r => r && Object.freeze(r);
     const copy = r => r && { ...r };
     const take = (how, a) => {
       if (a.some(x => x !== null && typeof x === 'object')) return p[how](...a); // named or binary values: read as asked
@@ -920,7 +944,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const key = `${how}${a.map(x => `${typeof x}:${x}`).join('\0')}`;
       let e = view.rows.get(sql);
       if (!e) view.rows.set(sql, e = { deps, sig: sigOf(deps), rows: new Map() });
-      if (!e.rows.has(key)) { const v = p[how](...a); e.rows.set(key, how === 'all' ? v.map(plain) : plain(v)); view.n++; }
+      if (!e.rows.has(key)) { const v = p[how](...a); e.rows.set(key, how === 'all' ? v.map(keep) : keep(v)); view.n++; }
       return e.rows.get(key);
     };
     // one and rows: the kept rows themselves, frozen, with no copy (api.shared).
@@ -1120,7 +1144,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         lane=excluded.lane, job=excluded.job, kind=excluded.kind, intent=excluded.intent, opened=excluded.opened, seen=excluded.seen, line=excluded.line, updated=excluded.updated, labels=excluded.labels, roles=excluded.roles, signed=excluded.signed, closedBlockers=excluded.closedBlockers, created=excluded.created`)
         .run(m.id, m.source, m.outcome ?? null, m.title ?? null, m.body ?? null, m.repo ?? null, m.team ?? null, m.parent, JSON.stringify(m.blockers), m.rank, m.priority, first, m.lane, m.job, m.kind ?? 'work', intent, opened, m.seen ?? null, lineStore(line), now(), JSON.stringify(m.labels), JSON.stringify(withAsked(m.roles ?? [], m, m.parent ? api.ticket(m.parent) : null)) /* a ticket whose text asks the owner is his to review, however it was filed; an audit ruled no pick is not */, m.signed ? 1 : 0, JSON.stringify(m.closedBlockers ?? []), created);
       if ((cur.tie ?? null) !== tie.flag) st('UPDATE tickets SET tie=? WHERE id=?').run(tie.flag, m.id);
-      if (o && !['done', 'stopped'].includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
+      if (o && !CLOSED_STAGE.includes(cur.stage ?? first)) api.reopenLines(o, lineList(line).filter(n => !lineList(cur.line).includes(n)));
       if (t.body !== undefined) api.readLines(t.id, doneWhenDetail(t.body, { rows: true }));
       api.refreshStage(t.id);
       for (const move of moved) move();
@@ -1222,7 +1246,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     countAfter: (table, after) => st(`SELECT count(*) n FROM ${table} WHERE change > ?`).get(after).n,
     stageCounts: () => Object.fromEntries(st('SELECT stage, count(*) n FROM tickets GROUP BY stage ORDER BY stage').all().map(r => [r.stage, r.n])),
     // Open tickets per repository: a reload may not drop a repository that still has one (src/config.mjs droppedRepos).
-    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN ('done','stopped') GROUP BY repo`).all().map(r => [r.repo, r.n])),
+    openRepos: () => Object.fromEntries(st(`SELECT repo, count(*) n FROM tickets WHERE repo IS NOT NULL AND stage NOT IN (${sqlList(CLOSED_STAGE)}) GROUP BY repo`).all().map(r => [r.repo, r.n])),
     stoppedIds: () => st(`SELECT id FROM tickets WHERE stage='stopped' ORDER BY updated DESC, id`).all().map(r => r.id),
     // The one writer of the stage cache: it derives the stage and stores it when it differs, with a stage entry the tracker push reads.
     refreshStage(id, facts = stageFacts(reads, [id]).get(id)) {
@@ -1368,7 +1392,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         if (line !== null && !o) throw httpError(400, `${id} has no outcome to serve`, { code: 'no_outcome' });
         for (const n of line === null ? [] : list) if (!api.lines(o).some(l => l.line === n)) throw httpError(400, `${o} has no Done-when line ${n}`, { code: 'no_line' });
         st('UPDATE tickets SET line=?, updated=? WHERE id=?').run(lineStore(line), now(), id);
-        if (!['done', 'stopped'].includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
+        if (!CLOSED_STAGE.includes(t.stage)) api.reopenLines(o, list.filter(n => !lineList(t.line).includes(n)));
         // The tie lives in the title: one line puts its key there, none takes the keys off; several are kept here and flagged, and
         // the title names each of their keys (one key alone would tie the ticket back to that one line on the next read).
         const keys = list.map(n => api.lines(o).find(l => l.line === n)?.key).filter(Boolean), key = list.length === 1 ? keys[0] : null;
@@ -1828,7 +1852,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       .all(...ENDED_RUN).map(r => [r.ticket, r.at]))),
     doneRuns: limit => st(`SELECT * FROM runs WHERE state='done' AND ended IS NOT NULL ORDER BY ended DESC, rowid DESC LIMIT ?`).all(limit),
     runsEndedAfter: (since, seen, max) => st(`SELECT r.id, r.rowid rid, r.job, r.state, r.ended, t.id ticket, t.title FROM runs r LEFT JOIN tickets t ON t.id=r.ticket
-      WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN ('done','failed','cancelled') ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
+      WHERE (r.ended > ? OR (r.ended = ? AND r.rowid > ?)) AND r.state IN (${sqlList(FINISHED_RUN)}) ORDER BY r.ended, r.rowid LIMIT ?`).all(since, since, seen, max),
     openRuns: () => st(runsInSql(OPEN_RUN)).all(...OPEN_RUN),
     checkingRuns: () => new Set(st(`SELECT DISTINCT run FROM steps WHERE state='waiting'`).all().map(x => x.run)),
     interruptSteps(run) {
@@ -1863,7 +1887,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const moved = st(`UPDATE runs SET state=?${set.map(x => ', ' + x).join('')} WHERE id=? AND state IN (${from.map(() => '?').join(',')})${epoch === undefined ? '' : ' AND epoch=?'}`)
         .run(to, ...args, id, ...from, ...(epoch === undefined ? [] : [epoch])).changes === 1;
       if (moved && !['running', 'interrupted', 'cancelling'].includes(to)) api.clearAlarm(`start:${id}`);
-      if (moved && ['done', 'failed', 'cancelled'].includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
+      if (moved && FINISHED_RUN.includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
       // Every cut is written, with its cause.
       if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
       if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);

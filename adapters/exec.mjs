@@ -23,12 +23,15 @@ function digest(cmd, code, out, err) {
   return `${cmd} exited ${code}: ${head}${all.slice(-2000)}`;
 }
 
+// The git settings one session or call gets through its environment: its hooks folder, and no cleanup of git's own (src/git-cleanup.mjs).
+export const gitEnv = hooks => ({ GIT_CONFIG_COUNT: '2', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: hooks, GIT_CONFIG_KEY_1: 'maintenance.auto', GIT_CONFIG_VALUE_1: 'false' });
+
 export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30 * 60_000, silent = 0, grace = 5000, onStdout, signal, whole = false, explain = stderrTail } = {}) {
   timeout = Math.min(timeout, MAX_TIMER); silent = Math.min(silent, MAX_TIMER); grace = Math.min(grace, MAX_TIMER);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd} aborted`), { aborted: true }));
     // A git call of the engine never runs hooks: the agent writes the repository's hooks dir, and a hook would see the engine's environment.
-    const noHooks = cmd === 'git' && { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.hooksPath', GIT_CONFIG_VALUE_0: '/dev/null' };
+    const noHooks = cmd === 'git' && gitEnv('/dev/null');
     // The job's tag goes to every command, a bare one too, so the job's end finds what the command left running.
     const tag = process.env.OF_JOB_TAG && { OF_JOB_TAG: process.env.OF_JOB_TAG };
     const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...tag, ...noHooks, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
