@@ -1,0 +1,1 @@
+No agent holds a slot while the checks of its pull request run, wherever it works. Before, an agent on another machine or in a cell waited for them for up to 90 minutes, and one on this machine ended its turn with a word the engine did not take. Now each one ends its turn after a push, and the engine starts it again when GitHub says that the checks ended.

@@ -1,6 +1,6 @@
 // The landing of a ticket's work. The agent that wrote the change also pushes it, opens its pull request, fixes red checks, settles a
-// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts the same session
-// again at GitHub's message (`landWait`); where no session can go on (another machine), it waits itself. The engine starts the agent, reads the
+// conflict and merges, with no line. While its checks run it ends its turn, the run holds no slot, and the engine starts it again
+// at GitHub's message (`landWait`): in the same session where that can go on, else in a new one. The engine starts the agent, reads the
 // result (`landingState`) and starts the agent again when the work is not on main yet (`landingFault`). This file holds the texts the
 // agent gets and that read. A run that began under an older runbook meets the same rules: its steps `github.push` and `github.pr.open`
 // do nothing, and its merge wait sends the work back to the agent with the landing text (src/steps.mjs).
@@ -13,12 +13,11 @@ import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
 import { OUTCOME } from '../scripts/pr-kind.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
-import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand } from './landing-step.mjs';
+import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand } from './landing-step.mjs';
 
-export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand };
+export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand };
 
-// What an agent ends with ("waitsFor") while its checks run: at once on a machine where its session can go on, else after about 90
-// minutes of its own waiting. The run goes on to the check, which starts it again.
+// What an agent ends with ("waitsFor") while its checks run, at once. The run goes on to the check, which starts it again.
 export const MERGE_WAIT = 'merge';
 // Checks that still run send the agent back at once, then at most this often, so an agent that ends its turn at once cannot loop.
 export const STILL_RUNS_MS = 15 * 60_000;
@@ -53,19 +52,13 @@ const PAGE_FIRST = 'First look at your own change: when it touches a page, a sty
 
 const PROTECTED = paths => `Protected paths: ${paths.join(', ')}. Only the owner can let a change to one of them out. When a push is refused for one, or your change touches one and you run on another machine, do this and nothing else: commit (on another machine also push the branch, as you are told there), open no pull request, do not take the lines out, and end with your RESULT line. The engine asks him and starts you again with his answer. When you have his yes for these lines, land them as below.`;
 
-// The least time of a step that lands its work, and how long it waits for checks in it before it ends its turn.
-export const waitMinutes = (agent, step = {}) => {
-  const limit = agent?.limitMs?.({ ...step, lands: true });
-  return limit > 0 ? Math.max(10, Math.min(90, Math.floor(limit * 0.75 / 60_000))) : 90;
-};
-
-// Step 3 of the text, as an agent reads it whose session cannot go on later (another machine, an agent with no resume), and as one reads it
-// whose session can: the agent adapter knows which it is when it starts the agent, and puts the second in (`landHere`).
-const waitFar = minutes => `3. Wait for the checks yourself: wait 10 minutes (two commands of \`sleep 300\`), read them once with \`gh pr checks <number>\`, and do so again until they end. Right after a push the list is empty or old: count only the checks of your newest commit. Never read them more often and never use --watch: each read spends the hourly limit of GitHub that everyone shares. After about ${minutes} minutes of waiting, end your turn with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what still runs>"}: the engine starts you again to finish.`;
-export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [], minutes = 90 } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
+// Step 3 of the text. No agent waits for checks: a waiting agent holds a slot and does nothing. Where its session cannot go on (another
+// machine, an agent with no resume), a new one starts with the state of the pull request and this text.
+const WAIT = `3. Do not wait for the checks and do not read them. After each push, and after each check you start again, end your turn at once with RESULT: {"status":"waiting","waitsFor":"${MERGE_WAIT}","result":"<what you pushed>"}. The engine hears from GitHub when the checks end, starts you again and says what they gave, also when the pull request is in conflict, merged or closed. Leave nothing you need uncommitted.`;
+export const LAND = ({ branch, outcome = null, fault = false, page = false, guarded = [] } = {}) => `${LAND_MARK}. The work is finished only when its pull request is merged. Nobody else does any part of this, and you wait for no turn: go through these steps now, whatever other pull requests do. Where other text says that the engine pushes, opens the pull request or merges, this text wins.${page ? `\n${PAGE_FIRST}` : ''}${guarded.length ? `\n${PROTECTED(guarded)}` : ''}
 1. Push: \`git push origin HEAD:${branch}\`. A push that is refused says why: fix that, commit and push again. Never skip a hook (no --no-verify) and never force a push.
 2. Open the pull request with \`gh pr create\`, or update the open one of this branch with \`gh pr edit\`. Its body says in plain words what changed, and holds the line \`Kind: fix\` or \`Kind: feature\` (the same as "prKind" of your RESULT). A feature also has these lines, each on one line: \`Title:\`, \`Note:\`, \`Picture:\` and \`Steps:\` (the walkthrough as one JSON list), or only \`No note: <why>\` when a developer alone feels it.${outcome ? ` A feature with a note also has the line \`Outcome: ${outcome}\`.` : ''}${fault ? ' Say in the body that the ticket stays open until the fault is shown gone. The change must hold the test that reproduces the cause before you merge it, and "faultTest" of your RESULT names it.' : ''} When you made screenshots or a list of differences from a mock, the body shows them too. Name no ticket and nothing private: write the body in a file outside the repository, run \`git hook run commit-msg -- <file>\` (the screen of your commit messages), take out what it refuses, and give that file with --body-file. When the ticket names an open pull request to go on with, merge its branch into yours, open your own and close that one with a comment that names yours.
-${waitFar(minutes)}
+${WAIT}
 4. A red check: read its failing log (\`gh run view <run> --log-failed\`), fix the cause, run only the test files of the files you changed, commit, push and go on from step 3. A job that was cancelled, or failed for a cause outside your change, runs again once with \`gh run rerun <run> --failed\`. Close and reopen the pull request when a required check never starts.
 5. A conflict: ${MERGE_TEXT}, resolve it so both sides keep their intent, commit, push and go on from step 3.
 6. Every check of your newest commit has ended and none failed: \`gh pr merge <number> --squash --match-head-commit <that commit>\` (another method only when the repository refuses a squash). Then \`gh pr view <number> --json state\` must say MERGED. When it does not, read why and go on from the step that fits.
@@ -78,13 +71,13 @@ const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh
 
 
 // The text a step's agent gets, or null for a step that lands nothing. rules.filing.alarms.under: the standing fix outcome, which never closes.
-export function landingText(db, { runbook, step, ticket, run, rules = {}, branch, minutes }) {
+export function landingText(db, { runbook, step, ticket, run, rules = {}, branch }) {
   const wait = landingWait(runbook), lander = landerOf(runbook, wait);
   if (!lander || step.kind !== 'agent' || ![lander.id, lander.session].includes(step.id)) return null;
   const steps = runbook.steps, later = steps.slice(steps.findIndex(s => s.id === step.id) + 1);
   const gated = steps.some(s => s.run === 'github.look' || s.run === 'github.pr.arm'), looks = needsLook(db, ticket);
   const root = rootOf(db, ticket.id), outcome = root !== ticket.id && root !== (rules.filing?.alarms?.under ?? null) && OUTCOME.test(root) ? root : null;
-  const land = page => LAND({ branch, outcome, fault: isFaultFix(db, ticket.id), page, guarded: rules.screen?.protected, minutes });
+  const land = page => LAND({ branch, outcome, fault: isFaultFix(db, ticket.id), page, guarded: rules.screen?.protected });
   if ((onlyLands(step) || mayLand(db, run)) && (gated || !looks)) return land(false);
   if (looks) return HOLD(LOOK_WHY);
   const review = later.some(s => s.when === 'design.pageChanged');
