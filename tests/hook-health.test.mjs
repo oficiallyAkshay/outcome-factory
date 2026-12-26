@@ -88,7 +88,7 @@ async function waiting() {
   const turn = async () => { for (let i = 0; i < 3; i++) { await c.tick(); await c.settle(); } };
   await turn(); w.later(MIN); await turn(); w.later(MIN); await turn();
   looks.length = 0;
-  return { ...w, heard, looks, sigs, turn };
+  return { ...w, hub, heard, looks, sigs, turn };
 }
 
 test('with messages the merge look waits for one, and never comes closer than 30 seconds', async () => {
@@ -183,4 +183,14 @@ test('the door answers a signed GitHub message and nothing else', async t => {
   assert.equal(await send('/hooks/github', 'wrong'), 401);
   assert.equal(told.length, 1, 'a message with a bad signature is not heard');
   for (const [path, method] of [['/hooks/linear', 'POST'], ['/api/tickets', 'GET'], ['/', 'GET'], ['/hooks/github', 'GET']]) assert.equal(await send(path, 'k', method), 404, path);
+});
+
+test('a message about a run names the pull request whose runs are read again, in the look it starts and in the next', async () => {
+  const s = await waiting(), asked = [], look = s.hub.prStates;
+  s.hub.prStates = async (n, o) => { asked.push(o.runs); return look(n, o); };
+  s.heard.heard({ repo: 'o/r', look: true, prs: [101] }); s.later(MIN); await s.turn();
+  s.later(30_000); await s.turn();
+  assert.deepEqual(asked, [[101], [101]]);
+  s.heard.heard({ repo: 'o/r', look: true, prs: [], main: true }); s.later(MIN); await s.turn();
+  assert.deepEqual(asked.at(-1), [], 'a message about main means no pull request');
 });

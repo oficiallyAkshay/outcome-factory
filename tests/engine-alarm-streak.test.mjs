@@ -67,3 +67,12 @@ test('a failed update check alarms only after a streak, like the other reads ove
   assert.match(src, /faultSoon\(b\.db, 'update', r\.error\)/);
   assert.doesNotMatch(src, /[^t]fault\(b\.db, 'update'/);
 });
+
+test('one failed tick raises no engine:tick alarm, a run of them does', async () => {
+  const { tickFailed } = await import('../src/intake.mjs');
+  const db = fakeDb();
+  tickFailed(db, new Error('database is locked'));
+  assert.equal(db.a.has('engine:tick'), false);
+  for (let i = 1; i < FAIL_STREAK; i++) tickFailed(db, new Error('database is locked'), Date.now() + FAIL_MS);
+  assert.equal(db.a.has('engine:tick'), true);
+});
