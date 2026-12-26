@@ -2,6 +2,7 @@
 // a cell one version behind still takes runs, an older one takes none and stops while its runs only wait.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells } from '../src/place.mjs';
 import { WANT, burstOf } from '../src/burst.mjs';
@@ -84,4 +85,14 @@ test('a move to another project: old cells finish and stop where they are, new o
     assert.deepEqual(new Set(s.calls.filter(c => c.op === 'cellStart').map(c => c.v.environment)), new Set(['env-1']));
     assert.ok(!s.calls.some(c => c.op === 'cellStop' && /template/.test(c.v.id)), 'no cell service is ever stopped');
   } finally { await s.close(); }
+});
+
+test('the image holds no Pool Shark, and the workflow gives every version the Dockerfile asks for', () => {
+  const read = file => readFileSync(new URL(`../${file}`, import.meta.url), 'utf8');
+  const docker = read('cell/Dockerfile').replace(/^#.*$/gm, ''), workflow = read('.github/workflows/cell-image.yml');
+  assert.doesNotMatch(docker, /POOLSHARK_COMMIT|\/opt\/poolshark|install[^\n]*poolshark/);
+  assert.match(docker, /^ENV .*CELL_POOLSHARK_REPO=\$\{POOLSHARK_REPO\}/m, 'the receiver gets the name of the repository');
+  const asked = [...docker.matchAll(/^ARG (\w+)/gm)].map(m => m[1]).sort();
+  const given = [...workflow.slice(workflow.indexOf('build-args:')).matchAll(/^\s+([A-Z][A-Z0-9_]+)=/gm)].map(m => m[1]).sort();
+  assert.deepEqual(given, asked);
 });

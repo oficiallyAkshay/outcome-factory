@@ -2,6 +2,9 @@
 	"node": "22",
 	"claudeCode": "2.1.337",
 	"poolshark": {
+		"major": 0
+	},
+	"macPoolshark": {
 		"repo": "poolshark",
 		"commit": "87022f4a1c46d843b5dc42a9995629640b6a126a"
 	},

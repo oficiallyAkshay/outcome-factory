@@ -23,7 +23,7 @@ jobs:
           echo "cell=$(tr -d '[:space:]' < cell/VERSION)" >> "$GITHUB_OUTPUT"
           j() { node -e "const t=require('./cell/tools.json');console.log($1)"; }
           {
-            echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"; echo "spill=$(j 't.spillproof.commit')"; echo "poolshark=$(j 't.poolshark.commit')"; echo "poolshark_name=$(j 't.poolshark.repo')"
+            echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"; echo "spill=$(j 't.spillproof.commit')"
             echo "gl=$(j 't.gitleaks.version')"; echo "gls=$(j 't.gitleaks.sha256')"; echo "ru=$(j 't.rustup.version')"; echo "rus=$(j 't.rustup.sha256')"; echo "rust=$(j 't.rust')"
           } >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
@@ -47,10 +47,9 @@ jobs:
             CLAUDE_CODE_VERSION=${{ steps.v.outputs.claude }}
             CLAUDE_SWAP_VERSION=${{ steps.v.outputs.swap }}
             PLAYWRIGHT_VERSION=${{ steps.v.outputs.playwright }}
-            POOLSHARK_REPO=${{ github.repository_owner }}/${{ steps.v.outputs.poolshark_name }}
+            POOLSHARK_REPO=${{ github.repository_owner }}/poolshark
             SPILLPROOF_REPO=${{ github.repository_owner }}/spillproof
             SPILLPROOF_COMMIT=${{ steps.v.outputs.spill }}
-            POOLSHARK_COMMIT=${{ steps.v.outputs.poolshark }}
             GITLEAKS_VERSION=${{ steps.v.outputs.gl }}
             GITLEAKS_SHA256=${{ steps.v.outputs.gls }}
             RUSTUP_VERSION=${{ steps.v.outputs.ru }}
