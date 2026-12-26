@@ -1,6 +1,7 @@
 // The start of a run from saved work (the ticket's newest `saved:` entry, written by src/controller.mjs recordSaved). The branch comes
 // from ./worktree.mjs open (local and remote copies, main taken in); this file puts the kept files back, builds the handover the prompt
 // holds with no model call, and writes the `resumed:<run>:<n>` entry. The daily test stop (src/stops-unsaved.mjs) runs the same path.
+import { fenced } from './fence.mjs';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
@@ -81,7 +82,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     since.length ? since.join('; ') : 'none',
     `commits ${commits.length ? list(commits) : saved.head ? String(saved.head).slice(0, 12) : 'none'}; files ${list(files)}${start ? `; this run starts at ${String(start).slice(0, 12)}` : ''}${restored.put.length ? `; put back uncommitted: ${list(restored.put)}` : ''}${restored.missing.length ? `; could not be put back: ${list(restored.missing)}` : ''}`,
     list(notes),
-    last ? String(last).slice(0, 1500) : 'none',
+    last ? `\n${fenced(String(last).slice(0, 1500))}` : 'none',
   ];
   return `Handover from the run that stopped before this one: go on from here, do not redo what these commits hold.\n${HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: ${parts[i]}`).join('\n')}\n`;
 }

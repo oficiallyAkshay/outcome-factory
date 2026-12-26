@@ -138,6 +138,12 @@ test('a config names one tracker team or a list of teams', () => {
   assert.deepEqual(errs('config', { ...base, adapters: { tracker: { kind: 'linear', team: ['A', 'B'] } } }), []);
 });
 
+test('config: filing.leftoverParts, which nothing reads now, still loads', () => {
+  const config = JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8'));
+  config.filing = { ...config.filing, leftoverParts: 5 };
+  assert.deepEqual(validate('config', config), []);
+});
+
 test('config: the documented update and cors keys load and reach the loaded config', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-cfg-'));
   const file = join(dir, 'outcome-factory.json');
@@ -158,7 +164,7 @@ test('schema: config adapters accept every option their reader takes, and refuse
     assert.ok(m, `${file}: options not found`);
     return m[1].split(/,(?![^{}]*\})/).map(x => x.trim().split(/[\s=:]/)[0]).filter(k => /^[A-Za-z]+$/.test(k));
   };
-  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'denyOn', 'onDenyFault', 'onDenyOk', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'cwd', 'base', 'remote', 'onNote', 'limiter', 'keepDir']);
+  const skip = new Set(['fetchImpl', 'now', 'run', 'git', 'env', 'guard', 'denyOn', 'onDenyFault', 'onDenyOk', 'sleep', 'limits', 'policy', 'completeTimeout', 'db', 'repos', 'repoInfo', 'cwd', 'base', 'remote', 'onNote', 'limiter', 'keepDir']);
   const check = (name, keys, extra = []) => {
     for (const k of [...keys.filter(k => !skip.has(k)), ...extra]) assert.ok(k in props[name].properties, `adapters.${name}.${k} is read but not in the schema`);
   };

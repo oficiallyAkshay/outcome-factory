@@ -11,12 +11,13 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
-export const CHANGES = ['jobs', 'watcher', 'changes'];
-export const DAY_MS = 24 * 3600 * 1000;
+export const CHANGES = ['jobs', 'watcher', 'changes', 'reader'];
+import { DAY } from './time.mjs';
+export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -35,6 +36,7 @@ export const READERS = {
   jobs: m => ({ ok: m.leftOutServers === 0 && m.missingToolFailures === 0, detail: `${m.leftOutServers} job(s) lack the board's server, ${m.missingToolFailures} failed for a missing tool` }),
   watcher: m => ({ ok: m.watchers === 1 && m.bytes < 50 * 1024 * 1024 && m.orphans === 0, detail: `${m.watchers} watcher(s), ${m.bytes} bytes, ${m.orphans} process(es) of ended jobs alive` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
+  reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes` }),
 };
 
 export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, alarm = () => {} }) {
@@ -86,10 +88,10 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       return was;
     },
     // A live reading, kept with its time; readings older than a day go.
-    reading(c, { ok, detail = '' }) {
+    reading(c, { ok, detail = '', each = false }) {
       // A clean reading that follows a clean one within 10 seconds takes its place, so a burst (a job's every start) does not fill the
-      // file. Readings a sample apart (the changes check gives one a minute) each stay: the proof counts them one by one.
-      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
+      // file. `each` keeps every reading (the changes check gives one for each change the board sends): the proof counts them one by one.
+      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (!each && ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
     },
     // `trial check <change>`: 1 only when on, valid and every reading of the last 24 hours is clean. No reading in that time is an error.
     check(c) {

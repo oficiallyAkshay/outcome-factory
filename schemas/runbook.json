@@ -12,7 +12,7 @@
     {"type":"object","additionalProperties":false,"required":["run"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"code"},"description":{"$ref":"#/$defs/note"},"label":{"$ref":"#/$defs/label"},
      "retries":{"$ref":"#/$defs/retries"},"with":{"$ref":"#/$defs/with"},
-     "run":{"$ref":"#/$defs/target"},"command":{"type":"string","maxLength":10000},"text":{"type":"string","maxLength":10000},
+     "run":{"$ref":"#/$defs/target"},"when":{"$ref":"#/$defs/target"},"command":{"type":"string","maxLength":10000},"text":{"type":"string","maxLength":10000},
      "timeout":{"type":"integer","minimum":1,"maximum":604800},"onFail":{"$ref":"#/$defs/name"},"maxRedo":{"type":"integer","minimum":0,"maximum":10}}},
     {"type":"object","additionalProperties":false,"required":["index"],"properties":{
      "id":{"$ref":"#/$defs/name"},"kind":{"const":"agent"},"description":{"$ref":"#/$defs/note"},"label":{"$ref":"#/$defs/label"},
@@ -20,6 +20,7 @@
      "index":{"$ref":"#/$defs/target"},"when":{"$ref":"#/$defs/target"},
      "timeout":{"type":"integer","minimum":1,"maximum":86400},"maxTurns":{"type":"integer","minimum":1,"maximum":1000},"denyServers":{"type":"array","maxItems":50,"items":{"type":"string","minLength":1,"maxLength":200}},
      "permissionMode":{"type":"string","maxLength":100},"model":{"type":"string","maxLength":100},"silent":{"type":"number","minimum":0,"maximum":2000000},"promptBudget":{"type":"integer","minimum":1},
+     "needs":{"type":"array","maxItems":50,"items":{"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9:._-]*$","maxLength":100},"description":"What this step needs of the place it runs on, by name (adapters.agent.remoteSlots.has, src/needs.mjs)."},
      "facts":{"type":"array","maxItems":20,"items":{"type":"string","minLength":1,"maxLength":300},"description":"Board facts a step on another machine needs: status, alarms, cells, ticket:<id>, outcome:<id>, settings:<name>,... The engine reads them, read only, and gives them in the step's prompt (src/facts.mjs)."},
      "purpose":{"enum":["check"],"description":"check: a proof check's read step, on the cheapest model that passes (src/proof-read.mjs)."},
      "session":{"$ref":"#/$defs/name","description":"An earlier agent step of the same run whose session this step goes on in, with its context (the proof check's why step)."},

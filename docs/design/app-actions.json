@@ -23,6 +23,7 @@
     { "name": "press Check now for an update", "control": "button[data-act=\"app:op:checkUpdates\"]", "shows": "[data-did~=\"update-check\"]" },
     { "name": "tap Send report on the Mac app's fault report ask", "control": ".st-sw[data-act=\"app:set:metrics\"]", "shows": "[data-did~=\"fault-sent\"]" },
     { "name": "hover or focus a Done when line with a fingerprint, so its proof card shows", "control": ".oc-row[data-line]", "shows": "[data-did~=\"line-card\"]" },
+    { "name": "read the next check on a proof card that shows", "control": ".oc-row[data-line]", "shows": ".lc-nx" },
     { "name": "click the mic in the answer box or the new-goal box, so it listens", "control": ".qmic", "shows": ".qmic.on" },
     { "name": "open the work stream menu on the graph", "control": ".wsdd > summary", "shows": ".wsdd[open]" },
     { "name": "press Open page on a question, so its page opens in the browser", "control": "[data-open-page]" },

@@ -15,7 +15,7 @@ const world = () => {
   db.upsertTicket({ id: 'T', source: 's', title: 'Change the page', job: 'build', intent: 'open', roles: ['owner-review'] });
   const told = [];
   const adapters = { tracker: local({ db }), github: { armMerge: async () => 'armed' },
-    agent: { run: async ({ instructions }) => { told.push(JSON.stringify(instructions ?? [])); return { status: 'done', result: 'x' }; } } };
+    agent: { run: async ({ instructions }) => { told.push(JSON.stringify(instructions ?? [])); return { status: 'done', result: 'The page header shows a new colour.', attachments: ['look.png'] }; } } };
   const { code, waits } = builtins(adapters);
   db.startRun({ id: 'r', ticket: 'T', job: 'build' });
   db.setPr('r', 7);
@@ -43,8 +43,9 @@ test('a plain no still stops the run', async () => {
 });
 
 // The owner ruled that agent runs may push (2026-12-09), so the run pushes what its ticket asks and never asks leave.
-test('the agent is told to push by itself, never to ask, and never the default branch or a merge', () => {
+test('the agent is told to push by itself, never to ask, never the default branch, and to merge only when its prompt says to land', () => {
   assert.match(CONTRACT, /push this run's own branch or a review branch/);
   assert.match(CONTRACT, /never ask the owner to allow it or to do it/);
-  assert.match(CONTRACT, /Never push the default branch and never merge/);
+  assert.match(CONTRACT, /Never push the default branch\./);
+  assert.match(CONTRACT, /merge the pull request of this run's branch only when your prompt says to land the work yourself; otherwise open none and merge none/);
 });

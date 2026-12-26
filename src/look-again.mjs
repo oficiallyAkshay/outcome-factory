@@ -32,9 +32,13 @@ export const timeOnly = (db, ticket, watch) => {
 export const TIME_BACK = `You ended with a wait for time to pass, and this ticket's Done when line has a proof, which reads a number over time. Waiting here repeats the proof's own check and holds the line. When all that is left is to read a number over time, end done: the proof reads it. When real work is left to do, send the same wait again and it stands. Send the whole RESULT line again.`;
 
 // The send-back of a result whose `leftOut` has a part in state running or own (or a new part that copies the ticket).
-export const LOOK_BACK = (runs, own) => [
-  runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it, unless it is only a number read over time on a line with a proof: the proof reads that, so end done.`,
-  own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
+// `answers`: the rounds of the owner's earlier answers on this ticket, { ticket, round } each. With none, the text is as it was.
+// `alone`: the new parts of a ticket under no open outcome: no review reads them, so they are its own.
+export const LOOK_BACK = (runs, own, answers = [], alone = []) => [
+  runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no missing part: this ticket waits for it, unless it is only a number read over time on a line with a proof: the proof reads that, so end done.`,
+  own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. They are this ticket itself, so it stays open.`,
+  alone.length && `This ticket is under no open outcome, so no review reads what it leaves open: ${alone.map(p => `"${p.slice(0, 300)}"`).join('; ')}. These parts are its own work: the engine files no ticket for them and this ticket stays open.`,
+  answers.length && `The owner answered earlier: ${answers.map(a => `${a.ticket} round ${a.round}`).join(', ')}. A part which one of those answers dropped or skipped is marked "skipped":{"ticket":"..","round":..} on its "leftOut" entry, with that ticket and round, and is never asked again: mark it and end done.`,
   `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until it is worth a look again and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result". The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
 ].filter(Boolean).join(' ');
 
@@ -43,7 +47,7 @@ export const LOOK_BACK = (runs, own) => [
 // and an outcome of about 60 tickets stood still). A time-only wait like that goes back once to end with a question that holds what he
 // must judge; when it names none again, the engine opens the question itself from the reason.
 // Only a wait for an answer of his counts: his yes, approval, call, choice or pick, or that he must answer, approve, decide or sign in.
-// A ruling he already gave ("as the owner ruled", "the owner said", "by the owner's ruling of") is no wait for him.
+// A ruling he already gave (as the owner ruled, the owner said, by the owner's ruling of) is no wait for him.
 const ANSWER = 'yes|approval|approve|call|choice|pick|answer|decision|go-ahead|sign-in';
 const OWNER = "(?:the )?owner(?:'s)?";
 const ASKS = [

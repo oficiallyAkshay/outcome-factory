@@ -52,3 +52,26 @@ test('proof shape --fix rewrites the flagged tickets and the count is then 0', (
   assert.equal(db.ticket('F').body, OLD);
   db.close();
 });
+
+test('the audit template says an audit that could not see the main view is not a pass', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /Look at the loaded product before you pass it/);
+  assert.match(t, /cannot draw the main view[\s\S]*is never a pass/);
+});
+
+test('the audit template fails a part not run and reads the skill from GitHub when the machine lacks it', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /A part that was not run[\s\S]*"gate":"fail"[\s\S]*never a pass/);
+  assert.match(t, /no audit skill or no `outcome-factory` command[\s\S]*read the skill from GitHub[\s\S]*"filing"/);
+});
+
+test('the audit template fixes the rule behind a class of cases, never the list of cases seen', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /A finding about a class of inputs[\s\S]*names the rule that decides the class[\s\S]*changes that rule[\s\S]*never the list of cases seen/);
+});
+
+test('the audit template proves a behaviour fix by running it, and allows a word count only for a removal or a structure line', () => {
+  const t = readFileSync(new URL('../template/index/audit.md', import.meta.url), 'utf8');
+  assert.match(t, /fixes behaviour[\s\S]*runs the behaviour on main[\s\S]*how many cases still fail, target 0/);
+  assert.match(t, /word count in source is allowed only for a removal or a structure line/);
+});

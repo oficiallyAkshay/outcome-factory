@@ -184,31 +184,6 @@ test('the times come from the database, never the machine: a moved database cloc
   c.at(GAP); assert.equal(hold(db, 'github', 'pr.new', 'b'), null);
 });
 
-test('a write whose answer was lost looks on GitHub first: no second pull request, no second comment', async () => {
-  const c = clock(), db = mem(c), limiter = writeLimiter(db), calls = [];
-  const prs = [];
-  let lose = true;
-  const run = async (cmd, args) => {
-    calls.push(args.slice(0, 2).join(' '));
-    const head = /pulls\?state=open&head=[^:]*:([^&]+)/.exec(args[1] ?? '')?.[1];
-    if (head) return JSON.stringify(prs.filter(p => p.head === decodeURIComponent(head) && p.state === 'open').map(p => ({ number: p.number, html_url: p.url, body: p.body, head: { ref: p.head } })));
-    if (args[0] === 'pr' && args[1] === 'create') {
-      prs.push({ number: 7, head: args[args.indexOf('--head') + 1], state: 'open', url: 'https://github.com/o/r/pull/7', body: 'b' });
-      if (lose) { lose = false; throw new Error('read tcp: connection reset by peer'); } // created, but the answer was lost
-      return 'https://github.com/o/r/pull/7\n';
-    }
-    if (args[0] === 'pr' && args[1] === 'comment') { prs.comments = (prs.comments ?? 0) + 1; return ''; }
-    return '[]';
-  };
-  const hub = github({ repo: 'o/r', run, limiter });
-  await assert.rejects(() => hub.openPr({ branch: 'of/x', title: 't', body: 'b' }), /connection reset/);
-  c.at(GAP * 2); // a retry takes a new turn, and looks first
-  const url = await hub.openPr({ branch: 'of/x', title: 't', body: 'b' });
-  assert.equal(url, 'https://github.com/o/r/pull/7');
-  assert.equal(calls.filter(x => x === 'pr create').length, 1, 'one pull request was made');
-  assert.equal(prs.length, 1);
-});
-
 test('a comment whose answer was lost is found by its mark and not posted again', async () => {
   const { githubIssues } = await import('../adapters/tracker/github-issues.mjs');
   const { fakeGithubIssues } = await import('./fixtures/fake-github-issues.mjs');

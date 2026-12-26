@@ -34,20 +34,22 @@ export const ALARM_CLASSES = {
   'engine:github-limit': WAIT,
   'engine:tracker-limit': WAIT,
   'engine:load': WAIT,
-  'disarmwait': WAIT,
   'restarted': WAIT,
+  'restuck': WAIT,
   'burst:railway:failing': WAIT,
   // fix: listed so that a raise of a family nobody listed is a fault of the table, never a silent default
-  'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:browser': FIX,
+  'engine:stuck': FIX, 'engine:outage': FIX, 'engine:stalled': FIX, 'engine:remote-down': FIX, 'engine:receiver': FIX, 'engine:job-refused': FIX, 'engine:browser': FIX,
   'engine:tick': FIX, 'engine:update': FIX, 'engine:snapshot': FIX, 'engine:command': FIX, 'engine:filing-hook': FIX,
-  'engine:github-poll': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:ci-runner': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
-  'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
+  'engine:github-poll': FIX, 'engine:webhook-door': FIX, 'hook-lost': FIX, 'engine:write-bypass': FIX, 'engine:alarm-fix': FIX, 'engine:ci-runner': FIX, 'engine:fault': FIX, 'engine:step': FIX, 'engine:ask': FIX,
+  'fix-release': FIX, 'burst': FIX, 'fault-record': FIX, 'proofs-stuck': FIX, 'ghpoll': FIX, 'report': FIX, 'base-moved': FIX,
   'trial': FIX, 'earlier-pr': FIX, 'tracker': FIX, 'saved': FIX, 'nolocal': FIX, 'handoff': FIX, 'handback': FIX, 'withdrawn': FIX, 'heat': FIX,
-  'disarm': FIX, 'disarmfail': FIX, 'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
-  'merge-stuck': FIX, 'done-write': FIX, 'rearm': FIX, 'behind': FIX, 'held': FIX, 'clonometer': FIX, 'ci-runner': FIX, 'question': FIX,
+  'event': FIX, 'stuck': FIX, 'start': FIX, 'line-links': FIX, 'keys': FIX, 'tick': FIX,
+  'done-write': FIX, 'clonometer': FIX, 'spillproof-pin': FIX, 'ci-runner': FIX, 'question': FIX,
   'answer': FIX, 'qf': FIX, 'af': FIX, 'pf': FIX, 'owed': FIX, 'unfiled-named': FIX, 'engine-unfiled': FIX, 'off-tracker': FIX, 'start-ask': FIX, 'ring': FIX, 'release-read': FIX, 'unchanged': FIX, 'engine:stops-selftest': FIX, 'canceled-refused': FIX, 'sheet': FIX, 'sheet-names': FIX,'filing-owed': FIX, 'unserved': FIX, 'pull-unmatched': FIX,
 };
 
+// The alarms of the merges an older engine made: nothing raises them now, so no pass counts, files or keeps one.
+export const OLD_MERGE_ALARM = /^(?:merge-stuck|rearm|behind|held|disarm|disarmfail|disarmwait):|^engine:config:github-merge-pool$/;
 export const CLASSES = ['owner', 'wait', 'fix'];
 export const WAIT_DEFAULT_MS = 10 * 60_000; // the end of a wait raise whose writer knows none
 

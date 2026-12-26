@@ -19,7 +19,7 @@ const look = (measure, state = '1.4.0', fp = 'crash-a') => ({ status: 'done', re
 function install(file = ':memory:', hub = {}) {
   let n = 0;
   const tracker = { name: 'fake', create: async ({ title, body, parent, job, kind }) => ({ id: `N-${++n}-${Math.random().toString(36).slice(2, 6)}`, title, body, parent, blockers: [], job: job ?? 'build', ...(kind ? { kind } : {}) }) };
-  const adapters = { tracker, github: { pr: async () => ({ state: 'merged', checks: { failing: [], pending: [], cancelled: [] } }), ...hub } };
+  const adapters = { tracker, github: { slug: 'o/r', pr: async () => ({ state: 'merged', checks: { failing: [], pending: [], cancelled: [] } }), ...hub } };
   const { code, waits } = builtins(adapters);
   const mk = db => {
     if (!db.ticket('W')) {
@@ -85,7 +85,7 @@ test('the merge of the fix ticket sets fixed in the released version; a look ask
   answer(s.db, s.asks()[0].id, { round: 1, choice: FIX_IT });
   await s.answered();
   const fix = s.finding().fix;
-  assert.equal(await s.merge(fix), true);
+  assert.match(await s.merge(fix), /\/pull\/12$/);
   assert.deepEqual(merged, [12]);
   assert.equal(s.finding().state, 'fixed');
   assert.equal(s.finding().fixedIn, '1.5.0');
@@ -93,8 +93,9 @@ test('the merge of the fix ticket sets fixed in the released version; a look ask
   assert.equal(s.open().length, 0, 'a look on the state before the fix asks nothing');
   assert.equal(s.finding().state, 'fixed');
   await s.apply(look(3, '1.6.0'));
-  assert.equal(s.open().length, 1, 'a look on a later state asks again');
-  assert.equal(s.finding().state, 'asked');
+  assert.equal(s.open().length, 0, 'a look on a later state asks nothing: the same fix goes back to its build');
+  assert.equal(s.finding().state, 'fixing');
+  assert.equal(s.finding().fix, fix, 'no second fix ticket');
 });
 
 test('a fix merged before its release names the merge commit, and the version once a release holds it', async () => {
@@ -110,11 +111,12 @@ test('a fix merged before its release names the merge commit, and the version on
   await s.apply(look(3, 'c0ffee'));
   assert.equal(s.open().length, 0);
   await s.apply(look(3, '1.6.0'));
-  assert.equal(s.open().length, 1);
+  assert.equal(s.open().length, 0, 'a look on 1.6.0 sends the same fix back to its build');
+  assert.equal(s.finding().state, 'fixing');
 });
 
 test('a merge of a ticket that fixes no finding reads nothing more', async () => {
   const s = install(':memory:', { mergedIn: async () => { throw new Error('not read'); } }).open();
   s.db.upsertTicket({ id: 'T-1', source: 's', job: 'build', intent: 'open', title: 'Other work' });
-  assert.equal(await s.merge('T-1'), true);
+  assert.match(await s.merge('T-1'), /\/pull\/12$/);
 });

@@ -231,6 +231,20 @@ test('a tick that takes longer than the limit but finishes each part is not stal
   assert.deepEqual(reasons(db), ['engine:stalled']);
 });
 
+test('a restarted engine is not a hung tick: the first beat of a new watch starts the clock at the start, and a real hang still raises the alarm', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 3600_000; // the engine was down for an hour (an update, a restart): the stored tick mark is old
+  const watch = {};
+  watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), []);
+  for (let i = 0; i < 19; i++) { t += 30_000; watchTick(db, 10 * 60_000, watch); }
+  assert.deepEqual(reasons(db), []);
+  t += 60_000; watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+});
+
 test('each bounded call of the controller tick that ends moves the stalled clock, so many slow calls in one tick are not a hang', async () => {
   const { createController } = await import('../src/controller.mjs');
   let t = 1_000_000;

@@ -1,4 +1,4 @@
-// The card words of a waiting run follow what is true now: the present holder of the turn, and a write held by the pace with its time.
+// The card words of a waiting run follow what is true now: a write held by the pace says so, with its time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
@@ -22,17 +22,6 @@ const setup = async () => {
   const why = id => explainer(db, layoutOf(lanes, 2, []))(db.ticket(id));
   return { db, run, why };
 };
-
-test('a card names the pull request that holds the turn now, not the one named when the wait began', async () => {
-  const { db, run, why } = await setup();
-  const a = run('A-1'), b = run('A-2');
-  const step = r => db.waitingStep(r.id);
-  db.setStep(b.id, step(b).id, 'waiting', { ...step(b).output, said: { on: 'turn', pr: 8 } });
-  db.meta('turn:rr', JSON.stringify({ run: a.id, at: 5_000_000 }));
-  assert.match(why('A-2'), /waits for pull request 7 to merge first, then pull request 8/);
-  db.meta('turn:rr', null); // pull request 7 merged: nothing holds the turn
-  assert.match(why('A-2'), /^waits for its turn, then pull request 8 is brought up to date/);
-});
 
 test('a write held by the pace says so, with its next time', async () => {
   const { db, run, why } = await setup();

@@ -25,7 +25,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `paused` | `false` | When true, the engine reads and serves but starts no job, ends running sessions and turns off armed auto-merges. |
+| `paused` | `false` | When true, the engine reads and serves but starts no job and ends running sessions, so no agent merges. |
 | `minFreeGb` | `5` | The free disk space in gigabytes under which the engine starts no new job. |
 | `classes` | the built-in list | The owner's classes a stop or a question may carry; a class outside the list becomes `other`. |
 | `port` | `7420` | The port of the API and the web view, on 127.0.0.1 only. |
@@ -42,6 +42,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `$schema` | none | The schema file, for editor checks. |
 | `version` | none | The config format version. |
 | `slots` | `2` | The total of jobs that run at the same time, when no lane or pool sets its own. |
+| `sideJobs` | `3` | How many side jobs run on this machine at once: an outcome's review, a proof check, a done report and a filing run. They hold no slot, so no lane, pool or `slots` counts them. Proof checks take all but one of these places. |
 | `code` | none | The folder of code steps that workflows can run, relative to this folder. |
 | `companions` | none | The helper program chosen for each role: `agent`, `logins`, `cleanup`, `resources`. The web page writes it. |
 | `spillproof` | on | Spillproof is a separate open-source tool from the same maker. Before a job makes a repository public, it audits the exact commit for leaked secrets and private words, and a find stops the switch. `enabled: false` turns it off, with no reminder; `privateList` names your private list; `command` names the program. |
@@ -56,7 +57,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `filing` | `{}` | How an outcome files new work. `preferences`: an ordered list of short rules the outcome review's agent reads when it decides a shape (a string, or `{ rule, source, workstream, lane, shape }`: `source` is `review` or `audit-pick`; `shape` is `single` or `per-repo`, which the deterministic fallback follows). With none listed, the audit-pick rule is the default: the picked findings are tickets under the outcome that holds the audit, on the Done-when line they serve, in blocking order; only a pick that no open outcome serves gets one outcome per repository, wrapped in one compound outcome named for the audit. `alarms`: `{ under, repo }`, the open outcome that holds the fix ticket of a recurring engine alarm, and the repository that ticket changes. On a board with work streams and no such outcome, no ticket is filed and an alarm says so. |
 | `cors` | `[]` | Origins that may call the API from a browser. |
 | `proxy` | none | `{ "logins": [...], "origin": "https://..." }`: the logins a private-network proxy may forward, and the one https origin its page may write from. With none listed, a proxied request gets 403. A boot key. See `docs/api.md`. |
-| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `fallbackMinutes` (default 10): the tracker pull interval once webhooks exist. See `outcome-factory webhooks register`. |
+| `webhooks` | `{}` | `publicUrl`: the public address of this engine; `githubUrl` and `port`: a public address and a local port for the GitHub webhook alone; `fallbackMinutes` (default 10): the interval of the tracker pull and the GitHub poll once webhooks exist. See `outcome-factory webhooks register`. |
 | `pullEverySeconds` | `30` | Seconds between tracker pulls. A live key: a change applies at the next pull. The `serve --every` flag overrides it. |
 | `limits` | `{}` | The engine's policy limits. Each key left out keeps its default: `claimTtlSeconds` (60, at least 15), `outputCap` (65536), `resumes` (3), `transientTries` (6), `recheckMinutes` (10), `graceSeconds` (30), `reviewRounds` (3), `stepTimeoutMinutes` (30), `eventTries` (5), `eventRetrySeconds` ([5, 30, 120, 600]; the last value repeats), `stepBackoffSeconds` (15), `stepBackoffMaxMinutes` (15), `startFails` (5), `cancelKillSeconds` (15), `jobKillSeconds` (5), `callSeconds` (120: a tick's adapter call, a gh or git read, an agent interpret call), `pushSeconds` (300: a git push, an agent reply to a note), `killGraceSeconds` (5), `clockJumpSeconds` (5). The planner's model call ends 20 s before `api.modelSeconds`. The defaults of the pull backoff, the webhook fallback and the step timeout are in `src/policy.mjs`; the config keys `pullBackoffSeconds`, `pullBackoffMaxMinutes` and `webhooks.fallbackMinutes` override them. |
 | `api` | restart | Limits of the API's slow routes: `modelSeconds` (200, a planner or agent call), `processSeconds` (30, tool and role calls), `installMinutes` (6) and `busy` (4 concurrent slow requests; more get 429). |
@@ -99,7 +100,7 @@ between their tickets. A ticket that waits on a blocker or on your answer holds 
 | `jobs` | The job kinds this pool runs, for every lane. A job is in one pool only. |
 | `slots` | How many of these jobs run at the same time. |
 
-The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs.
+The template has one catch-all lane `main` and a `reviews` pool for the review and triage jobs. A review takes no slot of its pool (`sideJobs`); a pool with 0 slots still starts none.
 
 An outcome is a parent ticket. On the local board (`"tracker": { "kind": "local" }`, the default) a typed goal
 (`outcome-factory goal "..."`) is one, and so is a head made in the app. With Linear, a parent gets the review job too
@@ -113,11 +114,11 @@ writing rounds until the number is reached, up to the round cap (3 by default, c
 `outcome.apply` step). At the cap the outcome asks its owner whether to go on.
 
 A review judges work only, never a line that has a proof. The `proof-check` runbook reads proofs: when an outcome has due
-proofs, the engine starts one run of it on that outcome, on one of its work stream's slots, beside the outcome's own run. One
+proofs, the engine starts one run of it on that outcome, beside the outcome's own run. It holds no slot: the setting `sideJobs` says how many such side jobs run at once. One
 session reads every due proof (the cheapest model, `models.check`; a judged-text source uses `models.judge`, else the configured
 model) and gives one check-in for each; the engine counts them, sets each line's state and closes a met line. Its instructions are
 `index/proof-check.md` (the engine's shipped file, then the config's own lines). A paused work stream, or one with 0 slots, starts no check
-and writes the check-in "skipped: stream paused"; a full one keeps the check in its queue.
+and writes the check-in "skipped: stream paused"; a check past the limit waits until one ends.
 
 When the count leaves a proof red (not met, a check-in that misses after the one before it met, a Clock proof that missed 3 check-ins in a row and never met, or unread), a second step, `why` (`index/proof-why.md`), runs in the same session on
 the work stream's build model. It finds out why and picks one of four for each red proof: not yet (nothing is filed), work (one build
@@ -152,9 +153,9 @@ says `kind: "gate"`.
 | `tracker.readKey` | Linear only: `{ "column": "<name>" }`, the Pool Shark column whose keys serve the reads (`poolshark lend <column>`; its keys are read only). A key Linear limits is reported to the pool with 0 calls left and the read goes on at once with the next one. Comments, status moves and new tickets go with `LINEAR_API_KEY`, and so does every read when the pool has no room or does not answer. Left out: `LINEAR_API_KEY` serves everything. |
 | `tracker.apiKey` | Leave it out. The key comes from `LINEAR_API_KEY` (Linear) or `GITHUB_TOKEN` (GitHub Issues) or `JIRA_API_KEY` (Jira) in the environment. |
 | `github.repo` | `owner/name` of the repository the pull requests go to. |
-| `github.requiredCheck` | The one check that decides a merge, such as `gate`. Other checks on the pull request must finish but their result is not read, and no merge is made or armed while its newest run on the base branch failed. Empty: every check counts. A merge always waits until the head's checks have reported and passed; with none reported yet, it waits while this is set or the head holds a workflow that runs on pull requests. |
+| `github.requiredCheck` | The one check the engine reads on a pull request and on main, such as `gate`. Empty: the checks GitHub requires for the branch, else every check. A failed check that is also red on main is not held against the pull request. GitHub's own branch rules decide what may merge. |
 | `github.readToken` | `{ "lend": [<command>], "report": [<command>] }`: a pool that lends a GitHub token for the engine's REST reads. A GitHub App installation has its own hourly budget, apart from the login's, so the reads spend that one and the login keeps its 5,000 calls for the writes. `lend` prints one JSON line `{ secret, lease, lease_ends_at }`; `report` takes `<lease> --remaining <n> --reset-at <time>`. Pool Shark's `lend` and `report` fit. A write, a pull request call and any read the lent token is refused go with the `gh` login, as with no pool. |
-| `github.mergeToken` | `{ "lend": [<command>], "report": [<command>] }`: a pool that lends the GitHub token for a merge, an armed or disarmed auto-merge and a branch update, and for nothing else. A merge app's token keeps a merge from waiting on the login's budget; the login still opens the pull request and pushes the branch, so GitHub credits a squash merge to it. With no token, a token the pool refuses for access, a spent budget on it, or a pull request that changes a workflow file, the step goes on with the `gh` login once. A refusal of the merge itself (red checks, a moved head, a conflict) is the answer and is never tried again with the login. The token is never written to a log, a step output, the store or a job's environment, and a job on another machine never gets it. Same `lend` and `report` as `github.readToken`. |
+| `github.mergeToken` | No merge uses it now: the agent merges with `gh`, and never gets this token. An older config may still hold it. |
 | `github.deploy` | The deploy environment to wait for after a merge, such as `production` (also a key of each `repos` entry). The `deployed` step of the build runbook then holds the run until every deployment of the merged commit in that environment reports success, and fails it when one fails or errors. Empty: no wait. |
 | `github.releaseWorkflow` | The workflow file that releases the repository when it has no version tags, such as `app.yml` (also a key of each `repos` entry). A watch's merged fix is then in the version the first successful run of it on the base branch that holds the merge prints as `"version": "x.y.z"`, and a fix no run holds yet starts this workflow, not `release.yml`. Empty: version tags and `release.yml`. |
 | `repos` | `{ "<name>": { "path": "<local clone>", "github": "owner/name", "requiredCheck": "<check>" } }`. `init --repo <path>` writes it. A goal's `--repo` names one. |
@@ -182,9 +183,9 @@ says `kind: "gate"`.
 | --- | --- |
 | `id` | The step name, unique in the runbook. |
 | `kind` | `code` (a built-in call), `agent` (an agent run from an index file), `wait` (until a condition is true), `workflow` (another runbook). |
-| `run` | For `code`: the call, such as `github.pr.open`, `github.pr.arm`, `tracker.comment`. |
+| `run` | For `code`: the call, such as `repo.check`, `github.look`, `tracker.comment`. |
 | `index` | For `agent`: the index file, relative to this folder. `doctor` fails when neither the engine nor this folder has one of that name. |
-| `when` | For `agent`: the id of a built-in check, such as `watch.fresh`. The agent starts only when the check says yes; else the step is done with nothing to give. |
+| `when` | For `agent` and `code`: the id of a built-in check, such as `watch.fresh` or `github.unlanded` (the work is not on main yet). The step runs only when the check says yes; else it is done with nothing to give. |
 | `until` | For `wait`: the condition, such as `github.pr.merged`. |
 | `workflow` | For `workflow`: the runbook id to run. |
 | `retries` | How many times to run the step again when it fails. |
@@ -193,10 +194,10 @@ says `kind: "gate"`.
 | `with` | Settings the step passes to its call or agent, as an object. |
 | `command` | For `code`: the shell command to run. |
 | `text` | For `code`: text the call uses, such as a comment body. |
-| `timeout` | Seconds the step may run before it fails. |
+| `timeout` | Seconds the step may run before it fails. A step that lands its work gets 2 hours at least, and no more than the longest job of another machine when that is shorter. |
 | `onFail` | For `code`: the id of an earlier `agent` step to send back to when this step fails, such as a refused push. The agent gets the failure as its input. |
-| `onConflict` | For `wait`: the id of an earlier `agent` step to send back to when the pull request conflicts or its checks fail. |
-| `maxRedo` | How many times `onFail` or `onConflict` may send the run back for failed checks or a refused push (0 to 10). Past it, the run fails. A conflict with main has 3 resolve rounds of its own, apart from this count; past them the build goes back once more to rebase, and then an engine fix ticket is filed. Without `onFail` or `onConflict`, a refused push or a conflict ends the run as failed. |
+| `onConflict` | For `wait`: the id of an earlier `agent` step to send back to when the work is not on main. With `github.pr.merged` that is a red check, a conflict, or a pull request that is open, closed or missing. |
+| `maxRedo` | How many times `onFail` or `onConflict` may send the run back (0 to 10; 2 by default). Past it, the run fails. A send-back for checks that only still run is not counted. |
 | `model`, `maxTurns`, `permissionMode` | For `agent`: override the config's value for this step. |
 | `denyServers` | For `agent`: a list of tool server names this step does not start. Overrides `agent.denyServers`. |
 | `silent` | For `agent`: seconds without output before the step fails. |
@@ -204,7 +205,30 @@ says `kind: "gate"`.
 | `session` | For `agent`: the id of an earlier agent step of the run. This step goes on in that step's session, with its context. |
 | `purpose` | For `agent`: `check` is a proof check's read step. It runs on `models.check` (Claude's small model when none is set), or on `models.judge` when a judged-text proof is due. |
 | `secrets` | For `agent`: the 1Password items the run reads, each `{ "env", "vault", "item", "field" }`. The run gets each value as the variable `env`. It reads only these items, only from `agent.secretVaults`, with the service account token `OP_SERVICE_ACCOUNT_TOKEN` and no prompt. The engine masks each value in logs, comments, questions and pull requests, and refuses a push that holds one. |
+| `needs` | For `agent`: what the step needs of the machine it runs on, by name, such as `["signed-in-browser"]`. The run goes only where the settings give every name (`adapters.agent.remoteSlots.has`). |
 | `facts` | For `agent`: the board facts the step needs, read by the engine and put in the step's prompt, so a step on another machine goes on there: `status`, `alarms`, `cells`, `ticket:<id>`, `outcome:<id>`, `settings:<name>`. Read only and masked. A token, a secret or the whole settings file is refused. |
+
+## How a build lands
+
+The agent that writes a change also lands it. It pushes the branch and fixes what a push hook refuses. It opens the pull
+request with `gh`, fixes a red check and resolves a conflict by a merge of main. Then it merges. It waits for no other
+pull request. When main already holds the work, it closes its pull request and says so.
+
+While the checks run, the agent ends its turn and the run holds no slot. GitHub's messages tell the engine when the
+checks end or the pull request closes. The engine then starts the agent again in the same session, before any new work.
+With no message for 15 minutes the engine reads the pull request once. An agent on another machine cannot go on in its
+session: it waits itself, and it reads the checks at most once in 10 minutes.
+
+The engine makes no push, pull request or merge for a build. At the `landed` step (`until: github.pr.merged`) it reads
+GitHub. Merged: the run goes on. Nothing that main lacks: the run ends with no pull request. Anything else goes back to
+the agent with the exact state. A ticket is not done while a pull request of one of its runs is open.
+
+Some work does not land at once. Work for the owner's look is committed and not pushed: the `look` step
+(`github.look`) asks him, and the `land` step lands it after his yes. A page change in a runbook with a page review
+waits for that review the same way.
+
+A run that began under an older runbook meets the same rules. Its `github.push` and `github.pr.open` steps do nothing,
+`github.pr.arm` only asks for the look, and its merge wait sends the work to the agent.
 
 ## A workflow
 

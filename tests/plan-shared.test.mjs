@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { planBuilds } from '../src/router.mjs';
+import { planBuilds, fits } from '../src/router.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
@@ -37,4 +37,45 @@ test('a pass with ten waiting runs on a board of 4,000 tickets, and its nextDue,
   assert.ok(builds <= 3, `${builds} plans built`);
   await ctl.shutdown({ grace: 0 });
   rmSync(dir, { recursive: true, force: true });
+});
+
+const agentBuild = { id: 'build', steps: [{ id: 'make', kind: 'agent', run: 'make' }] };
+
+test('nextDue builds no plan for a waiting run whose wait is not over, and still lists its time', async () => {
+  const db = open(':memory:', { now: clock() });
+  const dir = mkdtempSync(join(tmpdir(), 'of-plan-'));
+  writeFileSync(join(dir, 'job'), '#!/bin/sh\nexec sleep 30\n', { mode: 0o755 });
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 2 }], slots: 2, runbooks: { build: agentBuild }, code: {}, adapters: {}, process: { db: join(dir, 'none.db'), engine: join(dir, 'none.mjs'), node: join(dir, 'job') }, log: () => {} });
+  const start = id => { db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x' }); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: agentBuild })); return `${id}#1`; };
+  start('busy-1'); start('busy-2');
+  for (let i = 0; i < 6; i++) {
+    const r = start(`w-${i}`), at = db.now() + 5_000_000 + i;
+    db.setStep(r, 'build/make', 'waiting', { retryAt: at, tries: 0, faults: 1, kind: 'transient', error: 'cannot lock ref', until: { kind: 'time', at } });
+    assert.ok(db.moveRun(r, ['running'], 'waiting'));
+  }
+  await ctl.tick();
+  const before = planBuilds.n;
+  const due = ctl.nextDue();
+  assert.equal(planBuilds.n - before, 0, 'nextDue plans nothing for a run that has not reached its time');
+  assert.ok(due != null && due > 0, 'the earliest wait still arms a timer');
+  assert.ok(due < 5_100_000, 'and it is the time of a waiting run that has no free slot');
+  await ctl.shutdown({ grace: 0 });
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test('an ask for one waiting run goes over the tickets that can start, not every open ticket of a board of 4,000', async () => {
+  const db = open(':memory:', { now: clock() });
+  const L = { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], pools: [], total: 1 };
+  // 4,000 tickets that nothing lets start: each waits on a ticket that never ends.
+  db.upsertTicket({ id: 'gate', source: 'test', job: 'build', repo: 'x', blockers: ['gate-2'] });
+  db.upsertTicket({ id: 'gate-2', source: 'test', job: 'build', repo: 'x', blockers: ['gate'] });
+  for (let i = 0; i < 4000; i++) db.upsertTicket({ id: `t-${i}`, source: 'test', job: 'build', repo: 'x', blockers: ['gate'] });
+  const start = id => { db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x' }); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
+  start('busy-1');
+  const ids = Array.from({ length: 40 }, (_, i) => { const r = start(`w-${i}`); assert.ok(db.moveRun(r, ['running'], 'waiting')); return `w-${i}`; });
+  fits(db, L, ids[0]); // the first ask builds what the others share
+  const before = planBuilds.scanned;
+  for (const id of ids) fits(db, L, id);
+  const scanned = planBuilds.scanned - before;
+  assert.ok(scanned <= ids.length * 50, `${scanned} tickets went over in 40 asks`);
 });

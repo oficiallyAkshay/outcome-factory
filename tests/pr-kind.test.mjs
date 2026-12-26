@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
+import { LAND } from '../src/landing.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 import { kindOf } from '../scripts/pr-kind.mjs';
 import { nextVersion, mergedKinds } from '../scripts/next-version.mjs';
@@ -69,22 +70,21 @@ test('merged kinds are read from the pull request list since the tag time, a pul
   assert.match(asked[0], /^repos\/o\/r\/pulls\?state=closed&sort=updated&direction=desc&per_page=100&page=1$/);
 });
 
-test('the build result carries the kind, the pull request says it, and the review reads it for each child', async () => {
+test('the build result carries the kind, the agent is told to say it, and the review reads it for each child after the merge', async () => {
   assert.equal(parseResult('RESULT: {"status":"done","result":"r","prKind":"feature"}').prKind, 'feature');
   assert.throws(() => parseResult('RESULT: {"status":"done","result":"r","prKind":"big"}'));
   assert.match(CONTRACT, /"prKind": "feature" when it gives an app user or a developer using the public API more power, "fix" for fixes and internal work/);
   assert.match(read('template/index/build.md'), /"prKind":"feature"\|"fix"/);
+  assert.match(LAND({ branch: 'b' }), /`Kind: fix` or `Kind: feature` \(the same as "prKind" of your RESULT\)/);
   const db = open();
   db.upsertTicket({ id: 'G', source: 'local', job: 'review', title: 'Goal', body: 'Goal\n\nDone when:\n- [ ] one' });
   db.upsertTicket({ id: 'T-1', source: 'local', job: 'build', title: 'Add export', parent: 'G', outcome: 'G', line: 1 });
   db.upsertTicket({ id: 'T-2', source: 'local', job: 'build', title: 'Fix typo', parent: 'G', outcome: 'G', line: 1 });
   db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/12'; } } });
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { status: 'done', result: 'r', prKind: 'fix' } }, step: {} });
-  assert.match(body, /^Built by Outcome Factory\.\n\nKind: fix$/);
-  assert.doesNotMatch(body, /T-1/, "the pull request names no ticket");
-  assert.equal(kindOf(body), 'fix');
+  db.setPr('T-1#1', 12);
+  const { code, waits } = builtins({ github: { slug: 'o/r', pr: async () => ({ state: 'merged' }) } });
+  // A result that names no kind counts as a fix.
+  await waits['github.pr.merged']({ db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { status: 'done', result: 'r' } }, step: {} });
   const kids = code['outcome.children']({ db, ticket: db.ticket('G') });
   assert.deepEqual(kids.find(k => k.id === 'T-1').pull, { number: 12, kind: 'fix' }, 'the review input: the pull request and its kind');
   assert.equal(kids.find(k => k.id === 'T-2').pull, undefined, 'a child with no pull request carries none');
@@ -110,4 +110,21 @@ test('a step that waits on a click the app does not report is refused with the n
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: 'click' }])), null);
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: '.gside' }])), null);
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'This is a card.' }])), null, 'a step with no until is not checked here');
+});
+
+test('a step on a control the pull request itself lists is accepted, read from the head files of the gate', async () => {
+  const { mkdtempSync, mkdirSync, writeFileSync, readFileSync: rf } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { noteGap } = await import('../scripts/pr-kind.mjs');
+  const head = mkdtempSync(join(tmpdir(), 'head-'));
+  mkdirSync(join(head, 'docs/design'), { recursive: true });
+  const list = JSON.parse(rf(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8'));
+  list.actions.push({ control: '[data-own-new]', shows: '[data-did~="own-new"]' });
+  writeFileSync(join(head, 'docs/design/app-actions.json'), JSON.stringify(list));
+  const body = `Closes T-1\nTitle: Open a question's page\nNote: Press the Open page button on a question to open its page in your browser.\nPicture: .github/notes/x.svg\nSteps: ${JSON.stringify([{ target: '[data-own-new]', text: 'Press Open page.', until: 'click' }])}\nKind: feature`;
+  assert.match(noteGap(body), /data-own-new/, 'the base list alone refuses it');
+  const was = process.env.HEAD_DIR;
+  process.env.HEAD_DIR = head;
+  try { assert.equal(noteGap(body), null); } finally { was === undefined ? delete process.env.HEAD_DIR : process.env.HEAD_DIR = was; }
 });

@@ -55,7 +55,7 @@
           }
         }
       },
-      "FilingAnswer": {"type": "object", "required": ["ok", "status", "faults", "notes", "receipt"], "properties": {"ok": {"type": "boolean"}, "status": {"type": "string", "enum": ["filed", "refused", "partial"]}, "faults": {"type": "array", "items": {"type": "object", "required": ["ticket", "rule", "text"], "properties": {"ticket": {"type": "string", "description": "plan:outcome, or plan:<ticket key>."}, "rule": {"type": "string", "description": "A rule of GET /api/filing/check/{outcome}, or plan, blocker, fate or screen."}, "text": {"type": "string"}, "line": {"type": "integer"}}}}, "notes": {"type": "array", "items": {"type": "object"}}, "receipt": {"type": "object", "required": ["key", "outcome", "ok", "rows", "first"], "properties": {"key": {"type": "string"}, "outcome": {"type": ["string", "null"]}, "ok": {"type": "boolean"}, "error": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object", "required": ["row", "done"], "properties": {"row": {"type": "string", "enum": ["outcome", "ticket", "fate"]}, "done": {"type": "boolean"}, "id": {"type": ["string", "null"]}, "key": {"type": "string"}, "title": {"type": "string"}, "line": {"type": ["integer", "null"]}, "repo": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}, "outcome": {"type": "string"}, "fate": {"type": "string"}, "defaulted": {"type": "boolean", "description": "A fate row the plan named no fate for: kept by default."}}}}, "first": {"type": ["object", "null"], "properties": {"key": {"type": "string"}, "id": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}}}}}}},
+      "FilingAnswer": {"type": "object", "required": ["ok", "status", "faults", "notes", "receipt"], "properties": {"ok": {"type": "boolean"}, "status": {"type": "string", "enum": ["filed", "refused", "partial"]}, "faults": {"type": "array", "items": {"type": "object", "required": ["ticket", "rule", "text"], "properties": {"ticket": {"type": "string", "description": "plan:outcome, or plan:<ticket key>."}, "rule": {"type": "string", "description": "A rule of GET /api/filing/check/{outcome}, or plan, blocker, fate or screen."}, "text": {"type": "string"}, "line": {"type": "integer"}}}}, "notes": {"type": "array", "items": {"type": "object"}}, "receipt": {"type": "object", "required": ["key", "outcome", "ok", "rows", "first"], "properties": {"key": {"type": "string"}, "outcome": {"type": ["string", "null"]}, "ok": {"type": "boolean"}, "error": {"type": "string"}, "rows": {"type": "array", "items": {"type": "object", "required": ["row", "done"], "properties": {"row": {"type": "string", "enum": ["outcome", "ticket", "fate"]}, "done": {"type": "boolean"}, "id": {"type": ["string", "null"]}, "key": {"type": "string"}, "title": {"type": "string"}, "line": {"type": ["integer", "null"]}, "repo": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}, "priority": {"type": "string", "description": "The priority the plan gave the ticket."}, "prioritySet": {"type": "boolean", "description": "False when the tracker has no priority of its own."}, "outcome": {"type": "string"}, "fate": {"type": "string"}, "defaulted": {"type": "boolean", "description": "A fate row the plan named no fate for: kept by default."}}}}, "first": {"type": ["object", "null"], "properties": {"key": {"type": "string"}, "id": {"type": ["string", "null"]}, "waitsOn": {"type": "array", "items": {"type": "string"}}}}}}}},
       "Layout": {
         "type": "object",
         "description": "A work stream graph's display layout. Each map is keyed by item id.",
@@ -106,7 +106,7 @@
           "run": { "type": ["string", "null"], "description": "The review run that judged it." },
           "at": { "type": ["integer", "null"] },
           "method": { "type": ["string", "null"], "description": "How the review measured the value; the next look measures the same way." },
-          "settled": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["kind", "ticket", "round"], "properties": { "kind": { "type": "string", "enum": ["waived", "dropped"] }, "ticket": { "type": "string" }, "round": { "type": "integer" } } }], "description": "A met line that an earlier answer of the owner ended with no check: waived (its check is not needed) or dropped, with the ticket and round of that answer. Show it as waived or dropped, never as met. Null on every other line." },
+          "settled": { "anyOf": [{ "type": "null" }, { "type": "object", "required": ["kind", "ticket", "round"], "properties": { "kind": { "type": "string", "enum": ["waived", "dropped", "skipped"] }, "ticket": { "type": "string" }, "round": { "type": "integer" } } }], "description": "A met line that an earlier answer of the owner ended with no check: waived (its check is not needed) or dropped, with the ticket and round of that answer. Show it as waived or dropped, never as met. Null on every other line." },
           "next": { "type": ["integer", "null"], "description": "A line at wait: when the next look is due (ms since the epoch)." },
           "wake": { "type": ["string", "null"], "description": "A line at wait: the events that start the next look early, as JSON {events, ticket}." },
           "due": { "type": ["integer", "null"], "description": "The line's date (ms since the epoch): from its text, else 30 days after it was stored. Null once the owner stopped watching it." },
@@ -425,6 +425,8 @@
           "inputs": { "type": ["string", "null"], "description": "The record of what the run was started on, taken when it ended (the restart rule: a ticket starts the same job again only when something changed). Null before the rule." },
           "inputs_until": { "type": ["integer", "null"], "description": "The time after which a person's words were left out of the record." },
           "allowed": { "type": ["string", "null"], "description": "The rule that let the run start: first, new job, or a to f. Null before the rule." },
+          "slot": { "type": ["string", "null"], "description": "The slot the run holds now: local, remote, burst:<cell>, a stays value, or null. A run that went on into work and has no job yet ends with +goes." },
+          "machine": { "type": ["string", "null"], "description": "The machine of the run's last try: engine Mac, other Mac or cell:<id>. Null before a step was sent." },
           "withdrawn_by": { "type": ["string", "null"], "description": "Which rule withdrew the run: heat, order, pause, sign, blocker, outcome, waits, moved, fix, parked, settled, or the code of another hold. Null when the run was not withdrawn." },
           "claim_until": {
             "type": [
@@ -813,6 +815,10 @@
               "properties": {
                 "id": {
                   "type": "string"
+                },
+                "name": {
+                  "type": "string",
+                  "description": "The name people read: the one set on the work stream, else one made from its id."
                 },
                 "values": {
                   "type": "array",
@@ -2566,6 +2572,28 @@
         }
       }
     },
+    "/api/questions/{ticket}/chat": {
+      "get": {
+        "summary": "The chat of a ticket's questions, oldest message first, across its rounds. A closed question's chat reads the same.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "Each message keeps who wrote it (owner or agent) and when. open tells whether a question is open now.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ticket": { "type": "string" }, "open": { "type": "boolean" }, "messages": { "type": "array", "items": { "type": "object", "required": ["id", "from", "text", "at"], "properties": { "id": { "type": "string" }, "from": { "type": "string", "enum": ["owner", "agent"] }, "text": { "type": "string" }, "at": { "type": "integer" }, "round": { "type": ["integer", "null"] }, "status": { "type": "string", "enum": ["waiting", "sent", "failed"], "description": "An owner message only: failed means its reply failed and it can be sent again." } } } } } } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "Send the owner's message to a read-only reply agent. It records no answer, starts no round and changes no work. With retry (the id of a failed message) it sends that message again.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string" }, "retry": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "The chat with the reply.", "content": { "application/json": { "schema": { "type": "object", "properties": { "ticket": { "type": "string" }, "open": { "type": "boolean" }, "messages": { "type": "array", "items": { "type": "object", "required": ["id", "from", "text", "at"], "properties": { "id": { "type": "string" }, "from": { "type": "string", "enum": ["owner", "agent"] }, "text": { "type": "string" }, "at": { "type": "integer" }, "round": { "type": ["integer", "null"] }, "status": { "type": "string", "enum": ["waiting", "sent", "failed"], "description": "An owner message only: failed means its reply failed and it can be sent again." } } } } } } } } },
+          "400": { "description": "No text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket, or no such message to send again.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The question is closed, or the message already has its reply.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "502": { "description": "The reply failed. The message stays, marked failed, and can be sent again with retry.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/questions/{ticket}/{round}/preview": {
       "post": {
         "summary": "Start a preview of the question's commit from the repository's preview setting. A second start returns the running one.",
@@ -3245,6 +3273,14 @@
                   ],
                   "properties": {
                     "heat": { "$ref": "#/components/schemas/Heat" },
+                    "side": {
+                      "type": "object",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "properties": {
+                        "limit": { "type": "integer" },
+                        "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
+                      }
+                    },
                     "local": {
                       "type": "array",
                       "items": {
@@ -3351,29 +3387,13 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets kept on the engine machine, counted by the kind of the reason: runner, data, tool, signin, mac, limit and other.",
-                      "properties": {
-                        "runner": { "type": "integer" },
-                        "data": { "type": "integer" },
-                        "tool": { "type": "integer" },
-                        "signin": { "type": "integer" },
-                        "mac": { "type": "integer" },
-                        "limit": { "type": "integer" },
-                        "other": { "type": "integer" }
-                      }
+                      "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
+                      "additionalProperties": { "type": "integer" }
                     },
                     "pinned": {
                       "type": "object",
-                      "description": "The same tickets by kind, each with the thing it lacks, its step and the time.",
-                      "properties": {
-                        "runner": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "data": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "tool": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "signin": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "mac": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "limit": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } },
-                        "other": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The thing the step lacked, by name." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When the mark was set. Milliseconds since 1970." } } } }
-                      }
+                      "description": "The same tickets by the same names.",
+                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
                     },
                     "remoteHeldFor": {
                       "type": "string",
@@ -4019,16 +4039,16 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode, slots or both in the config file. Body: { mode?, slots? }, at least one. The scheduler uses the new slots on its next tick, with no restart. A sum of slots above the machine total is not refused: higher-ranked work goes first.",
+        "summary": "Set one lane's or pool's mode, slots or both, or a work stream's name, in the config file. Body: { mode?, slots?, name? }, at least one. The scheduler uses the new slots on its next tick, with no restart. A sum of slots above the machine total is not refused: higher-ranked work goes first.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "minProperties": 1, "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "slots": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "How many runs the lane or pool may hold at once. 0: its work waits until it has a slot again." } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "minProperties": 1, "properties": { "name": { "type": "string", "maxLength": 40, "description": "The name people read for a work stream. Trimmed; empty clears it and the name made from the id comes back. 400 with the reason for a name over 40 characters, with a line break, or one another work stream already reads as (case ignored). A pool has no name." }, "mode": { "$ref": "#/components/schemas/Mode" }, "slots": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "How many runs the lane or pool may hold at once. 0: its work waits until it has a slot again." } } } } }
         },
         "responses": {
           "200": { "description": "The lanes and pools, with the new mode or slots.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
-          "400": { "description": "No mode and no slots, not a mode, or slots that are not a whole number from 0 to 1000.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "400": { "description": "None of mode, slots and name, not a mode, a name that is refused (too long, a line break or in use), a name for a pool, or slots that are not a whole number from 0 to 1000.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
@@ -4044,7 +4064,7 @@
             "labels": { "type": ["array", "null"], "items": { "type": "string" } },
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
-            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
+            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
             "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
             "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
@@ -4073,6 +4093,7 @@
             "done": { "type": "array", "items": { "type": "string" }, "description": "Its own Done-when lines." },
             "repo": { "type": "string", "description": "A key of adapters.repos." },
             "line": { "type": "integer", "minimum": 1, "description": "The outcome line it serves; 1 is the first." },
+            "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "Set in the write that makes the ticket. Any other value is refused and nothing is filed. A tracker with no priority files the ticket, and its receipt row says prioritySet false." },
             "blockers": { "type": "array", "items": { "type": "string" }, "description": "Keys of plan tickets, or ids of open tickets, it waits on." }
           } } },
           "fates": { "type": "array", "items": { "type": "object", "required": ["outcome", "fate"], "properties": {
@@ -4085,6 +4106,7 @@
           "200": { "description": "Filed, or already filed by an earlier send of the same plan.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "400": { "description": "The body is not a JSON object.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is filed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "This engine has no tracker to file in.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "description": "The plan fails the check: faults, and nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "502": { "description": "The tracker did not answer, before any write or part way: the receipt names what is done; send the same plan again.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/FilingAnswer" }, { "$ref": "#/components/schemas/Error" }] } } } }
@@ -4432,7 +4454,7 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "id": { "type": "string" }, "slots": { "type": "integer" }, "used": { "type": "integer" }, "off": { "type": "boolean" },
+                          "id": { "type": "string" }, "name": { "type": "string" }, "slots": { "type": "integer" }, "used": { "type": "integer" }, "off": { "type": "boolean" },
                           "n": { "type": "integer" }, "work": { "type": "number" }, "hours": { "type": "number" }, "add": { "type": "number" },
                           "run": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Stretches of work as [from, to], in hours from now." },
                           "waits": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" }, "after": { "type": ["string", "null"], "description": "The work stream it waits for." } } } },
@@ -4508,6 +4530,10 @@
                         "properties": {
                           "id": {
                             "type": "string"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "A work stream's name; a pool has none."
                           },
                           "used": {
                             "type": "integer"
@@ -4975,6 +5001,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5882,6 +5918,16 @@
           },
           "400": {
             "description": "Not a valid event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
             "content": {
               "application/json": {
                 "schema": {

@@ -1,14 +1,11 @@
-// A branch the outbound screen refuses for a commit it already holds is cleared on the engine machine. A private word only in the
-// author or committer of the branch's commits is the engine's to clear: it sets them to its own identity, every file unchanged,
-// and pushes with a lease, with no build and no question. Any other hit in a commit goes back to the build marked `rewrites`, so
-// the step runs in a local cell (the other machine and a Railway cell refuse the force push it needs). And the engine never
-// settles a question with a choice that has the engine act on the branch: no code does that act.
+// A private word in a commit the branch already holds goes back to the build marked `rewrites`, so the step runs in a local cell (the
+// other machine and a Railway cell refuse the force push it needs). And the engine never settles a question with a choice that has
+// the engine act on the branch: no code does that act.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
@@ -16,31 +13,12 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { raise, settleChoice } from '../src/questions.mjs';
 import { engineAct, engineActs } from '../src/choice-rules.mjs';
 import { placeRun, rewriteDue, burstOk } from '../src/place.mjs';
-import { identityHits } from '../src/screen.mjs';
-import { github } from '../adapters/github.mjs';
-import { exec } from '../adapters/exec.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
-import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
 
 const WORD = 'zebracorn';
-const guard = { before: async () => {}, exhausted() {} };
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2, with: { branch: 'of/W-1' } }] };
 const wordsIn = dir => { const f = join(dir, 'words.txt'); writeFileSync(f, `${WORD}\n`); return f; };
-
-// A remote and a clone with the branch of/W-1. The fixture's git reads no setting of the machine it runs on (its user, its hooks).
-function repoWith() {
-  const root = mkdtempSync(join(tmpdir(), 'of-reauthor-')), remote = join(root, 'remote.git'), repo = join(root, 'repo');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith('GIT_')));
-  const g = (who, ...a) => execFileSync('git', ['-c', `user.name=${who}`, '-c', 'user.email=noreply@example.invalid', '-c', 'init.defaultBranch=main', '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgsign=false', ...a],
-    { stdio: 'pipe', env: { ...env, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' } }).toString().trim();
-  g('t', 'init', '-q', '--bare', remote); g('t', 'clone', '-q', remote, repo);
-  writeFileSync(join(repo, 'a.js'), 'x\n');
-  g('t', '-C', repo, 'add', '.'); g('t', '-C', repo, 'commit', '-qm', 'base'); g('t', '-C', repo, 'push', '-q', 'origin', 'HEAD:main');
-  g('t', '-C', repo, 'remote', 'set-head', 'origin', 'main'); g('t', '-C', repo, 'checkout', '-qb', 'of/W-1');
-  const commit = (who, file, text, msg) => { writeFileSync(join(repo, file), text); g(who, '-C', repo, 'add', '.'); g(who, '-C', repo, 'commit', '-qm', msg); };
-  return { root, repo, remote, g: (...a) => g('t', '-C', repo, ...a), commit, hub: github({ cwd: repo, run: exec, guard }) };
-}
 
 // The build runbook over `hub`, on a ticket under an outcome, with a counting agent.
 function world(hub, root) {
@@ -49,73 +27,12 @@ function world(hub, root) {
   db.upsertTicket({ id: 'W-1', source: 'local', title: 'Write the guide', job: 'build', parent: 'O-1', outcome: 'O-1', line: 1, intent: 'open', repo: 'x' });
   const told = [], screen = { wordsFile: wordsIn(root), tracker: false };
   const adapters = screened({ tracker: local({ db }), github: hub, agent: { run: async ({ instructions }) => { told.push(instructions.join('\n')); return { status: 'done', result: 'x' }; } } }, { screen, db });
-  const { code, waits } = builtins(adapters, { screen });
+  const { code: built, waits } = builtins(adapters, { screen });
+  const code = { ...built, 'github.push': () => adapters.github.push({ ticket: 'W-1', branch: 'of/W-1' }) }; // the screened push, as a step
   const run = 'W-1#1';
   assert.ok(db.startRun({ id: run, ticket: 'W-1', job: 'build', runbook: bundleOf({ build }, 'build') }));
   return { db, told, run, go: () => executeRun(db, run, { runbooks: { build }, rules: {}, adapters, code, waits }) };
 }
-
-test('a branch whose only hit is a commit author is re-authored by the engine: the same files, a push with a lease, no build and no question', async () => {
-  const { root, repo, g, commit, hub } = repoWith();
-  // As a job on another machine leaves it: two commits under that machine's identity, already on the remote branch.
-  commit(`Sam ${WORD}`, 'b.js', 'y\n', 'Add b');
-  commit(`Sam ${WORD}`, 'c.js', 'z\n', 'Add c\n\nWith a body.');
-  g('push', '-q', 'origin', 'of/W-1');
-  const before = { tip: g('rev-parse', 'of/W-1'), tree: g('rev-parse', 'of/W-1^{tree}'), files: g('ls-tree', '-r', 'of/W-1'), dates: g('log', '--format=%at %ct', 'origin/main..of/W-1') };
-  const { db, told, go } = world(hub, root);
-  const res = await go();
-  assert.equal(res.state, 'done', JSON.stringify(res));
-  assert.equal(told.length, 1, 'the build ran once: nothing was sent back to it');
-  assert.equal(db.entries('W-1', 'question').length, 0, 'no question opens');
-  const tip = g('rev-parse', 'of/W-1');
-  assert.notEqual(tip, before.tip);
-  assert.equal(g('ls-remote', 'origin', 'refs/heads/of/W-1').split(/\s+/)[0], tip, 'the remote branch holds the commits written again');
-  assert.equal(g('rev-parse', 'of/W-1^{tree}'), before.tree, 'the tree is the same');
-  assert.equal(g('ls-tree', '-r', 'of/W-1'), before.files, 'every file is the same');
-  assert.equal(g('status', '--porcelain'), '', 'the worktree is clean');
-  const who = `${BOARD_NAME} <${BOARD_EMAIL}>`;
-  assert.deepEqual(g('log', '--format=%an <%ae>|%cn <%ce>', 'origin/main..of/W-1').split('\n'), [`${who}|${who}`, `${who}|${who}`]);
-  assert.deepEqual(g('log', '--format=%s', 'origin/main..of/W-1').split('\n'), ['Add c', 'Add b'], 'each commit and its message stays');
-  assert.equal(g('log', '-1', '--format=%b', 'of/W-1'), 'With a body.');
-  assert.equal(g('log', '--format=%at %ct', 'origin/main..of/W-1'), before.dates, 'the dates stay');
-  assert.doesNotMatch(g('log', '--format=%an %ae %cn %ce %B', 'origin/main..of/W-1'), new RegExp(WORD));
-  const note = db.entries('W-1', 'note').find(e => e.key.startsWith('reauthored:W-1:'));
-  assert.equal(note.body.text, `The engine set the private author or committer of 2 commit(s) of of/W-1 to its own identity, with every file unchanged: ${before.tip} became ${tip}.`, 'the ticket records what the engine did');
-  assert.equal(rewriteDue(db, 'W-1'), false);
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('only the commit that hit is given the engine identity; a later clean commit keeps its author', async () => {
-  const { root, g, commit, hub } = repoWith();
-  commit(`Sam ${WORD}`, 'b.js', 'y\n', 'Add b');
-  commit('Kit Builder', 'c.js', 'z\n', 'Add c');
-  const { db, go } = world(hub, root);
-  assert.equal((await go()).state, 'done');
-  assert.deepEqual(g('log', '--format=%an', 'origin/main..of/W-1').split('\n'), ['Kit Builder', BOARD_NAME]);
-  assert.equal(db.entries('W-1', 'question').length, 0);
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('the remote branch moved since the engine read it: the lease refuses the push and nothing there is lost', async () => {
-  const { root, repo, remote, g, commit, hub } = repoWith();
-  commit(`Sam ${WORD}`, 'b.js', 'y\n', 'Add b');
-  g('push', '-q', 'origin', 'of/W-1');
-  const theirs = g('rev-parse', 'of/W-1');
-  const out = screened({ github: hub }, { screen: { wordsFile: wordsIn(root), tracker: false }, db: open(':memory:') });
-  await assert.rejects(out.github.push({ branch: 'of/W-1', ticket: 'W-1', lease: g('rev-parse', 'origin/main') }));
-  assert.equal(execFileSync('git', ['-C', remote, 'rev-parse', 'refs/heads/of/W-1']).toString().trim(), theirs, `the remote branch is as it was (${repo})`);
-  rmSync(root, { recursive: true, force: true });
-});
-
-test('a hit in a file, a message or the branch name is not the engine\'s to clear', () => {
-  const c = 'c'.repeat(40), line = (path, sign = 'm') => ({ path, sign, text: WORD, commit: c });
-  assert.deepEqual(identityHits([{ rule: 'private-words', lines: [line('(commit author)'), line('(commit committer)')] }]), { [c]: new Set(['author', 'committer']) });
-  assert.equal(identityHits([{ rule: 'private-words', lines: [line('(commit author)'), line('(commit message)')] }]), null);
-  assert.equal(identityHits([{ rule: 'private-words', lines: [line('(commit author)'), line('docs/guide.md', '+')] }]), null);
-  assert.equal(identityHits([{ rule: 'private-words', lines: [line('(commit author)')] }, { rule: 'protected', lines: [line('deploy/app.conf', '+')] }]), null);
-  assert.equal(identityHits([{ rule: 'private-words', lines: [{ path: 'branch', sign: 'text', text: WORD }] }]), null);
-  assert.equal(identityHits([]), null);
-});
 
 // ---- A hit in the text of an earlier commit: the build rewrites the branch, on the engine machine ------------------------------
 
@@ -206,7 +123,13 @@ test('a build that asks the engine to reset its branch gets the question back on
   } };
   assert.ok(db.startRun({ id: run, ticket: 'W-1', job: 'build', runbook: bundleOf({ build: only }, 'build') }));
   db.kv(`${PLACE}${run}`, 'remote');
-  const res = await executeRun(db, run, { runbooks: { build: only }, rules: {}, adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} });
+  const opts = { runbooks: { build: only }, rules: {}, adapters: { agent, tracker: local({ db }) }, code: {}, waits: {} };
+  const waits = await executeRun(db, run, opts);
+  assert.equal(waits.state, 'waiting', 'the move to the engine machine waits for a free local cell');
+  assert.deepEqual(places, ['remote']);
+  db.kvDelete(`cell:moved:${run}`); // the controller admits it (src/place.mjs goOn)
+  assert.ok(db.moveRun(run, [db.run(run).state], 'running'));
+  const res = await executeRun(db, run, opts);
   assert.equal(res.state, 'done', JSON.stringify(res));
   assert.deepEqual(places, ['remote', STAYS], 'the second try runs here');
   assert.match(told[1], /asks the engine to act on the branch, and no answer makes the engine do that/);

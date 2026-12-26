@@ -37,3 +37,45 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
+
+## faults --closed-early
+
+```bash
+outcome-factory faults --closed-early [--config <file>]
+```
+
+Prints one line for each wrongly closed fix, its id and a typed reason, then a final line with the count. The goal is 0. It reads the database and changes nothing.
+
+| Reason | Adds a line for |
+| --- | --- |
+| `step-never-ran` | A fix done since the first confirmed one whose broken step never ran after the merge. |
+| `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
+| `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
+| `not-confirmed` | A fix done since the first confirmed one that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
+| `ended-unconfirmed-with-pass` | A fix that ended unconfirmed and has a pass entry. |
+| `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
+
+A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open. With no fix confirmed yet, nothing is counted.
+
+## A fix stays open after its merge
+
+A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says that the ticket stays open until the fault is shown gone. The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
+
+## faults --reports
+
+`faults --reports` prints one number: the bad fault reports the last look of the PostHog watcher found. The goal is 0. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+
+| Part | Adds |
+| --- | --- |
+| Bad report | 1 for each report of the last 24 hours, of a version at or after the first that sent a cause or an origin, per sender. It is bad when it holds a property its event does not list (PostHog's own `$` keys in `src/posthog-watch.json` pass) or a value its type refuses; when a crash, uncaught or connect, or a loop or stuck run with an origin other than none, has no cause and no error class, or the class `other`; when a loop with origin none has no cause; when it has no origin, origin `unplaced`, origin `ours` with no file, or origin `none` on a crash or uncaught error; or when its place only detects. Idle and slow need no class. |
+| Two places | 1 for each finding whose reports hold two different class and place pairs. |
+| No classed sender | 1 for each sender (engine, Mac app) whose first classed report has not arrived. |
+| Old look | 1 when the last look that read PostHog is older than 8 hours. A failed look keeps the old number and its time. |
+
+## A fault that comes back after a fix
+
+The same fault on a version that holds a watching fix (a version of the release that holds the merge, or a later one) files a revert first: a build that reverts the fix's pull request and merges without the owner's yes. Its key holds the pull request number, so a second revert of one fix files its own ticket. Then the same fix ticket goes back to its build behind that revert, with the new record as its instruction, and its broken ticket waits on it again. No second fix ticket is filed. A fix with no pull request, or one that cannot be found, goes back with no revert and says so. After two send-backs the next return asks the owner, with the cause code named. A fix that was confirmed or unconfirmed opens again with no revert. A record on a version without the fix, and a fix the owner closed or cancelled, change nothing.
+
+## A watcher's fix
+
+A fix the PostHog watcher filed watches after its merge the same way: it stays open, its finding counts as fixed with its version, and the wait, the blocker rule, the `faultTest` rule and the close reasons are the engine fault fix's. The step ran when the usage rows show a non-test install on a version that holds the fix (`app_opened` for an app fix, `engine_started` for an engine fix; an engine row is read in the numbering of the engine's releases, `engine_version`). The quiet window `limits.fixStopHours` starts at the first such row, not at the release. The fix is confirmed when that row, the window with no sighting on a holding version and the named test among the merged files all hold. With no such row in `limits.faultUnconfirmedDays` it ends unconfirmed. A placed finding that returns on a holding version is reverted and its ticket goes back to build behind the revert; a finding with no cause place, or one fix for several findings, goes back with no revert. After two send-backs the finding is asked again. A closed fix whose finding returns opens again. The owner skipping the finding or stopping the watch closes the fix with cancelled-by-owner. `faults --closed-early` counts watched fixes too.

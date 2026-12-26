@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { landingFault } from '../src/landing.mjs';
 import { remoteOf, PLACE, STAYS, STAYWHY } from '../adapters/agent/remote.mjs';
 import { dropLeftoverStays } from '../adapters/agent/cells.mjs';
 import { rewriteDue } from '../src/rewrite-due.mjs';
@@ -17,7 +18,7 @@ const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Dat
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
 function world() {
   const db = open(':memory:', { now: () => 1e12 });
-  for (const id of ['A-1', 'B-1', 'C-1']) {
+  for (const id of ['A-1', 'B-1', 'C-1', 'D-1']) {
     db.upsertTicket({ id, source: 'test', job: 'build', repo: 'r', title: id, body: '' });
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' }));
   }
@@ -36,7 +37,7 @@ async function sentBack() {
   const waits = { merged: async ({ ticket }) => {
     if (!ticket.id.startsWith('R') || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('checks failed'), { checksFailed: true, failedLog: 'spillproof ci: refused: a commit it holds' });
+    throw landingFault({ on: 'red', pr: 7, p: { head: 'h', checks: { failing: ['scan'] } }, branch: 'b' }, { text: 'land it', failure: { log: 'spillproof ci: refused: a commit it holds' } });
   } };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github: { rebaseOnly: async () => true } }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
   db.upsertTicket(T('H-1', 'other'));
@@ -61,11 +62,13 @@ test('the card gives the true reason of a run that stays here, and the rewritten
 
 test('once at the update, a run tied only for a left-over file or long notes is freed, and a run with a real reason stays', () => {
   const db = world();
-  for (const id of ['A-1', 'B-1', 'C-1']) db.kv(`${PLACE}${id}#1`, STAYS);
+  for (const id of ['A-1', 'B-1', 'C-1', 'D-1']) db.kv(`${PLACE}${id}#1`, STAYS);
+  note(db, 'D-1', 'the saved notes are 792383 bytes (274359 compressed), over the 170339 a job there takes');
   note(db, 'A-1', 'the saved file .proof/shot.png is not text, so it cannot go to the other machine');
   note(db, 'B-1', 'the saved notes are 229893 bytes, over the 170339 a job there takes');
   note(db, 'C-1', 'the outbound screen stopped the saved work');
-  assert.equal(dropLeftoverStays(db, rewriteDue), 2);
+  assert.equal(dropLeftoverStays(db, rewriteDue), 3);
+  assert.equal(db.kv(`${PLACE}D-1#1`), null);
   assert.equal(db.kv(`${PLACE}A-1#1`), null);
   assert.equal(db.kv(`${PLACE}B-1#1`), null);
   assert.equal(db.kv(`${PLACE}C-1#1`), STAYS);

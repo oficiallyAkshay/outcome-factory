@@ -108,6 +108,8 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     assert.equal(s.ops('cellStop'), 1, 'not asked again on the next tick: it waits 1 minute first');
     for (let i = 0; i < 4; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
     assert.equal(s.ops('cellStop'), 3, 'asked again after 1, then 2 minutes: the wait grows');
+    assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'three reads in 6 minutes are lag: no alarm yet');
+    for (let i = 0; i < 3; i++) { w.tick(6 * MIN); await p.tick(w.db, w.burst); }
     const alarms = w.db.alarms().filter(a => a.key.startsWith('burst:leak:'));
     assert.equal(alarms.length, 1);
     assert.equal(alarms[0].count, 1, 'one alarm, not one a tick');
@@ -115,7 +117,7 @@ test('a cell Railway does not confirm gone raises one alarm', async () => {
     // A leaked cell counts against maxCells and is never a slot.
     assert.equal(burstCells(w.db)[0].state, 'leaked');
     s.keep = false;
-    w.tick(4 * MIN);
+    w.tick(61 * MIN);
     await p.tick(w.db, w.burst);
     assert.deepEqual(burstCells(w.db), []);
     assert.equal(w.db.alarms().filter(a => a.key.startsWith('burst:leak:')).length, 0, 'gone at last: the alarm clears');
@@ -299,5 +301,38 @@ test('a run that ends done on a burst cell is counted for status', async () => {
     w.tick(1000);
     burstTick(w.db, w.burst);
     assert.deepEqual(burstDone(w.db), { count: 1, last: ['B1#1'] });
+  } finally { await s.close(); }
+});
+
+test('a cell Railway lists for under 15 minutes after its stop raises neither the leak alarm nor the starved alarm', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s, w.now);
+    await started(w, p, 1);
+    s.keep = true;
+    w.tick(6 * MIN);
+    await p.tick(w.db, w.burst);
+    w.db.kv(WANT, 1);
+    for (let i = 0; i < 8; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.equal(burstCells(w.db)[0].state, 'leaked');
+    assert.deepEqual(w.db.alarms().filter(a => a.key.startsWith('burst:')).map(a => a.key), [], 'lag clears itself: no alarm to recover');
+    for (let i = 0; i < 12; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed after 15 minutes: a leak');
+  } finally { await s.close(); }
+});
+
+test('a cell marked dead by the job path has its grace counted from its first stop, not from the epoch', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s, w.now);
+    await started(w, p, 1);
+    s.keep = true;
+    const c = burstCells(w.db)[0];
+    w.db.kv(`burst:cell:${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' })); // as adapters/agent/cells.mjs writes it: no stopAt
+    w.db.kv(WANT, 1);
+    for (let i = 0; i < 10; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.deepEqual(w.db.alarms().filter(a => a.key.startsWith('burst:')).map(a => a.key), [], 'lag after a dead mark raises no alarm within 15 minutes');
+    for (let i = 0; i < 12; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed after 15 minutes: a leak');
   } finally { await s.close(); }
 });

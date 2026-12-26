@@ -11,6 +11,7 @@ import { runTree } from '../adapters/exec.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells, freeCell, takeCell, placeRun, farLost } from '../src/place.mjs';
 import { WANT, CELL } from '../src/burst.mjs';
+import { cellGone } from '../adapters/agent/cells.mjs';
 import { PLACE, HERE } from '../adapters/agent/remote.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
@@ -50,6 +51,34 @@ test('a busy cell with no recorded commit takes no new run and stops when its ru
   } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('an older cell whose run only waits stops, so a new cell can start; one that holds background work stays', async () => {
+  const s = await standIn(), dir = madeUp();
+  try {
+    const w = world({ idleMinutes: 600 }), { db, burst, tick } = w;
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upload: { repo: dir, ref: 'main', paths: ['svc'] } }, vaults: ['Builds'], reader: async () => TOKEN, run: async (cmd, args, o) => cmd === 'railway' ? '' : runTree(cmd, args, o), wait: 1, now: w.now });
+    db.kv(WANT, 2); await p.tick(db, burst); tick(30_000); await p.tick(db, burst);
+    db.kv(WANT, 0);
+    const cells = burstCells(db).filter(c => c.state === 'up');
+    assert.equal(cells.length, 2);
+    for (const id of ['B1', 'B2']) busy(db, `${id}#1`, id);
+    for (const [i, id] of ['B1', 'B2'].entries()) {
+      db.setStep(`${id}#1`, 's', 'waiting', i ? { look: { background: true }, until: { kind: 'time', at: db.now() + 3_600_000 } } : { until: { kind: 'time', at: db.now() + 3_600_000 } });
+      assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
+    }
+    const at = id => db.kv(`${PLACE}${id}#1`).slice('burst:'.length);
+    const up = id => burstCells(db).some(c => c.id === id && c.state === 'up');
+    const plain = at('B1'), background = at('B2');
+    assert.notEqual(plain, background);
+    tick(30_000); await p.tick(db, burst);
+    assert.ok(up(plain) && up(background), 'a cell on the newest commit is kept for its waiting run');
+    noRef(db, plain); noRef(db, background);
+    tick(30_000); await p.tick(db, burst);
+    assert.ok(!up(plain), 'the older cell stops while its run waits');
+    assert.ok(cellGone(db, 'B1#1'), 'and the run is placed again when it goes on');
+    assert.ok(up(background), 'a cell that holds background work stays until its look');
+  } finally { await s.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a cell with no commit stays as before when there is no upload', async () => {
   const s = await standIn();
   try {
@@ -75,16 +104,16 @@ test('a ticket one cell refuses for its repository runs on another cell, with no
     db.kv(WANT, 0);
     busy(db, 'B1#1', 'B1');
     const first = db.kv(`${PLACE}B1#1`).slice('burst:'.length);
-    const back = farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300, 'B1');
+    const back = farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300);
     assert.equal(back.remote, true);
     assert.equal(db.kvKeys(HERE).length, 0, 'no mark keeps the ticket here');
     const c = burstCells(db).find(x => x.id === first);
     assert.ok(c.older && c.behind && c.run === null);
     assert.ok(takeCell(db, 'B1#1'));
     assert.notEqual(db.kv(`${PLACE}B1#1`), `burst:${first}`, 'the ticket runs on the other cell');
-    // The same refusal with no cell still keeps the ticket here, as before.
-    db.kvDelete(`${PLACE}B1#1`);
-    farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300, 'B1');
-    assert.equal(db.kvKeys(HERE).length, 1);
+    // The same refusal from the other machine keeps this run here with the refusal's words, and never the ticket.
+    db.kv(`${PLACE}B1#1`, 'remote');
+    farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'repo must be one of: a, b' }), 300);
+    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kv('stayswhy:B1#1'), db.kvKeys(HERE).length], ['here', 'its job was refused: repo must be one of: a, b', 0]);
   } finally { await s.close(); }
 });

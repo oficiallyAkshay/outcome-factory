@@ -1,6 +1,7 @@
+import { CLOSED_STAGE } from './stage.mjs';
 // Rings of outcomes: a link that would make outcomes wait on each other. A leaf, so the router, the API and child filing can all use it.
 // Finished and cancelled tickets hold nothing (the router's settled).
-const settled = t => ['done', 'stopped'].includes(t.stage);
+const settled = t => CLOSED_STAGE.includes(t.stage);
 
 // The outcomes that would wait on each other if `waiter` were blocked by `blocker`, as { outcomes, path }, or null. Links are
 // between tickets, but a wait holds whole outcomes (owner, 2026-12-18: an outcome blocked by a second one, while a ticket under the
@@ -69,7 +70,7 @@ export function firstRing(tickets) {
   return null;
 }
 
-// A link whose two tickets sit under different outcomes (owner, 2026-12-20): the graph draws it card to card, as if the whole outcome
+// A link whose two tickets sit under different outcomes: the graph draws it card to card, as if the whole outcome
 // waited. Returns the outcome link to use in its place, as { waiter, blocker }: the nearest two tickets above the two ends that share
 // a parent. null when the link may stand: the two share a parent (one outcome, or both under none), both are outcomes (an outcome
 // link), one end sits under no outcome, or one end is inside the other (the loop checks judge that). An outcome is a ticket with
@@ -85,7 +86,7 @@ export function crossingOf(tickets, waiter, blocker, isOutcome = () => false) {
   return null;
 }
 // What a refusal tells the writer of a crossing link. The fix outcome (`home`, config filing.alarms.under) never takes an outcome link
-// (owner, 2026-12-21): a ticket that needs a nit of another outcome has the nit put in its own outcome.
+//: a ticket that needs a nit of another outcome has the nit put in its own outcome.
 export const crossingAdvice = (link, home = null) => (home && (link.waiter === home || link.blocker === home)
   ? `${home} holds the small fixes and never takes an outcome link: put the ticket in the outcome that needs it`
   : `link the outcomes instead, ${link.waiter} waits on ${link.blocker}`);
@@ -102,7 +103,7 @@ export function homeLink(tickets, waiter, blocker, home) {
   const head = other && (other.parent || other.job === 'review' || tickets.some(t => t.parent === other.id));
   return head ? { waiter, blocker } : null;
 }
-// The link a writer of the engine puts on when `waiter` needs `blocker` (owner, 2026-12-20): inside one outcome the ticket link, as
+// The link a writer of the engine puts on when `waiter` needs `blocker`: inside one outcome the ticket link, as
 // { waiter, blocker }; when the two sit under different outcomes, the outcome link crossingOf names, so the whole outcome waits.
 // src/wait-link.mjs planWait is the writers' one door: it moves a nit out of the fix outcome first.
 export const waitLink = (tickets, waiter, blocker) => crossingOf(tickets, waiter, blocker) ?? { waiter, blocker };
