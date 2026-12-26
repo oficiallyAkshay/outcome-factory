@@ -28,7 +28,7 @@ export const POSTHOG_RUNBOOK = { id: JOB, description: 'Look at PostHog on a tim
     { id: 'group', label: 'Grouping the new reports by root problem', kind: 'agent', index: GROUP_INDEX, when: 'watch.fresh', retries: 1 },
     { id: 'apply', label: 'Keeping the findings', kind: 'code', run: 'outcome.apply' }] };
 
-const HOUR = 3_600_000, DAY = 24 * HOUR;
+import { HOUR, DAY } from './time.mjs';
 const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 
 // ---- The queries (HogQL). One row per event; all grouping is done here, so recorded answers test it whole. -----------------
