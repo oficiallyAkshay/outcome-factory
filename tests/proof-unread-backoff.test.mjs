@@ -100,6 +100,15 @@ test('when the cause clears the next read starts at once', () => {
   assert.deepEqual(scheduleProofs(db, clock.now).map(d => d.lines), [[1]]);
 });
 
+test('clearUnread with no cause makes every unread line due at once, also one with an uncoded cause', () => {
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10, 30]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: IndentationError' });
+  clock.now = T0 + 31 * MIN;
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'clock', 'it waits while backing off');
+  clearUnread(db);
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
+});
+
 test('a source that is pending files no fix ticket however often it is read, and still backs off', async () => {
   const { db, clock, l, unread } = world();
   const adapters = { tracker: { defaultJob: 'build', create: async () => { throw new Error('a pending source files nothing'); } } };

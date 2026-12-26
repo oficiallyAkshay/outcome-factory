@@ -64,7 +64,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) { markSince(db); markStatusSince(db); } // when the stop causes were first stored: `stops --no-cause` reads only from then
-  if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnread(db, 'option-unreleased'); db.kv('engine:version', VERSION); } // a new engine copy may know the option an older one refused
+  if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnread(db); db.kv('engine:version', VERSION); } // a new engine copy may read what an older one could not (an option it refused, a fault it fixed)
   if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
   if (db?.raw) closeFailureAsks(db, cfg.policy); // an open question on a failed step of no owner class closes and its step retries by rule, once
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
