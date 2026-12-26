@@ -50,6 +50,14 @@ export function clearUnread(db, cause) {
   }
 }
 
+// A new engine copy may read what the older one could not (a command it mangled, an option it refused): every command line in an unread run
+// is read again at once, whatever its cause. A cause of another source type is the repository's or the machine's, not the engine's copy.
+export function clearUnreadCommands(db) {
+  for (const [outcome, lines] of db.proofLines()) for (const l of lines) {
+    if (l.proof?.source?.type === 'command' && unreadRun(db.checkIns(outcome, l.line))) recheckOn(db, outcome, l);
+  }
+}
+
 // The reason code that is one cause for the whole board: its fix covers every outcome and line (src/fixes.mjs unread).
 export const BOARD_CAUSE = 'no-selector';
 const COVERS = id => `proofunread:covers:${id}`;
