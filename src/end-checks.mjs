@@ -20,7 +20,7 @@ import { branchFor } from '../adapters/agent/worktree.mjs';
 import { liveParts } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
-import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding } from './build-findings.mjs';
+import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
@@ -339,8 +339,11 @@ async function undoneBack(c) {
   // The state field decides: running waits, own waits, new goes to the review. A new part that equals the ticket's title or a Done-when line is the ticket itself.
   const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(e => e.state === 'new' && !copy(e));
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
+  // Each Done-when item has a word: met with evidence, or an open leftOut entry that names its line. Sent back once, with the numbers.
+  const missing = mine && c.runbook?.id === 'build' ? unaccountedLines(self, c.out) : [];
   const alone = judged ? [] : added.map(e => e.part);
   c.undone = { self, mine, skips, runs, own: [...own, ...alone], alone, parts: judged ? added : [] };
+  if (missing.length) return back(`account:${c.at}${redoTag(c)}`, ACCOUNT_BACK(self, missing));
   if (!all.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || c.undone.own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self), alone)].filter(Boolean).join(' ');

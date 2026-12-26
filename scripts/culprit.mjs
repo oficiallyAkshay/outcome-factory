@@ -170,8 +170,7 @@ const commands = {
     if (unrunnable.length) throw new Error(`a failure that cannot be run again: ${unrunnable.join(', ')}`);
     const commits = JSON.parse(await gh('api', `repos/${repo}/commits?sha=${failed}&per_page=${LOOK_BACK}`, '--jq', '[.[].sha]'));
     if (commits[0] !== failed) throw new Error('the commit list does not start at the failed commit');
-    const passed = JSON.parse(await gh('api', `repos/${repo}/actions/workflows/gate.yml/runs?branch=main&event=push&status=success&per_page=100`, '--jq', '[.workflow_runs[].head_sha]'));
-    const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
+    const order = pickRange(commits, await testedPasses(commits.slice(1), passedNow, tested));
     tooMany(checks.length, 'checks');
     out('checks', checks);
     out('order', order);

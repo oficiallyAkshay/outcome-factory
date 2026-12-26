@@ -24,7 +24,7 @@ import { planWait, applyMove } from './wait-link.mjs';
 import { inNoStream } from './router.mjs';
 import { WORD_TRIES, WORDS_KEPT } from './questions.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
-import { NO_REBASE_TEXT, ARCHIVED_TEXT } from './error-kind.mjs';
+import { NO_REBASE_TEXT, ARCHIVED_TEXT, DRAFT_TEXT } from './error-kind.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
 import { handledSince, recordHandled } from './step-fails.mjs';
 
@@ -104,6 +104,7 @@ export function diagnose(db, { ticket, run, sid, error, kind, class: cls, failed
     return { where: 'engine', kind: 'checks-failed', cause: `The pull request's checks ${why}: ${text.slice(0, 300)}. The build does not get its branch to green checks.` };
   }
   if (text.startsWith(WORDS_KEPT_ERROR)) return { where: 'engine', kind: 'private-words', cause: `The build was sent each private word back ${WORD_TRIES} times in this run, with its file and the word, and the change still holds one: ${text.slice(text.indexOf('\n') + 1).replace(/\s+/g, ' ').trim().slice(0, 300)}. The runbook or the word screen does not get the build to a clean change, and a private word is never sent out.` };
+  if (DRAFT_TEXT.test(text)) return { where: 'engine', kind: 'pr-draft', cause: `The pull request is still a draft and stays one after the engine marked it ready for review, so GitHub refuses the merge: ${text.slice(0, 300)}.` };
   if (NO_REBASE_TEXT.test(text)) {
     const refused = `GitHub cannot rebase the pull request branch onto main (it holds a merge commit), and the repository allows no squash merge: ${text.slice(0, 300)}`;
     const sent = Math.max(db.entrySeq(noRebaseKey(run)), ...db.keyed(`${noRebaseKey(run)}:engine:`).map(x => db.entrySeq(x.key)));
