@@ -27,6 +27,7 @@ const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'r
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
 const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = 1e15 /* kept as a number: Infinity would be saved as null */, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
+export const BUDGETS_KEY = 'github:budgets:'; // the same calls for each sign-in and budget, with the number GitHub gives
 const NO_ACCESS_KEY = 'github:no-access'; // kept, so an engine that starts again does not have each such read refused once more
 
 const defaultRun = (cmd, args, opts) => outboundRun({ call: 'gh', target: args.join(' ').match(/(?:repos\/|--repo )([\w.-]+\/[\w.-]+)/)?.[1] ?? 'local' }, cmd, args, opts);
@@ -43,8 +44,8 @@ const CUT_OFF = /unexpected end of JSON input/i;
 function limitsOf(text) {
   if (!/^HTTP\/\S+ \d{3}/.test(String(text ?? ''))) return null;
   const head = String(text).split(/\r?\n\r?\n/)[0], h = n => new RegExp(`^${n}:\\s*(\\S+)`, 'im').exec(head)?.[1];
-  const remaining = h('x-ratelimit-remaining'), reset = Number(h('x-ratelimit-reset')) * 1000, after = Number(h('retry-after'));
-  return { remaining: remaining == null ? null : Number(remaining), reset: reset || 0, resource: h('x-ratelimit-resource') ?? null, after: after > 0 ? after * 1000 : 0 };
+  const used = h('x-ratelimit-used'), remaining = h('x-ratelimit-remaining'), reset = Number(h('x-ratelimit-reset')) * 1000, after = Number(h('retry-after'));
+  return { used: used == null ? null : Number(used), remaining: remaining == null ? null : Number(remaining), reset: reset || 0, resource: h('x-ratelimit-resource') ?? null, after: after > 0 ? after * 1000 : 0 };
 }
 function actionOf(args, kind) {
   if (kind) return `write:${kind}`;
@@ -80,33 +81,51 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
   const merges = { lend: lendMerge, pool: 'merge-pool', what: 'the GitHub token pool for merges', so: 'the login merges', broken: true, until: 0 };
 
   // ----- counts -----
-  let pending = {}, timer = null, hour = null;
+  let pending = {}, pendingB = {}, timer = null, hour = null;
   const hourOf = t => new Date(t).toISOString().slice(0, 13);
-  const add = (into, from) => { for (const [k, v] of Object.entries(from)) { const a = (into[k] ??= { calls: 0, notModified: 0 }); a.calls += v.calls; a.notModified += v.notModified; } return into; };
-  const sum = by => { let total = 0, notModified = 0; for (const v of Object.values(by)) { total += v.calls; notModified += v.notModified; } return { total, notModified, counted: total - notModified }; };
-  const stored = h => { try { return JSON.parse(db?.kv?.(CALLS_KEY + h) ?? '{}'); } catch { return {}; } };
-  const memory = {}; // with no database: this process's counts
+  const add = (into, from) => {
+    for (const [k, v] of Object.entries(from)) {
+      const a = (into[k] ??= { calls: 0, notModified: 0 });
+      a.calls += v.calls; a.notModified += v.notModified;
+      if (v.unbilled) a.unbilled = (a.unbilled ?? 0) + v.unbilled;
+      if (v.github != null) a.github = v.github; // GitHub's own count at the last answer: a later one replaces it
+    }
+    return into;
+  };
+  // total: every call made. notModified: answered 304. unbilled: GitHub counts none (a read of the limits, a 401, a call that never
+  // reached it). counted: what GitHub counts, and what the target of calls an hour is measured on.
+  const sum = by => { let total = 0, notModified = 0, unbilled = 0; for (const v of Object.values(by)) { total += v.calls; notModified += v.notModified; unbilled += v.unbilled ?? 0; } return { total, notModified, unbilled, counted: total - notModified - unbilled }; };
+  const stored = (h, key = CALLS_KEY) => { try { return JSON.parse(db?.kv?.(key + h) ?? '{}'); } catch { return {}; } };
+  const memory = {}, memoryB = {}; // with no database: this process's counts
   function flush() {
     clearTimeout(timer); timer = null;
-    const out = pending; pending = {};
-    for (const [h, by] of Object.entries(out)) {
-      try {
-        if (!db?.kv) { add((memory[h] ??= {}), by); continue; }
-        db.kv(CALLS_KEY + h, JSON.stringify(add(stored(h), by)));
-        for (const k of db.kvKeys?.(CALLS_KEY)?.slice(0, -KEPT_HOURS) ?? []) db.kvDelete(k);
-      } catch { /* a count that cannot be written never stops a call */ }
+    const out = pending, outB = pendingB; pending = {}; pendingB = {};
+    for (const [key, kept, mem] of [[CALLS_KEY, out, memory], [BUDGETS_KEY, outB, memoryB]]) {
+      for (const [h, by] of Object.entries(kept)) {
+        try {
+          if (!db?.kv) { add((mem[h] ??= {}), by); continue; }
+          db.kv(key + h, JSON.stringify(add(stored(h, key), by)));
+          for (const k of db.kvKeys?.(key)?.slice(0, -KEPT_HOURS) ?? []) db.kvDelete(k);
+        } catch { /* a count that cannot be written never stops a call */ }
+      }
     }
   }
-  const countsOf = h => add(add({}, db?.kv ? stored(h) : memory[h] ?? {}), pending[h] ?? {});
-  function count(action, signIn, free) {
+  const countsOf = (h, key = CALLS_KEY) => add(add({}, db?.kv ? stored(h, key) : (key === CALLS_KEY ? memory : memoryB)[h] ?? {}), (key === CALLS_KEY ? pending : pendingB)[h] ?? {});
+  // more: sign (the sign-in's own mark), res (the budget asked), lim (the answer's headers), unbilled (GitHub counts none).
+  function count(action, signIn, free, more = {}) {
     const h = hourOf(now());
     if (hour && hour !== h) {
       flush();
       const s = sum(countsOf(hour));
-      try { log(`github calls ${hour}:00 UTC: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified`); } catch {}
+      try { log(`github calls ${hour}:00 UTC: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified, ${s.unbilled} not counted by GitHub`); } catch {}
     }
     hour = h;
-    add((pending[h] ??= {}), { [`${action}|${signIn}`]: { calls: 1, notModified: free ? 1 : 0 } });
+    const un = more.unbilled && !free ? 1 : 0;
+    add((pending[h] ??= {}), { [`${action}|${signIn}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }) } });
+    if (more.sign) {
+      const label = more.sign === 'login' ? 'login' : `${signIn}-${more.sign.slice(0, 6)}`;
+      add((pendingB[h] ??= {}), { [`${label}|${more.lim?.resource ?? more.res}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }), ...(more.lim?.used != null && { github: more.lim.used }) } });
+    }
     if (!timer) { timer = setTimeout(flush, FLUSH_MS); timer.unref?.(); }
   }
 
@@ -175,7 +194,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       hideError(e, lent?.token);
       const free = !!was && e?.status === 304;
       note(sign, res, lim, free);
-      count(action, signIn, free);
+      count(action, signIn, free, { sign, res, lim, unbilled: !e?.status || e.status === 401 });
       if (free) { if (!held(sign)) paused.delete(sign); store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
       // A read sent with its saved ETag that GitHub answers with a 5xx, or with an answer cut off, is asked once more without it: the
       // same ETag would fail the same way at every try. A second fault is GitHub's and is thrown.
@@ -198,7 +217,7 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const answer = added && /^HTTP\/\S+ \d{3}/.test(text) ? readAnswer(text) : null;
     const free = !!was && answer?.status === 304;
     note(sign, res, answer && limitsOf(text), free);
-    count(action, signIn, free);
+    count(action, signIn, free, { sign, res, lim: answer && limitsOf(text), unbilled: path === 'rate_limit' });
     if (!held(sign)) paused.delete(sign);
     if (lent) report(lent, sign);
     if (free) { store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
@@ -386,7 +405,12 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
       return { status: got.status, body: raw ? got.text : JSON.parse(got.text || 'null'), etag: got.etag, changed: got.changed };
     },
     // The calls of this hour: { hour, total, counted, notModified, by: { '<action>|<sign-in>': { calls, notModified } } }.
-    counts() { const h = hourOf(now()), by = countsOf(h); return { hour: h, ...sum(by), by }; },
+    // budgets: the same calls for each sign-in and budget ('<sign-in>|<budget>'), each with GitHub's own count at its last answer.
+    counts() {
+      const h = hourOf(now()), by = countsOf(h), budgets = {};
+      for (const [k, v] of Object.entries(countsOf(h, BUDGETS_KEY))) budgets[k] = { calls: v.calls, notModified: v.notModified, unbilled: v.unbilled ?? 0, counted: v.calls - v.notModified - (v.unbilled ?? 0), github: v.github ?? null };
+      return { hour: h, ...sum(by), by, budgets };
+    },
     close() { flush(); },
   };
 }

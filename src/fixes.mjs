@@ -89,7 +89,8 @@ export const FIXES = {
     line: f => f.line ?? null,
     causes: f => [`unfinished:${f.ticket}:${f.sid}`.slice(0, 400)],
     key: f => `diagnose:${f.ticket}:${f.run}:${f.sid}:unfinished`,
-    repo: f => f.into?.repo ?? null,
+    // The repository of the ticket that stopped, so its next run finds the files; the engine's own only when that ticket names none.
+    repo: f => f.repo ?? f.into?.repo ?? null,
     title: f => `Unblock ${f.ticket}: its step could not finish`,
     body: f => [`The agent could not finish a step of ${f.ticket} (run ${f.run}, step ${f.sid}) on any of its tries.`,
       evidenceLines(faultRecord(f)).join('\n'),

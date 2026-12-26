@@ -40,6 +40,8 @@
     "filing-owed": { "place": "code", "checks": false, "engine": true },
     "gate-no-findings": { "place": "code", "checks": false, "engine": true },
     "push-screen-refused": { "place": "code", "checks": false, "engine": true },
+    "push-key-refused": { "place": "code", "checks": false, "engine": true },
+    "engine-file-missing": { "place": "code", "checks": false, "engine": true },
     "pr-empty": { "place": "code", "checks": false, "engine": true },
     "saved-commit-missing": { "place": "code", "checks": false, "engine": false }
   }
