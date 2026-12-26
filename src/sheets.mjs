@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS } from './needs.mjs';
 import { CELL } from './burst.mjs';
+import { sleep } from './time.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -117,7 +118,7 @@ async function one(db, machine, host, ctx, ask, build = null) {
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
 // A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
 // and the next ask always starts.
-const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+const within = (p, ms) => { const nap = sleep(ms); Promise.resolve(p).catch(() => {}).finally(() => nap.wake()); return nap; };
 export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
   putEngine(db, ctx);

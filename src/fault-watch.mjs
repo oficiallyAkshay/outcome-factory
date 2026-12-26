@@ -22,8 +22,8 @@ import { VERSION } from './update.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ended } from './board-facts.mjs';
 import { holdReason } from './router.mjs';
+import { DAY } from './time.mjs';
 
-const DAY = 86_400_000;
 export const CLOSE_REASONS = ['reverted', 'duplicate', 'cancelled-by-owner', 'unconfirmed'];
 export const WATCHING = 'Watching that the fault stays gone';
 export const UNCONFIRMED = 'Unconfirmed: the broken step did not run';
