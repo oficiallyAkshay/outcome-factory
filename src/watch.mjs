@@ -376,13 +376,15 @@ export async function readFixes(db, watcher, adapters) {
   const again = new Map();
   for (const f of db.findings(watcher).filter(x => x.state === 'fixing')) {
     const t = db.ticket(f.fix);
-    if (t?.stage === 'done') {
+    if (t?.stage === 'done' || (t && !['stopped'].includes(t.stage) && mergedWatching(db, f.fix))) {
       // Done without the merge step marking it (fixMerged): the state that holds the merge, else its pull request.
       const n = pullOf(db, f.fix), hub = adapters.githubFor?.(t, db.runsOf(f.fix).findLast(x => db.pr(x.id))?.id) ?? adapters.github;
       let m = null;
       try { m = n ? await hub?.mergedIn?.(n) : null; } catch { m = null; }
       const fixedIn = m?.version ?? m?.commit ?? (n ? `pull request ${n}` : null);
       if (fixedIn) { setFinding(db, watcher, f.fingerprint, { state: 'fixed', fixedIn }); mergedNow(db, watcher, f.fix); continue; }
+      // A fix still watched is not a failure: no change found yet is looked at again.
+      if (t.stage !== 'done') continue;
       // Done with no merged change (it closed with no pull request and no release): the fault is not fixed. The finding goes back to the watcher, which asks the owner again.
       const why = `The fix ticket ${f.fix} closed with no merged change, so nothing holds the fix.`;
       db.tx(() => { db.putFinding(watcher, { ...f, state: 'new', fix: null }); db.addEntry({ ticket: watcher, kind: 'note', key: `fixstop:${watcher}:${f.fix}`, body: { text: `${why} ${f.fingerprint} can be asked again.` } }); });
@@ -481,8 +483,19 @@ async function fileAnswers(db, adapters, owed) {
 }
 
 // The findings whose fix is the ticket `fix`, as [watcher, finding] (each watcher that asked about a finding has an ASKED entry).
-const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
+export const fixedBy = (db, fix) => [...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).filter(f => f.fix === fix).map(f => [w, f]));
 // Is this ticket the fix of a watch's finding?
+// Every fix ticket of any watcher's findings.
+export const watchFixIds = db => [...new Set([...new Set(db.keyed(ASKED).map(e => e.ticket))].flatMap(w => db.findings(w).map(f => f.fix).filter(Boolean)))];
+// A fix sent back to its build starts a new round: the facts of its merge, release, hold, passes and test are the round's own.
+export const roundKey = (db, fix) => { const n = db.keyed(`faultback:${fix}:`).length; return n ? `${fix}~${n}` : fix; };
+const mergedWatching = (db, fix) => db.keyed(`faultmerged:${roundKey(db, fix)}`).some(e => e.key === `faultmerged:${roundKey(db, fix)}`);
+// The test the build named is among the files the merge holds.
+export function namedTest(db, fix) {
+  const k = roundKey(db, fix), t = db.keyed(`faulttest:${k}`).find(e => e.key === `faulttest:${k}`)?.body?.read;
+  const m = db.keyed(`faultmerged:${k}`).find(e => e.key === `faultmerged:${k}`)?.body?.read;
+  return !!t && (m?.files ?? []).includes(t.file);
+}
 export const isWatchFix = (db, id) => fixedBy(db, id).length > 0;
 const isVersion = s => version(s) !== null;
 
@@ -523,7 +536,7 @@ export async function releasedFixes(db, watcher, hubFor, policy = DEFAULT_POLICY
   }
   return why;
 }
-const MERGED = 'fixmerged:', STARTED = 'fixrelstart:', RELEASED = 'fixrel:', HELD = 'fixheld:';
+const MERGED = 'fixmerged:', STARTED = 'fixrelstart:', RELEASED = 'fixrel:', HELD = 'fixheld:', RAN = 'fixran:';
 const mergedNow = (db, watcher, fix) => db.addEntry({ ticket: watcher, kind: 'note', key: `${MERGED}${watcher}:${fix}`, body: { text: `The fix ${fix} merged.` } });
 // The first look that knows the version of a fix starts its stop window.
 const releasedIn = (db, watcher, f) => db.addEntry({ ticket: watcher, kind: 'note', key: `${RELEASED}${watcher}:${f.fingerprint}:${f.fixedIn}`, body: { text: `The fix ${f.fix} of ${f.fingerprint} is in ${f.fixedIn}.` } });
@@ -533,15 +546,28 @@ const releasedIn = (db, watcher, f) => db.addEntry({ ticket: watcher, kind: 'not
 export async function heldFixes(db, watcher, adapters = {}, policy = DEFAULT_POLICY, now = db.now()) {
   const held = [];
   for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fix && isVersion(x.fixedIn))) {
-    const since = db.keyed(`${RELEASED}${watcher}:${f.fingerprint}:${f.fixedIn}`)[0]?.at;
+    // The window starts at the first install that ran a version holding the fix, never at the release; it also needs the named test.
+    const since = db.keyed(`${RAN}${watcher}:${f.fingerprint}:${f.fixedIn}`)[0]?.body?.read?.at;
     const key = `${HELD}${watcher}:${f.fingerprint}:${f.fixedIn}`;
-    if (since == null || now - since < policy.fixStop || db.entrySeq(key)) continue;
-    const text = `${f.title ?? f.fingerprint} has not shown on ${f.fixedIn} or later for ${Math.round(policy.fixStop / 3_600_000)} hours: the fix ${f.fix} holds.`;
+    if (since == null || now - since < policy.fixStop || db.entrySeq(key) || !namedTest(db, f.fix)) continue;
+    const text = `${f.title ?? f.fingerprint} has not shown on ${f.fixedIn} or later for ${Math.round(policy.fixStop / 3_600_000)} hours since an install ran it: the fix ${f.fix} holds.`;
     db.addEntry({ ticket: watcher, kind: 'note', key, body: { text } });
     try { await adapters.tracker?.comment?.(f.fix, text, key); } catch { /* the note on the watcher is the record */ }
     held.push(f.fingerprint);
   }
   return held;
+}
+// The step ran: a non-test install of a version that holds the fix opened the app (an app finding) or started the engine (an engine one).
+// `ran` is the look's list of { event, version, at }. Written once for each finding and fixed version.
+export function noteRan(db, watcher, ran = []) {
+  let n = 0;
+  for (const f of db.findings(watcher).filter(x => x.state === 'fixed' && x.fix && isVersion(x.fixedIn))) {
+    const ev = String(f.fingerprint).startsWith('engine_fault') ? ['engine_started'] : String(f.fingerprint).startsWith('app_fault') ? ['app_opened'] : ['engine_started', 'app_opened'];
+    const first = ran.filter(r => ev.includes(r.event) && r.version && containsFix(r.version, f.fixedIn)).map(r => r.at).sort((a, b) => a - b)[0];
+    const key = `${RAN}${watcher}:${f.fingerprint}:${f.fixedIn}`;
+    if (first != null && !db.entrySeq(key)) { db.addEntry({ ticket: watcher, kind: 'note', key, body: { text: `An install ran ${f.fixedIn} or later: the fix ${f.fix} is in use.`, read: { at: first } } }); n++; }
+  }
+  return n;
 }
 
 // Stop watching: every finding question still open closes with no answer needed, and its finding is dropped. Fix tickets go on.

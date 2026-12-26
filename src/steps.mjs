@@ -38,7 +38,7 @@ import { recordPull } from './pull-record.mjs';
 import { continuedPr } from './continue-pr.mjs';
 import { finishedLines } from './router.mjs';
 import { ended } from './board-facts.mjs';
-import { isFaultFix, watchFix } from './fault-watch.mjs';
+import { isFaultFix, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
@@ -53,7 +53,7 @@ import { writeProofs } from './proof-write.mjs';
 import { asksOwner, noPick } from './roles.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
-import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
+import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, recordFindings, applyWatchAnswer, nameFixOutcome, askFindings, fixMerged, releasedFixes, heldFixes, noteRan, readFixes, revertFixes, reportStillSeen, regroupOnce, putGroups, isWatchFix, lookKey, REVERT, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 
 const pullOf = (db, run) => db.pr(run) ?? (() => { throw new Error('no pull request opened in this run'); })();
 
@@ -825,12 +825,22 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     });
     await tickMet(db, ticket, adapters);
     // A look that reports what it saw confirms each fix whose finding it has not seen on the fix's version for the stop window.
-    if (Array.isArray(r.seen)) await heldFixes(db, ticket.id, adapters, policy, now);
+    if (Array.isArray(r.seen)) { noteRan(db, ticket.id, r.ran); await heldFixes(db, ticket.id, adapters, policy, now); }
     // Each finding due a question is asked on its own question ticket under the fix outcome (src/watch.mjs), never on this outcome.
     // A fix after which the finding still shows is reverted, and the finding is asked again; a stopped fix's finding is asked again.
-    for (const v of await revertFixes(db, ticket.id, reverts, adapters)) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
-    await reportStillSeen(db, ticket.id, stillSeen, adapters);
-    await askFindings(db, ticket.id, [...due, ...why.keys()], adapters, rules, why);
+    // A watched fix is never copied: a closed one opens again, an open one is reverted (a placed finding) and goes back to its build behind
+    // the revert, or goes back with no revert (no place, or one fix for several findings). After two send-backs the finding is asked again.
+    const sent = new Set();
+    const back = (items, revertIds) => { for (const fp of backToBuild(db, ticket.id, items, revertIds, adapters.tracker)) sent.add(fp); };
+    // A fix the engine ended is opened again with no revert; a fix sent back twice is asked again; any other fix is reverted, as before.
+    const toRevert = reverts.filter(v => { const t = db.ticket(v.fix), why = endOf(db, v.fix)?.body?.read?.reason; return t && why !== 'confirmed' && why !== 'unconfirmed' && (ended(t) || roundOf(db, v.fix) < 2); });
+    const made = await revertFixes(db, ticket.id, toRevert, adapters);
+    for (const v of made) why.set(v.fingerprint, `The fix ${v.fix} did not hold: ${v.id} reverts it, with no merge question.${v.state ? ` It still shows on ${v.state}, a version that holds the fix.` : ''}`);
+    back(reverts, new Map(made.map(v => [v.fingerprint, v.id])));
+    back(stillSeen);
+    await reportStillSeen(db, ticket.id, stillSeen.filter(x => !sent.has(x.fingerprint)), adapters);
+    for (const fp of sent) why.delete(fp);
+    await askFindings(db, ticket.id, [...due, ...why.keys()].filter(fp => !sent.has(fp)), adapters, rules, why);
     // Each proof line's mark, from its check-ins and its lock (src/proof-watch.mjs).
     await proveLines(db, ticket.id);
   }

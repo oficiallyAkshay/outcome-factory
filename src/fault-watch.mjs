@@ -14,7 +14,7 @@
 // Confirmed is computed by `confirmation` from these typed fields and never from a stored yes.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { containsFix, revertFixes, pullOf } from './watch.mjs';
+import { containsFix, revertFixes, pullOf, fixedBy, watchFixIds, roundKey, namedTest, isWatchFix, setFinding } from './watch.mjs';
 import { ask } from './questions.mjs';
 import { sameFault } from './fault-record.mjs';
 import { ROOT } from './code-place.mjs';
@@ -28,15 +28,16 @@ export const CLOSE_REASONS = ['reverted', 'duplicate', 'cancelled-by-owner', 'un
 export const WATCHING = 'Watching that the fault stays gone';
 export const UNCONFIRMED = 'Unconfirmed: the broken step did not run';
 const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:', back: 'faultback:', ret: 'faultreturn:' };
-// A fix sent back to its build starts a new round: its merge, release, hold, passes and test are the round's own (the key is fix~round).
-const rk = (db, fix) => { const n = db.keyed(`${K.back}${fix}:`).length; return n ? `${fix}~${n}` : fix; };
+const rk = roundKey;
+export const roundOf = (db, fix) => db.keyed(`${K.back}${fix}:`).length;
 export const freeKey = fix => `faultfree:${fix}`;
 
 const exact = (db, key) => db.keyed(key).find(e => e.key === key) ?? null;
 const put = (db, key, ticket, text, read) => db.addEntry({ ticket, kind: 'note', key, body: { text, read } });
 
-export const faultFixes = db => [...new Set(db.keyed('diagnose:').filter(e => e.kind === 'made' && e.body?.id).map(e => e.body.id))];
-export const isFaultFix = (db, id) => !!id && db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === id);
+export const faultFixes = db => [...new Set([...db.keyed('diagnose:').filter(e => e.kind === 'made' && e.body?.id).map(e => e.body.id), ...watchFixIds(db)])];
+// An engine fault fix (a `made` entry keyed diagnose:) or the fix of a watcher's finding: both stay open after their merge and watch.
+export const isFaultFix = (db, id) => !!id && (db.keyed('diagnose:').some(e => e.kind === 'made' && e.body?.id === id) || isWatchFix(db, id));
 // The typed records of the faults a fix was filed or joined for.
 export const recordsOf = (db, fix) => db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix === fix);
 
@@ -118,6 +119,7 @@ export function notePasses(db, fix, { version = VERSION } = {}) {
 // Is the fix confirmed? One function of typed fields: a pass on a holding version; faultQuietHours since that pass; no same fault on a
 // holding version since the merge; the named test among the merged files. `upTo` limits the records read (a fix that ended).
 export function confirmation(db, fix, { now = db.now(), policy = DEFAULT_POLICY, upTo = Infinity } = {}) {
+  if (isWatchFix(db, fix)) return watchedConfirmation(db, fix, { now, upTo });
   const m = mergeOf(db, fix), held = heldOf(db, fix), miss = [];
   const passes = db.keyed(`${K.pass}${rk(db, fix)}:`).filter(e => e.body?.read?.at <= upTo);
   const first = passes.length ? Math.min(...passes.map(p => p.body.read.at)) : null;
@@ -130,6 +132,19 @@ export function confirmation(db, fix, { now = db.now(), policy = DEFAULT_POLICY,
   if (again.length) miss.push('the same fault came again on a version that holds the fix');
   if (!test || !(m?.body?.read?.files ?? []).includes(test.file)) miss.push('the named test is not among the merged files');
   return { ok: !miss.length, miss, passes: passes.length, hours: first == null ? 0 : Math.floor((Math.min(now, upTo) - first) / 3_600_000), version: held?.body?.read?.version ?? null };
+}
+// A watcher's fix: confirmed when an install ran a version that holds it, the window of fixStopHours passed with no sighting (the watch
+// writes the held entry, src/watch.mjs heldFixes), and the named test is among the merged files.
+function watchedConfirmation(db, fix, { now, upTo }) {
+  const fs = fixedBy(db, fix), miss = [];
+  const ran = fs.flatMap(([w, f]) => db.keyed(`fixran:${w}:${f.fingerprint}:`).filter(e => e.body?.read?.at <= upTo));
+  const held = fs.length && fs.every(([w, f]) => f.state === 'fixed' && db.keyed(`fixheld:${w}:${f.fingerprint}:`).length);
+  if (!mergeOf(db, fix)) miss.push('not merged');
+  if (!ran.length) miss.push('no install ran a version that holds the fix');
+  if (!held) miss.push('the window with no sighting has not passed');
+  if (!namedTest(db, fix)) miss.push('the named test is not among the merged files');
+  const first = ran.length ? Math.min(...ran.map(e => e.body.read.at)) : null;
+  return { ok: !miss.length, miss, passes: ran.length, hours: first == null ? 0 : Math.floor((Math.min(now, upTo) - first) / 3_600_000), version: fs[0]?.[1]?.fixedIn ?? null };
 }
 // The records of the same fault as the fix's own that came after the running engine held the fix.
 function againOf(db, fix, upTo = Infinity) {
@@ -175,7 +190,13 @@ export async function watchFix(db, { ticket, hub = null, tracker = null, pr = nu
   const test = Object.values(outputs).findLast(v => v?.faultTest)?.faultTest;
   if (!exact(db, `${K.test}${rk(db, fix)}`)) recordTest(db, fix, test);
   await checkHeld(db, fix, { hub, version, holds, policy, now });
-  notePasses(db, fix, { version });
+  // The owner skipped the finding or stopped the watch: the watching fix closes with his reason.
+  const fs = fixedBy(db, fix).map(x => x[1]);
+  if (fs.length && fs.every(f => ['skipped', 'dropped'].includes(f.state))) {
+    await endFix(db, tracker, fix, 'cancelled-by-owner', 'Closed: the owner skipped the finding or stopped the watch.', { now });
+    return true;
+  }
+  if (!fs.length) notePasses(db, fix, { version });
   const c = confirmation(db, fix, { now, policy });
   if (c.ok) {
     await endFix(db, tracker, fix, 'confirmed', `Confirmed: the fault stayed gone on ${c.version ?? 'the running engine'} for ${c.hours} hours after the broken step passed (${c.passes} ${c.passes === 1 ? 'pass' : 'passes'}).`, { now });
@@ -250,17 +271,57 @@ export async function faultReturns(db, adapters = {}) {
       const text = [`The fault ${code} came back on ${rec.body?.version ?? 'a version that holds the fix'} after this fix merged.`,
         revert ? `The fix was reverted by ${revert}; build the change again so the cause is gone.` : 'No pull request could be found to revert, so there is no revert; build the change again so the cause is gone.',
         `New record: ${rec.key}${rec.body?.place?.file ? ` (${rec.body.place.file})` : ''}.`].join('\n');
-      db.tx(() => {
-        put(db, `${K.back}${fix}:${rec.key}`, fix, text, { record: rec.key, revert });
-        db.addEntry({ ticket: fix, kind: 'instruction', key: `faultinstr:${fix}:${rec.key}`, body: { text } });
-        const run = db.runsOf(fix).at(-1);
-        if (run) for (const s of db.runSteps(run.id)) if (/(^|\/)(make|check|pagereview|pagecheck|push|pr|arm|merged|deployed|report)$/.test(s.id)) db.setStep(run.id, s.id, 'redo');
-        if (revert) db.upsertTicket({ id: fix, source: t.source, blockers: [...new Set([...(t.blockers ?? []), revert])] }, { by: 'engine' });
-        db.kv(freeKey(fix), '0');
-        put(db, key, fix, `The fault ${code} came back: the fix is sent back${revert ? ` behind ${revert}` : ' with no revert'}.`, { revert });
-      });
+      sendFixBack(db, fix, { revert, record: rec.key, text, then: () => put(db, key, fix, `The fault ${code} came back: the fix is sent back${revert ? ` behind ${revert}` : ' with no revert'}.`, { revert }) });
       n++;
     }
   }
   return n;
+}
+
+// Send the fix ticket back to its build behind the revert (when there is one), with `text` as the instruction. A new round of its facts
+// starts. Done once for each record; a restart finds the entries and finishes whatever is missing.
+export function sendFixBack(db, fix, { revert = null, record, text, then = null }) {
+  const t = db.ticket(fix);
+  db.tx(() => {
+    if (!exact(db, `${K.back}${fix}:${record}`)) {
+      put(db, `${K.back}${fix}:${record}`, fix, text, { record, revert });
+      db.addEntry({ ticket: fix, kind: 'instruction', key: `faultinstr:${fix}:${record}`, body: { text } });
+    }
+    const run = db.runsOf(fix).at(-1);
+    if (run) for (const s of db.runSteps(run.id)) if (/(^|\/)(make|check|pagereview|pagecheck|push|pr|arm|merged|deployed|report)$/.test(s.id)) db.setStep(run.id, s.id, 'redo');
+    if (revert && !(t.blockers ?? []).includes(revert)) db.upsertTicket({ id: fix, source: t.source, blockers: [...(t.blockers ?? []), revert] }, { by: 'engine' });
+    db.kv(freeKey(fix), '0');
+    then?.();
+  });
+}
+// A watched fix that ended (confirmed or unconfirmed) is opened again when its finding or fault comes back on a version that holds it.
+// No revert. Returns true when it opened. A fix the owner closed or cancelled is left.
+export function reopenFix(db, fix, tracker = null, record = 'again') {
+  const e = endOf(db, fix), why = e?.body?.read?.reason;
+  if (!e || (why !== 'confirmed' && why !== 'unconfirmed')) return false;
+  const opened = why === 'confirmed' ? db.reopenDone(fix, tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, tracker?.name ?? null);
+  if (opened) put(db, `${K.reopen}${fix}:${record}`, fix, `The same fault came again: ${fix} is open again.`, { record });
+  return !!opened;
+}
+
+// Findings of a watcher seen again on a version that holds their fix: a closed fix opens again with no revert; an open one goes back to
+// its build behind its revert (a placed finding) or with no revert, until it was sent back twice (then the finding is asked again, as
+// before). Returns the fingerprints that no question is asked for.
+export function backToBuild(db, watcher, items, revertIds = new Map(), tracker = null) {
+  const sent = new Set();
+  for (const it of items) {
+    const t = db.ticket(it.fix);
+    if (!t) continue;
+    const record = `${it.fingerprint}:${it.state ?? ''}`;
+    if (ended(t)) {
+      if (reopenFix(db, it.fix, tracker, record)) { setFinding(db, watcher, it.fingerprint, { state: 'fixing', fix: it.fix }); sent.add(it.fingerprint); }
+      continue;
+    }
+    if (roundOf(db, it.fix) >= SENDBACKS) continue;
+    const revert = revertIds.get(it.fingerprint) ?? null;
+    sendFixBack(db, it.fix, { revert, record, text: `The finding ${it.fingerprint} still shows${it.state ? ` on ${it.state}` : ''}, a version that holds this fix.${revert ? ` ${revert} reverts the fix; build the change again so the cause is gone.` : ' There is no revert; build the change again with the new sightings.'}` });
+    setFinding(db, watcher, it.fingerprint, { state: 'fixing', fix: it.fix });
+    sent.add(it.fingerprint);
+  }
+  return sent;
 }
