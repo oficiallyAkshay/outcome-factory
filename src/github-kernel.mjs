@@ -3,6 +3,7 @@
 // here after its limiter turn (write() of src/github-write.mjs, checked on the caller's side) and is never made twice by itself.
 // A job process reaches the engine's kernel over a socket (src/github-kernel-socket.mjs).
 import { createHash } from 'node:crypto';
+import { DAY, HOUR } from './time.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
 import { answerStore, isFixed, isShared, plainFault, readAnswer } from './kept-reads.mjs';
@@ -26,7 +27,7 @@ export const SHARE_MS = 60_000; // how long the answer of a read asked with opts
 // another host are refused.
 const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'repo', 'label', 'search', 'ruleset', 'cache']);
 const NEVER = /^(--verbose|--hostname|--show-token)(=|$)/;
-const DAY = 86_400_000, HOUR = 3_600_000, NO_ACCESS_MS = 1e15 /* kept as a number: Infinity would be saved as null */, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
+const NO_ACCESS_MS = 1e15 /* kept as a number: Infinity would be saved as null */, FLUSH_MS = 30_000, KEPT_HOURS = 48, TELL_MS = 5 * 60_000;
 export const CALLS_KEY = 'github:calls:';
 export const BUDGETS_KEY = 'github:budgets:'; // the same calls for each sign-in and budget, with the number GitHub gives
 const NO_ACCESS_KEY = 'github:no-access'; // kept, so an engine that starts again does not have each such read refused once more

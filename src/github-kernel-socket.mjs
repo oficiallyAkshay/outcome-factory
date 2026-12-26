@@ -94,7 +94,7 @@ export async function serveKernel(kernel, socketPath) {
     async close(waitMs = 10_000) {
       closing = true;
       const closed = new Promise(ok => server.close(() => ok()));
-      if (busy.size) await new Promise(ok => { const t = setTimeout(ok, waitMs); idle = () => { clearTimeout(t); ok(); }; });
+      if (busy.size) { const nap = sleep(waitMs); idle = () => nap.wake(); await nap; }
       for (const c of open) { if (busy.has(c)) c.destroy(); else c.destroySoon(); } // still busy: past its time
       await closed;
     },
