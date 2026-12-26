@@ -23,14 +23,14 @@ export async function foreignPr(db, hub, run) {
   return Number.isFinite(made) && Number.isFinite(opened) ? opened < made : false;
 }
 
-// A run holding such a number forgets it, and its steps from the first push or pull request step on run again, so the finished work gets
+// A run holding such a number forgets it, and its steps from the first push, pull request or landing step on run again, so the finished work gets
 // a pull request in the repository that stands now. Returns the forgotten number, or null.
 export async function dropForeignPr(db, { run, runbook, ticket, adapters, scope = '' }) {
   if (scope || db.pr(run) === null) return null;
   let hub;
   try { hub = adapters.githubFor?.(db.ticket(ticket.id) ?? ticket) ?? adapters.github; } catch { return null; }
   if (!(await foreignPr(db, hub, run))) return null;
-  const n = db.pr(run), from = runbook.steps.findIndex(s => s.run === 'github.push' || s.run === 'github.pr.open');
+  const n = db.pr(run), from = runbook.steps.findIndex(s => s.run === 'github.push' || s.run === 'github.pr.open' || s.until === 'github.pr.merged');
   db.tx(() => {
     db.setPr(run, null);
     db.meta(`prforeign:${run}`, n);

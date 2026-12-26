@@ -11,8 +11,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto';
 import { writeLimiter } from './pr-limit.mjs';
 import { jobToken } from '../adapters/agent/job-gh.mjs';
 import { join, extname, relative, isAbsolute, sep, dirname, resolve } from 'node:path';
-import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts, turnWait } from './router.mjs';
-const turnField = (db, t) => { const wait = turnWait(db, t); return wait ? { wait } : {}; };
+import { PLACE_ENTRIES, explainer, board, usage, workingRuns, checkingRuns, outcomeKey, holdersOf, urgentCounts } from './router.mjs';
 import { cellView, remoteHold, seats, limitOf, cells, burstCells } from './place.mjs';
 import { LIMIT, stopBurst, startBurst, openBurst } from './burst.mjs';
 import { crossingOf } from './ring.mjs';
@@ -474,7 +473,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   };
   const placed = (tickets, { B, isHead, why, now, filed, stops, lines = null, byId = null } = placeCtx()) => tickets.map(t => {
     const p = B.place.get(outcomeKey(t));
-    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), ...turnField(store, t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
+    const out = { ...t, heldBy: holdersOf(store, t, B, byId), roles: t.roles ?? [], line: t.line ?? null, signed: !!t.signed, lane: p?.lane ?? null, explain: why(t), lines: lines ? lines.get(t.id) ?? [] : db.lines(t.id), now: now.get(t.id) ?? null, filed: filed.get(t.id) ?? [], stopped: stops.get(t.id) ?? null };
     return p && isHead(t) ? { ...out, order: p.pos, holdsWork: holdsWork(t, B) } : out;
   });
   // The open outcomes ("Parent:" heads) of each work stream, for a draft's fates (scripts/check-filing.mjs --draft).
@@ -710,8 +709,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/why', handler: ({ params, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const why = explainer(db, L, { paused: isPaused(), seat })(db.ticket(params.id));
-      const wait = turnWait(db, db.ticket(params.id));
-      json(res, 200, { ticket: params.id, why, explain: why, ...(wait && { wait }) });
+      json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -1401,7 +1399,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const { p, rates, pace } = ctx.throughput, { spans, streams, ...rest } = p;
     if (live) try { publish({ meters: await machine.read() }); } catch {}
     const m = facts().meters ?? {}, perHour = rates.unitsPerHour ?? UNITS_PER_HOUR;
-    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: ctx.all.map(t => ({ ticket: t.id, wait: turnWait(db, t) })).filter(x => x.wait).map(({ ticket, wait }) => ({ ticket, ...wait })), pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
+    // turns: always empty. No ticket waits for a turn now, and an older page still reads the field.
+    return { at, paused: isPaused() || false, rates, streams, factory: { ...rest, turns: [], pace, units: unitsAhead(m.units, spans, perHour, at), credit: creditAhead(m.credit, at) } };
   }
   function stats() {
     const stages = db.stageCounts();

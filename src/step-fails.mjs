@@ -106,21 +106,8 @@ export function releaseOldLookHolds(db) {
   return n;
 }
 
-// A merge-stuck alarm belongs to a ticket whose pull request waits. When the ticket ends (Done, closed or cancelled, by any path,
-// not only the merge wait seeing the merge), the alarm is out of date and goes by itself.
-export function clearEndedMergeAlarms(db) {
-  for (const a of db.alarms().filter(x => x.key.startsWith('merge-stuck:'))) {
-    const id = a.ticket ?? a.key.slice('merge-stuck:'.length), t = db.ticket(id);
-    if (ticketOver(t)) db.clearAlarm(a.key);
-  }
-}
-
-// The one place that raises a merge-stuck alarm. The cause names why the pull request waits; a cause not in MERGE_CAUSES is unknown.
-export const MERGE_CAUSES = ['held', 'merge-off', 'behind-base'];
-export const raiseMergeStuck = (db, ticket, cause, text) => db.alarm({ key: `merge-stuck:${ticket}`, ticket, text, cause });
-// The one rule for a step clearing a merge-stuck alarm: only an alarm whose cause is one of `causes` (default: every known cause) goes.
-// An alarm with an unknown cause stays until its ticket ends (clearEndedMergeAlarms).
-export function clearMergeStuck(db, ticket, causes = MERGE_CAUSES) {
-  const a = db.alarms(ticket).find(x => x.key === `merge-stuck:${ticket}`);
-  if (a && causes.some(c => a.cause === `merge-stuck:${c}`)) db.clearAlarm(a.key);
+// The alarms of the merges an older engine made: nothing raises or clears them now, so the first tick takes them away.
+const OLD_MERGE_ALARM = /^(?:merge-stuck|rearm|behind|held|disarm|disarmfail|disarmwait):|^engine:config:github-merge-pool$/;
+export function clearOldMergeAlarms(db) {
+  for (const a of db.alarms()) if (OLD_MERGE_ALARM.test(a.key)) db.clearAlarm(a.key);
 }

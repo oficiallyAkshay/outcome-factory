@@ -1,0 +1,213 @@
+// The wait for the checks of a landing (src/landing.mjs landWait): the agent ends its turn, the run holds no slot, and GitHub's messages
+// start the same session again. Few reads of GitHub, no message missed, no loop, and no wait for ever.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { open } from '../src/db.mjs';
+import { createController } from '../src/controller.mjs';
+import { builtins } from '../src/steps.mjs';
+import { cliAgent } from '../adapters/agent/cli.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { LAND, landHere, landWait } from '../src/landing.mjs';
+
+const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
+const MIN = 60_000, checks = (more = {}) => ({ failing: [], pending: [], cancelled: [], ...more });
+const RUNNING = checks({ pending: ['gate'] }), RED = checks({ failing: ['gate'] });
+
+// A board with one slot. `turns`: what each start of the agent does to the pull request 7 of A-1; it ends waiting unless it gives 'done'.
+function world({ turns, resumes = true, slots = 1 }) {
+  let t = 1_800_000_000_000, n = 0;
+  const w = { prs: {}, calls: [], reads: [], others: [] };
+  const db = w.db = open(':memory:', { now: () => t });
+  const read = (name, f) => async (...a) => { w.reads.push(name); await w.onRead?.(name); return f(...a); };
+  const hub = { slug: 'o/r', findPr: read('findPr', b => (w.prs[7]?.state === 'open' && w.prs[7].branch === b ? { number: 7 } : null)), pr: read('pr', k => (w.prs[k] ? { ...w.prs[k] } : null)),
+    prState: async k => w.prs[k]?.state ?? null, checks: async () => ({}), changed: async at => at.ticket === 'A-1' && w.prs[7]?.state !== 'merged', localHead: async () => null, branchFacts: async () => ({ tip: null, prs: [] }),
+    failedTests: async () => [], failedLog: async () => 'expected 4, got 5', deleteBranch: async () => {} };
+  const agent = { limitMs: () => 7_200_000, run: async call => {
+    if (call.ticket.id !== 'A-1') { w.others.push(call.ticket.id); return { status: 'done', noChange: true, result: 'x', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 'o' } }; }
+    w.calls.push(call);
+    const end = await turns[Math.min(w.calls.length, turns.length) - 1](w);
+    if (end === 'done') return { status: 'done', result: 'added the sum', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's1' } };
+    throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: 'merge', ...(resumes && { resumes: true }) } });
+  } };
+  const adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (id, text) => { w.said = text; } } }, steps = builtins(adapters);
+  const T = (id, more) => db.upsertTicket({ id, source: 'linear', job: 'build', intent: 'open', repo: 'r', title: 'Add a sum', body: 'Done when:\n- it adds', ...more });
+  w.ticket = T;
+  T('A-1');
+  const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots }], slots, runbooks: { build: SHIPPED }, ...steps, adapters });
+  // Passes until nothing moves, with no time gone by.
+  w.go = async (ms = 0) => { t += ms; for (let i = 0; i < 6; i++) { await c.tick(); await c.settle(); } };
+  w.tick = async () => { await c.tick(); await c.settle(); };
+  w.push = (more = {}) => { w.prs[7] = { state: 'open', conflicting: false, behind: false, branch: branchFor('A-1'), head: `h${++n}`, checks: RUNNING, ...more }; };
+  w.event = (type, more = {}) => db.addEvent({ key: `e${++n}`, source: 'github', type, ticket: 'A-1', payload: { repo: 'o/r', prs: [7], sha: w.prs[7].head, ...more } });
+  w.run = () => db.runsOf('A-1')[0];
+  w.told = i => w.calls[i].instructions.join('\n');
+  w.later = ms => { t += ms; };
+  return w;
+}
+const push = more => w => w.push(more), stay = () => {}, merge = w => { w.prs[7].state = 'merged'; return 'done'; };
+
+test('an ordinary landing: no slot is held while the checks run, the message starts the same session again, and it merges', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  assert.equal(w.run().state, 'waiting');
+  assert.equal(w.calls.length, 1, 'no agent looks at the checks');
+  assert.deepEqual(w.reads, ['findPr', 'pr'], 'the pull request is read once as the wait begins');
+  w.ticket('B-1');
+  await w.go(MIN);
+  assert.deepEqual(w.others, ['B-1'], 'the one slot is free for other work');
+  w.reads.length = 0;
+  await w.go(5 * MIN);
+  assert.deepEqual(w.reads, [], 'nothing is read while no message comes');
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 2);
+  assert.equal(w.calls[1].resume, 's1', 'the same session goes on');
+  assert.match(w.told(1), /no check of it failed, and it is not merged. Go on from step 6/);
+  assert.equal(w.run().state, 'done');
+  assert.match(w.said, /added the sum/, 'the report is of the work, not of the wait');
+  assert.equal(landWait(w.db, w.run().id), null);
+  assert.deepEqual(w.reads, ['pr', 'findPr', 'pr'], 'one read at the message, two at the merge');
+});
+
+test('a check that ended before the run waits is not missed, nor one that ends while the engine reads', async () => {
+  const early = world({ turns: [w => { w.push({ checks: checks() }); w.event('check.finished'); }, merge] });
+  await early.go();
+  assert.equal(early.run().state, 'done');
+  const mid = world({ turns: [push(), merge] });
+  mid.onRead = name => { if (name === 'pr' && !mid.once) { mid.once = true; mid.event('check.finished'); mid.later(1000); } };
+  await mid.tick();
+  mid.prs[7].checks = checks();
+  await mid.go();
+  assert.equal(mid.run().state, 'done', 'the message that came during the read ends the wait');
+});
+
+test('a message about an older commit reads nothing, and with no message there is one read in 15 minutes', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  w.reads.length = 0;
+  w.event('check.finished', { sha: 'old', conclusion: 'cancelled' });
+  await w.go(MIN);
+  assert.deepEqual(w.reads, []);
+  await w.go(13 * MIN);
+  assert.deepEqual(w.reads, []);
+  await w.go(MIN);
+  assert.deepEqual(w.reads, ['pr']);
+  await w.go(14 * MIN);
+  assert.deepEqual(w.reads, ['pr']);
+  w.prs[7].checks = checks(); // its message is lost
+  await w.go(MIN);
+  assert.equal(w.run().state, 'done');
+});
+
+for (const [name, change, type, says] of [
+  ['red', { checks: RED }, 'check.finished', /The checks of pull request 7 failed: gate/],
+  ['in conflict', { conflicting: true }, null, /conflicts with main/],
+  ['closed', { state: 'closed' }, 'pr.closed', /closed without merging/],
+]) test(`a pull request that is ${name} starts the same session again`, async () => {
+  const w = world({ turns: [push(), stay] });
+  await w.go();
+  Object.assign(w.prs[7], change);
+  if (type) w.event(type);
+  await w.tick(); await w.tick();
+  if (!type) { assert.equal(w.calls.length, 1); w.later(15 * MIN); await w.tick(); await w.tick(); }
+  assert.equal(w.calls.length, 2);
+  assert.equal(w.calls[1].resume, 's1');
+  assert.match(w.told(1), says);
+});
+
+test('a pull request that somebody else merged ends the run with no agent', async () => {
+  const w = world({ turns: [push(), stay] });
+  await w.go();
+  w.prs[7].state = 'merged';
+  w.event('pr.merged');
+  await w.go(MIN);
+  assert.equal(w.run().state, 'done');
+  assert.equal(w.calls.length, 1);
+});
+
+test('red checks that the agent fixes again and again with new commits are not counted, so the fourth round still merges', async () => {
+  const red = push({ checks: RED });
+  const w = world({ turns: [red, red, red, red, red, push({ checks: checks() }), merge] });
+  await w.go(); await w.go(MIN);
+  assert.equal(w.run().state, 'done');
+  assert.equal(w.calls.length, 7);
+});
+
+for (const [name, first] of [['a green pull request', push({ checks: checks() })], ['no pull request', stay]]) test(`an agent that ends its turn at once with ${name} cannot loop`, async () => {
+  const w = world({ turns: [first, stay] });
+  await w.tick();
+  for (let i = 0; i < 10; i++) await w.tick();
+  assert.equal(w.calls.length, 4, 'one round after the wait and the two that count, then it stops');
+});
+
+test('checks that never end: the agent looks after 90 minutes, and the run stops after a bounded number of looks', async () => {
+  const w = world({ turns: [push(), stay] });
+  await w.go();
+  for (let i = 0; i < 5; i++) await w.go(15 * MIN);
+  assert.equal(w.calls.length, 1);
+  await w.go(15 * MIN);
+  assert.equal(w.calls.length, 2);
+  assert.match(w.told(1), /checks still run: gate/);
+  let failed = null;
+  for (let i = 0; i < 80 && !failed; i++) { await w.go(15 * MIN); failed = w.db.entries('A-1', 'finding').find(e => /still run/.test(e.body?.error ?? '')) ?? null; }
+  assert.ok(failed, 'the wait ends as a failure of the step, which has its own way on');
+  assert.ok(w.calls.length <= 9, String(w.calls.length));
+});
+
+test('checks that have not started yet are waited for, and a repository with none goes on after two minutes', async () => {
+  const w = world({ turns: [push({ checks: checks({ missing: ['gate'] }) }), merge] });
+  await w.go(); await w.go(5 * MIN);
+  assert.equal(w.calls.length, 1);
+  const none = world({ turns: [push({ checks: checks({ none: true }) }), merge] });
+  await none.go();
+  assert.equal(none.calls.length, 1);
+  await none.go(2 * MIN);
+  assert.equal(none.run().state, 'done');
+});
+
+test('a run that goes on to land its change takes the free slot before new work, also Urgent work', async () => {
+  const w = world({ turns: [push(), merge] });
+  await w.go();
+  for (const id of ['B-1', 'B-2']) w.ticket(id, { priority: 1, rank: 1000 });
+  w.prs[7].checks = checks();
+  w.event('check.finished');
+  await w.tick(); // the look finds the checks ended while a new build may take the slot
+  const before = w.others.length;
+  await w.tick();
+  assert.equal(w.run().state, 'done', 'it has the next free slot');
+  assert.equal(w.others.length, before, 'and no second new build went before it');
+});
+
+test('an agent whose session cannot go on waits itself, and its run keeps to the slow send-back', async () => {
+  const w = world({ turns: [push(), stay], resumes: false });
+  await w.tick();
+  assert.equal(landWait(w.db, w.run().id), null);
+  assert.match(w.calls[0].landing, /two commands of `sleep 300`/);
+  for (let i = 0; i < 6; i++) await w.tick();
+  assert.ok(w.calls.length <= 3, String(w.calls.length));
+});
+
+test('the text for each place: the agent here ends its turn and reads no checks, one elsewhere reads them once in 10 minutes', async () => {
+  const far = LAND({ branch: 'b' }), here = landHere(far);
+  assert.doesNotMatch(far, /--watch --interval/);
+  assert.match(here, /Do not wait for the checks and do not read them/);
+  assert.doesNotMatch(here, /sleep 300|gh pr checks/);
+  assert.equal(here.split('\n').length, far.split('\n').length);
+  const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 't', job: 'build' }); db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const said = 'RESULT: {"status":"waiting","waitsFor":"merge","result":"pushed"}', stream = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S-1', model: 'm' })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: 'S-1', result: said, usage: {} })}\n`;
+  const ask = async preset => {
+    let input;
+    const agent = cliAgent({ preset, run: async (cmd, args, o) => { input = o.input; return preset === 'codex' ? said : stream; } }, { scratch: mkdtempSync(join(tmpdir(), 'of-land-')) });
+    const e = await agent.run({ db, run: 'r1', step: { id: 'make', lands: true }, index: 'i.md', ticket: { id: 'T-1', title: 'x' }, outputs: {}, landing: far }).then(() => null, x => x);
+    return { input, waiting: e.waiting };
+  };
+  const claude = await ask('claude-code'), codex = await ask('codex');
+  assert.match(claude.input, /Do not wait for the checks/);
+  assert.equal(claude.waiting.resumes, true);
+  assert.match(codex.input, /sleep 300/);
+  assert.equal(codex.waiting.resumes, undefined);
+});

@@ -19,6 +19,7 @@ const ALLOWED = {
   'adapters/agent/gh-shim.mjs': 'the gh a job finds on its PATH, copied to machines that hold no engine code: its calls ask the engine limiter and run the real gh, from a job step: ' + JOB,
   'adapters/agent/here.mjs': 'the agent command on this machine: ' + JOB,
   'adapters/agent/notes.mjs': 'asks the local git whether a commit holds a file, from a job step: ' + JOB,
+  'adapters/agent/out-guard.mjs': 'the git and gh a job finds on its PATH: it reads what goes out and runs the real one, from a job step: ' + JOB,
   'adapters/agent/pack.mjs': 'starts the agent pack tools: ' + JOB,
   'adapters/agent/push-guard.mjs': 'reads a branch before a push, from a job step: ' + JOB,
   'adapters/agent/railway.mjs': 'starts a cell of a run on the burst host; its calls are job steps, no timer reaches them',

@@ -28,9 +28,9 @@ async function install({ files = ['src/engine.mjs'], releaseOf = async () => nul
   const tracker = local({ db });
   const started = [];
   const github = {
+    slug: 'o/r',
     pr: async () => ({ state: 'merged', checks: { failing: [], pending: [], cancelled: [] } }),
     mergedIn: async () => ({ commit: SHA, version: null }), releaseOf, files: async () => { if (files instanceof Error) throw files; return files; },
-    armMerge: async n => `armed ${n}`,
     startRelease: startRelease ?? (async () => { started.push(t); }),
   };
   const adapters = { tracker, github };
@@ -47,33 +47,33 @@ async function install({ files = ['src/engine.mjs'], releaseOf = async () => nul
   const fix = finding().fix;
   db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });
   db.setPr(`${fix}#1`, 12);
-  const arm = () => code['github.pr.arm']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: { make: { result: 'The pane shows a new header.', attachments: ['pane.png'] } } });
+  const look_ = () => code['github.look']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: { make: { result: 'The pane shows a new header.', attachments: ['pane.png'] } } });
   const merge = () => waits['github.pr.merged']({ db, run: `${fix}#1`, ticket: db.ticket(fix), outputs: {}, step: {} });
   const later = h => { t += h * HOUR; };
   const open_ = () => asks().filter(x => db.openQuestion(x.id));
-  return { db, apply, finding, fix, arm, merge, later, started, open: open_ };
+  return { db, apply, finding, fix, look: look_, merge, later, started, open: open_ };
 }
 
 test('a fix that changes no screen merges with no owner yes, also under an outcome for his look', async () => {
   const s = await install({ files: ['src/engine.mjs', 'tests/engine.test.mjs'] });
   assert.deepEqual(s.db.ticket(s.fix).roles, ['owner-review', 'engine'], 'the fix inherits the look role of its outcome and carries the engine mark');
-  assert.equal(await s.arm(), 'armed 12');
+  assert.equal(await s.look(), null);
   assert.equal(s.db.openQuestion(s.fix), null);
 });
 
 test('an approved fix merges with no second ask, screen or not; only its own words asking for a look hold it', async () => {
   const s = await install({ files: ['src/engine.mjs', 'mac/Pane.swift', 'web/card.js'] });
-  assert.equal(await s.arm(), 'armed 12');
+  assert.equal(await s.look(), null);
   assert.equal(s.db.openQuestion(s.fix), null);
   const u = await install({ files: ['mac/Pane.swift'] });
   const was = u.db.ticket(u.fix);
   u.db.upsertTicket({ id: was.id, source: was.source, job: was.job, intent: was.intent, title: was.title, body: `${was.body}\nOwner review: yes`, parent: was.parent, roles: was.roles });
-  await assert.rejects(u.arm, e => e.blocked && e.question.approval === `merge:${u.fix}:12` && e.question.suggestion === 'Merge it');
+  await assert.rejects(u.look, e => e.blocked && e.question.approval === `merge:${u.fix}:12` && e.question.suggestion === 'Merge it');
 });
 
 test('a merged fix that no release holds starts a release at the next look, within 24 hours of its merge, once', async () => {
   const s = await install();
-  assert.equal(await s.merge(), true);
+  assert.match(await s.merge(), /\/pull\/12$/);
   assert.deepEqual([s.finding().state, s.finding().fixedIn], ['fixed', SHA]);
   s.later(4);
   await s.apply(look('1.4.0'));

@@ -9,8 +9,8 @@ import { open } from '../src/db.mjs';
 import { loadConfig } from '../src/config.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
-import { GH } from './fixtures/gh-errors.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
+import { LAND } from '../src/landing.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { viaPrView } from './fixtures/gh-rest.mjs';
@@ -88,39 +88,6 @@ test('push sends the run branch, not the HEAD of the checkout it runs in', async
   assert.equal(git(join(dir, 'remote.git'), 'log', '-1', '--format=%s', 'of/run-1'), 'the work');
 });
 
-test('arming a merge in a repository that forbids squash arms again with a method it allows', async () => {
-  const calls = [];
-  const run = async (cmd, args) => {
-    const line = [cmd, ...args].join(' ');
-    calls.push(line);
-    if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.includes('headRefOid')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (line.includes('rev-parse')) return 'abc';
-    if (line.includes('--squash')) throw GH.methodRefused();
-    if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
-    return '';
-  };
-  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
-  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
-  assert.ok(!calls.some(c => /pr merge 9 --(squash|rebase) --match-head-commit abc --repo/.test(c)), 'never merges at once');
-});
-
-test('a pull request whose checks already passed also merges with a method the repository allows', async () => {
-  const calls = [];
-  const run = async (cmd, args) => {
-    const line = [cmd, ...args].join(' ');
-    calls.push(line);
-    if (line.includes('rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
-    if (line.includes('headRefOid')) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (line.includes('rev-parse')) return 'abc';
-    if (line.includes('--squash')) throw GH.squashRefused();
-    if (line.includes('repo view')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
-    return '';
-  };
-  assert.equal(await github({ repo: 'o/r', run }).armMerge(9), 'armed');
-  assert.ok(calls.includes('gh pr merge 9 --auto --rebase --match-head-commit abc --repo o/r'));
-});
-
 test('a canceled Linear issue becomes a ticket the database accepts', () => {
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl: async () => ({}) });
   const i = { identifier: 'T-9', title: 'Dropped', sortOrder: 1, state: { name: 'Canceled', type: 'canceled' },
@@ -146,55 +113,18 @@ test('a duplicate Linear issue is never ready work', () => {
   assert.equal(t.toTicket(i).intent, 'cancelled');
 });
 
-test('a merge conflict sends the run back to its build step with a rebase instruction, then it finishes', async () => {
+test('a conflict in a runbook with no agent step asks no one and does not stop the ticket', async () => {
   const { createController } = await import('../src/controller.mjs');
+  const { builtins } = await import('../src/steps.mjs');
   const db = open(':memory:');
-  let made = 0, checked = 0;
-  const seen = [];
-  const runbooks = { build: { id: 'build', steps: [
-    { id: 'make', kind: 'agent', index: '/i.md' },
-    { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
-  const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); return true; } };
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
-  db.upsertTicket({ id: 'C-1', source: 's', job: 'build', intent: 'open' });
-  for (let i = 0; i < 3 && db.ticket('C-1').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
-  assert.equal(db.ticket('C-1').stage, 'done');
-  assert.equal(made, 2);
-  assert.match(seen.join(' '), /merge origin\/main into this branch/);
-});
-
-test('failed checks send the run back to its build step with the failing checks named, then it finishes', async () => {
-  const { createController } = await import('../src/controller.mjs');
-  const db = open(':memory:');
-  let made = 0, checked = 0;
-  const seen = [];
-  const runbooks = { build: { id: 'build', steps: [
-    { id: 'make', kind: 'agent', index: '/i.md' },
-    { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
-  const agent = { run: async ({ instructions }) => { made++; seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error('checks failed on pull request 7: gate'), { checksFailed: true }); return true; } };
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
-  db.upsertTicket({ id: 'C-3', source: 's', job: 'build', intent: 'open' });
-  for (let i = 0; i < 3 && db.ticket('C-3').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
-  assert.equal(db.ticket('C-3').stage, 'done');
-  assert.equal(made, 2);
-  assert.match(seen.join(' '), /checks failed on pull request 7: gate/);
-});
-
-test('a conflict with no onConflict and no place to file a fix asks no one, holds the step with an alarm and does not stop the ticket', async () => {
-  const { createController } = await import('../src/controller.mjs');
-  const db = open(':memory:');
-  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'merged' }] } };
-  const waits = { merged: () => { throw Object.assign(new Error('merge conflict on pull request 7'), { conflict: true }); } };
-  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits });
+  const pr = { state: 'open', conflicting: true, checks: { failing: [], pending: [] }, branch: 'b', head: 'h' };
+  const adapters = { github: { slug: 'o/r', findPr: async () => ({ number: 7 }), pr: async () => pr } };
+  const runbooks = { build: { id: 'build', steps: [{ id: 'merged', kind: 'wait', until: 'github.pr.merged' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits: builtins(adapters).waits, adapters });
   db.upsertTicket({ id: 'C-2', source: 's', job: 'build', intent: 'open' });
   await c.tick(); await c.settle();
   assert.equal(db.ticket('C-2').stage, 'waiting');
-  assert.equal(db.openQuestion('C-2'), null, 'a failure of no owner class is never asked');
-  const alarms = db.alarms().filter(x => x.key.startsWith('engine:stuck:C-2:'));
-  assert.equal(alarms.length, 1);
-  assert.match(alarms[0].text, /merge conflict on pull request 7/);
+  assert.equal(db.openQuestion('C-2'), null, 'a conflict is never asked');
 });
 
 test('a repo: label routes the ticket, and steps reach that repository', async () => {
@@ -302,98 +232,6 @@ test('doctor fails the config when a repo path in adapters.repos does not exist'
   assert.doesNotMatch(line.detail, /here/);
 });
 
-test('a build that changes nothing (main already holds the work) ends done, with no pull request', async () => {
-  const { builtins } = await import('../src/steps.mjs');
-  const run = async (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'ls-remote') return 'abc\trefs/heads/of/b-cd4a8a25abc2\n'; // the branch reached the repo
-    if (args.includes('list')) return '[]';
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
-    return '';
-  };
-  const hub = github({ repo: 'o/r', run });
-  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), 'no-change');
-  const { code, waits } = builtins({ github: hub });
-  const outputs = { make: { branch: 'of/b-cd4a8a25abc2' }, push: 'of/b-cd4a8a25abc2', pr: 'no-change' };
-  assert.equal(await code['github.pr.arm']({ ticket: { id: 'T-1' }, outputs, step: {} }), null);
-  assert.equal(await waits['github.pr.merged']({ ticket: { id: 'T-1' }, outputs, step: {} }), true);
-});
-
-test('a repo without auto-merge: arming with pending checks waits, and the merged wait merges once checks pass', async () => {
-  const { MERGE_LATER } = await import('../adapters/github.mjs');
-  const { builtins } = await import('../src/steps.mjs');
-  let checks = 'PENDING', merged = false;
-  const rollup = () => [{ name: 'gate', status: checks === 'PENDING' ? 'IN_PROGRESS' : 'COMPLETED', conclusion: checks === 'PENDING' ? '' : 'SUCCESS' }];
-  const run = async (cmd, args) => {
-    if (args.some(a => a.startsWith('title,state,'))) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', baseRefName: 'main', headRefName: 'b', headRefOid: 'abc', statusCheckRollup: rollup() });
-    if (args.includes('rev-parse')) return 'abc';
-    if (args.includes('merge')) {
-      if (args.includes('--auto')) throw GH.autoOff();
-      merged = true; return '';
-    }
-    if (args.includes('statusCheckRollup') && !args.includes('state,mergeable,mergeStateStatus,statusCheckRollup,url'))
-      return JSON.stringify({ statusCheckRollup: rollup() });
-    if (args.some(a => String(a).includes('/compare/'))) return JSON.stringify({ files: [], commits: [] });
-    if (args.includes('view')) return JSON.stringify({ state: merged ? 'MERGED' : 'OPEN', mergeable: 'MERGEABLE', headRefOid: 'abc', baseRefName: 'main' });
-    return '[]';
-  };
-  const hub = github({ repo: 'o/r', run });
-  assert.equal(await hub.armMerge(7), MERGE_LATER);
-  const { waits } = builtins({ github: hub });
-  const db = open();
-  db.setPr('T-1#1', 7);
-  const ctx = { db, run: 'T-1#1', ticket: { id: 'T-1' }, outputs: { pr: 'https://github.com/o/r/pull/7', arm: MERGE_LATER }, step: {} };
-  assert.equal(await waits['github.pr.merged'](ctx), false);
-  assert.equal(merged, false);
-  checks = 'SUCCESS';
-  assert.equal(await waits['github.pr.merged'](ctx), false); // merges now; the next check sees it merged
-  assert.equal(merged, true);
-  assert.equal(await waits['github.pr.merged'](ctx), true);
-});
-
-test('a repo without auto-merge and without squash: the direct merge uses a method the repo allows', async () => {
-  let used = null;
-  const run = async (cmd, args) => {
-    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (args.includes('rev-parse')) return 'abc';
-    if (args.includes('merge')) {
-      if (args.includes('--auto')) throw GH.autoOffBare();
-      if (args.includes('--squash')) throw GH.squashRefused();
-      used = args.find(a => /^--(rebase|merge)$/.test(a)); return '';
-    }
-    if (args.includes('squashMergeAllowed,rebaseMergeAllowed,mergeCommitAllowed')) return JSON.stringify({ squashMergeAllowed: false, rebaseMergeAllowed: true, mergeCommitAllowed: false });
-    if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
-    return '[]';
-  };
-  await github({ repo: 'o/r', run }).armMerge(7);
-  assert.equal(used, '--rebase');
-});
-
-test('a ruleset refuses squash though the repo flags allow it: arming tries the next method', async () => {
-  let used = null;
-  const run = async (cmd, args) => {
-    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (args.includes('rev-parse')) return 'abc';
-    if (args.includes('merge')) {
-      if (args.includes('--squash')) throw GH.squashRefused();
-      used = args.filter(a => a.startsWith('--') && a !== '--repo').join(' '); return '';
-    }
-    return '[]';
-  };
-  assert.equal(await github({ repo: 'o/r', run }).armMerge(7), 'armed');
-  assert.equal(used, '--auto --rebase --match-head-commit');
-});
-
-test('a conflicting pull request does not fail the arm step; the merged wait sends it back to rebase', async () => {
-  const { MERGE_LATER } = await import('../adapters/github.mjs');
-  const run = async (cmd, args) => {
-    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (args.includes('rev-parse')) return 'abc';
-    if (args.includes('merge')) throw GH.notMergeable();
-    return '[]';
-  };
-  assert.equal(await github({ repo: 'o/r', run }).armMerge(33), MERGE_LATER);
-});
-
 test('Linear write-back: by default a finished ticket moves to Done, a started one to In Progress, and a ticket whose run failed keeps its status with one stop comment', async () => {
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -430,49 +268,11 @@ test('the report step posts a readable line: the result and the pull request, no
   assert.equal(posted, 'Done: Fixed the stale text; 172 tests pass\nPull request: https://github.com/o/r/pull/9');
 });
 
-test('a direct merge that loses a race with another merge waits and tries again, not fails', async () => {
-  const { MERGE_LATER } = await import('../adapters/github.mjs');
-  const run = async (cmd, args) => {
-    if (args.some(a => a.includes('headRefOid'))) return JSON.stringify({ headRefName: 'b', headRefOid: 'abc' });
-    if (args.includes('rev-parse')) return 'abc';
-    if (args.includes('merge')) throw (args.includes('--auto') ? GH.autoOffBare() : GH.baseModified());
-    if (args.includes('statusCheckRollup')) return JSON.stringify({ statusCheckRollup: [{ name: 'gate', status: 'COMPLETED', conclusion: 'SUCCESS' }] });
-    return '[]';
-  };
-  assert.equal(await github({ repo: 'o/r', run }).armMerge(5), MERGE_LATER);
-});
-
 test('the config takes a guard (maxLoad, minFree), which the CLI already reads', async () => {
   const { validate } = await import('../src/schema.mjs');
   const { readFileSync } = await import('node:fs');
   const base = JSON.parse(readFileSync(new URL('../template/outcome-factory.json', import.meta.url), 'utf8'));
   assert.deepEqual(validate('config', { ...base, guard: { maxLoad: 4, minFree: 0.1 } }), []);
-});
-
-test('a branch that never reached the pull request repo is an error, not "no change"', async () => {
-  const { NO_CHANGE } = await import('../adapters/github.mjs');
-  let remote = '';
-  const run = async (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'ls-remote') return remote;
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
-    return '[]';
-  };
-  const hub = github({ repo: 'o/public', run });
-  await assert.rejects(hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), /not in o\/public: the push went elsewhere/);
-  remote = 'abc123\trefs/heads/of/b-cd4a8a25abc2\n';
-  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
-});
-
-test('a branch whose pull request merged and was deleted before the pull request step ran is "no change", not "went elsewhere"', async () => {
-  const { NO_CHANGE } = await import('../adapters/github.mjs');
-  const run = async (cmd, args) => {
-    if (cmd === 'git' && args[0] === 'ls-remote') return '';
-    if (args.includes('create')) throw new Error('gh exited 1: pull request create failed: GraphQL: No commits between main and of/b-cd4a8a25abc2 (createPullRequest)');
-    if (args.includes('merged')) return '[{"number":127}]';
-    return '[]';
-  };
-  const hub = github({ repo: 'o/r', run });
-  assert.equal(await hub.openPr({ branch: 'of/b-cd4a8a25abc2', title: 't', body: 'b' }), NO_CHANGE);
 });
 
 test('doctor fails the config when a repo pushes to another repository than its pull requests open in', async () => {
@@ -520,39 +320,35 @@ test('a failed command keeps the tail of its output, not only its last stderr li
   await assert.rejects(exec('sh', ['-c', 'echo "biome: errors. Push aborted."; echo "error: failed to push" >&2; exit 1']), /Push aborted[\s\S]*failed to push/);
 });
 
-test('the pull request body names no ticket, so the engine writes Done itself after the merge', async () => {
-  const { builtins } = await import('../src/steps.mjs');
-  let body;
-  const { code } = builtins({ github: { openPr: async o => { body = o.body; return 'https://github.com/o/r/pull/1'; } } });
-  await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
-  assert.doesNotMatch(body, /T-7/);
+test('the agent is told to name no ticket in the pull request, so the engine writes Done itself after the merge', () => {
+  assert.match(LAND({ branch: 'b' }), /Name no ticket and nothing private/);
 });
 
-test('a pull request with no branch named opens on the ticket branch of the agent adapter prefix', async () => {
+test('the landing check looks for the pull request on the ticket branch of the agent adapter prefix', async () => {
   const { builtins } = await import('../src/steps.mjs');
   let branch;
-  const { code } = builtins({ agent: { branchPrefix: 'bots/' }, github: { openPr: async o => { branch = o.branch; return 'https://github.com/o/r/pull/1'; } } });
-  await code['github.pr.open']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
+  const { waits } = builtins({ agent: { branchPrefix: 'bots/' }, github: { slug: 'o/r', findPr: async b => { branch = b; return { number: 1 }; }, pr: async () => ({ state: 'merged', checks: {} }) } });
+  await waits['github.pr.merged']({ db: open(), run: 'T-7#1', ticket: { id: 'T-7', title: 't' }, outputs: {}, step: {} });
   assert.equal(branch, branchFor('T-7', 'bots/'));
 });
 
-// The run's pull request is one recorded fact, written by the open step. An agent's result that carries a pull request
-// url of its own never retargets the arm, the checks or the merge.
-test('an agent result naming another pull request never sets the number the merge steps use', async () => {
+// The run's pull request is the one on its branch. An agent's result that carries a pull request url of its own never retargets
+// the check of the landing.
+test('an agent result naming another pull request never sets the number of the run', async () => {
   const { builtins } = await import('../src/steps.mjs');
   const { runJob } = await import('../src/runner.mjs');
   const db = open();
   db.upsertTicket({ id: 'T-9', source: 'test', job: 'build', intent: 'open' });
   db.startRun({ id: 'T-9#1', ticket: 'T-9', job: 'build' });
-  const armed = [];
-  const github = { openPr: async () => 'https://github.com/o/r/pull/1', armMerge: async n => { armed.push(n); return 'armed'; } };
+  const read = [];
+  const github = { slug: 'o/r', findPr: async () => ({ number: 1 }), pr: async n => { read.push(n); return { state: 'merged', checks: {} }; } };
   const agent = { run: async () => ({ status: 'done', result: 'x', url: 'https://github.com/o/r/pull/99' }) };
-  const { code } = builtins({ github });
-  const runbook = { id: 'b', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'open', kind: 'code', run: 'github.pr.open' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }] };
-  const res = await runJob(db, { run: 'T-9#1', runbook, ticket: db.ticket('T-9'), code, adapters: { agent } });
-  assert.equal(res.state, 'done');
+  const { code, waits } = builtins({ github });
+  const runbook = { id: 'b', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'landed', kind: 'wait', until: 'github.pr.merged' }] };
+  const res = await runJob(db, { run: 'T-9#1', runbook, ticket: db.ticket('T-9'), code, waits, adapters: { agent } });
+  assert.equal(res.state, 'done', res.error);
   assert.equal(db.pr('T-9#1'), 1);
-  assert.deepEqual(armed, [1]);
+  assert.deepEqual([...new Set(read)], [1]);
 });
 
 test('a tracker reopen of a ticket the engine finished makes it ready for a new build', async () => {
@@ -629,7 +425,7 @@ test('each step has its own redo limit: refused pushes do not use up the fix tri
   let pushes = 0, checks = 0;
   const adapters = { agent: { run: async () => ({ status: 'done' }) } };
   const code = { push: async () => { if (++pushes <= 2) throw new Error('git exited 1: hook refused'); return 'b'; } };
-  const waits = { merged: () => { if (++checks <= 2) throw Object.assign(new Error('checks failed on pull request 1: gate'), { checksFailed: true }); return true; } };
+  const waits = { merged: () => { if (++checks <= 2) throw Object.assign(new Error('checks failed on pull request 1: gate'), { landing: 'red', sendBack: 'Fix the checks.', checksFailed: true, kind: 'checks-failed' }); return true; } };
   const args = { run: 'r9', runbook, ticket: db.ticket('T-9'), code, waits, adapters };
   let res;
   for (let i = 0; i < 8; i++) { res = await runJob(db, args); if (res.state !== 'waiting') break; }
@@ -669,25 +465,7 @@ test('a failed command keeps its failure lines even when a long passing tail fol
   await assert.rejects(exec('sh', ['-c', script]), e => /not ok 3 - parses a quoted path/.test(e.message) && /case-300/.test(e.message));
 });
 
-test('the redo after failed checks names the failing tests and leaves the full suite to CI; a conflict does too', async () => {
-  const { createController } = await import('../src/controller.mjs');
-  for (const conflict of [false, true]) {
-    const db = open(':memory:');
-    let checked = 0;
-    const seen = [];
-    const runbooks = { build: { id: 'build', steps: [
-      { id: 'make', kind: 'agent', index: '/i.md' },
-      { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] } };
-    const agent = { run: async ({ instructions }) => { seen.push(...instructions); return { status: 'done', result: 'ok' }; } };
-    const waits = { merged: () => { if (++checked === 1) throw Object.assign(new Error(conflict ? 'merge conflict on pull request 7' : 'checks failed on pull request 7: gate'), conflict ? { conflict: true } : { checksFailed: true, failedTests: [{ name: 'the kernel imports only leaves', file: 'tests/import-graph.test.mjs' }] }); return true; } };
-    const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, waits, adapters: { agent } });
-    db.upsertTicket({ id: 'C-9', source: 's', job: 'build', intent: 'open' });
-    for (let i = 0; i < 3 && db.ticket('C-9').stage !== 'done'; i++) { await c.tick(); await c.settle(); }
-    const text = seen.join(' ');
-    // A fix round on a developer machine runs at most the failing tests and the tests of the files it changes: CI runs the rest.
-    assert.match(text, /Never run the full test command, a whole test folder or the whole suite: CI runs it on the push/);
-    assert.doesNotMatch(text, /Then run the repository's full test command/);
-    if (!conflict) { assert.match(text, /"the kernel imports only leaves" \(tests\/import-graph\.test\.mjs\)/); assert.match(text, /do not report done while one of them fails/i); }
-    else assert.doesNotMatch(text, /run only the test files/);
-  }
+test('the agent that fixes a red check is told to run only the tests of the files it changed', () => {
+  // A fix round on a developer machine never runs the whole suite: CI runs it on the push.
+  assert.match(LAND({ branch: 'b' }), /run only the test files of the files you changed/);
 });
