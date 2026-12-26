@@ -1748,6 +1748,9 @@ test('slots check --unnamed does not count a step sent before the first try was 
   db.recordInputs('T-1#1', 'old', { prompt: 'p' });
   t += 3_600_000; // the release: tries are written from here
   sheetsFor(db, ['engine Mac']);
+  db.recordInputs('T-1#1', 'first', { prompt: 'p' });
+  db.tryOpen({ run: 'T-1#1', step: 'first', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
+  t += 1000;
   db.recordInputs('T-1#1', 'new', { prompt: 'p' });
   assert.equal(checkUnnamed(db), 1, 'a step sent after the first try with no try counts');
   db.tryOpen({ run: 'T-1#1', step: 'new', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
