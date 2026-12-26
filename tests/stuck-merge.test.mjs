@@ -205,3 +205,12 @@ test('a pull request that is behind while its checks still run is not updated, s
   assert.equal(n, 0, 'no update while the checks run');
   assert.equal(s.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 0);
 });
+
+test('a behind pull request whose checks have not started yet on a new head is not updated again at once', async () => {
+  let head = 'h0', n = 0;
+  const pr = { state: 'open', conflicting: false, behind: true, checks: { failing: [], pending: [], missing: ['gate'], cancelled: [] }, branch: 'b' };
+  const s = setup({}, 'unused', { pr: async () => ({ ...pr, head }), updateBranch: async () => { n++; } });
+  for (let i = 0; i < 10; i++) { head = `h${i}`; await s.look('armed'); s.later(1); }
+  assert.equal(n, 0, 'no update while no check has started on a head under 5 minutes old');
+  assert.equal(s.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 0);
+});

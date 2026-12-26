@@ -573,6 +573,9 @@ export function builtins(adapters, rules = {}) {
         // Checks still run on this head: an update would start them again and, with main moving every few minutes, they would never end.
         // They finish first; a green one that is behind then merges in a group (src/merge-group.mjs) or is brought up to date.
         if (checks.pending.length) { ctx.said.on = 'checks'; ctx.soon = soonest([deadline(`hour:${run}:${head}`, MERGE_ALARM_MINUTES)]); hourAlarm(`checks still pending: ${checks.pending.join(', ')}`); return false; }
+        // A head just made by an update has no check entries yet: a required check not started is in `missing`, not `pending`. An update now would
+        // start nothing new and only give the pull request another head, so it waits the 5 minutes a check has to start (the restart below).
+        if (checks.missing?.length && !past(`nostart:${run}:${head}`, 5)) { ctx.said.on = 'checks'; ctx.soon = soonest([dueAt(`nostart:${run}:${head}`)]); return false; }
         // One pull request of the repository has the turn to be brought up to date: the others wait for it (src/merge-turn.mjs).
         const turn = mergeTurn(db, run, ticket);
         if (!turn.mine) { ctx.said = { pr: n, on: 'turn', ahead: turn.ahead }; return false; }
