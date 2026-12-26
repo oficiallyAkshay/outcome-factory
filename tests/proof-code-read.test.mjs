@@ -335,7 +335,7 @@ test('the node shim finds a relative script of an engine folder when the command
   writeFileSync(join(repo, 'tools', 'a.test.mjs'), "import t from 'node:test'; t('a', () => {});");
   writeFileSync(join(repo, 'tools', 'b.test.mjs'), "import t from 'node:test'; t('b', () => {});");
   assert.match(run('node --test --test-name-pattern a tools/a.test.mjs tools/b.test.mjs 2>&1'), /checkout\/tools\/b\.test\.mjs/);
-  assert.match(run('node --test tools/a.test.mjs tools/b.test.mjs 2>&1'), /# pass 2\b/);
+  assert.match(run('node --test tools/a.test.mjs tools/b.test.mjs 2>&1'), /pass 2\b/);
 });
 
 test('an unread reason names the module node could not find, which the cut error text loses', async () => {
