@@ -6,9 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec as run, stateFolder, validAddress, JOB_ID_RE } from './lib.mjs';
+import { writeGuards } from './outgoing.mjs';
 import { REPO_CHECK_REFUSED } from './prepush.mjs';
 
 const PREPUSH = fileURLToPath(new URL('./prepush.mjs', import.meta.url));
+const OUT_GUARD = fileURLToPath(new URL('./out-guard.mjs', import.meta.url));
 const SCREEN = fileURLToPath(new URL('./screen.mjs', import.meta.url));
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 // What git says when GitHub does not let the token read a repository. GitHub gives the same answer for one that does not exist.
@@ -179,6 +181,10 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			stateFolder(hookDir);
 			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings].map(quote).join(' ');
 			fs.writeFileSync(path.join(hookDir, 'pre-push'), `#!/bin/sh\nexec ${args} "$@"\n`, { mode: 0o700 });
+			// The job's git and gh (outgoing.mjs), first on its PATH. The receiver's own push at the end does not need them.
+			const bin = path.join(hookDir, 'bin'), guardFile = path.join(bin, 'settings.json');
+			writeGuards(bin, { script: OUT_GUARD, args: [guardFile], env });
+			fs.writeFileSync(guardFile, JSON.stringify({ hooks: hookDir, common: clone, url, branch, screen, list: listFile ?? '', settings: screenSettings, path: env.PATH }), { mode: 0o600 });
 			const wiring = { ...hookEnv(hookDir), ...(env.CARGO_TARGET_DIR ? { CARGO_TARGET_DIR: path.join(env.CARGO_TARGET_DIR, key) } : {}) };
 			step('the checkout is ready');
 			const brief = PROTECTED.has(branch)
@@ -203,7 +209,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 					live.delete(jobId);
 				}
 			};
-			return { dir, env: wiring, brief, finish };
+			return { dir, env: { ...wiring, PATH: [bin, env.PATH].filter(Boolean).join(path.delimiter) }, brief, finish };
 		} catch (e) {
 			return await fail({ error: `the checkout could not be made: ${tail(e?.message)}` });
 		}

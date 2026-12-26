@@ -78,7 +78,7 @@ test('what an agent says of a yes is none: only his stored answer counts', async
 });
 
 test('a step on another machine, where no guard reads the push, asks him before its pull request', async () => {
-  const w = world([({ git, put }) => { put({ 'deploy/app.conf': 'a = 1\n' }); git('push', '--no-verify', 'origin', `HEAD:refs/heads/${BRANCH}`); }], { far: true });
+  const w = world([({ git, put }) => { put({ 'deploy/app.conf': 'a = 1\n' }); w.sh('push', '--no-verify', 'origin', `${git('rev-parse', 'HEAD')}:refs/heads/${BRANCH}`); }], { far: true });
   assert.equal((await w.go()).asked, 1);
 });
 
