@@ -9,6 +9,18 @@ import { fileURLToPath } from 'node:url';
 export const SIDE_JOBS = new Set(['filing', 'report', 'posthog-watch', 'proof-check']); // an outcome's side work: it runs here and holds no cell (src/place.mjs)
 
 export const CELL_CLIENT = fileURLToPath(new URL('../cell/client.mjs', import.meta.url)); // the command of the cells from the image
+// A repository's GitHub address (adapters.repos.<name>.github) in the form a job carries it, or null for none and for any other form.
+const ADDRESS_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
+export const addressOf = github => (typeof github === 'string' && ADDRESS_RE.test(github) && !/\/\.{1,2}$|\.git$/i.test(github) ? github : null);
+// Does this job command take `--address <owner/name>`? Only the cell client does (cell/client.mjs, run by itself or by node); any other
+// command would refuse the option, so it never gets one.
+export function takesAddress(cmd) {
+  const [first = '', ...more] = (cmd ?? []).map(String);
+  const script = /(?:^|[\\/])node(?:\.exe)?$/.test(first) ? more.find(a => !a.startsWith('-')) ?? '' : first;
+  return /(?:^|[\\/])cell[\\/]client\.mjs$/.test(script);
+}
+// The job command of the calls about a cell, from the settings: burst.cmd, else the client of this package for cells from the image, else the remote command.
+export const cellCmd = (burst, remoteCmd) => burst?.cmd ?? (burst?.railway?.image ? [process.execPath, CELL_CLIENT] : remoteCmd);
 export const CELL = 'burst:cell:'; // burst:cell:<id>: one Railway cell (adapters/agent/railway.mjs)
 export const LIMIT = 'cells:limit:'; // cells:limit:remote|burst: the owner's limit from the app (src/place.mjs limitOf)
 export const WANT = 'burst:want'; // the tickets that waited for a burst cell on the last tick (src/controller.mjs)

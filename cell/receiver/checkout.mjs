@@ -1,16 +1,18 @@
-// The checkouts of a cell. A cell starts with no clones: a repository's bare clone is made on the first job that names it, and each
+// The checkouts of a cell. A cell starts with no clones: a repository's bare clone is made on the first job that gives its address
+// (owner/name). Clones, locks and build folders go by the whole address, never by a short name. Each
 // job works in a fresh detached worktree of its branch, under a pre-push hook (prepush.mjs) it cannot lose by accident. Credentials
 // come from git's own credential helper: no token is ever in a URL or an argument.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec as run, stateFolder, JOB_ID_RE } from './lib.mjs';
+import { exec as run, stateFolder, validAddress, JOB_ID_RE } from './lib.mjs';
 import { REPO_CHECK_REFUSED } from './prepush.mjs';
 
 const PREPUSH = fileURLToPath(new URL('./prepush.mjs', import.meta.url));
 const SCREEN = fileURLToPath(new URL('./screen.mjs', import.meta.url));
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
-const SLUG_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]*\/[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+// What git says when GitHub does not let the token read a repository. GitHub gives the same answer for one that does not exist.
+const NOT_READABLE_RE = /repository not found|repository '[^']*' not found|could not read Username|authentication failed|returned error: 40[13]/i;
 const PROTECTED = new Set(['main', 'master']);
 export const WIP_SUBJECT = 'wip: edits the stopped job had not committed';
 export const PATCH_MAX = 256 * 1024;
@@ -18,14 +20,16 @@ export const PATCH_MAX = 256 * 1024;
 const quote = s => `'${String(s).replaceAll("'", "'\\''")}'`;
 const tail = text => String(text ?? '').replace(/\/\/[^/\s@]+@/g, '//').split('\n').map(l => l.trim()).filter(Boolean).slice(-4).join(' ').slice(-400);
 
-export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, urlFor = slug => `https://github.com/${slug}.git`, timeoutMs = 600_000 }) {
-	const map = JSON.parse(env.CELL_REPOS || '{}');
-	const clones = path.join(root, 'clones');
+export function createCheckouts({ root, env = process.env, exec = run, stateDir = root, screen = SCREEN, screenSettings = '', urlFor = address => `https://github.com/${address}.git`, timeoutMs = 600_000 }) {
+	// Not `clones`, where an older cell kept its clones by short name.
+	const clones = path.join(root, 'clones-by-address');
 	const trees = path.join(root, 'worktrees');
 	const hooks = path.join(stateDir, 'hooks');
 	const live = new Set();
 	const locks = new Map();
+	const urls = new Map(); // key -> one url: jobs that write one address in two cases share a clone, so they share its origin
 	const gitEnv = { ...env, GIT_TERMINAL_PROMPT: '0' };
+	const readEnv = { ...gitEnv, LC_ALL: 'C' }; // git's own words, for NOT_READABLE_RE
 	// The receiver's own git runs fire no hook: a job can write into the clone's hooks and config.
 	const git = (cwd, args, extra = {}) => exec('git', ['-C', cwd, '-c', 'core.hooksPath=/dev/null', ...args], { env: gitEnv, timeoutMs, ...extra });
 	const out = async (cwd, args) => { const r = await git(cwd, args); return r.code === 0 ? String(r.stdout).trim() : null; };
@@ -34,24 +38,28 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		locks.set(name, next.catch(() => {}));
 		return next;
 	};
-	const cloneOf = name => path.join(clones, `${encodeURIComponent(name)}.git`);
-	const fetchBranch = (dir, branch) => git(dir, ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`]);
+	const keyOf = address => encodeURIComponent(address.toLowerCase());
+	const cloneOf = key => path.join(clones, `${key}.git`);
+	const fetchBranch = (dir, branch) => git(dir, ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { env: readEnv });
+	const refusal = (address, stderr, otherwise) => NOT_READABLE_RE.test(String(stderr))
+		? { code: 'repo-not-readable', error: `the GitHub token of this machine cannot read the repository ${address}, or there is no such repository` }
+		: { error: `${otherwise}: ${tail(stderr)}` };
 	// A job's worktree shares the clone's config, so the origin is set back before the receiver uses it.
 	const pin = async (dir, url) => {
 		await git(dir, ['config', '--unset-all', 'remote.origin.pushurl']);
 		return (await git(dir, ['config', '--replace-all', 'remote.origin.url', url])).code === 0;
 	};
 
-	async function ensureClone(name, url) {
-		const dir = cloneOf(name);
+	async function ensureClone(key, url) {
+		const dir = cloneOf(key);
 		if (fs.existsSync(path.join(dir, 'HEAD')) && await pin(dir, url)) return { dir };
 		fs.rmSync(dir, { recursive: true, force: true });
 		stateFolder(clones);
 		// Made in a side folder and moved in whole, so a stopped clone never looks like a clone.
 		const side = `${dir}.cloning-${process.pid}`;
 		fs.rmSync(side, { recursive: true, force: true });
-		const r = await exec('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--bare', '--quiet', url, side], { env: gitEnv, timeoutMs });
-		if (r.code !== 0) { fs.rmSync(side, { recursive: true, force: true }); return { error: tail(r.stderr) }; }
+		const r = await exec('git', ['-c', 'core.hooksPath=/dev/null', 'clone', '--bare', '--quiet', url, side], { env: readEnv, timeoutMs });
+		if (r.code !== 0) { fs.rmSync(side, { recursive: true, force: true }); return { stderr: r.stderr || (r.timedOut ? 'git clone hit the time limit' : '') }; }
 		fs.renameSync(side, dir);
 		return { dir };
 	}
@@ -100,9 +108,10 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 	async function pushLeft(job, extra) {
 		let { start } = job;
 		const head = await out(job.dir, ['rev-parse', 'HEAD']);
-		if (!head || head === start) return {};
+		if (!head) return { unsaved: 'the last commit of the checkout could not be read' };
+		if (head === start) return {};
 		const pinned = () => pin(job.clone, job.url);
-		const fetchTip = () => locked(job.repo, async () => await pinned() && (await fetchBranch(job.clone, job.branch)).code === 0 ? out(job.clone, ['rev-parse', `refs/remotes/origin/${job.branch}`]) : null);
+		const fetchTip = () => locked(job.key, async () => await pinned() && (await fetchBranch(job.clone, job.branch)).code === 0 ? out(job.clone, ['rev-parse', `refs/remotes/origin/${job.branch}`]) : null);
 		const holds = async ref => (await git(job.dir, ['merge-base', '--is-ancestor', 'HEAD', ref])).code === 0;
 		let tip = await fetchTip();
 		// Already on the branch, or no commit of its own beside the default branch.
@@ -122,7 +131,11 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 			start = tip;
 			pushed = await push();
 		}
-		if (pushed.code === 0) return { note: `the receiver pushed the job's commits to ${job.branch}` };
+		if (pushed.code === 0) {
+			// The commit origin took: a replay on a moved branch gave it a new id.
+			const saved = await out(job.dir, ['rev-parse', 'HEAD']);
+			return { note: `the receiver pushed the job's commits to ${job.branch}`, ...(saved ? { saved } : { unsaved: 'the id of the pushed commit could not be read' }) };
+		}
 		const why = tail(pushed.stderr) || (pushed.timedOut ? 'git push hit the time limit' : `git push exited ${pushed.code ?? 'without a code'}`);
 		return handBack(job, start, why, String(pushed.stderr).includes(REPO_CHECK_REFUSED));
 	}
@@ -134,58 +147,65 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		if (clone) await git(clone, ['worktree', 'prune']);
 	}
 
-	async function prepare({ jobId, repo, branch, listFile, step = () => {} }) {
-		if (!Object.hasOwn(map, repo)) return { code: 'repo-not-listed', error: `repo must be one of ${Object.keys(map).join(', ') || '(none)'}` };
+	async function prepare({ jobId, address, branch, listFile, step = () => {} }) {
+		if (!validAddress(address)) return { error: 'the repository must be given as owner/name' };
 		if (!JOB_ID_RE.test(jobId ?? '')) return { error: 'jobId must be 12 lower-case hex characters' };
 		if (!(typeof branch === 'string' && BRANCH_RE.test(branch) && !branch.includes('..'))) return { error: 'branch must be a branch name' };
-		if (!SLUG_RE.test(map[repo])) return { error: `the repository ${repo} is not listed as owner/name` };
 		if (live.has(jobId)) return { error: 'this job already has a checkout' };
-		const url = urlFor(map[repo]);
+		const key = keyOf(address);
+		if (!urls.has(key)) urls.set(key, urlFor(address));
+		const url = urls.get(key);
 		const dir = path.join(trees, jobId);
 		const hookDir = path.join(hooks, jobId);
 		live.add(jobId);
 		let clone = null;
-		const fail = async error => { await locked(repo, () => remove(clone, dir, hookDir)); live.delete(jobId); return { error }; };
+		const fail = async refused => { await locked(key, () => remove(clone, dir, hookDir)); live.delete(jobId); return refused; };
 		try {
-			const failed = await locked(repo, async () => {
-				step(`fetching branch ${branch} of ${repo}`);
-				const made = await ensureClone(repo, url);
-				if (made.error !== undefined) return `the repository ${repo} could not be cloned: ${made.error}`;
+			const failed = await locked(key, async () => {
+				step(`fetching branch ${branch} of ${address}`);
+				const made = await ensureClone(key, url);
+				if (made.stderr !== undefined) return refusal(address, made.stderr, `the repository ${address} could not be cloned`);
 				clone = made.dir;
 				const got = await fetchBranch(clone, branch);
-				if (got.code !== 0) return `branch ${branch} could not be fetched from ${repo}: ${tail(got.stderr)}`;
+				if (got.code !== 0) return refusal(address, got.stderr, `branch ${branch} could not be fetched from ${address}`);
 				await baseRef(clone);
 				stateFolder(trees);
 				const added = await git(clone, ['worktree', 'add', '--detach', dir, `refs/remotes/origin/${branch}`]);
-				return added.code === 0 ? null : `a worktree of ${repo} could not be made: ${tail(added.stderr)}`;
+				return added.code === 0 ? null : { error: `a worktree of ${address} could not be made: ${tail(added.stderr)}` };
 			});
 			if (failed) return await fail(failed);
 			const start = await out(dir, ['rev-parse', 'HEAD']);
 			stateFolder(hooks);
 			stateFolder(hookDir);
-			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? ''].map(quote).join(' ');
+			const args = [process.execPath, PREPUSH, branch, url, screen, listFile ?? '', screenSettings].map(quote).join(' ');
 			fs.writeFileSync(path.join(hookDir, 'pre-push'), `#!/bin/sh\nexec ${args} "$@"\n`, { mode: 0o700 });
-			const wiring = hookEnv(hookDir);
+			const wiring = { ...hookEnv(hookDir), ...(env.CARGO_TARGET_DIR ? { CARGO_TARGET_DIR: path.join(env.CARGO_TARGET_DIR, key) } : {}) };
 			step('the checkout is ready');
 			const brief = PROTECTED.has(branch)
 				? `Branch: ${branch}, which is read-only: every push is refused.\nWork path: ${dir}. Do all work there.\n\n`
 				: `Push branch: ${branch}. This is the only branch you may push; push with \`git push origin HEAD:${branch}\`.\nWork path: ${dir}. Do all work there.\n\n`;
+			// The answer says what happened to the work: `saved` (the full commit, only when origin took it), `saved: null` with
+			// `nothing: true` when there was nothing to save, or `saved: null` with `unsaved`, the reason.
 			// `keys`: what the job itself was given (a push may need them). The hook entries go last, so keys cannot replace them.
 			const finish = async ({ stopped = false, keys = {} } = {}) => {
-				const job = { id: jobId, repo, branch, url, clone, dir, start, env: wiring };
+				const job = { id: jobId, key, branch, url, clone, dir, start, env: wiring };
 				try {
-					const unsaved = stopped ? await saveEdits(dir) : null;
-					const result = await pushLeft(job, keys);
-					const note = [unsaved, result.note].filter(Boolean).join('; ');
-					return { ...result, ...(note ? { note } : {}) };
+					const failed = stopped ? await saveEdits(dir) : null;
+					// A job that ended by itself keeps only its commits.
+					const edits = stopped ? '' : await out(dir, ['status', '--porcelain']);
+					const left = edits === null ? 'the edits of the checkout could not be read' : edits ? 'the job ended by itself and left edits it had not committed; they are not kept' : null;
+					const { saved, unsaved, ...result } = await pushLeft(job, keys);
+					const note = [failed, result.note].filter(Boolean).join('; ');
+					const why = [failed, left, unsaved, result.pushRefused && result.note].filter(Boolean).join('; ');
+					return { ...result, ...(note ? { note } : {}), ...(why ? { saved: null, unsaved: why } : saved ? { saved } : { saved: null, nothing: true }) };
 				} finally {
-					await locked(repo, async () => { await pin(clone, url); await remove(clone, dir, hookDir); });
+					await locked(key, async () => { await pin(clone, url); await remove(clone, dir, hookDir); });
 					live.delete(jobId);
 				}
 			};
 			return { dir, env: wiring, brief, finish };
 		} catch (e) {
-			return await fail(`the checkout could not be made: ${tail(e?.message)}`);
+			return await fail({ error: `the checkout could not be made: ${tail(e?.message)}` });
 		}
 	}
 
@@ -203,5 +223,5 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		}
 	}
 
-	return { prepare, names: () => Object.keys(map), sweep };
+	return { prepare, sweep };
 }

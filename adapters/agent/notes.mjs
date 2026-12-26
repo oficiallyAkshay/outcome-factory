@@ -8,6 +8,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { inRunFolder } from '../../src/documents.mjs';
+import { fenced } from './fence.mjs';
 import { PACK_MAX } from './pack.mjs';
 
 // Does a commit of the checkout hold the file with exactly this content? Then the file is the repository's, not a note of the run.
@@ -70,5 +71,5 @@ export const packedText = (files, left = []) => {
 
 export const notesText = (files, left = []) => (files.length ? '\nThe notes of the run that stopped before this one are below, each under the path it had in its checkout. They are not in your checkout: ' +
   'write one at its path only if you need it, and never commit a file of .proof/ or .report/.\n' +
-  files.map(f => `\n=== note ${f.name} ===\n${f.text.replace(/\n$/, '')}\n=== end of ${f.name} ===\n`).join('') : '') +
+  files.map(f => `\n=== note ${f.name} ===\n${fenced(f.text)}\n=== end of ${f.name} ===\n`).join('') : '') +
   leftText(left);

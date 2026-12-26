@@ -17,9 +17,9 @@ import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, m
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { stayHere, placeOf } from '../adapters/agent/cells.mjs';
+import { stayHere } from '../adapters/agent/cells.mjs';
 import { keyless } from './stage.mjs';
-import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR, MAC_BACK } from './seen-build.mjs';
+import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, filedBefore, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
@@ -181,12 +181,6 @@ async function seenRead(c) {
   return GO;
 }
 const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave;
-
-// A Linux cell cannot build or open a Mac app: the step runs again on a Mac (a local cell), from the commits on its branch.
-function seenMac(c) {
-  if (!seenLacks(c) || !String(placeOf(c.db, c.run) ?? '').startsWith('burst:') || !c.seen.ask.files.some(f => /\.swift$/i.test(f))) return GO;
-  return back(`seen-mac:${c.at}`, MAC_BACK(c.seen.lacks, c.seen.ask.files), { sent: () => stayHere(c.db, c.run, 'its step needs a Mac app the cells lack') });
-}
 
 // A build that lacks its pictures is sent back until SEEN_TRIES are used (the last is a fresh try that does only this, and on this
 // machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
@@ -513,7 +507,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenMac, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneFile,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, buildFindings];
 
