@@ -99,8 +99,9 @@ export function repoKeysAlarm(db, far, repoKeys) {
 // A repos name of a sent sheet that remoteSlots.repos leaves out is left out of the stored sheet. That is the owner's choice of which
 // repositories a burst machine takes, so it is no fault and raises no alarm. The alarm the older code raised is cleared when seen.
 const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}`);
-// An alarm of a machine that is gone (a cell that was stopped) is never asked again, so it is swept at every ask.
-const sweepNamesAlarms = db => { for (const a of db.alarms?.() ?? []) if (a.key?.startsWith('sheet-names:') && a.count > 0) db.clearAlarm(a.key); };
+// An alarm of a machine that is gone (a cell that was stopped) is never asked again, so its row is dropped at every ask. A clear would
+// count as a recovery, and many of them file a fix ticket for a cause that no longer exists.
+const sweepNamesAlarms = db => db.dropAlarms?.('sheet-names:');
 
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.

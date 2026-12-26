@@ -181,3 +181,12 @@ test('an old sheet-names alarm of a machine that is gone is cleared at the next 
   await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
   assert.equal(db.alarms().filter(a => a.key.startsWith('sheet-names:') && a.count > 0).length, 0);
 });
+
+test('sweeping old sheet-names alarms records no recovery, so the alarm pass files no fix ticket for them', async () => {
+  const db = mk(), c = ctx();
+  for (let i = 0; i < 5; i++) db.alarm({ key: `sheet-names:cell:old-${i}`, text: 'old' });
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
+  const rows = db.alarmRows().filter(r => r.key.startsWith('sheet-names:'));
+  const recovered = rows.reduce((n, r) => n + JSON.parse(r.recovered_at ?? '[]').length, 0);
+  assert.equal(recovered, 0);
+});
