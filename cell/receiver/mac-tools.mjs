@@ -1,16 +1,16 @@
 // The tools of a cell on a Mac. The listed ones are the cell's own copies under <root>/tools/<name>/<version>, never the
-// machine's: a folder appears there only after its check passed, so a failed install leaves what was there. node, git, gh, gcc
-// and rust are the machine's: a missing or older one is reported, never installed. Every program goes through `run`.
+// machine's: a folder appears there only after its check passed, so a failed install leaves what was there. node, git, gh and
+// gcc are the machine's: a missing or older one is reported, never installed. Every program goes through `run`.
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const OWN = ['claudeCode', 'playwright', 'gitleaks', 'spillproof', 'poolshark'];
+const OWN = ['rust', 'claudeCode', 'playwright', 'gitleaks', 'spillproof', 'poolshark'];
 const DIR = { claudeCode: 'claude-code' };
 const MINUTES = 60_000;
 
 /** The listed tools as { key, name, version }. */
-export const ownTools = list => OWN.filter(k => list[k]).map(key => ({ key, name: DIR[key] ?? key, version: String(list[key].commit ?? list[key].version ?? list[key]) }));
+export const ownTools = list => OWN.filter(k => list[k] && (k !== 'rust' || list.rustup?.darwin)).map(key => ({ key, name: DIR[key] ?? key, version: String(list[key].commit ?? list[key].version ?? list[key]) }));
 const folder = (root, t) => path.join(root, 'tools', t.name, t.version);
 export const installed = (root, t) => fs.existsSync(path.join(folder(root, t), '.ok'));
 
@@ -42,6 +42,7 @@ export function toolPaths(root, list) {
 		if (!installed(root, t)) continue;
 		const dir = folder(root, t);
 		if (t.key === 'claudeCode') out.claude = path.join(dir, 'node_modules', '.bin', 'claude');
+		if (t.key === 'rust') Object.assign(out, { rustup: path.join(dir, 'rustup'), rustBin: path.dirname(findFile(path.join(dir, 'rustup', 'toolchains'), 'cargo') ?? dir) });
 		if (t.key === 'gitleaks') out.gitleaks = path.join(dir, 'gitleaks');
 		if (t.key === 'poolshark') out.poolshark = binOf(dir, 'poolshark');
 		if (t.key === 'spillproof') out.spillproof = binOf(dir, 'spillproof');
@@ -69,6 +70,17 @@ async function build(t, dir, { root, list, run, env, node, arch, toolRepos }) {
 		const shell = findFile(e.PLAYWRIGHT_BROWSERS_PATH, 'chrome-headless-shell');
 		if (!shell) throw new Error('the headless browser is not there');
 		await must(run, shell, ['--version'], { env: e, timeoutMs: MINUTES });
+	} else if (t.key === 'rust') {
+		const file = path.join(dir, 'rustup-init'), triple = { arm64: 'aarch64', x64: 'x86_64' }[arch];
+		const e = { ...own, RUSTUP_HOME: path.join(dir, 'rustup'), CARGO_HOME: path.join(dir, 'cargo'), RUSTUP_INIT_SKIP_PATH_CHECK: 'yes' };
+		await must(run, 'curl', ['-fsSL', '-o', file, `https://static.rust-lang.org/rustup/archive/${list.rustup.version}/${triple}-apple-darwin/rustup-init`], { env: own });
+		if (createHash('sha256').update(fs.readFileSync(file)).digest('hex') !== list.rustup.darwin[arch]) throw new Error('the download does not match its sha256');
+		fs.chmodSync(file, 0o700);
+		await must(run, file, ['-y', '--no-modify-path', '--profile', 'minimal', '--default-toolchain', t.version, '-c', 'clippy', '-c', 'rustfmt'], { env: e });
+		fs.rmSync(file);
+		const cargo = findFile(path.join(dir, 'rustup', 'toolchains'), 'cargo');
+		if (!cargo) throw new Error('cargo is not there');
+		await version(cargo, [], e);
 	} else if (t.key === 'gitleaks') {
 		const want = list.gitleaks.darwin?.[arch];
 		if (!want) throw new Error(`the list has no sha256 for darwin ${arch}`);
@@ -85,7 +97,7 @@ async function build(t, dir, { root, list, run, env, node, arch, toolRepos }) {
 		await must(run, 'git', ['-C', dir, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, t.version], { env: own });
 		await must(run, 'git', ['-C', dir, 'checkout', '-q', '--detach', 'FETCH_HEAD'], { env: own });
 		if ((await must(run, 'git', ['-C', dir, 'rev-parse', 'HEAD'], { env: own })).trim() !== t.version) throw new Error('the checkout is not the listed commit');
-		await must(run, node, [binOf(dir, t.key), '--version'], { env: own, timeoutMs: MINUTES });
+		await must(run, node, [binOf(dir, t.key), t.key === 'spillproof' ? '--help' : '--version'], { env: own, timeoutMs: MINUTES }); // spillproof has no --version
 	}
 }
 
@@ -122,7 +134,7 @@ export async function machineReport({ list, run, env }) {
 	const ask = async (cmd, args) => run(cmd, args, { env, timeoutMs: 15_000 });
 	const developer = (await ask('xcode-select', ['-p'])).code === 0;
 	if (!developer) out.push('git and gcc: the command line tools are not installed');
-	for (const [cmd, want] of [['node', list.node], ['cargo', list.rust], ['rustfmt'], ['gh'], ['cswap'], ...(developer ? [['git'], ['gcc']] : [])]) {
+	for (const [cmd, want] of [['node', list.node], ...(ownTools(list).some(t => t.key === 'rust') ? [] : [['cargo', list.rust], ['rustfmt']]), ['gh'], ['cswap'], ...(developer ? [['git'], ['gcc']] : [])]) {
 		const r = await ask(cmd, ['--version']);
 		const got = String(r.stdout ?? '').match(/\d+\.\d+(?:\.\d+)?/)?.[0];
 		if (r.code !== 0) out.push(`${cmd} is missing`);

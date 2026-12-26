@@ -24,7 +24,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { guardedReader, mask, remember } from '../../src/secrets.mjs';
-import { burstOf } from '../../src/burst.mjs';
+import { burstOf, CELL_CLIENT } from '../../src/burst.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
@@ -91,7 +91,8 @@ export function remoteOf(r) {
 
 // The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
 // remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
-// CELL_TOKEN. With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+// CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
+// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
 const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
 async function keychainToken({ service, account }, run) {
   // A failed read gives its command's words only, never its output.
@@ -104,13 +105,14 @@ async function keychainToken({ service, account }, run) {
 }
 export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
   let set;
-  return async far => {
+  return async (far, ref_ = null) => {
     set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
     const ref = set.railway?.cellToken;
-    if (!set.cmd && !ref) return { cmd: far.cmd, env: process.env, own: false };
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
     let token = ref && CELL_TOKENS.get(burst);
     if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));
-    return { cmd: set.cmd ?? far.cmd, env: { ...process.env, ...(token && { CELL_TOKEN: token }) }, own: !!set.cmd };
+    return { cmd: kind === 'image' ? [process.execPath, CELL_CLIENT] : set.cmd ?? far.cmd, env: { ...process.env, ...(token && { CELL_TOKEN: token }) }, own: kind === 'image' || !!set.cmd };
   };
 }
 
