@@ -25,9 +25,8 @@ import { keptFacts } from './kept-facts.mjs';
 import { nameKernel } from './github-process.mjs'; // loading it also gives the adapter its kernel maker
 import { createKernelClient, socketPathFor, SOCKET_ENV } from './github-kernel-socket.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
-import { BOARD_NAME, BOARD_EMAIL, branchFor } from '../adapters/agent/worktree.mjs';
-import { recordFolded } from '../adapters/agent/fold-saved.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 import { mask, scrub, opReader, grantOf, onLimit } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
 import { runTree } from '../adapters/exec.mjs';
@@ -227,7 +226,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [] } = {
   const listed = publicWords(screen, () => [adapters.github, ...(adapters.githubs ?? [])], names);
   const say = async (ticket, texts) => gate(ticket, screenText(texts, await listed()));
   const wrap = (obj, fns) => obj && { ...obj, ...Object.fromEntries(Object.keys(fns).filter(k => obj[k]).map(k => [k, (...a) => fns[k](obj[k].bind(obj), ...a)])) };
-  // The stops of a push or an open pull request: its branch name, then each commit it adds to its base. commit: its head, read first.
+  // The stops of a push or of an open pull request's head: its branch name, then each commit it adds to its base. commit: its head, read first.
   const stopsOf = async (g, a, commit) => {
     const words = await closed(g) ? [] : await listed(), stops = screenText({ branch: a.branch }, words);
     if (g.diff) {
@@ -322,28 +321,10 @@ export function screened(adapters, { screen = {}, db, names, approved = [] } = {
   };
   const wrapCode = g => wrap(g, {
     // A private repository is no public place: its text and diff are not read for private words (the other rules still run).
-    // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
+    // A public one is: its comment and release text is written again with a generic phrase before the screen reads it.
     async push(go, a) {
       let stops;
-      // The saved commits of a stopped run are folded into the commit after each before the first push (adapters/agent/fold-saved.mjs).
-      // A fold that fails changes nothing: the push goes on as it did, and the screen reads what it sends.
-      if (g.fold && db && a.ticket && !a.commit) {
-        try { const f = await g.fold({ ...a, title: db.ticket(a.ticket)?.title }); if (f) recordFolded(db, a.ticket, f.stands); } catch { /* the branch is as it was */ }
-      }
       ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
-      // A private word only in the author or committer of the branch's own commits (a build on another machine committed under
-      // that machine's identity) is the engine's to clear: it sets those to its own identity, every file unchanged, and the push
-      // below replaces the remote branch under its lease. No build and no question (live, 2026-12-22: three tickets were sent
-      // back to amend on a machine that refuses every force push, one of them seven times). Tried once a push: what still stops
-      // is gated as before.
-      const who = db && a.ticket && g.reauthor ? identityHits(stops) : null;
-      if (who) {
-        const from = a.commit, to = await g.reauthor({ ...a, fields: who, name: BOARD_NAME, email: BOARD_EMAIL });
-        if (to !== from) {
-          ({ a, stops } = await stopsOf(g, a, async () => to));
-          db.addEntry({ ticket: a.ticket, kind: 'note', key: `reauthored:${a.ticket}:${to}`, body: { text: `The engine set the private author or committer of ${Object.keys(who).length} commit(s) of ${a.branch} to its own identity, with every file unchanged: ${from} became ${to}.` } });
-        }
-      }
       ({ a, stops } = await dropTaken(g, a, stops));
       gate(a.ticket, stops);
       const pushed = await go(a);
@@ -352,14 +333,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [] } = {
       if (screen.status && g.status) await g.status({ ...a, context: screen.status, state: 'success', description: 'clean (Outcome Factory outbound screen)' });
       return pushed;
     },
-    async openPr(go, a) {
-      a = { ...a, title: mask(a.title), body: mask(a.body) }; // a secret value never leaves, to any repository
-      if (await closed(g)) return go(a);
-      const w = await listed(), clean = { ...a, title: generalize(a.title, w), body: generalize(a.body, w) };
-      await say(a.ticket, { branch: a.branch, title: clean.title, body: clean.body });
-      return go(clean);
-    },
-    // A comment on a pull request is public text: written again with a generic phrase, then read like the pull request's own.
+    // A comment on a pull request is public text: written again with a generic phrase, then read as a release's text is.
     async closePr(go, number, comment, ticket) {
       comment = mask(comment);
       if (comment == null || await closed(g)) return go(number, comment);

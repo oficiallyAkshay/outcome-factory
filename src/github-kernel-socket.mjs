@@ -139,7 +139,7 @@ export function createKernelClient(socketPath, { wait = 60_000, now = Date.now, 
   };
   return {
     // `gh api` with no method or field, `gh pr view` and the like are reads and may be sent again; anything else is sent once.
-    gh: (args, opts = {}) => request({ op: 'gh', args }, opts, !opts.merge && writeKind('gh', args) === null),
+    gh: (args, opts = {}) => request({ op: 'gh', args }, opts, writeKind('gh', args) === null),
     get: (path, opts = {}) => request({ op: 'get', path }, opts, true),
     close() {},
   };
