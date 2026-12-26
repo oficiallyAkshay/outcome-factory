@@ -269,6 +269,30 @@ test('one look fetches every pull head in one git fetch and reads the other chec
   assert.equal(fetches.length, 1, 'nothing new to fetch');
 });
 
+test('a pull request whose runs all ended and left the newest list is asked again after 5 minutes or when a message names it', async t => {
+  const w = world(t), head = w.pull(7, { 'b.txt': 'mine' });
+  let at = Date.parse('2026-01-01T00:00:00Z'), run = { id: 1, path: 'gate.yml', head_sha: head, status: 'in_progress', conclusion: null };
+  t.mock.method(Date, 'now', () => at);
+  const { g, asked } = hub(w.work, path => (/pulls\?state=open/.test(path) ? [{ number: 7, ...pr(head) }] : /runs\?head_sha/.test(path) ? { workflow_runs: [run] }
+    : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {}));
+  const look = async more => { at += 30_000; const n = asked.length, [p] = await g.prStates([7], more); return [asked.slice(n).filter(p => /runs\?head_sha/.test(p)).length, p.signature]; };
+  assert.equal((await look())[0], 1);
+  assert.equal((await look())[0], 1, 'one that still runs is asked at each look');
+  run = { ...run, status: 'completed', conclusion: 'failure' };
+  const [n, red] = await look();
+  assert.equal(n, 1);
+  assert.deepEqual(await look(), [0, red]);
+  run = { ...run, status: 'in_progress', conclusion: null, run_attempt: 2 }; // started again
+  const [told, again] = await look({ runs: [7] });
+  assert.equal(told, 1);
+  assert.notEqual(again, red);
+  run = { ...run, status: 'completed', conclusion: 'success' };
+  assert.equal((await look())[0], 1);
+  assert.equal((await look())[0], 0);
+  at += 5 * 60_000;
+  assert.equal((await look())[0], 1);
+});
+
 // Every read of one look at pull requests 7 and 8; more(path) answers first.
 const lookApi = (open, more = () => undefined) => path => more(path) ?? (/pulls\?state=open/.test(path) ? open : /pulls\/\d+$/.test(path) ? { ...open[0], mergeable: true }
   : /actions\/runs/.test(path) ? { workflow_runs: [] } : /check-runs/.test(path) ? { check_runs: [] } : /status/.test(path) ? { statuses: [] } : {});
@@ -352,4 +376,36 @@ test('a merge joins no read already in hand: a main that turned red meanwhile ho
   setTimeout(release, 1500);
   await assert.rejects(g.merge(7, { method: 'squash' }), e => e.mainRed === true);
   assert.equal((await old).conclusion, 'success');
+});
+
+test('a group check is built on the newest main, names the heads it read, passes a kind check, and is out of date only when main changes its files', async t => {
+  const w = world(t);
+  const heads = { 7: w.pull(7, { 'a.txt': `${lines}\nseven` }), 8: w.pull(8, { 'eight.txt': '8' }), 9: w.pull(9, { 'b.txt': 'nine' }) };
+  w.onMain({ 'a.txt': `first\n${lines}`, 'b.txt': 'main' }, 'main moved (#6)'); // 7 still merges, 9 conflicts
+  const made = [];
+  let group = null;
+  const run = async (cmd, args, opts) => {
+    if (cmd === 'git') return exec(cmd, args, opts);
+    if (args[0] === 'pr' && args[1] === 'create') { made.push(args); return 'https://github.com/o/r/pull/900'; }
+    if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ title: `Change ${args[2]}`, headRefName: `of/${args[2]}`, headRefOid: heads[args[2]], baseRefName: 'main', isCrossRepository: false, changedFiles: 1, files: [{ path: 'x' }] });
+    const path = args.find(a => a.startsWith('repos/')) ?? '', n = Number(/pulls\/(\d+)/.exec(path)?.[1]);
+    if (/\/files/.test(path)) return JSON.stringify([{ filename: 'x', status: 'modified' }]);
+    if (n === 900) return JSON.stringify(pr(group.head, { number: 900, head: { ref: group.branch, sha: group.head, repo: { full_name: 'o/r' } } }));
+    if (n) return JSON.stringify(pr(heads[n], { number: n, title: `Change ${n}`, changed_files: 1, head: { ref: `of/${n}`, sha: heads[n], repo: { full_name: 'o/r' } } }));
+    return '{}';
+  };
+  const g = github({ repo: 'o/r', run, cwd: w.work, base: 'main' });
+  group = await g.groupOpen([7, 8, 9]);
+  assert.deepEqual([group.included, group.left, group.heads], [[7, 8], [9], { 7: heads[7], 8: heads[8] }]);
+  assert.equal(w.git('rev-parse', `${group.head}~2`), w.git('rev-parse', 'origin/main'), 'on the newest main, one commit for each');
+  assert.equal(w.git('show', `${group.head}:a.txt`), `first\n${lines}\nseven`);
+  const body = made[0][made[0].indexOf('--body') + 1];
+  assert.equal((await import('../scripts/pr-kind.mjs')).kindOf(body), 'fix');
+  w.git('push', '-q', 'origin', `${group.head}:refs/pull/900/head`);
+  assert.equal(await g.mainClash(900), null);
+  w.onMain({ 'other.txt': 'o' }, 'elsewhere (#10)');
+  assert.equal(await g.mainClash(900), null, 'main moved in another file');
+  w.onMain({ 'eight.txt': 'main' }, 'the same file (#11)');
+  assert.deepEqual(await g.mainClash(900), { file: 'eight.txt', pr: 11 });
+  await assert.rejects(g.merge(7, { method: 'squash', at: heads[8] }), e => e.kind === 'refused' && e.faultCause === 'head-moved' && /group check read/.test(e.message));
 });

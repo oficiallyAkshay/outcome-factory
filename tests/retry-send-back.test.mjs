@@ -107,3 +107,21 @@ test('a conflict redo kept under a plain redo key gives the gate-fail send-back 
   assert.ok(db.entries('ABC-4', 'instruction').some(x => x.key === `gate-fail:${run}:build/make:redo1`));
   assert.ok(!db.entries('ABC-4', 'question').length, 'no question for the owner');
 });
+
+test('a conflict redo of a run that already used its gate-fail send-back, twice over, gives the send-back again each time', async () => {
+  const db = open(':memory:');
+  const book = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }] };
+  db.upsertTicket({ id: 'ABC-4', source: 'local', title: 'Fix the count', job: 'build', intent: 'open' });
+  const run = 'ABC-4#1798194590648-99';
+  assert.ok(db.startRun({ id: run, ticket: 'ABC-4', job: 'build', runbook: bundleOf({ build: book }, 'build') }));
+  const conflict = 'The pull request conflicts with main: other pull requests merged while this one ran. Fetch origin, merge origin/main into the branch and resolve each conflict.';
+  db.addEntry({ ticket: 'ABC-4', kind: 'instruction', key: `gate-fail:${run}:build/make`, body: { text: 'Give findings.' } });
+  db.addEntry({ ticket: 'ABC-4', kind: 'instruction', key: `redo:${run}:build/pr:1`, body: { text: conflict, conflict: true } });
+  db.addEntry({ ticket: 'ABC-4', kind: 'instruction', key: `gate-fail:${run}:build/make:redo1`, body: { text: 'Give findings.' } });
+  db.addEntry({ ticket: 'ABC-4', kind: 'instruction', key: `redo:${run}:build/pr:retry:conflict1`, body: { text: conflict, conflict: true } });
+  let calls = 0;
+  const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate failed.', gate: 'fail' }; } } };
+  await runJob(db, { run, runbook: book, ticket: db.ticket('ABC-4'), adapters, waits: {} });
+  assert.equal(calls, 2, 'the second redo is sent back once more before it stops');
+  assert.ok(db.entries('ABC-4', 'instruction').some(x => x.key === `gate-fail:${run}:build/make:redo2`));
+});

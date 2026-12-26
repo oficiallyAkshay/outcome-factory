@@ -1,4 +1,5 @@
 // The one maker of GitHub calls (src/github-kernel.mjs) and its socket for job processes (src/github-kernel-socket.mjs).
+import { forget } from '../src/refused-call.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
@@ -105,7 +106,7 @@ test('an app low on calls by its headers is not asked again before the reset', a
   assert.deepEqual(who(calls), ['ghs_one', 'ghs_two']);
 });
 
-test('an app with no access to a repository leaves it to the login for an hour; a real 404 is not remembered', async () => {
+test('an app with no access to a repository leaves it to the login until an engine start or Try again; a real 404 is not remembered', async () => {
   let t = Date.now();
   const { kernel, calls } = world((args, token) => {
     if (args[2].startsWith('repos/o/closed') && token !== 'login') throw fault('404 Not Found', 'Not Found (HTTP 404)');
@@ -122,7 +123,11 @@ test('an app with no access to a repository leaves it to the login for an hour; 
   t += 3_600_001;
   calls.length = 0;
   await kernel.get('repos/o/closed/pulls/3');
-  assert.equal(who(calls)[0], 'ghs_one');
+  assert.equal(who(calls)[0], 'login', 'a refused sign-in is not tried again on a timer');
+  calls.length = 0;
+  await forget({ kvDelete: () => 1, kv: () => null }, 'x', 'y');
+  await kernel.get('repos/o/closed/pulls/4');
+  assert.equal(who(calls)[0], 'ghs_one', 'Try again lets it be tried once');
 });
 
 test('with no pool the login reads; a write is sent once and only with the login', async () => {
@@ -448,4 +453,35 @@ test('a read that fails both ways is asked twice and no more, and the fault is G
   await kernel.get('repos/o/r/commits/main/check-runs');
   await assert.rejects(kernel.get('repos/o/r/commits/main/check-runs'), e => e.github === true);
   assert.equal(n, 2);
+});
+
+// The engine's count and GitHub's own count (OSS-6263): GitHub keeps one counter for each sign-in and each budget (core, graphql),
+// and counts neither a 304, nor a read of the limits, nor a call it refused as 401, nor a call that never reached it.
+test('the count leaves out what GitHub does not count, and shows each sign-in and budget beside the number GitHub gives', async () => {
+  const withUsed = (body, resource, used) => answer(body, { resource }).replace('\n\n', `\nX-Ratelimit-Used: ${used}\n\n`);
+  const { kernel } = world(async args => {
+    if (args.includes('rate_limit')) return answer({ resources: {} });
+    if (args.includes('graphql')) return withUsed({ data: {} }, 'graphql', 7);
+    if (args.includes('repos/o/r/net')) throw new Error('gh exited 1: dial tcp: i/o timeout');
+    if (args.includes('repos/o/r/denied')) throw fault('401 Unauthorized', 'Bad credentials (HTTP 401)');
+    return withUsed({ n: 1 }, 'core', 42);
+  });
+  await kernel.gh(['api', 'repos/o/r/pulls/1']);
+  await kernel.gh(['api', 'graphql', '-f', 'query=q']);
+  await kernel.gh(['api', 'rate_limit']);
+  await assert.rejects(kernel.gh(['api', 'repos/o/r/net']));
+  await assert.rejects(kernel.gh(['api', 'repos/o/r/denied']));
+  const c = kernel.counts();
+  assert.deepEqual([c.total, c.counted, c.notModified, c.unbilled], [5, 2, 0, 3]);
+  assert.deepEqual(c.budgets['login|core'], { calls: 4, notModified: 0, unbilled: 3, counted: 1, github: 42 });
+  assert.deepEqual(c.budgets['login|graphql'], { calls: 1, notModified: 0, unbilled: 0, counted: 1, github: 7 });
+});
+
+test('two lent sign-ins are counted apart', async () => {
+  const { kernel } = world(async (_a, token) => answer({ t: token }, { etag: `"${token}"` }), { pool: ['ghs_one'] });
+  await kernel.gh(['api', 'repos/o/r/pulls/1']);
+  const keys = Object.keys(kernel.counts().budgets);
+  assert.equal(keys.length, 1);
+  assert.match(keys[0], /^lent-[0-9a-f]{6}\|core$/);
+  assert.ok(!keys[0].includes('ghs_one'));
 });

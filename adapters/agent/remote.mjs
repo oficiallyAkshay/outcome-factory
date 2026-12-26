@@ -23,7 +23,8 @@ import { spawn } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { mask } from '../../src/secrets.mjs';
+import { guardedReader, mask, remember } from '../../src/secrets.mjs';
+import { burstOf, CELL_CLIENT } from '../../src/burst.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
@@ -86,6 +87,33 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
   return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), ...(r.has && typeof r.has === 'object' && { has: Object.fromEntries(['tools', 'skills', 'signins'].map(k => [k, Array.isArray(r.has[k]) ? r.has[k].map(String) : []])) }) };
+}
+
+// The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
+// remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
+// CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
+// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
+async function keychainToken({ service, account }, run) {
+  // A failed read gives its command's words only, never its output.
+  const out = await run('/usr/bin/security', ['find-generic-password', '-s', service, '-a', account, '-w'], { timeout: 30_000 })
+    .catch(e => { throw Object.assign(new Error(`Keychain read refused: ${service} / ${account}: ${mask(String(e.message ?? e)).slice(0, 200)}`), { kind: 'fatal' }); });
+  const token = String(out).replace(/\r?\n$/, '');
+  if (token.length < 4) throw Object.assign(new Error(`Keychain read refused: ${service} / ${account} gave a value too short to mask`), { kind: 'fatal' });
+  remember(token);
+  return token;
+}
+export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
+  let set;
+  return async (far, ref_ = null) => {
+    set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
+    const ref = set.railway?.cellToken;
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
+    let token = ref && CELL_TOKENS.get(burst);
+    if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));
+    return { cmd: kind === 'image' ? [process.execPath, CELL_CLIENT] : set.cmd ?? far.cmd, env: { ...process.env, ...(token && { CELL_TOKEN: token }) }, own: kind === 'image' || !!set.cmd };
+  };
 }
 
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
@@ -346,7 +374,7 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, guarded = false, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
@@ -380,7 +408,8 @@ function callOnce({ cmd, cwd, repo, branch, prompt, model, timeoutMs, timeoutMin
         guard.on('error', () => {}); guard.unref();
       } catch {}
     };
-    if (child.pid) { unwatch = watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
+    // guarded: the command holds a token in its environment, which the shared watcher does not have: the step's own guard cancels.
+    if (child.pid) { unwatch = guarded ? null : watchRemote(child.pid, idFile, cmd, ownGuard); if (!unwatch) ownGuard(); }
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });

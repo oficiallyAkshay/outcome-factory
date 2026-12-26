@@ -108,13 +108,13 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // (`serve` names it in the environment); every other process has its own.
   kernel ??= job && cfg.db && process.env[SOCKET_ENV] === socketPathFor(cfg.db) ? createKernelClient(process.env[SOCKET_ENV], { callMs: lim.callMs })
     : createKernel({ ...(lend && { lend }), ...(lendMerge && { lendMerge }), ...(keepDir && { keepDir }), ...(db && { db }), callMs: lim.callMs, grace: lim.grace });
-  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db) }) }; // every GitHub write takes a turn from the kernel limiter
+  const where = { ...(a.agent?.base && { base: a.agent.base }), ...(a.agent?.remote && { remote: a.agent.remote }), ...(lend && { readToken: lend }), ...(lendMerge && { mergeToken: lendMerge }), ...(keepDir && { keepDir }), kernel, ...(db && { limiter: writeLimiter(db), facts: keptFacts(db), commits: db }) }; // every GitHub write takes a turn from the kernel limiter
   const burst = burstOf(a.agent?.burst);
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names }), ...a.tracker })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
-      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names }), ...a.tracker })
+    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
+      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker })
+      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker })
       : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).

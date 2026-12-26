@@ -348,7 +348,7 @@ test('a merge is pinned to the head the engine pushed and refuses a fork or a mo
   await g.merge(4);
   assert.ok(calls.includes('gh pr merge 4 --squash --match-head-commit abc --subject t (#4) --body  --repo o/r'));
   await assert.rejects(gh([head({ isCrossRepository: true }), ours]).g.merge(4), e => e.kind === 'refused' && /fork/.test(e.message));
-  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
+  await assert.rejects(gh([head({ headRefOid: 'zzz' }), ours, ['merge-base --is-ancestor', Object.assign(new Error('git exited 1'), { code: 1 })]]).g.merge(4), e => e.kind === 'refused' && /not the commit the engine pushed/.test(e.message));
 });
 
 test('the merge step refuses a pull request with zero changed files', async () => {
@@ -1213,6 +1213,7 @@ test('a required aggregate with no entry while the other checks of the head stil
   const running = (await pr([job('scope', 'COMPLETED', 'SUCCESS'), job('test (ubuntu-latest, 24, 1/5)', 'IN_PROGRESS', null)])).checks;
   assert.equal('missing' in running, false);
   assert.deepEqual(running.pending, ['gate']);
+  assert.deepEqual(running.running, ['test (ubuntu-latest, 24, 1/5)']);
   const none = (await pr([job('scope', 'COMPLETED', 'SUCCESS')])).checks;
   assert.deepEqual(none.missing, ['gate']);
   assert.deepEqual(none.pending, []);
@@ -1229,6 +1230,20 @@ test('startChecks closes and reopens a pull request whose head has no workflow r
   const some = gh([...view, ['actions/runs?head_sha=abc', { workflow_runs: [{ id: 1, name: 'ci', path: '.github/workflows/ci.yml' }] }]]);
   assert.equal(await some.g.startChecks(3), false);
   assert.ok(!some.calls.some(c => c.startsWith('gh pr close')));
+});
+
+test('a pull request closed unmerged is opened again once; a second close is the fault pr-closed', async () => {
+  const reopened = [];
+  let state = 'closed';
+  const hub = fakeHub({ pr: async () => view({ state }), reopenPr: async n => { reopened.push(n); } });
+  const w = builtins({ github: hub }).waits['github.pr.merged'];
+  const c = ctx();
+  assert.equal(await w(c), false);
+  assert.deepEqual(reopened, [9]);
+  await assert.rejects(w(c), e => e.faultCause === 'pr-closed' && /closed without merging/.test(e.message));
+  assert.deepEqual(reopened, [9], 'only once');
+  state = 'merged';
+  assert.equal(await w(c), true);
 });
 
 // A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.

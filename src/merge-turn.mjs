@@ -20,6 +20,18 @@ export function laterAt(db, what) {
   return 0;
 }
 
+// The deadline of `what` that still runs, or 0: a look with no right to ask yet reads it and starts no new one.
+export function pendingLater(db, what) {
+  for (let i = 0; i < LATER_MINUTES.length; i++) {
+    const a = db.alarmed(`held:later:${what}:${i}`);
+    if (!a.count) break;
+    if (a.until > db.now()) return a.until;
+  }
+  return 0;
+}
+// A merge refused because the base branch was modified is a race: nothing asks to merge that head again until this passes.
+export const raceKey = (run, head) => `race:${run}:${head}`;
+
 export const repairTicket = t => (t?.roles ?? []).includes('main-repair');
 export const urgentTicket = (db, t) => {
   for (let x = t, n = 0; x && n < 20; x = db.ticket(x.parent ?? x.outcome), n++) { if (x.priority === 1) return true; if (!(x.parent ?? x.outcome) || (x.parent ?? x.outcome) === x.id) break; }
@@ -98,4 +110,51 @@ export function releaseTurn(db, run, ticket) {
   const key = `turn:${ticket.repo ?? ''}`;
   db.meta(`out:${run}`, 1);
   if (JSON.parse(db.meta(key) ?? 'null')?.run === run) db.meta(key, null);
+}
+
+// A pull request that conflicts with main again after a round that settled its conflict waits for a place: at most REPAIRS_AT_ONCE of
+// one repository are repaired at a time, the longest armed first. Each round is an agent's work, a push and every check again, and
+// while many wait to merge the next merge soon undoes it (live, 2026-12-25: in 11 hours a first round led to a merge for 61 of 169
+// pull requests, a later round for 23 of 157, and one repository was in conflict again about 21 minutes after each round).
+// The first round starts at once, and so does one of an urgent ticket or of the repair of a red main.
+export const REPAIRS_AT_ONCE = 3, REPAIR_MS = 2 * 60 * 60000;
+const fixing = (db, run) => JSON.parse(db.meta(`fixing:${run}`) ?? 'null'); // { at, used }: given a place at, and whether its round began
+const settledBefore = (db, run, ticket) => db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && !!x.body?.conflict);
+// The repository's runs that wait for a place, first to go first, and how many hold one: from the place on until the pull request
+// merges, only waits for its turn, or REPAIR_MS passed.
+function repairs(db, ticket, not = null) {
+  const line = [];
+  let busy = 0;
+  for (const r of db.openRuns()) { // a run between two steps, as at the start of its round, has no step to be found by
+    if (r.id === not) continue;
+    const t = db.ticket(r.ticket);
+    if (!t || (t.repo ?? null) !== (ticket.repo ?? null) || ['done', 'stopped'].includes(t.stage)) continue;
+    const held = r.state === 'waiting' ? db.waitingStep(r.id) : null, on = held?.output?.said?.on, f = fixing(db, r.id);
+    if (f && !(on === 'repair' && f.used) && on !== 'turn' && db.now() - f.at < REPAIR_MS) busy++;
+    else if (on === 'repair') line.push({ run: r.id, since: since(db, r.id, held.at) });
+  }
+  return { line: line.sort((a, b) => a.since - b.since || String(a.run).localeCompare(String(b.run))), busy };
+}
+// Whether this run, whose pull request conflicts, may be repaired now. A place it was given is used up by the yes.
+export const repairTurn = (db, run, ticket) => db.tx(() => {
+  const f = fixing(db, run), take = () => { db.meta(`fixing:${run}`, JSON.stringify({ at: db.now(), used: true })); return true; };
+  if (!settledBefore(db, run, ticket) || repairTicket(ticket) || urgentTicket(db, ticket)) return true; // it takes no place
+  if (f && !f.used) return take();
+  const { line, busy } = repairs(db, ticket, run);
+  if (busy < REPAIRS_AT_ONCE && !line.length) return take();
+  db.meta(`fixing:${run}`, null);
+  return false;
+});
+// It conflicts no more before its round began: the place it was given is free again.
+export function dropRepair(db, run) { if (fixing(db, run)?.used === false) db.meta(`fixing:${run}`, null); }
+// The engine's look gives the free places out: the runs that got one. One that `may` not start is passed over and keeps its place in line.
+export function handRepairs(db, ticket, may = () => true) {
+  const { line, busy } = repairs(db, ticket), out = [];
+  for (const { run } of line) {
+    if (busy + out.length >= REPAIRS_AT_ONCE) break;
+    if (!may(run)) continue;
+    db.meta(`fixing:${run}`, JSON.stringify({ at: db.now(), used: false }));
+    out.push(run);
+  }
+  return out;
 }

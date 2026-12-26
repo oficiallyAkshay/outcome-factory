@@ -7,7 +7,7 @@
 //   Note: <one sentence on what the user can now do>
 //   Picture: <a drawn .svg of it, no motion: a path committed under .github/notes/ or a link>
 //   Steps: <the walkthrough as one JSON list of {"target", "text", "until"?}: the control a step marks, what the step
-//          says, and the action that moves it on>
+//          says, and the action that moves it on; or "none, <where the control is>" for a control outside the app window>
 // (docs/design/illustrations.md). No motion or still is asked for. The note check (scripts/note-check.mjs) then draws the
 // note on the What's new page and holds it to the guide's checks.
 // The gate check fails a feature without them, or with a title or note that breaks the checked rules of
@@ -34,6 +34,19 @@ export function stepsOf(value) {
   return Array.isArray(list) && list.length && list.every(ok) ? list.map(({ target, text, until }) => ({ target, text, ...(until && { until }) })) : null;
 }
 
+// A control outside the app window (the menu bar) has no step to mark. Its note says "Steps: none, <where the control is>".
+// The place of such a value, or null for any other value (a plain "none" with no place is no place).
+export function noStepsPlace(value) {
+  const m = /^none[ \t]*,[ \t]*(.+?)[ \t]*$/i.exec(String(value ?? ''));
+  return m ? m[1] : null;
+}
+// Whether the note's sentence says where the control is: it holds a word of the place (not a filler word).
+const FILLER = new Set(['the', 'in', 'on', 'of', 'a', 'an', 'at', 'from', 'to', 'and', 'its', 'it', 'is', 'app']);
+export function saysPlace(sentence, place) {
+  const text = String(sentence ?? '').toLowerCase();
+  return String(place ?? '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w && !FILLER.has(w)).some(w => text.includes(w));
+}
+
 // 'feature', 'fix', or null when the body names none or both.
 export function kindOf(body) {
   const named = new Set([...String(body ?? '').matchAll(/^[ \t]*Kind:[ \t]*(feature|fix)[ \t]*\r?$/gim)].map(m => m[1].toLowerCase()));
@@ -51,7 +64,7 @@ export function noteOf(body) {
 
 // What a pull request's note lacks, in one sentence, or null when it needs nothing more (a fix, a feature only a developer
 // feels, or a complete feature). taken: the titles already in the notes feed.
-export function noteGap(body, { taken = [] } = {}) {
+export function noteGap(body, { taken = [], checkSteps = false } = {}) {
   if (kindOf(body) !== 'feature') return null;
   const n = noteOf(body);
   if (n.none && !n.note && !n.title) return null;
@@ -59,9 +72,52 @@ export function noteGap(body, { taken = [] } = {}) {
   const faults = [...titleFaults(n.title, taken), ...noteFaults(n.note)];
   if (faults.length) return `The note breaks the plain-writing guide (docs/plain-writing.md). ${faults.join(' ')}`;
   if (!n.picture || !PICTURE.test(n.picture)) return 'This feature\'s note has no drawn picture: add "Picture: <a .svg, committed under .github/notes/ or a link>" (docs/design/illustrations.md). No motion or still is needed.';
+  const place = noStepsPlace(n.steps);
+  if (place) return saysPlace(n.note, place) ? null : `This feature's note says its control is "${place}" but its sentence does not say where the control is: name the place in the note.`;
   const steps = n.steps && stepsOf(n.steps);
-  if (!steps) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:".';
-  return unreported(steps);
+  if (!steps) return 'This feature\'s note has no walkthrough: add one line "Steps: [{"target": "<the control>", "text": "<what the step says>", "until": "<the action that moves it on, optional>"}]" beside its "Picture:". A control outside the app window (the menu bar) has no step to mark: write "Steps: none, <where the control is>" and say the place in the note.';
+  return (checkSteps ? stepFaults(steps)[0] : null) ?? unreported(steps);
+}
+
+// True when a step's text asks the user to do something: one of the asks anywhere in it, as a whole word or phrase in any
+// case ("Hover a card and pick S", "then Tap Send", "Turn on"), or a key combination (Cmd+Z, Cmd-drag, ⌘Z).
+// The list of actions is a file of the engine's own install (package.json "files"): one that is missing is an engine fault with its own cause code.
+const actionsList = () => {
+  try { return JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')); } catch (e) {
+    throw e?.code === 'ENOENT' ? Object.assign(e, { faultCause: 'engine-file-missing' }) : e;
+  }
+};
+export const asks = (text, { asks: words, keys } = actionsList()) => {
+  const t = String(text ?? '');
+  return words.some(w => new RegExp(`(?<![\\p{L}])${w.split(/\s+/).join('\\s+')}(?![\\p{L}])`, 'iu').test(t)) || new RegExp(keys, 'iu').test(t);
+};
+
+// The faults of a walkthrough that its words show without drawing the app, the same the note check (scripts/note-check.mjs) finds on the
+// gate: a step that asks the user to act but has no until, and a step that marks a plain class or id that the app's controls
+// (docs/design/app-controls.html) never hold. A selector of another shape is left to the drawn check.
+const SIMPLE = /^[.#][\w-]+$/;
+function known(target) {
+  let html;
+  try { html = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8'); } catch { return true; }
+  if (!SIMPLE.test(target)) return true;
+  const name = target.slice(1);
+  return new RegExp(target[0] === '.' ? `class="[^"]*(?<![\\w-])${name}(?![\\w-])[^"]*"` : `id="${name}"`).test(html);
+}
+export function stepFaults(steps) {
+  const out = [];
+  for (const s of steps) {
+    if (!s.until && asks(s.text)) out.push(`The step "${s.text}" asks the user to do something but has no until: add "until": "click" (the app moves on when its control is clicked) or "until": "<a part that shows>", from the actions in docs/design/app-actions.json.`);
+    if (!known(s.target)) out.push(`The step "${s.text}" marks "${s.target}", which is no control of the app (docs/design/app-controls.html).`);
+  }
+  return out;
+}
+
+// A walkthrough mended once the send-backs are spent: a step on no control of the app goes, and a step that asks for an action gets
+// "click" when its target is a control the app reports a click on, else goes. [] when no step is left.
+export function mendSteps(steps) {
+  let controls = [];
+  try { controls = JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')).actions.map(a => a.control); } catch { /* none */ }
+  return steps.filter(s => known(s.target)).flatMap(s => !s.until && asks(s.text) ? (controls.includes(s.target) ? [{ ...s, until: 'click' }] : []) : [s]);
 }
 
 // A step that waits for an action the app does not report (docs/design/app-actions.json), by the listed selectors: the note check

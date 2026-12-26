@@ -38,7 +38,7 @@ The engine also names these kinds on the thrown error: `base-moved`, `head-moved
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
 
-## `faults --closed-early`
+## faults --closed-early
 
 ```bash
 outcome-factory faults --closed-early [--config <file>]
@@ -57,3 +57,14 @@ Prints one number: how many engine fault fixes closed before the fault was shown
 ## A fix stays open after its merge
 
 A fault fix stays open after its merge and watches; no agent runs and it holds no slot. Its card says "Watching that the fault stays gone". Its pull request says "Part of", not "Closes". The broken ticket runs again once the running engine holds the fix (the release that holds the merge commit, or a later one). The fix is confirmed when the broken step passed on such a version, `limits.faultQuietHours` (24) passed after that pass, the same fault did not come again on such a version, and the test named in the result field `faultTest` is among the merged files. It then closes with one comment. With no pass in `limits.faultUnconfirmedDays` (7), it ends unconfirmed: cancelled, never done. A close reason is one of reverted, duplicate, cancelled-by-owner, unconfirmed.
+
+## faults --reports
+
+`faults --reports` prints one number: the bad fault reports the last look of the PostHog watcher found. The goal is 0. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+
+| Part | Adds |
+| --- | --- |
+| Bad report | 1 for each report of the last 24 hours, of a version at or after the first that sent a cause or an origin, per sender. It is bad when it holds a property its event does not list (PostHog's own `$` keys in `src/posthog-watch.json` pass) or a value its type refuses; when a crash, uncaught or connect, or a loop or stuck run with an origin other than none, has no cause and no error class, or the class `other`; when a loop with origin none has no cause; when it has no origin, origin `unplaced`, origin `ours` with no file, or origin `none` on a crash or uncaught error; or when its place only detects. Idle and slow need no class. |
+| Two places | 1 for each finding whose reports hold two different class and place pairs. |
+| No classed sender | 1 for each sender (engine, Mac app) whose first classed report has not arrived. |
+| Old look | 1 when the last look that read PostHog is older than 8 hours. A failed look keeps the old number and its time. |

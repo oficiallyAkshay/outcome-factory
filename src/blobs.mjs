@@ -12,6 +12,7 @@ import { basename, dirname, join } from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { gunzipSync, gzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
+import { sleep } from './time.mjs';
 
 const sha = b => createHash('sha256').update(b).digest('hex');
 const EMPTY = sha('');
@@ -252,7 +253,7 @@ export function blobStore(db, { path, copyTo, now, select, tx, inTx, log, lost, 
         if (closed || (spent += r.size) >= maxBytes) break;
       }
       try { await release(ready, done); } catch (e) { done.failed += ready.length; if (!closed) log(`rows not emptied: ${e.message}`); }
-      await new Promise(ok => setTimeout(ok, pause));
+      await sleep(pause);
     }
     if (closed) return done;
     // A share not used up means the pass reached the last row, so the next one starts at the first.

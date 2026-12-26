@@ -38,6 +38,7 @@ const NOTES = [
   note('Drag no until note', { steps: [{ target: '.oc-card', text: 'Drag a card.' }] }),
   note('Drag until note', { steps: [{ target: '.oc-card', text: 'Drag a card.', until: '[data-did~="card-move"]' }] }),
   note('Part until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: '.gside' }, { target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }] }),
+  note('Next check note', { steps: [{ target: '.oc-row[data-line]', text: 'Hover a line with a fingerprint.', until: '[data-did~="line-card"]' }, { target: '.lc-nx', text: 'Its next check shows here.' }] }),
 ];
 // The notes are checked on first use, not in a before hook: a browser that never starts fails the tests that read the
 // result, by name, and no test of another file in the shared process.
@@ -234,4 +235,19 @@ test('a step that waits for a click on Start preview is a control the app report
   const seen = await render(page([]), steps, { widths: [1440] });
   assert.deepEqual(seen[1440].missing, []);
   assert.deepEqual(seen[1440].unreported, []);
+});
+
+test('a step that points at the Open preview link is a control the app reports', async () => {
+  const steps = [{ target: '[data-open-preview]', text: 'This link leads to the running site in a new tab.' }];
+  const seen = await render(page([]), steps, { widths: [1440] });
+  assert.deepEqual(seen[1440].missing, []);
+});
+
+test('the controls page lists the Home pause bar, so a Home step can mark it', () => {
+  const controls = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8');
+  assert.match(controls, /class="hx-gap"/);
+});
+
+test('a step can mark the proof card\'s next-check part', { skip }, async () => {
+  assert.deepEqual(await of('Next check note'), []);
 });

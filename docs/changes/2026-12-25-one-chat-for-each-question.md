@@ -1,0 +1,1 @@
+Each question of a ticket now has one chat, kept across its rounds, with `GET` and `POST /api/questions/:ticket/chat`; a read-only agent replies, the chat changes nothing by itself, and an answer carries it to the cell agent.

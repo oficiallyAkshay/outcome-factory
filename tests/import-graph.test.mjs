@@ -1,5 +1,5 @@
 // The shape of the engine's imports, from its import statements only: no cycle, a kernel that loads nothing above
-// the leaves, adapters that reach the engine only through leaves. A leaf is a file that imports no engine file.
+// the leaves, adapters that reach the engine only through leaves. A leaf is a file that imports no engine file except other leaves (src/time.mjs, the shared sleep and time constants, is one).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -11,7 +11,7 @@ const files = d => readdirSync(join(root, d), { withFileTypes: true }).flatMap(e
 const all = ['src', 'adapters', 'bin'].flatMap(files);
 const IMPORT = /(?:\bimport\s+(?:[^'"]*?\sfrom\s+)?|\bexport\s+[^'"]*?\sfrom\s+|\bimport\s*\(\s*)['"](\.[^'"]+)['"]/g;
 const graph = new Map(all.map(f => [f, [...readFileSync(join(root, f), 'utf8').matchAll(IMPORT)].map(m => relative(root, resolve(root, dirname(f), m[1])))]));
-const leaf = f => graph.get(f)?.length === 0;
+const leaf = f => graph.get(f)?.every(leaf) ?? false;
 
 test('the import graph has no cycle', () => {
   const state = new Map(), path = [], cycles = [];

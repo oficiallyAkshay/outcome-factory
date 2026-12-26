@@ -133,3 +133,16 @@ test('the project settings run the filing hook on every tracker save', () => {
   assert.ok(h, 'the hook is set');
   for (const name of ['mcp__claude_ai_Linear__save_issue', 'mcp__linear__create_issue']) assert.match(name, new RegExp(`^(${h.matcher})$`));
 });
+
+test('the guide sizes a proof count by how often the case happens', () => {
+  assert.match(guide, /weekly or less often, use a small count: 4 in a row/);
+  assert.match(guide, /reads not met on the day it is filed/);
+  assert.match(guide, /4 weekly rounds in a row finished on time/);
+});
+
+test('the guide names the four traps of a proof, each once, with a rare-event row', () => {
+  for (const re of [/The whole claim:/, /A rare event:/, /Unread is never 0:/, /The source keeps each case:/])
+    assert.equal(guide.match(new RegExp(re.source, 'g')).length, 1, String(re));
+  assert.match(guide, /1,000 on GitHub/);
+  assert.match(guide, /4 planted harmless emergencies in a row answered within 10 minutes/);
+});

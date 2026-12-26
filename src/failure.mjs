@@ -117,7 +117,7 @@ export function holdFailure(db, { ticket, run, sid, error, kind, class: cls, fai
   if (held?.failure && (held.asked != null || held.joins) && held.until) return { state: 'waiting', step: sid };
   const n = handledSince(db, ticket, sid, 'hold').length + 1; // the count is the ticket's and the step's, so a new run goes on from it
   const wait = holdWait(n, DEFAULT_POLICY.recheck), at = db.now() + wait;
-  const reason = String(why?.message ?? why ?? ''), what = (cause && !reason.includes(cause) ? `${reason}${reason ? ': ' : ''}${cause}` : reason || String(error ?? '')).slice(0, 300);
+  const reason = String(why?.message ?? why ?? ''), what = (cause && !reason.includes(cause) ? `${reason}${reason ? ': ' : ''}${cause}` : reason || String(error ?? '')).slice(0, 700);
   try { recordHandled(db, { ticket, sid }, 'hold', { run, n }); } catch {}
   // One alarm for the ticket and the step names the cause. It stays across runs until the step passes or the ticket ends. It files nothing.
   try { alarms.alarm({ key: stuckKey(ticket, sid), ticket, text: `${ticket}: the step ${sid} keeps failing and is not asked about. It runs again in ${Math.round(wait / 60_000)} min (hold ${n}). Cause: ${what}` }); } catch {}

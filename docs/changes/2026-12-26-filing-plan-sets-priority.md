@@ -1,0 +1,1 @@
+A filing plan ticket may carry a `priority` (`urgent`, `high`, `medium` or `low`) that the door sets in the write that makes the ticket; any other value is refused with the four, a tracker with no priority files the ticket and the receipt says it was not set, and a second run of the plan leaves a changed priority alone.
