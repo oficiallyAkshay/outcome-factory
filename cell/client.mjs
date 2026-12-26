@@ -3,6 +3,9 @@
 //   client.mjs run --kind --repo --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps]   (prompt on stdin)
 //   client.mjs status <id> | cancel <id>                 the host of the job is read from its state file (0600)
 //   client.mjs sheet --host <address>
+//   client.mjs repos --host <address>                    the repositories it takes, one a line
+//   client.mjs --at <address> [--keychain <service>:<account>] <verb> ...   a fixed machine, such as a Mac on the tailnet: --at
+//                                                        stands for --host, and the token is read from the macOS login Keychain
 // Exit 0 done, 1 failed, 2 a call it does not accept, 3 not taken, 4 not read back (the job may run), 5 no answer after the
 // request left. A job is sent once: after a lost answer it is asked for by its id. It speaks to the receiver of this folder
 // (GET /version answers) and to an older job service (404). The token comes from CELL_TOKEN only, goes to --host only and is
@@ -10,12 +13,15 @@
 // hash list file), CELL_STATE_DIR (default ~/.outcome-factory/cell-jobs).
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const EXIT = { OK: 0, FAILED: 1, USAGE: 2, NOT_TAKEN: 3, PENDING: 4, SETTLED: 5 };
 const HOST_RE = /^(?:https:\/\/[a-z0-9-]+\.up\.railway\.app|http:\/\/127\.0\.0\.1:\d{1,5})\/?$/;
+// A Mac of the owner's tailnet: Tailscale encrypts the way there, so plain http is fine. The numbers are the shared range of RFC 6598, which Tailscale uses.
+const TAILNET_RE = /^http:\/\/(?:100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3}|[a-z0-9-]+\.[a-z0-9-]+\.ts\.net):\d{1,5}\/?$/;
 const ID_RE = /^[0-9a-f]{12}$/;
 const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOST_TRIES = 5;
 const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
@@ -97,20 +103,24 @@ function service(host, token, fetch) {
 
 const sleepFor = ms => new Promise(r => setTimeout(r, ms));
 
-export async function main(argv, { env = process.env, fetch = globalThis.fetch, stdin = readStdin, stdout = t => process.stdout.write(t), stderr = t => process.stderr.write(t), sleep = sleepFor, now = Date.now } = {}) {
-  const token = env.CELL_TOKEN ?? '';
+export async function main(argv, { env = process.env, fetch = globalThis.fetch, stdin = readStdin, stdout = t => process.stdout.write(t), stderr = t => process.stderr.write(t), sleep = sleepFor, now = Date.now, keychain = readKeychain, tailnet = TAILNET_RE } = {}) {
+  let at = null, from = null;
+  for (argv = [...argv]; argv[0] === '--at' || argv[0] === '--keychain';) { const [flag, v] = argv.splice(0, 2); if (flag === '--at') at = v; else from = v; }
+  const token = from ? keychain(from) : env.CELL_TOKEN ?? '';
   const hide = t => (token ? String(t).replaceAll(token, '[secret]') : String(t));
   const say = t => stderr(`[cell] ${hide(t)}\n`);
   const end = (code, line) => { if (line) say(line); return code; };
   const [verb, ...args] = argv;
   const o = parse(args);
   if (o.error) return end(EXIT.USAGE, o.error);
+  if (at) o.host ??= at;
+  const known = h => HOST_RE.test(h) || (h === at && tailnet.test(h));
 
   if (verb === 'status' || verb === 'cancel') {
     const [id] = o.rest;
     if (!ID_RE.test(id ?? '')) return end(EXIT.USAGE, `${verb} takes a job id`);
-    const host = o.host ?? hostOf(env, id);
-    if (!host || !HOST_RE.test(host)) return end(EXIT.FAILED, `this machine sent no job ${id} to a cell`);
+    const host = hostOf(env, id) ?? o.host;
+    if (!host || !known(host)) return end(EXIT.FAILED, `this machine sent no job ${id} to a cell`);
     if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
     const a = verb === 'cancel' ? await service(host, token, fetch)('POST', `/jobs/${id}/cancel`) : await service(host, token, fetch)('GET', `/jobs/${id}`);
     if (a.error) return end(EXIT.FAILED, `the job service is unreachable (${codeOf(a.error)})`);
@@ -124,14 +134,22 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     return end(EXIT.FAILED, `the job service answered ${a.status}${a.json?.error ? `: ${a.json.error}` : ''}`);
   }
 
-  if (verb !== 'run' && verb !== 'sheet') return end(EXIT.USAGE, `unknown command ${verb ?? ''}`);
-  if (!o.host || !HOST_RE.test(o.host)) return end(EXIT.USAGE, '--host must be a cell address, https://<name>.up.railway.app');
+  if (!['run', 'sheet', 'repos'].includes(verb)) return end(EXIT.USAGE, `unknown command ${verb ?? ''}`);
+  if (!o.host || !known(o.host)) return end(EXIT.USAGE, '--host must be a cell address, https://<name>.up.railway.app');
 
   if (verb === 'sheet') {
     if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
     const a = await service(o.host, token, fetch)('GET', '/sheet');
     if (a.error || a.status !== 200 || !NEEDS.every(k => a.json && Object.hasOwn(a.json, k))) return end(EXIT.FAILED, `sheet: ${a.error ? codeOf(a.error) : a.status === 200 ? 'the sheet lacks a field' : `the cell answered ${a.status}`}`);
     stdout(`${JSON.stringify(Object.fromEntries(NEEDS.map(k => [k, a.json[k]])))}\n`);
+    return EXIT.OK;
+  }
+
+  if (verb === 'repos') {
+    if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
+    const a = await service(o.host, token, fetch)('GET', '/repos');
+    if (a.error || a.status !== 200 || !Array.isArray(a.json?.repos)) return end(EXIT.FAILED, `repos: ${a.error ? codeOf(a.error) : `the job service answered ${a.status}`}`);
+    stdout(`${a.json.repos.join('\n')}\n`);
     return EXIT.OK;
   }
 
@@ -224,6 +242,12 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     }
     if (now() >= deadline) return end(EXIT.PENDING, `job ${id} has not been read back; it may still run there`);
   }
+}
+
+// The token's own words never leave this function: a failed read gives an empty token.
+function readKeychain(name) {
+  const [service_, account] = String(name).split(':');
+  try { return execFileSync('/usr/bin/security', ['find-generic-password', '-s', service_, ...(account ? ['-a', account] : []), '-w'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 15_000 }).trim(); } catch { return ''; }
 }
 
 async function readStdin() {

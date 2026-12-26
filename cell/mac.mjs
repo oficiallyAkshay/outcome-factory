@@ -4,7 +4,7 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys slots port host label connectHost vault keychainService tokenItem ghTokenItem toolRepos
+//   settings: repos keys repoKeys slots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'slots', 'port', 'host', 'label', 'connectHost', 'vault', 'keychainService', 'tokenItem', 'ghTokenItem', 'toolRepos'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'slots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet'];
 const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -28,7 +28,9 @@ export function checkSettings(config) {
 	if (SECRET_SHAPE.test(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
 	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
 	for (const k of ['slots', 'port']) if (!Number.isInteger(out[k]) || out[k] < 1) throw new Error(`${k} must be a whole number of 1 or more`);
-	for (const k of ['connectHost', 'vault', 'keychainService']) if (!out[k]) throw new Error(`the settings name no ${k}`);
+	for (const k of ['connectHost', 'vault']) if (!out[k]) throw new Error(`the settings name no ${k}`);
+	// The key store's sign-in: an item of the login Keychain, or a file only this user reads that is already on the Mac.
+	if (!out.keychainService === !out.connectTokenFile) throw new Error('the settings name keychainService or connectTokenFile, one of the two');
 	if (!/^[A-Za-z0-9.-]+$/.test(out.label)) throw new Error('label must be a launchd label');
 	return out;
 }
@@ -252,11 +254,18 @@ export function createMac({
 export async function serviceEnv({ root, version, env = process.env, run = exec, fetchImpl = fetch, node = process.execPath }) {
 	const p = paths(root);
 	const c = readJson(p.config);
-	const r = await run('security', ['find-generic-password', '-s', c.keychainService, '-w'], { env, timeoutMs: 15_000 });
-	const connect = r.code === 0 ? r.stdout.trim() : '';
-	if (!connect) throw new Error(`the Keychain has no ${c.keychainService}`);
+	let connect = '';
+	if (c.connectTokenFile) {
+		const file = c.connectTokenFile.replace(/^~(?=\/)/, env.HOME ?? os.homedir());
+		if (fs.statSync(file).mode & 0o077) throw new Error('others can read connectTokenFile: set its mode to 600');
+		connect = fs.readFileSync(file, 'utf8').trim();
+	} else {
+		const r = await run('security', ['find-generic-password', '-s', c.keychainService, '-w'], { env, timeoutMs: 15_000 });
+		connect = r.code === 0 ? r.stdout.trim() : '';
+	}
+	if (!connect) throw new Error(`the key store's sign-in is not in ${c.connectTokenFile ? 'connectTokenFile' : `the Keychain (${c.keychainService})`}`);
 	const want = [c.tokenItem, c.ghTokenItem].filter(Boolean);
-	const got = await connectKeys({ host: c.connectHost, token: connect, vault: c.vault, fetchImpl }).load(want);
+	const got = await connectKeys({ host: c.connectHost, token: connect, vault: c.vault, item: c.item, fetchImpl }).load(want);
 	const lost = want.filter(n => !got[n]);
 	if (lost.length) throw new Error(`the key store has no ${lost.join(', ')}`);
 
@@ -267,14 +276,14 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	const q = s => `'${s.replaceAll("'", "'\\''")}'`;
 	if (tools.poolshark) fs.writeFileSync(path.join(p.bin, 'poolshark'), `#!/bin/sh\nexec ${q(node)} ${q(tools.poolshark)} "$@"\n`, { mode: 0o700 });
 
-	const git = [['user.name', 'Outcome Factory'], ['user.email', 'noreply@outcome-factory.invalid'], ...(c.ghTokenItem ? [['credential.https://github.com.helper', ''], ['credential.https://github.com.helper', '!gh auth git-credential']] : [])];
+	const git = [['user.name', 'Outcome Factory'], ['user.email', 'noreply@outcome-factory.invalid'], ['credential.https://github.com.helper', ''], ['credential.https://github.com.helper', '!gh auth git-credential']];
 	const out = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_|GH_TOKEN$|GIT_)/.test(k)));
 	return {
 		...out,
 		PATH: `${p.bin}:${env.PATH ?? ''}`,
 		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
-		CELL_SLOTS: String(c.slots), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
-		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, DISABLE_AUTOUPDATER: '1',
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
+		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),

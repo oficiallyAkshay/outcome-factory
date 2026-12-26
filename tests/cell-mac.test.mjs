@@ -6,7 +6,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createMac, checkSettings, serve } from '../cell/mac.mjs';
+import { createMac, checkSettings, serve, serviceEnv } from '../cell/mac.mjs';
 
 const SECRETS = { connect: 'connect-secret-value', CELL_TOKEN: 'service-secret-value', LOGIN: 'login-secret-value' };
 const ARCHIVE = 'a stand-in archive';
@@ -136,6 +136,7 @@ test('install refuses a taken port and a secret in the settings', async t => {
 	const mac = createMac({ root: w.root, source: w.source, home: w.home, run: w.run, probe: async () => 200, env: {}, uid: 501 });
 	await assert.rejects(mac.install({}, w.config), /port 8790 is in use/);
 	assert.throws(() => checkSettings({ ...SETTINGS, token: 'x' }), /unknown setting token/);
+	assert.throws(() => checkSettings({ ...SETTINGS, connectTokenFile: '/x' }), /one of the two/);
 	assert.throws(() => checkSettings({ ...SETTINGS, keys: [`ops_${'a'.repeat(30)}`] }), /looks like a secret/);
 });
 
@@ -164,4 +165,24 @@ test('serve hands the secrets to the receiver only: none is written to disk or p
 	assert.ok(started.env.PATH.startsWith(path.join(w.root, 'state', 'bin')));
 	const seen = [...everything(w.base).filter(f => fs.existsSync(f) && fs.statSync(f).isFile()).map(f => fs.readFileSync(f, 'utf8')), JSON.stringify([started.args, w.calls.map(c => c.args)])].join('\n');
 	for (const secret of Object.values(SECRETS)) assert.ok(!seen.includes(secret));
+});
+
+test('one item can hold every key, the vault goes by name, and the sign-in may be a private file', async t => {
+	const w = world(t), file = path.join(w.base, 'sign-in');
+	fs.writeFileSync(file, `${SECRETS.connect}\n`, { mode: 0o600 });
+	const { keychainService: _, ...rest } = SETTINGS;
+	put(w.config, JSON.stringify({ ...rest, vault: 'Factory', item: 'Shared', tokenItem: 'SERVICE_TOKEN', connectTokenFile: file }));
+	await w.mac.install({}, w.config);
+	const asked = [];
+	const fetchImpl = async (url, o) => {
+		asked.push([decodeURIComponent(new URL(url).pathname + new URL(url).search), o.headers.authorization]);
+		const json = /vaults\?/.test(url) ? [{ id: 'v9' }] : /items\?/.test(url) ? [{ id: 'i9' }] : { fields: [{ label: 'OTHER', value: 'no' }, { label: 'SERVICE_TOKEN', value: 'yes-value' }] };
+		return { ok: true, json: async () => json };
+	};
+	const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { PATH: '/usr/bin', HOME: w.home }, run: w.run, fetchImpl });
+	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM], ['yes-value', 'Shared']);
+	assert.deepEqual(asked.map(a => a[0]), ['/v1/vaults?filter=name eq "Factory"', '/v1/vaults/v9/items?filter=title eq "Shared"', '/v1/vaults/v9/items/i9']);
+	assert.ok(asked.every(a => a[1] === `Bearer ${SECRETS.connect}`));
+	fs.chmodSync(file, 0o644);
+	await assert.rejects(serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home }, run: w.run, fetchImpl }), /others can read/);
 });

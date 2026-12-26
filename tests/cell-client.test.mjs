@@ -285,3 +285,15 @@ test('a cell token from the Keychain: read once through the runner, masked, give
   assert.deepEqual(asked, [['/usr/bin/security', 'find-generic-password', '-s', 'made-up-service', '-a', 'made-up-account', '-w']]);
   assert.deepEqual([a.cmd, a.env.CELL_TOKEN, b.env.CELL_TOKEN, mask(secret), process.env.CELL_TOKEN], [['x'], secret, secret, MASK, undefined]);
 });
+
+test('a fixed machine: --at and the Keychain token serve every verb; no other plain http address is taken', async () => {
+  const s = await standIn();
+  s.on('GET', /^\/repos$/, (_, req) => req.headers.authorization === `Bearer ${TOKEN}` ? [200, { repos: ['a', 'b'] }] : [401, { error: 'unauthorized' }]);
+  const call = async (argv, tailnet) => { let out = ''; const code = await main(argv, { env: { CELL_STATE_DIR: tmp() }, keychain: n => (n === 'svc:me' ? TOKEN : ''), ...(tailnet && { tailnet }), stdin: async () => 'x', stdout: t => { out += t; }, stderr: () => {}, fetch: (u, o) => fetch(u.replace(/^http:\/\/mac\.invalid:1/, s.url), o) }); return [code, out]; };
+  try {
+    assert.deepEqual(await call(['--at', s.url, '--keychain', 'svc:me', 'repos']), [0, 'a\nb\n']);
+    assert.deepEqual(await call(['--at', 'http://mac.invalid:1', '--keychain', 'svc:me', 'repos'], /^http:\/\/mac\.invalid:1$/), [0, 'a\nb\n']);
+    assert.equal((await call(['--keychain', 'svc:me', 'repos', '--host', 'http://mac.invalid:1'], /^http:\/\/mac\.invalid:1$/))[0], 2, 'only as the fixed machine');
+    for (const at of ['http://192.0.2.4:1', 'http://100.128.0.1:1', 'http://example.com:1']) assert.equal((await call(['--at', at, '--keychain', 'svc:me', 'repos']))[0], 2, at);
+  } finally { await s.close(); }
+});
