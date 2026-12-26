@@ -4,12 +4,14 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main, otherBranchPush } from '../cell/client.mjs';
 import { open } from '../src/db.mjs';
 import { burstOf, CELL } from '../src/burst.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
+import { runnerVersion } from '../adapters/agent/here.mjs';
 import { PLACE, cellRunner } from '../adapters/agent/remote.mjs';
 import { assertValid } from '../src/schema.mjs';
 import { MASK, mask } from '../src/secrets.mjs';
@@ -157,6 +159,30 @@ test('the private hash list is sent only when asked for, and a job that needs on
   } finally { await s.close(); }
 });
 
+test('--address goes in the job beside the short name; a bad one is never sent; without it the job has none', async () => {
+  const s = await standIn();
+  takes(s, done({ exitCode: 0, result: 'ok' }));
+  try {
+    assert.equal((await client(s, ['--address', 'acme/repo-a'])).code, 0);
+    assert.equal((await client(s)).code, 0);
+    assert.deepEqual(posts(s).map(p => [p.body.repo, p.body.address]), [['repo-a', 'acme/repo-a'], ['repo-a', undefined]]);
+    for (const bad of ['', 'repo-a', 'acme/..', 'acme/a.git', 'acme/a;id', 'https://github.com/acme/a']) assert.equal((await client(s, ['--address', bad])).code, 2, bad);
+    assert.equal(posts(s).length, 2);
+  } finally { await s.close(); }
+});
+
+test('--version prints cell/VERSION on one line and needs no address, token or network, as the engine asks it', async () => {
+  const version = readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim(), file = fileURLToPath(new URL('../cell/client.mjs', import.meta.url));
+  let out = '';
+  const no = () => assert.fail('nothing else is read');
+  for (const before of [[], ['--at', 'http://127.0.0.1:1', '--keychain', 'svc:me']]) {
+    out = '';
+    assert.equal(await main([...before, '--version'], { env: {}, fetch: no, keychain: no, stdin: no, stderr: no, stdout: t => { out += t; } }), 0);
+    assert.equal(out, `${version}\n`);
+  }
+  assert.equal(await runnerVersion([process.execPath, file]), version);
+});
+
 test('cancel and status go to the host remembered for the id', async () => {
   const s = await standIn();
   takes(s, done({ exitCode: 0, result: 'ok' }));
@@ -177,6 +203,10 @@ test('sheet prints the needs fields of a whole sheet, else exits 1 with no line'
   s.on('GET', /^\/sheet$/, () => [200, { ...sheet, extra: 1 }]);
   try { const r = await client(s, ['--host', s.url], { verb: 'sheet' }); assert.deepEqual([r.code, JSON.parse(r.out)], [0, sheet]); }
   finally { await s.close(); }
+  const { repos, ...open } = sheet, any = await standIn();
+  any.on('GET', /^\/sheet$/, () => [200, open]);
+  try { const r = await client(any, ['--host', any.url], { verb: 'sheet' }); assert.deepEqual([r.code, JSON.parse(r.out)], [0, open], 'no list: any address'); }
+  finally { await any.close(); }
   const none = await standIn();
   try { const r = await client(none, ['--host', none.url], { verb: 'sheet' }); assert.deepEqual([r.code, r.out], [1, '']); }
   finally { await none.close(); }

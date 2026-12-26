@@ -168,6 +168,16 @@ test('serve hands the secrets to the receiver only: none is written to disk or p
 	for (const secret of Object.values(SECRETS)) assert.ok(!seen.includes(secret));
 });
 
+test('repos is optional in the settings', async t => {
+	for (const repos of [undefined, null, {}]) assert.deepEqual(checkSettings({ ...SETTINGS, ...(repos !== undefined && { repos }) }).repos, {});
+	const w = world(t);
+	await w.mac.install({}, w.config);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
+	const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home }, run, fetchImpl });
+	assert.deepEqual([env.CELL_REPOS, env.CELL_REPO_KEYS], ['{}', '{}']);
+});
+
 test('one item can hold every key, the vault goes by name, and the sign-in may be a private file', async t => {
 	const w = world(t), file = path.join(w.base, 'sign-in');
 	fs.writeFileSync(file, `${SECRETS.connect}\n`, { mode: 0o600 });

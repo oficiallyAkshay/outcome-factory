@@ -5,6 +5,7 @@
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
 //   settings: repos keys repoKeys slots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList
+//   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -27,6 +28,7 @@ export function checkSettings(config) {
 	if (unknown.length) throw new Error(`unknown setting ${unknown.join(', ')}: the file holds no secret, only ${SETTINGS.join(', ')}`);
 	if (SECRET_SHAPE.test(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
 	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
+	out.repos ??= {};
 	for (const k of ['slots', 'port']) if (!Number.isInteger(out[k]) || out[k] < 1) throw new Error(`${k} must be a whole number of 1 or more`);
 	for (const k of ['connectHost', 'vault']) if (!out[k]) throw new Error(`the settings name no ${k}`);
 	// The key store's sign-in: an item of the login Keychain, or a file only this user reads that is already on the Mac.
@@ -286,7 +288,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	return {
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
-		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
+		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
 		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
 		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),

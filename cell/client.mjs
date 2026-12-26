@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // The engine's client of a cell's job service: the command of the contract in adapters/agent/remote.mjs, for calls with --host.
-//   client.mjs run --kind --repo --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps]   (prompt on stdin)
+//   client.mjs run --kind --repo [--address <owner/name>] --branch --timeout --host [--permission-mode] [--model] [--caller] [--steps]   (prompt on stdin)
 //   client.mjs status <id> | cancel <id>                 the host of the job is read from its state file (0600)
 //   client.mjs sheet --host <address>
-//   client.mjs repos --host <address>                    the repositories it takes, one a line
+//   client.mjs repos --host <address>                    the repositories on its list, one a line; none when it takes any address
+//   client.mjs --version                                 the cell version (cell/VERSION); needs no address, token or network
 //   client.mjs --at <address> [--keychain <service>:<account>] <verb> ...   a fixed machine, such as a Mac on the tailnet: --at
 //                                                        stands for --host, and the token is read from the macOS login Keychain
 // Exit 0 done, 1 failed, 2 a call it does not accept, 3 not taken, 4 not read back (the job may run), 5 no answer after the
@@ -17,6 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { validAddress } from './receiver/lib.mjs';
 
 const EXIT = { OK: 0, FAILED: 1, USAGE: 2, NOT_TAKEN: 3, PENDING: 4, SETTLED: 5 };
 const HOST_RE = /^(?:https:\/\/[a-z0-9-]+\.up\.railway\.app|http:\/\/127\.0\.0\.1:\d{1,5})\/?$/;
@@ -27,7 +29,7 @@ const REQUEST_MS = 30_000, HOLD_S = 25, PACE_MS = 3000, LOST_PACE_MS = 2000, LOS
 const EDGE_MS = 2 * 60_000, EDGE_PACE_MS = 5000, BUSY_TRIES = 3, GRACE_MS = 2 * 60_000, KEEP_MS = 3 * 86_400_000;
 const LIST_HEADER = '# spillproof wordlist v2';
 const NEEDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
-const VALUES = { '--kind': 'kind', '--repo': 'repo', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
+const VALUES = { '--kind': 'kind', '--repo': 'repo', '--address': 'address', '--branch': 'branch', '--timeout': 'timeout', '--permission-mode': 'permissionMode', '--model': 'model', '--caller': 'caller', '--host': 'host' };
 
 // ---- A brief that names a push to another branch is refused (only commands are read, never prose or quoted text). ----
 const PUSH_RE = /\bgit\s+push\b/;
@@ -106,6 +108,7 @@ const sleepFor = ms => new Promise(r => setTimeout(r, ms));
 export async function main(argv, { env = process.env, fetch = globalThis.fetch, stdin = readStdin, stdout = t => process.stdout.write(t), stderr = t => process.stderr.write(t), sleep = sleepFor, now = Date.now, keychain = readKeychain, tailnet = TAILNET_RE } = {}) {
   let at = null, from = null;
   for (argv = [...argv]; argv[0] === '--at' || argv[0] === '--keychain';) { const [flag, v] = argv.splice(0, 2); if (flag === '--at') at = v; else from = v; }
+  if (argv[0] === '--version') { stdout(`${readFileSync(new URL('./VERSION', import.meta.url), 'utf8').trim()}\n`); return EXIT.OK; }
   const token = from ? keychain(from) : env.CELL_TOKEN ?? '';
   const hide = t => (token ? String(t).replaceAll(token, '[secret]') : String(t));
   const say = t => stderr(`[cell] ${hide(t)}\n`);
@@ -140,8 +143,8 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   if (verb === 'sheet') {
     if (!token) return end(EXIT.FAILED, 'the cell token is not set (CELL_TOKEN)');
     const a = await service(o.host, token, fetch)('GET', '/sheet');
-    if (a.error || a.status !== 200 || !NEEDS.every(k => a.json && Object.hasOwn(a.json, k))) return end(EXIT.FAILED, `sheet: ${a.error ? codeOf(a.error) : a.status === 200 ? 'the sheet lacks a field' : `the cell answered ${a.status}`}`);
-    stdout(`${JSON.stringify(Object.fromEntries(NEEDS.map(k => [k, a.json[k]])))}\n`);
+    if (a.error || a.status !== 200 || !NEEDS.every(k => a.json && (k === 'repos' || Object.hasOwn(a.json, k)))) return end(EXIT.FAILED, `sheet: ${a.error ? codeOf(a.error) : a.status === 200 ? 'the sheet lacks a field' : `the cell answered ${a.status}`}`);
+    stdout(`${JSON.stringify(Object.fromEntries(NEEDS.filter(k => Object.hasOwn(a.json, k)).map(k => [k, a.json[k]])))}\n`);
     return EXIT.OK;
   }
 
@@ -156,6 +159,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
   const minutes = Number(o.timeout ?? 15);
   if (!['mechanical', 'judgment'].includes(o.kind)) return end(EXIT.USAGE, '--kind must be mechanical or judgment');
   if (!o.repo || !o.branch) return end(EXIT.USAGE, '--repo and --branch are needed');
+  if (o.address !== undefined && !validAddress(o.address)) return end(EXIT.USAGE, '--address must be the owner/name of a GitHub repository');
   if (!Number.isInteger(minutes) || minutes < 1 || minutes > 120) return end(EXIT.USAGE, '--timeout must be a whole number of minutes from 1 to 120');
   const prompt = String(await stdin()).trim();
   if (!prompt) return end(EXIT.USAGE, 'no prompt on stdin');
@@ -173,7 +177,7 @@ export async function main(argv, { env = process.env, fetch = globalThis.fetch, 
     try { const text = readFileSync(env.CELL_SPILLPROOF_LIST, 'utf8'); if (text.startsWith(LIST_HEADER)) list = { sha256: createHash('sha256').update(text).digest('hex'), text }; } catch {}
   }
   let id = randomBytes(6).toString('hex');
-  const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, branch: o.branch, timeoutMin: minutes,
+  const body = { protocol: 1, jobId: id, kind: o.kind, prompt, detach: true, repo: o.repo, ...(o.address && { address: o.address }), branch: o.branch, timeoutMin: minutes,
     ...(o.permissionMode && { permissionMode: o.permissionMode }), ...(o.model && { model: o.model }), ...(o.caller && { caller: o.caller }), ...(o.steps && { steps: true }), ...(list && { words: { sha256: list.sha256 } }) };
   if (receiver) remember(env, id, o.host); // the id is ours: a stop during the send still finds the job
 
