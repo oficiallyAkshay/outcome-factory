@@ -340,10 +340,10 @@ async function undoneBack(c) {
   const judged = !all.length || reviewed(c.db, self, c.adapters?.tracker?.parentJob), added = all.filter(e => e.state === 'new' && !copy(e));
   const runs = all.filter(e => e.state === 'running').map(e => e.part), own = all.filter(e => e.state === 'own' || copy(e)).map(e => e.part);
   // Each Done-when item has a word: met with evidence, or an open leftOut entry that names its line. Sent back once, with the numbers.
-  const missing = mine ? unaccountedLines(self, c.out) : [];
-  if (missing.length) return back(`account:${c.at}${redoTag(c)}`, ACCOUNT_BACK(self, missing));
+  const missing = mine && c.runbook?.id === 'build' ? unaccountedLines(self, c.out) : [];
   const alone = judged ? [] : added.map(e => e.part);
   c.undone = { self, mine, skips, runs, own: [...own, ...alone], alone, parts: judged ? added : [] };
+  if (missing.length) return back(`account:${c.at}${redoTag(c)}`, ACCOUNT_BACK(self, missing));
   if (!all.length) return GO;
   const held = await hold(c);
   const text = [c.undone.parts.length && UNDONE_BACK(c.undone.parts.map(e => e.part)), (runs.length || c.undone.own.length) && LOOK_BACK(runs, own, answerMarks(c.db, self), alone)].filter(Boolean).join(' ');
