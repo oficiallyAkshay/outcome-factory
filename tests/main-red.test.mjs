@@ -135,6 +135,7 @@ const history = (shas, runsBy) => fake([plenty, ['commits?sha=main', shas.map(sh
 const mkg = f => github({ repo: 'o/r', run: f.run, requiredCheck: 'gate', base: 'main' });
 const bad = { id: 3, name: 'gate', status: 'completed', conclusion: 'failure', details_url: 'https://example.invalid/o/r/actions/runs/55/job/9', html_url: 'https://example.invalid/o/r/actions/runs/55' };
 const good = { ...bad, id: 9, conclusion: 'success' };
+const tested = { id: 99, name: 'test (ubuntu-latest)', status: 'completed', conclusion: 'success' }; // a gate passes only with its tests run
 const waiting = { ...bad, id: 8, status: 'in_progress', conclusion: null };
 
 test('mainRun reads the newest finished result: newer commits that wait, run or were cancelled are passed over', async () => {
@@ -143,9 +144,18 @@ test('mainRun reads the newest finished result: newer commits that wait, run or 
   assert.equal((await mkg(history(['tip'], { tip: [bad, { ...bad, id: 4, conclusion: 'cancelled' }] })).mainRun()).conclusion, 'failure', 'the cancelled run is skipped, the finished one before it counts');
   const r = await mkg(history(['n3', 'n2', 'old'], { n3: [waiting], n2: [{ ...bad, id: 4, conclusion: 'cancelled' }], old: [bad] })).mainRun();
   assert.deepEqual([r.sha, r.tip, r.conclusion], ['old', 'n3', 'failure'], 'a failure that finished after newer commits arrived is the result');
-  const p = await mkg(history(['n2', 'n1', 'old'], { n2: [waiting], n1: [good], old: [bad] })).mainRun();
+  const p = await mkg(history(['n2', 'n1', 'old'], { n2: [waiting], n1: [good, tested], old: [bad] })).mainRun();
   assert.deepEqual([p.sha, p.conclusion], ['n1', 'success'], 'a newer commit that passed decides over an older failure');
   assert.equal(await mkg(history(['n1', 'n2'], { n1: [waiting] })).mainRun(), null, 'no finished result in the list: unknown');
+});
+
+test('a gate that passed with its tests skipped is no pass: the commit is passed over and the older failure still decides', async () => {
+  const skipTests = { id: 98, name: 'test (ubuntu-latest)', status: 'completed', conclusion: 'skipped' };
+  const r = await mkg(history(['n1', 'old'], { n1: [good, skipTests], old: [bad] })).mainRun();
+  assert.deepEqual([r.sha, r.conclusion], ['old', 'failure'], 'an untested commit does not end a red main');
+  assert.equal(await mkg(history(['n1'], { n1: [good] })).mainRun(), null, 'a gate with no test row at all ran no tests');
+  const p = await mkg(history(['n1', 'old'], { n1: [good, tested], old: [bad] })).mainRun();
+  assert.deepEqual([p.sha, p.conclusion], ['n1', 'success'], 'a gate whose tests ran passes');
 });
 
 // The required checks come from GitHub when no setting names one (OSS-4365).
@@ -301,7 +311,7 @@ test('a gate run that fails after a newer commit arrived files the repair', asyn
   assert.equal(await reads([waiting]), 'failure', 'waiting');
   assert.equal(await reads([{ ...waiting, status: 'queued' }]), 'failure', 'queued');
   assert.equal(await reads([{ ...bad, id: 20, conclusion: 'cancelled' }]), 'failure', 'cancelled');
-  assert.equal(await reads([good]), 'success', 'a newer commit passed');
+  assert.equal(await reads([good, tested]), 'success', 'a newer commit passed');
 });
 
 test('a passing rerun of the failed commit ends the red and closes the repair ticket; a passing rerun of an older commit leaves main red', async () => {
@@ -353,7 +363,7 @@ test('a failed run older than the latest passing commit holds nothing and files 
   await readMain(ctx, event('a')); // a late event of the older failed commit
   assert.equal(db.kv('mainred:o/r'), null);
   assert.deepEqual([h.reruns, repairs(db).length], [[], 0]);
-  const g = mkg(history(['n1', 'a'], { n1: [good], a: [bad] })), reruns = [];
+  const g = mkg(history(['n1', 'a'], { n1: [good, tested], a: [bad] })), reruns = [];
   const real = adapterHub(g, reruns);
   assert.equal(await lookMain({ ...ctx, hub: real, first: true }), null);
   assert.deepEqual([reruns, repairs(db).length], [[], 0]);
