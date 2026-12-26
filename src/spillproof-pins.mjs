@@ -1,7 +1,7 @@
 // The hourly check keeps every public repository's Spillproof step on the latest release: when a repository's workflow pins an
 // older commit, one pull request moves the pin to the release's full commit (with "# <tag>" after it). A repository with no step
 // gets an alarm line instead, since the step goes into its existing required check by hand. The alarm, keyed
-// spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
+// spillproof-pin:<org/name>, clears when the pin is current or its pull request is open. A leaf: it imports only the clonometer list reader.
 import { listPublic } from './clonometer-check.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
@@ -74,7 +74,9 @@ export async function watchPins(db, { kernel, pin = pinOne } = {}) {
     if (state === 'current') { db.clearAlarm(pinAlarmKey(slug)); continue; }
     out.behind.push(slug);
     if (state === 'opened') out.opened.push(slug);
-    db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}`}` });
+    // A pin pull request in flight ('opened', 'open') is the fix on its way: only a repository with no step needs a person.
+    if (state === 'missing') db.alarm({ key: pinAlarmKey(slug), text: `${slug}: no Spillproof step in a workflow` });
+    else db.clearAlarm(pinAlarmKey(slug));
   }
   for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
   return out;

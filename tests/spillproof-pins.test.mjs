@@ -62,7 +62,13 @@ test('the hourly step lists the repository that pins an older release, then clea
   };
   const pin = async slug => (slug === 'o/R' ? state : 'current');
   assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'] });
-  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9.9.9/);
+  assert.equal(db.alarms().length, 0, 'a pin pull request in flight is the fix, not a fault');
+  state = 'open';
+  await watchPins(db, { kernel, pin });
+  assert.equal(db.alarms().length, 0);
+  state = 'missing';
+  await watchPins(db, { kernel, pin });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /no Spillproof step/);
   state = 'current';
   await watchPins(db, { kernel, pin });
   assert.equal(db.alarms().length, 0);
