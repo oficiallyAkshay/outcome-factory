@@ -21,6 +21,7 @@ const BUDGET_WORDS = /API rate limit (already )?exceeded/i;
 const SECONDARY = /secondary rate limit|abuse detection/i;
 const REFUSED_TOKEN = /HTTP 401|bad credentials/i;
 const PAUSE_MS = 60_000, PAUSE_MAX_MS = 15 * 60_000;
+export const SHARE_MS = 60_000; // how long the answer of a read asked with opts.shared stands for the next asker
 // The commands that can be asked for here: none of them prints a token. Flags that print the request's headers or send the token to
 // another host are refused.
 const COMMANDS = new Set(['api', 'pr', 'run', 'workflow', 'release', 'issue', 'repo', 'label', 'search', 'ruleset', 'cache']);
@@ -62,6 +63,11 @@ function actionOf(args, kind) {
 export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, now = Date.now, log = m => console.log(m), floor = 100, callMs = 120_000, grace } = {}) {
   const store = answerStore(keepDir, { now });
   const flights = new Map(); // one read in hand for each question
+  // A fact about main that many runs ask at once (opts.shared): its answer, for SHARE_MS at most, for every caller of this kernel, so
+  // for every job process of a serving engine. A write of the engine ends them all. epoch: a read begun before a write is not kept.
+  const shared = new Map();
+  let epoch = 0;
+  const forget = () => { flights.clear(); shared.clear(); epoch++; };
   const budgets = new Map(); // `<sign-in>:<budget>` -> { remaining, reset }, from the answers' headers
   const noAccess = new Map(); // a repository (or one of its paths) the lent sign-in may not read -> until
   try { for (const [k, until] of JSON.parse(db?.kv?.(NO_ACCESS_KEY) ?? '[]')) if (until > now()) noAccess.set(k, until); } catch { /* none kept */ }
@@ -385,18 +391,28 @@ export function createKernel({ run = defaultRun, lend, lendMerge, keepDir, db, n
     const kind = writeKind('gh', args);
     const key = !kind && args[0] === 'api' ? JSON.stringify([args, pathOf(args).includes('{') ? o.cwd ?? '' : '']) : null;
     const how = { action: o.action ?? actionOf(args, kind), kind, key };
-    if (o.merge) { try { return await merging(args, o, how); } finally { flights.clear(); } }
-    if (kind) { flights.clear(); try { return await loginCall(args, o, how); } finally { flights.clear(); } } // a read asked after a write is a new one
+    if (o.merge) { try { return await merging(args, o, how); } finally { forget(); } }
+    if (kind) { forget(); try { return await loginCall(args, o, how); } finally { forget(); } } // a read asked after a write is a new one
     const flight = JSON.stringify([args, o.repo ?? '', o.cwd ?? '', !!o.own, o.input ?? '']);
+    const share = !!o.shared && !o.fresh; // opts.fresh (the reads a merge is decided by) never takes a kept answer
+    if (share) { const had = shared.get(flight); if (had && now() - had.at < SHARE_MS) return had.got; }
     if (!o.fresh && flights.has(flight)) return flights.get(flight);
-    const p = read(args, o, how).finally(() => { if (flights.get(flight) === p) flights.delete(flight); });
+    const asked = epoch, at = now();
+    const p = read(args, o, how).then(got => {
+      if (share && asked === epoch) {
+        shared.delete(flight); shared.set(flight, { at, got });
+        if (shared.size > 500) shared.delete(shared.keys().next().value);
+      }
+      return got;
+    }).finally(() => { if (flights.get(flight) === p) flights.delete(flight); });
     flights.set(flight, p);
     return p;
   }
 
   return {
     // The same argument lists as `gh`, without --repo (opts.repo adds it). opts.merge: the merge token; opts.workflows: the change
-    // holds a workflow file; opts.own: the answer depends on who asks, so the login; opts.fresh: join no read already in hand.
+    // holds a workflow file; opts.own: the answer depends on who asks, so the login; opts.fresh: join no read already in hand and take no
+    // kept answer; opts.shared: a fact about main, whose answer may be SHARE_MS old.
     async gh(args, opts = {}) { return (await call(args, opts)).text; },
     // A REST read: { status, body, etag, changed }. body is the parsed JSON, or the text with raw. status 304: GitHub said the kept
     // answer still holds, or it is a fact that cannot change. changed: whether the body differs from the last one read.

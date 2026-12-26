@@ -14,6 +14,7 @@ Set `webhooks.port` and `webhooks.githubUrl` to open nothing but the GitHub webh
 
 - A message about a pull request that waits for its merge, or about main, starts the engine's look at that repository. With no message, the look comes every 5 minutes in place of every 30 seconds.
 - The GitHub poll of a repository whose messages arrive runs once per `webhooks.fallbackMinutes`.
+- The runner watch moves a CI job that waits more than 3 minutes for a Railway runner to GitHub. Where job messages arrive, it reads the queued runs when a job or run a message told of reaches 3 minutes, and otherwise once per `webhooks.fallbackMinutes`. A job no message told of is found by that backup read: the repository is then read every `githubPollSeconds` again and an alarm is raised, until a message comes. So after a total loss of messages only the first job can wait up to the backup time (`webhooks.fallbackMinutes`) plus 3 minutes. The first pass after a start reads at once. A repository that has sent no job message is read every `githubPollSeconds` (30 by default): run `webhooks register` again on a webhook made before job messages were asked for. The runner variable is read every 5 minutes either way.
 - Just before a merge, the head and the checks are still read from GitHub.
 - When a backup read finds a change that no message told of, the engine reads that repository at full speed again and raises an alarm. The next message ends both. A repository that never sent a message is read at full speed.
 

@@ -163,14 +163,26 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
   } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }
 }
 
+// Ends `work` after `ms` whatever it does: a body that stops half way does not always end by its signal, and one update that never
+// ends holds every later one (the timer and the app's button share it).
+const DOWNLOAD_MS = 5 * 60_000;
+async function bounded(ms, what, work) {
+  const stop = new AbortController();
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => { const e = new Error(`${what} did not finish within ${Math.round(ms / 1000)} s`); no(e); stop.abort(e); }, ms); });
+  try { return await Promise.race([work(stop.signal), late]); } finally { clearTimeout(timer); }
+}
+
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
 // points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
-async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null } = {}) {
+async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null, downloadMs = DOWNLOAD_MS } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
-    const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
-    if (!res.ok) throw new Error(`download ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const bytes = await bounded(downloadMs, 'the download', async signal => {
+      const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal });
+      if (!res.ok) throw new Error(`download ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    });
     if (digest && createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('the download does not match the SHA-256 the release states');
     writeFileSync(file, bytes);
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
@@ -205,7 +217,7 @@ export function linkCommand(home, dir = commandDir()) {
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
 // `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, hold = null } = {}) {
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, hold = null, downloadMs } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
@@ -213,7 +225,7 @@ export async function update({ current = VERSION, install = true, managed = proc
   if (wait > 0) return { state: 'held', version: rel.version, waitMs: wait };
   if (install && managed) {
     try {
-      await installManaged(managed, { ...rel, fetchImpl, exec, check, db });
+      await installManaged(managed, { ...rel, fetchImpl, exec, check, db, downloadMs });
       const command = bin ? linkCommand(managed, bin) : null; // bin: the folder of the outcome-factory command (null: tests, no link)
       return { state: 'installed', version: rel.version, ...(command ? { command } : {}) };
     }
