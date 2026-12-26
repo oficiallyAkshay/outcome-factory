@@ -130,7 +130,7 @@ function blockHold(db, t, ctx) {
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
-  // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
+  // A blocker the tracker cancelled holds nothing: its work will never be done, so waiting on it waits forever.
   // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
   // whose state it never said, still holds.
   const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b, ctx) || (!get(b) && closed.includes(b)) ? [] : [b])))];
@@ -668,7 +668,7 @@ export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
-// The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
+// The order in which waiting runs take a slot: Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
 // Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays

@@ -44,15 +44,18 @@ Owner classes and archived repositories are no engine fault and stay outside. An
 outcome-factory faults --closed-early [--config <file>]
 ```
 
-Prints one number: how many engine fault fixes closed before the fault was shown gone. The goal is 0. It reads the database and changes nothing.
+Prints one line for each wrongly closed fix, its id and a typed reason, then a final line with the count. The goal is 0. It reads the database and changes nothing.
 
-| Part | Adds |
+| Reason | Adds a line for |
 | --- | --- |
-| Done, not confirmed | 1 for each fix done since the first confirmed one that is not confirmed and has no reason reverted, duplicate or cancelled-by-owner. |
-| Fault came again | 1 for each confirmed fix with the same fault on a version that holds the fix that is not open again. |
-| Unconfirmed with a pass | 1 for each fix that ended unconfirmed and has a pass entry. |
-| Still waiting | 1 for each ticket that waits on a fix that is merged and held by the running engine. |
-| No fix confirmed | 1 when no fix is confirmed yet. |
+| `step-never-ran` | A fix done since the first confirmed one whose broken step never ran after the merge. |
+| `under-quiet-hours` | A fix done less than `limits.faultQuietHours` after that step ran. |
+| `fault-returned` | A fix done, or confirmed, whose same fault came again on a version that holds it and that is not open again. |
+| `not-confirmed` | A fix done since the first confirmed one that fails another confirmation rule, with no reason reverted, duplicate or cancelled-by-owner. |
+| `ended-unconfirmed-with-pass` | A fix that ended unconfirmed and has a pass entry. |
+| `dependent-still-waiting` | A fix merged and held by the running engine while a ticket still waits on it; the line names that ticket. |
+
+A fix is never closed as confirmed while one of the first three holds: the close is refused and the fix stays open. With no fix confirmed yet, nothing is counted.
 
 ## A fix stays open after its merge
 

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchFix, confirmation, closedEarly, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
+import { watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -119,10 +119,10 @@ test('a fix with no pull request closes as duplicate when its result names the t
   assert.equal(u.db.ticket('F').intent, 'cancelled');
 });
 
-test('--closed-early reads 1 for each of its five parts', async () => {
+test('--closed-early reads 1 for each of its four parts', async () => {
   const confirmedFix = async b => { await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(25 * HOUR); assert.equal(await b.look({ foreign: true }), true); b.db.setIntent('F', 'closed'); };
-  // 5: no fix confirmed yet
-  assert.equal(closedEarly(board().db), 1);
+  // no fix confirmed yet is no wrongly closed fix
+  assert.equal(closedEarly(board().db), 0);
   // 1: done since the first confirmed one, but not confirmed and with no typed reason
   let b = board(); await confirmedFix(b);
   b.db.upsertTicket({ id: 'H', source: 's', job: 'build', intent: 'closed', parent: 'O', title: 'Fix 2' });
@@ -139,7 +139,7 @@ test('--closed-early reads 1 for each of its five parts', async () => {
   b.db.addEntry({ ticket: 'U', kind: 'note', key: 'faultend:U', body: { text: 'u', read: { reason: 'unconfirmed', at: b.at() } } });
   b.db.addEntry({ ticket: 'U', kind: 'note', key: 'faultpass:U:r1', body: { text: 'p', read: { at: b.at() } } });
   assert.equal(closedEarly(b.db, { now: b.at() }), 1);
-  // 4: a ticket still waiting on a fix the running engine holds (one confirmed fix keeps part 5 at 0)
+  // 4: a ticket still waiting on a fix the running engine holds 
   b = board(); await confirmedFix(b);
   b.db.upsertTicket({ id: 'W', source: 's', job: 'build', intent: 'open', parent: 'O', title: 'Fix 4' });
   b.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-5:x', body: { id: 'W' } });
@@ -149,6 +149,23 @@ test('--closed-early reads 1 for each of its five parts', async () => {
   assert.equal(closedEarly(b.db, { now: b.at() }), 1);
   b.db.kv(freeKey('W'), '1');
   assert.equal(closedEarly(b.db, { now: b.at() }), 0, 'with the flag the router frees the ticket');
+});
+
+test('a fix closed before 24 hours after the pass, or before its step ran, is refused and listed with its typed reason', async () => {
+  // the step never ran: confirming is refused, the fix stays open
+  let b = board(); await b.look({ foreign: true }); b.tick(30 * HOUR);
+  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x', { now: b.at() }), false);
+  assert.equal(endOf(b.db, 'F'), null);
+  assert.equal(earlyReason(b.db, 'F', { now: b.at() }), 'step-never-ran');
+  // a pass but under the quiet hours
+  b = board(); await b.look({ foreign: true }); b.tick(HOUR); pass(b); await b.look({ foreign: true }); b.tick(2 * HOUR);
+  assert.equal(await endFix(b.db, null, 'F', 'confirmed', 'x', { now: b.at() }), false);
+  assert.equal(earlyReason(b.db, 'F', { now: b.at() }), 'under-quiet-hours');
+  // a fix done anyway after one confirmed fix is listed with its id and reason
+  const ok = board(); await ok.look({ foreign: true }); ok.tick(HOUR); pass(ok); await ok.look({ foreign: true }); ok.tick(25 * HOUR); await ok.look({ foreign: true }); ok.db.setIntent('F', 'closed');
+  ok.db.upsertTicket({ id: 'H', source: 's', job: 'build', intent: 'closed', parent: 'O', title: 'Fix 2' });
+  ok.db.addEntry({ ticket: 'O', kind: 'made', key: 'diagnose:B-3:x', body: { id: 'H' } });
+  assert.deepEqual(closedEarlyList(ok.db, { now: ok.at() }), [{ id: 'H', reason: 'step-never-ran' }]);
 });
 
 test('the result of a fault fix gives faultTest, in a file the change holds', () => {

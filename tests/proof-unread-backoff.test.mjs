@@ -117,3 +117,12 @@ test('a new engine copy reads again at once a command whose cause has no code, s
   clearUnreadCommands(db);
   assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
 });
+
+test('an old unread read with no code and a pending reason is the cause source-pending and files no fix ticket', async () => {
+  const { db, clock, l, unread } = world();
+  const adapters = { tracker: { defaultJob: 'build', create: async () => { throw new Error('a pending source files nothing'); } } };
+  for (const m of [0, 10]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: only 0 of 214 things left alone have a size yet' });
+  clock.now = T0 + 11 * MIN;
+  assert.equal(unreadRun(db.checkIns('G', 1)).cause, 'source-pending');
+  assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
+});

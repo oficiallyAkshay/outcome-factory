@@ -359,7 +359,7 @@ title, answer, repo, line, findings: [{ key, title, body, done, repo }] }`) and 
 that holds the audit then runs with the answer and the findings in its `filing` context and the `audit-pick` preferences, and its
 `files` plan files them. A `need` entry on the audit ticket (`need:pick:<audit>:<round>`) marks the pick filed. A review that gives
 no plan for waiting picks (or only another verdict, other than `ask`) still files them, by the fallback: picks are never dropped.
-Where picks go (owner, 2026-12-12): a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
+Where picks go: a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
 picks into the one compound outcome. Otherwise, when the outcome that holds the audit is open and has the Done-when line the pick serves
 (the finding's `line`, else the pick's), each picked finding (or each leaf of the review's plan for it) is a ticket under that outcome, on
 that line, never a root outcome beside it. Its blockers follow the outcome's order: the audit it came from while that audit is open, and an
@@ -871,6 +871,14 @@ step), `review` (the outcome review, before the model its runbook names), `check
 or a value that is no model name answers 400 and writes nothing. The change applies to the next step on every machine, with no
 restart; a step that runs keeps its model. The same change in the config file (`adapters.agent.models`, `adapters.agent.model`)
 is live too.
+
+`POST /api/lanes/:id` with `{ "name": "The public app" }` sets the name people read for a work stream, in the config as the optional `name` of its
+`lanes` entry. It writes that field alone: the id, the `stream:<id>` labels, layouts, slots, mode and place in the order stay. The engine
+trims the name; an empty name clears it and the name made from the id comes back (`app-public` reads "App Public"). The catch-all stream can
+be renamed too; a pool has no name. A name over 40 characters, with a line break, or one another work stream already reads as (case ignored,
+names made from an id included) answers 400 with the reason and writes nothing. `GET /api/lanes`, `GET /api/filing` (`streams`),
+`GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
+A rename applies with no restart and sends the `config` message.
 
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
