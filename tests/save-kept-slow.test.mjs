@@ -45,3 +45,19 @@ test('a later save of a stop clears the saved alarm an earlier failed save raise
   for (let i = 0; i < 6 && db.alarms().some(a => a.key === 'saved:R-1'); i++) { at += 3_600_000; await ctl.tick(); await ctl.settle(); await new Promise(r => setTimeout(r, 30)); }
   assert.equal(db.alarms().some(a => a.key === 'saved:R-1'), false);
 });
+
+test('a saved alarm of a run whose ticket is over, or whose stop has a saved entry, is cleared; one of an open ticket stays', async () => {
+  const db = open(':memory:');
+  for (const id of ['T-1', 'T-2', 'T-3']) { db.upsertTicket({ id, source: 's', job: 'review', intent: 'open', title: 'Goal', body: '## Done when\n- It works\n' }); filed(db, id); }
+  const ctl = createController(db, { lanes: [{ id: 'x', catchAll: true, slots: 1 }], slots: 1, runbooks: { review: REVIEW }, adapters: { agent: { save: async () => { throw new Error('push refused'); }, finish: async () => null } } });
+  for (const [r, t] of [['R-1', 'T-1'], ['R-2', 'T-2'], ['R-3', 'T-3']]) {
+    db.startRun({ id: r, ticket: t, job: 'review', lane: 'x' });
+    db.moveRun(r, ['running'], 'interrupted');
+    db.alarm({ key: `saved:${r}`, ticket: t, text: `${t}: the work of a stopped run could not be saved whole` });
+  }
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'closed', title: 'Goal', body: '## Done when\n- It works\n' });
+  db.addEntry({ ticket: 'T-2', kind: 'saved', key: 'saved:R-2:1', body: { run: 'R-2', whole: false, head: null, files: [], leftOut: [], commits: [] } });
+  await ctl.tick(); await ctl.settle();
+  const up = db.alarms().filter(a => a.key.startsWith('saved:') && a.count > 0).map(a => a.key);
+  assert.deepEqual(up, ['saved:R-3']);
+});
