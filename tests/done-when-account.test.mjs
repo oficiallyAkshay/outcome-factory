@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { unaccountedLines } from '../src/build-findings.mjs';
+import { unaccountedLines, missingOf } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 const BODY = 'Goal\n\n## Done when\n- Every scan is recorded\n- The clean-up has run';
@@ -31,14 +31,14 @@ test('the numbers owed are read from the fields only', () => {
 });
 
 test('replay: a done result with an empty leftOut goes back naming both items, then each open one is filed', async () => {
-  const { go, calls, filed } = setup([
+  const { db, go, calls } = setup([
     { result: REPLAY, leftOut: [] },
     { result: REPLAY, met: [], leftOut: [{ part: 'Seven scans are not recorded', line: 1, state: 'new', repo: 'desk' }, { part: 'The clean-up has not started', line: 2, state: 'new', repo: 'desk' }] },
   ]);
   const res = await go('B-1#1');
   assert.equal(res.state, 'done', res.error);
   assert.ok(calls() >= 2, 'sent back for the missing items');
-  assert.ok(filed().length >= 1, 'the open work has a ticket');
+  assert.deepEqual(missingOf(db, 'B-1').missing.map(m => m.part), ['Seven scans are not recorded', 'The clean-up has not started'], 'both open items are kept for the review');
 });
 
 test('a build whose items are all met closes in one turn', async () => {
