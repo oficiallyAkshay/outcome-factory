@@ -4,13 +4,15 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { main, otherBranchPush } from '../cell/client.mjs';
 import { open } from '../src/db.mjs';
 import { burstOf, CELL } from '../src/burst.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { PLACE, cellRunner } from '../adapters/agent/remote.mjs';
+import { runnerVersion } from '../adapters/agent/here.mjs';
+import { PLACE, cellRunner, jobSaved, jobState, stopJob } from '../adapters/agent/remote.mjs';
 import { assertValid } from '../src/schema.mjs';
 import { MASK, mask } from '../src/secrets.mjs';
 import { noHooks } from './fixtures/no-hooks.mjs';
@@ -157,6 +159,30 @@ test('the private hash list is sent only when asked for, and a job that needs on
   } finally { await s.close(); }
 });
 
+test('--address goes in the job beside the short name; a bad one is never sent; without it the job has none', async () => {
+  const s = await standIn();
+  takes(s, done({ exitCode: 0, result: 'ok' }));
+  try {
+    assert.equal((await client(s, ['--address', 'acme/repo-a'])).code, 0);
+    assert.equal((await client(s)).code, 0);
+    assert.deepEqual(posts(s).map(p => [p.body.repo, p.body.address]), [['repo-a', 'acme/repo-a'], ['repo-a', undefined]]);
+    for (const bad of ['', 'repo-a', 'acme/..', 'acme/a.git', 'acme/a;id', 'https://github.com/acme/a']) assert.equal((await client(s, ['--address', bad])).code, 2, bad);
+    assert.equal(posts(s).length, 2);
+  } finally { await s.close(); }
+});
+
+test('--version prints cell/VERSION on one line and needs no address, token or network, as the engine asks it', async () => {
+  const version = readFileSync(new URL('../cell/VERSION', import.meta.url), 'utf8').trim(), file = fileURLToPath(new URL('../cell/client.mjs', import.meta.url));
+  let out = '';
+  const no = () => assert.fail('nothing else is read');
+  for (const before of [[], ['--at', 'http://127.0.0.1:1', '--keychain', 'svc:me']]) {
+    out = '';
+    assert.equal(await main([...before, '--version'], { env: {}, fetch: no, keychain: no, stdin: no, stderr: no, stdout: t => { out += t; } }), 0);
+    assert.equal(out, `${version}\n`);
+  }
+  assert.equal(await runnerVersion([process.execPath, file]), version);
+});
+
 test('cancel and status go to the host remembered for the id', async () => {
   const s = await standIn();
   takes(s, done({ exitCode: 0, result: 'ok' }));
@@ -165,9 +191,64 @@ test('cancel and status go to the host remembered for the id', async () => {
     const { state } = await client(s), id = posts(s)[0].body.jobId;
     const c = await client(s, [id], { verb: 'cancel', state });
     assert.deepEqual([c.code, c.out], [0, `job ${id} cancelled: its worker was stopped\n`]);
-    assert.equal(s.seen.at(-1).path, `/jobs/${id}/cancel`);
+    assert.equal(s.seen.filter(x => x.path === `/jobs/${id}/cancel`).length, 1);
     assert.equal((await client(s, [id], { verb: 'status', state })).out, `job ${id} is done\n`);
     assert.equal((await client(s, ['000000000000'], { verb: 'cancel', state })).code, 1);
+  } finally { await s.close(); }
+});
+
+// One cancel (or status) of a job this machine sent, with the answers given.
+const JOB = 'abcdefabcdef', COMMIT = '1234567890'.repeat(4);
+async function told({ cancel, polls = [[404, { error: 'no such job' }]], verb = 'cancel', env }) {
+  const s = await standIn(), state = tmp();
+  writeFileSync(join(state, JOB), s.url);
+  s.on('POST', /\/cancel$/, () => [200, { jobId: JOB, ...cancel }]);
+  let n = 0;
+  s.on('GET', /^\/jobs\//, () => polls[Math.min(n++, polls.length - 1)]);
+  try { const r = await client(s, [JOB], { verb, state, env }); return { ...r, seen: s.seen, state: jobState(r), saved: jobSaved(r.out) }; }
+  finally { await s.close(); }
+}
+
+test('cancel and status say what happened to the edits, in the words the engine reads', async () => {
+  const kept = [
+    [{ saved: COMMIT }, { commit: COMMIT }, /; saved 1234/],
+    [{ saved: null, nothing: true }, { nothing: true }, /; nothing to save$/m],
+    // Words of a reason that read as a save or a running job are left out.
+    [{ saved: null, unsaved: `the push was refused: running the check, not saved ${COMMIT}, nothing to commit, no changes` }, null, /not all its work reached origin: the push was refused: \.\.\. the check/],
+  ];
+  for (const [body, saved, words] of kept) {
+    const all = [await told({ cancel: { state: 'cancelled', ...body } }), await told({ cancel: { state: 'already-done', ...body } }), await told({ verb: 'status', polls: [[200, { jobId: JOB, exitCode: 1, ...body }]] })];
+    for (const r of all) { assert.deepEqual([r.code, r.state, r.saved], [0, 'ended', saved], r.out); assert.match(r.out, words); assert.equal(r.seen.length, 1, 'one request'); }
+    assert.equal(new Set(all.map(r => r.out.slice(r.out.indexOf(';')))).size, 1, 'the same words each time');
+  }
+});
+
+test('a cancel answered before the job ended: the status is asked until it has; an older receiver never has a save made up', async () => {
+  const wait = [202, { jobId: JOB, status: 'running', held: true }];
+  const late = await told({ cancel: { state: 'cancelled' }, polls: [wait, wait, [200, { jobId: JOB, exitCode: 1, state: 'cancelled', saved: COMMIT }]] });
+  assert.deepEqual([late.state, late.saved, late.seen.length], ['ended', { commit: COMMIT }, 4]);
+  const old = await told({ cancel: { state: 'cancelled' }, polls: [wait, [200, { jobId: JOB, exitCode: 1, state: 'cancelled', reason: "the receiver pushed the job's commits" }]] });
+  assert.deepEqual([old.out, old.state, old.saved], [`job ${JOB} cancelled: its worker was stopped\n`, 'ended', null]);
+  const oldDone = await told({ cancel: { state: 'already-done' } });
+  assert.deepEqual([oldDone.out, oldDone.state, oldDone.saved], [`job ${JOB} was already done; nothing to cancel\n`, 'ended', null]);
+  // The engine's wait is short and the job goes on: no end and no save is claimed, and the answer comes inside the wait.
+  const t0 = Date.now(), on = await told({ cancel: { state: 'cancelled' }, polls: [[202, { jobId: JOB, status: 'running' }]], env: { OF_WAIT_MS: '600' } });
+  assert.ok(Date.now() - t0 < 600);
+  assert.deepEqual([on.code, on.state, on.saved, on.seen[0].query], [0, 'running', null, '?hold=0']);
+  const lost = await told({ cancel: { state: 'cancelled' }, polls: ['drop'], env: { OF_WAIT_MS: '600' } });
+  assert.deepEqual([lost.code, lost.state, lost.saved], [0, null, null]);
+});
+
+test("the engine's stop through this client reads the save, and gives the client its own wait", async () => {
+  const s = await standIn(), state = tmp();
+  writeFileSync(join(state, JOB), s.url);
+  s.on('POST', /\/cancel$/, () => [200, { jobId: JOB, state: 'cancelled', saved: COMMIT }]);
+  s.on('GET', /^\/jobs\//, () => [200, { jobId: JOB, exitCode: 1, state: 'cancelled', saved: COMMIT }]);
+  const cmd = [process.execPath, fileURLToPath(new URL('../cell/client.mjs', import.meta.url))];
+  try {
+    const r = await stopJob({ cmd, id: JOB, env: { PATH: process.env.PATH, CELL_TOKEN: TOKEN, CELL_STATE_DIR: state }, waitMs: 12_000 });
+    assert.deepEqual([r.answered, r.state, r.saved], [true, 'ended', { commit: COMMIT }]);
+    assert.match(s.seen[0].query, /^\?hold=[89]$/);
   } finally { await s.close(); }
 });
 
@@ -177,6 +258,10 @@ test('sheet prints the needs fields of a whole sheet, else exits 1 with no line'
   s.on('GET', /^\/sheet$/, () => [200, { ...sheet, extra: 1 }]);
   try { const r = await client(s, ['--host', s.url], { verb: 'sheet' }); assert.deepEqual([r.code, JSON.parse(r.out)], [0, sheet]); }
   finally { await s.close(); }
+  const { repos, ...open } = sheet, any = await standIn();
+  any.on('GET', /^\/sheet$/, () => [200, open]);
+  try { const r = await client(any, ['--host', any.url], { verb: 'sheet' }); assert.deepEqual([r.code, JSON.parse(r.out)], [0, open], 'no list: any address'); }
+  finally { await any.close(); }
   const none = await standIn();
   try { const r = await client(none, ['--host', none.url], { verb: 'sheet' }); assert.deepEqual([r.code, r.out], [1, '']); }
   finally { await none.close(); }

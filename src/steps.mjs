@@ -276,9 +276,9 @@ export function builtins(adapters, rules = {}) {
           : fixed.split('\n').filter(l => !/^\s*(Title|Note|Picture|Steps):/.test(l)).join('\n').replace(/\n*$/, '\nNo note: its walkthrough named no control of the app.\n');
       }
       if (fixed !== pr.body && !noteGap(fixed, { checkSteps })) { pr.body = fixed; gap = null; }
-      // A note no cut can mend (one passive sentence) never stops the run either: once the send-backs are spent the pull request
+      // A note no cut can mend (one passive sentence, or a mended one that still has no picture) never stops the run either: once the send-backs are spent the pull request
       // opens as a feature with no note, which the gate takes as a change only a developer feels, and the changelog keeps it.
-      if (spent && gap && fixed === pr.body) {
+      if (spent && gap) {
         const bare = pr.body.replace(/^(?:Title|Note|Motion|Still|Picture|Steps|Outcome):.*\r?\n?/gim, '').trimEnd();
         const none = `${bare}\n\nNo note: the release note kept breaking the plain-writing rules, so it is left out.`;
         if (!noteGap(none, { checkSteps })) { pr.body = none; gap = null; }

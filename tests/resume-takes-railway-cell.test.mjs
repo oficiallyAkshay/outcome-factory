@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { createController } from '../src/controller.mjs';
 import { takeCell } from '../src/place.mjs';
 import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
-import { markHere } from '../adapters/agent/here.mjs';
+import { recordNeed } from '../src/needs.mjs';
 import { CELL } from '../src/burst.mjs';
 import { world } from './fixtures/railway-stand-in.mjs';
 
@@ -56,7 +56,7 @@ test('a run kept off Railway keeps waiting and takes no slot over the total, tho
   const w = rig();
   w.hold('a1'); w.hold('b1', 'remote');
   const r = w.waiting('c1');
-  markHere(w.db, 'c1', 'the step needs a Mac screen', 'mac'); // a real Mac need: only its step lifts it (adapters/agent/here.mjs)
+  recordNeed(w.db, 'c1', ['signed-in-browser'], { why: 'the step checks a page signed in' }); // a thing only this machine has
   w.cell();
   w.tick(60_000);
   await w.ctl.tick();
