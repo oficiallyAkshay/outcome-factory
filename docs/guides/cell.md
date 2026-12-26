@@ -48,4 +48,4 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 - `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
-- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing.
+- `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start; without it a push to a public repository is refused.

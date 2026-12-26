@@ -4,7 +4,7 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys slots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet
+//   settings: repos keys repoKeys slots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList
 import { spawn as nodeSpawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
@@ -18,7 +18,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'slots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'slots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList'];
 const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -250,13 +250,15 @@ export function createMac({
 	};
 }
 
+const homePath = (file, env) => file.replace(/^~(?=\/)/, env.HOME ?? os.homedir());
+
 /** The service's variables. The secrets are read here, at each start, and live only in this environment. */
 export async function serviceEnv({ root, version, env = process.env, run = exec, fetchImpl = fetch, node = process.execPath }) {
 	const p = paths(root);
 	const c = readJson(p.config);
 	let connect = '';
 	if (c.connectTokenFile) {
-		const file = c.connectTokenFile.replace(/^~(?=\/)/, env.HOME ?? os.homedir());
+		const file = homePath(c.connectTokenFile, env);
 		if (fs.statSync(file).mode & 0o077) throw new Error('others can read connectTokenFile: set its mode to 600');
 		connect = fs.readFileSync(file, 'utf8').trim();
 	} else {
@@ -268,6 +270,9 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 	const got = await connectKeys({ host: c.connectHost, token: connect, vault: c.vault, item: c.item, fetchImpl }).load(want);
 	const lost = want.filter(n => !got[n]);
 	if (lost.length) throw new Error(`the key store has no ${lost.join(', ')}`);
+
+	// The private word list, as salted hashes: without it a push to a public repository is refused.
+	const hashes = c.hashList ? fs.readFileSync(homePath(c.hashList, env), 'utf8') : '';
 
 	const tools = toolPaths(root, JSON.parse(fs.readFileSync(path.join(version, 'tools.json'), 'utf8')));
 	fs.rmSync(p.bin, { recursive: true, force: true });
@@ -289,6 +294,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...(tools.browsers ? { PLAYWRIGHT_BROWSERS_PATH: tools.browsers } : {}),
 		...(tools.spillproof ? { SPILLPROOF_CLI: tools.spillproof, SPILLPROOF_HOME: path.join(p.state, 'spillproof') } : {}),
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),
+		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
 		CELL_LOGIN_POOL: 'machine', // the login is the machine's own account pool
 		GIT_CONFIG_COUNT: String(git.length), ...Object.fromEntries(git.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])),
 	};
