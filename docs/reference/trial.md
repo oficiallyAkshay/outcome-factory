@@ -21,7 +21,7 @@ The changes are `jobs`, `watcher` and `changes`. An unknown name prints an error
 
 The copy lies in a folder beside the database, and the trial removes it at its end; the next trial removes what a killed one left. Where the disk can share blocks (APFS, Btrfs, XFS), the copy takes almost no room. Elsewhere it needs as much free disk as the database. The copy is never held in memory. When an update makes the engine run this trial at its start, the trial runs in a process of its own at low priority.
 
-With `changes` on, the engine compares the rows it sent with the list they came from, at the first change and then at most once a minute, and gives the result as a live reading. A difference sends one `board` signal and turns `changes` off by itself, and the old way returns with no restart.
+With `changes` on, the engine compares the rows it sent with the list they came from, after each change it sends, and gives the result as a live reading that stays for a day (every change adds one; none is merged with another). A difference sends one `board` signal and turns `changes` off by itself, and the old way returns with no restart.
 
 Each other command prints the number alone. Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 

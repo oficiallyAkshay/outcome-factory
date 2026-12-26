@@ -82,7 +82,7 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
-  if (select && alwaysTrue(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
+  if (select && neverMissed(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
   if ('window' in proof) span(proof.window, bad);
   if ('trigger' in proof) trigger(proof.trigger, bad);
   const type = 'source' in proof ? source(proof.source, repos, bad, select) : null;
@@ -111,8 +111,21 @@ export function judgedTargetFault(proof) {
   return `a judged-text source takes the target "yes"; a number target is read by code from a typed source: ${Object.keys(SOURCES).filter(t => t !== 'judged-text').join(', ')}`;
 }
 
+const NON_NEGATIVE = ['count', 'bytes', 'percent', 'seconds', 'minutes', 'hours', 'days', 'dollars'];
+// Whether a number target is true for every value its unit can take: at least 0, or at most 100 percent.
+export function alwaysTrue(t) {
+  if (!t || typeof t !== 'object' || !NON_NEGATIVE.includes(t.unit) || !Number.isFinite(t.number)) return false;
+  const { comparison: c, number: n } = t;
+  if (c === '>=') return n <= 0;
+  if (c === '>') return n < 0;
+  if (c === '!=') return n < 0 || (t.unit === 'percent' && n > 100);
+  if (c === '<=') return t.unit === 'percent' && n >= 100;
+  if (c === '<') return t.unit === 'percent' && n > 100;
+  return false;
+}
+
 // A target no reading can miss: a count, a share, a time, a size or a sum is never below 0.
-const alwaysTrue = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
+const neverMissed = t => isObj(t) && ((t.comparison === '>=' && t.number <= 0) || (t.comparison === '>' && t.number < 0));
 
 // What a new proof must also say (the doors of a new outcome): the plain words its card shows after "Goal:". One sentence, or null.
 export const measureFault = proof => (isObj(proof) && !('measure' in proof)

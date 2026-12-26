@@ -29,6 +29,20 @@ test('the outage alarm stands while any waiting step has waited out twelve fault
   assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
 });
 
+test('runs held by a failing GitHub token pool command raise no outage alarm: the pool has its own', async () => {
+  const db = open(':memory:');
+  const hold = (id, faults) => {
+    db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults, kind: 'transient', error: 'the GitHub token pool command `lend github-reads` failed (exit 3)', until: { kind: 'time', at: db.now() + 3.6e6 } });
+    db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
+  };
+  hold('A-1', 12); hold('B-1', 20);
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
+  await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
+});
+
 test('a run held on a lost Claude login raises a plain alarm at once, and it ends when the run leaves the hold', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-1', source: 'test', title: 't', job: 'build', intent: 'open' });

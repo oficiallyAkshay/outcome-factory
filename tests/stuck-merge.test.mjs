@@ -235,3 +235,14 @@ test('a check that is pending itself, with no running list, is also cancelled an
   await s.look('armed');
   assert.deepEqual(restarts, [7]);
 });
+
+test('looks at a pull request that stays behind on one head do not count as falling behind again and again', async () => {
+  let head = 'h0', n = 0;
+  const s = setup({ behind: true }, 'unused', { updateBranch: async () => { n++; } });
+  const pr = { state: 'open', conflicting: false, behind: true, checks: { failing: [], pending: [], cancelled: [] }, branch: 'b' };
+  const s2 = setup({}, 'unused', { pr: async () => ({ ...pr, head }), updateBranch: async () => { n++; } });
+  for (let i = 0; i < 10; i++) { await s.look('armed'); s.later(1); }
+  assert.equal(s.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 0, 'one head read ten times is one fall');
+  for (let i = 0; i < 10; i++) { head = `h${i}`; await s2.look('armed'); s2.later(1); }
+  assert.equal(s2.db.alarms('T').filter(a => a.cause === 'merge-stuck:behind-base').length, 1, 'ten new heads are ten falls');
+});
