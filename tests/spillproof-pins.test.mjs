@@ -62,6 +62,12 @@ test('the hourly step lists the repository that pins an older release, then clea
   };
   const pin = async slug => (slug === 'o/R' ? state : 'current');
   assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'] });
+  assert.equal(db.alarms().length, 0, 'a pin pull request just opened is no fault');
+  state = 'pending';
+  await watchPins(db, { kernel, pin });
+  assert.equal(db.alarms().length, 0, 'a fresh open pin pull request raises nothing');
+  state = 'open';
+  await watchPins(db, { kernel, pin });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9.9.9/);
   state = 'current';
   await watchPins(db, { kernel, pin });
@@ -93,10 +99,10 @@ test('a repository whose write fails gets an alarm with the reason, and the othe
   assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'] });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /could not be moved: GitHub write api.put did not take a turn$/);
   assert.ok(logs.some(m => /o\/Bad/.test(m)));
+  // Once its pull request opens the alarm it has stays (no new one is raised) until the pin is current.
   bad = false; await watchPins(db, { kernel, pin, log() {} });
-  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
-  bad = true; await watchPins(db, { kernel, pin, log() {} });
-  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /behind v9.9.9/);
+  assert.ok(db.alarms().some(a => a.key === pinAlarmKey('o/Bad')));
+  assert.ok(!db.alarms().some(a => a.key === pinAlarmKey('o/Good')));
 });
 
 test('pinOne sends each write through the limiter turn', async () => {
@@ -104,4 +110,10 @@ test('pinOne sends each write through the limiter turn', async () => {
   const limiter = { hold: kind => { kinds.push(kind); return null; }, settle: () => null };
   assert.equal(await pinOne('o/R', rel, f.kernel, limiter), 'opened');
   assert.deepEqual(kinds, ['api.post', 'api.put', 'api.post']);
+});
+
+test('a pin pull request older than the grace is open, a fresh one is pending', async () => {
+  const old = new Date(Date.now() - 3 * 3_600_000).toISOString(), fresh = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: old }] }).kernel), 'open');
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: fresh }] }).kernel), 'pending');
 });

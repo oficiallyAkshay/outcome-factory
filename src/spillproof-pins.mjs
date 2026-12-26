@@ -8,6 +8,7 @@ import { write, writeKind } from './github-write.mjs';
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
 export const pinAlarmKey = slug => `spillproof-pin:${String(slug).toLowerCase()}`;
+export const PIN_GRACE_MS = 2 * 3_600_000;
 const STEP = new RegExp(`(uses:[ \\t]*${ORG}/spillproof@)([0-9a-f]{40})([^\\n]*)`, "gi");
 
 // The latest release as { tag, sha }, the sha being the commit of its tag; null when none is published.
@@ -28,8 +29,7 @@ export function repin(text, { tag, sha }) {
 }
 export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
 
-// One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'open' (one is already
-// there), 'missing' (no step) or 'failed'.
+// One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'pending' (a fresh one is already there), 'open' (an old one is there), 'missing' (no step) or 'failed'.
 export async function pinOne(slug, rel, kernel, limiter) {
   const gh = (args, o) => kernel.gh(args, { timeout: 60_000, own: true, ...o });
   // A write takes its turn from the limiter; the kernel refuses one that does not (src/github-write.mjs).
@@ -49,7 +49,8 @@ export async function pinOne(slug, rel, kernel, limiter) {
   if (!edits.length) return 'current';
   const branch = `spillproof-${rel.tag}`;
   const had = JSON.parse(await gh(['api', `repos/${slug}/pulls?state=open&head=${slug.split('/')[0]}:${branch}`]));
-  if (had.length) return 'open';
+  // A pin pull request younger than the grace is on its way to merge: it is no fault, so it raises no alarm (every release made all repositories behind at once).
+  if (had.length) return had.some(x => !x.created_at || Date.now() - Date.parse(x.created_at) > PIN_GRACE_MS) ? 'open' : 'pending';
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
   await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
   for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
@@ -87,6 +88,8 @@ export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => 
     if (state === 'current') { db.clearAlarm(pinAlarmKey(slug)); continue; }
     out.behind.push(slug);
     if (state === 'opened') out.opened.push(slug);
+    // A pull request just opened or still fresh is the step working: it raises nothing, and an alarm it already has stays until the pin is current.
+    if (state === 'opened' || state === 'pending') continue;
     db.alarm({ key: pinAlarmKey(slug), text: `${slug}: ${state === 'missing' ? 'no Spillproof step in a workflow' : `its Spillproof step is behind ${rel.tag}`}` });
   }
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('spillproof-pin:') && !seen.has(a.key.slice(15))) db.clearAlarm(a.key);
