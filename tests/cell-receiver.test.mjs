@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { createService, redact } from '../cell/receiver/index.mjs';
+import { createService, keyNames, redact } from '../cell/receiver/index.mjs';
 import { poolConfig } from '../cell/receiver/main.mjs';
-import { exec } from '../cell/receiver/lib.mjs';
+import { exec, repoList, validAddress } from '../cell/receiver/lib.mjs';
+import { sheet } from '../cell/receiver/sheet.mjs';
 
 const TOKEN = 'service-token-for-tests';
 const SECRETS = { CELL_TOKEN: TOKEN, OP_CONNECT_TOKEN: 'op-connect-value', CELL_CLAUDE_TOKENS: 'login-value', CELL_SPILLPROOF_HASHES: 'hash-list-value', CELL_KEYS: 'x' };
@@ -36,13 +37,12 @@ async function start(t, over = {}) {
 	const work = path.join(dir, 'work');
 	fs.mkdirSync(work);
 	const checkouts = {
-		names: () => ['app'],
-		prepare: async ({ repo }) => ({ dir: work, env: { FROM_CHECKOUT: repo }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
+		prepare: async ({ address }) => over.refuse ?? ({ dir: work, env: { FROM_CHECKOUT: address }, brief: 'brief\n', finish: async o => { finished.push(o); return over.finish?.(o) ?? {}; } }),
 	};
 	let loads = 0;
 	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
-	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: { app: ['APP_KEY'] } };
+	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
 	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: 7, poolshark: '0.10.6', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
@@ -97,10 +97,86 @@ test('a job gets only the allowed environment, the checkout additions and its ke
 	assert.equal(plain.APP_KEY, undefined);
 	for (const name of Object.keys(SECRETS)) assert.equal(plain[name], undefined, name);
 	const repo = await env({ repo: 'app', branch: 'work' });
-	assert.equal(repo.FROM_CHECKOUT, 'app');
+	assert.equal(repo.FROM_CHECKOUT, 'acme/app');
 	assert.ok(repo.APP_KEY);
 	assert.equal(s.loads(), 2);
 	assert.equal(s.finished.at(-1).stopped, false);
+});
+
+test('the address of a job is cloned, listed or not; a bad one is a 400; with no list the address is needed', async t => {
+	const s = await start(t);
+	const from = async more => JSON.parse((await s.end((await s.run('env', { repo: 'app', branch: 'work', ...more })).json.jobId)).json.result).FROM_CHECKOUT;
+	assert.equal(await from({ address: 'rival/app' }), 'rival/app');
+	assert.equal(await from({ repo: 'new', address: 'acme/.github' }), 'acme/.github');
+	for (const address of ['', null, 7, ['acme/app'], 'app', 'acme/', '/app', 'acme/.', 'acme/..', 'acme/app.git', 'acme/.git', '-acme/app', 'ac.me/app', 'acme/a b', 'acme/a;id', 'acme/$(id)', 'acme/app\n', 'acme/app/x', 'https://github.com/acme/app', `${'a'.repeat(40)}/app`, `acme/${'a'.repeat(101)}`]) {
+		const no = await s.run('x', { repo: 'app', branch: 'work', address });
+		assert.deepEqual([no.status, no.json.code], [400, 'bad-address'], JSON.stringify(address));
+	}
+	assert.equal(validAddress(`${'a'.repeat(39)}/${'a'.repeat(100)}`), true);
+	assert.equal((await s.run('x', { address: 'acme/app' })).status, 400);
+	assert.equal((await s.run('x', { address: 'acme/app', repo: 'a b', branch: 'work' })).status, 400);
+
+	const any = await start(t, { repos: {} });
+	assert.deepEqual((await any.call('/repos')).json, { repos: [] });
+	assert.equal((await any.run('x', { repo: 'app', branch: 'work', address: 'acme/app' })).status, 202);
+	const no = await any.run('x', { repo: 'app', branch: 'work' });
+	assert.deepEqual([no.status, no.json.code], [400, 'repo-not-listed']);
+	assert.match(no.json.error, /repo must be one of \(none\).*must give the address/);
+	const wrong = await start(t, { repos: { app: 'app' } });
+	assert.match((await wrong.run('x', { repo: 'app', branch: 'work' })).json.error, /does not give app as owner\/name/);
+});
+
+test("one repository's keys go by the address that is cloned, never by the short name a job sends", async t => {
+	const repos = { app: 'acme/app', tool: 'acme/tool' };
+	const names = (repoKeys, address, list = repos) => keyNames({ keys: ['ALL'], repoKeys, service: { repos: list } }, address).slice(1);
+	const both = { app: ['SHORT'], 'Acme/App': ['FULL'] };
+	assert.deepEqual(names(both, 'acme/app'), ['SHORT', 'FULL']);
+	assert.deepEqual(names(both, 'ACME/aPP'), ['SHORT', 'FULL']);
+	for (const address of ['rival/app', 'acme/tool', 'acme/app2', 'acme/ap', 'app', 'app/app', 'acme/app/', undefined, null, '', '__proto__', 'constructor']) assert.deepEqual(names(both, address), [], String(address));
+	// A short name the list does not map, maps elsewhere or maps to no address gives nothing.
+	for (const list of [{}, null, { app: 'rival/app' }, { app: 'app' }, { app: undefined }]) assert.deepEqual(names({ app: ['SHORT'] }, 'acme/app', list), []);
+	assert.deepEqual(names({ constructor: ['A'], toString: ['B'] }, 'acme/app'), []);
+	// An entry with a slash is an address, also when the list has the same text as a short name.
+	assert.deepEqual(names({ 'rival/app': ['R'] }, 'acme/app', { 'rival/app': 'acme/app' }), []);
+	assert.deepEqual(names({ 'acme/app': ['CELL_TOKEN', 'OP_CONNECT_TOKEN'] }, 'acme/app'), []);
+
+	const s = await start(t, { repoKeys: { app: ['SHORT_KEY'], 'acme/app': ['FULL_KEY'] } });
+	const got = async more => { const e = JSON.parse((await s.end((await s.run('env', { branch: 'work', ...more })).json.jobId)).json.result); return ['SHORT_KEY', 'FULL_KEY'].filter(k => k in e); };
+	assert.deepEqual(await got({ repo: 'app' }), ['SHORT_KEY', 'FULL_KEY']);
+	assert.deepEqual(await got({ repo: 'other-name', address: 'Acme/App' }), ['SHORT_KEY', 'FULL_KEY']);
+	assert.deepEqual(await got({ repo: 'app', address: 'rival/app' }), []);
+	assert.deepEqual(await got({ repo: 'acme/app', address: 'rival/app' }), []);
+});
+
+test('a job keeps the address it began with: sent again, waited on, cancelled and after a restart', async t => {
+	const s = await start(t);
+	const jobId = 'aaaabbbbcccc', first = { repo: 'app', branch: 'work', address: 'rival/app', jobId };
+	assert.equal((await s.run('sleep', first)).status, 202);
+	while (JSON.parse(fs.readFileSync(path.join(s.config.stateDir, 'jobs', `${jobId}.json`), 'utf8')).state !== 'running') await new Promise(r => setTimeout(r, 20));
+	assert.equal((await s.run('sleep', { ...first, address: 'acme/app' })).json.seen, true);
+	assert.equal((await s.call(`/jobs/${jobId}`)).json.address, 'rival/app');
+	// A receiver that starts on the same records with another list.
+	const stateDir = path.join(s.dir, 'again');
+	fs.cpSync(path.join(s.config.stateDir, 'jobs'), path.join(stateDir, 'jobs'), { recursive: true });
+	createService({ config: { ...s.config, stateDir, service: { repos: { app: 'acme/new' } } }, token: TOKEN });
+	assert.equal(JSON.parse(fs.readFileSync(path.join(stateDir, 'jobs', `${jobId}.json`), 'utf8')).body.address, 'rival/app');
+	await s.call(`/jobs/${jobId}/cancel`, {});
+	const end = await s.end(jobId);
+	assert.deepEqual([end.json.state, end.json.address], ['cancelled', 'rival/app']);
+});
+
+test('a refused checkout is the answer of the job, with its code', async t => {
+	const s = await start(t, { refuse: { code: 'repo-not-readable', error: 'cannot read acme/app' } });
+	const { jobId } = (await s.run('x', { repo: 'app', branch: 'work' })).json, got = await s.end(jobId);
+	assert.deepEqual([got.status, got.json], [422, { jobId, error: 'cannot read acme/app', code: 'repo-not-readable', address: 'acme/app' }]);
+});
+
+test('the list is optional, and a sheet without one names no repositories', () => {
+	for (const CELL_REPOS of [undefined, '', ' ', '{}', 'null']) {
+		assert.deepEqual(repoList({ CELL_REPOS }), {});
+		assert.equal('repos' in sheet({ env: { CELL_REPOS } }), false);
+	}
+	assert.deepEqual(sheet({ env: { CELL_REPOS: '{"b":"acme/b","a":"acme/a"}' } }).repos, ['a', 'b']);
 });
 
 test('steps arrive on a held poll, redacted and short; a message reaches the running agent', async t => {

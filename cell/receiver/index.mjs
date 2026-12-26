@@ -2,7 +2,8 @@
 //
 //   GET  /health   no auth: { ok, draining, cell, poolshark? }, poolshark the version installed at start; 503 with `failed` when the cell cannot work
 //   GET  /version  no auth: { cell, protocol }
-//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, address?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
+//                  address: the repository to clone, owner/name; without it `repo` is looked up in the machine's own list (CELL_REPOS)
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
 //                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
@@ -14,7 +15,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -28,6 +29,7 @@ const STEP_READ_MS = 500;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
+const REPO_RE = /^[A-Za-z0-9._:/-]{1,140}$/;
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$/;
 
 // What a job gets of the receiver's environment. Anything not here never reaches it: the service token, the key store's sign-in,
@@ -38,7 +40,13 @@ const GIT_CONFIG_RE = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/;
 // A key list can never hand a job one of the receiver's own secrets.
 const NEVER_A_KEY = /^(CELL_|OP_|ANTHROPIC_|CLAUDE_CODE_OAUTH)/;
 export const jobEnv = env => Object.fromEntries(Object.entries(env).filter(([k]) => JOB_ENV.includes(k) || GIT_CONFIG_RE.test(k)));
-export const keyNames = (config, repo) => [...new Set([...(config.keys ?? []), ...(Object.hasOwn(config.repoKeys ?? {}, repo ?? '') ? config.repoKeys[repo] : [])])].filter(n => !NEVER_A_KEY.test(n));
+const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] : undefined;
+/**
+ * The keys of a job, by the address that is cloned. The short name a job sends is only its word, so it never counts here. An entry
+ * of repoKeys is an owner/name, or a short name this machine's own list maps to an address.
+ */
+export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
+	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
 
 const SHAPES = [/sk-ant-[A-Za-z0-9_-]{8,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\bgh[pousr]_[A-Za-z0-9]{20,}/g, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, /\bops_[A-Za-z0-9_-]{20,}/g];
 function mask(text, values) {
@@ -58,10 +66,10 @@ export function validBranch(b) {
 	return typeof b === 'string' && BRANCH_RE.test(b) && !b.includes('..') && !b.includes('//') && !b.endsWith('/') && !b.endsWith('.') && !b.endsWith('.lock') && !['main', 'master'].includes(b);
 }
 
-// Why a /run body cannot be taken, or null.
+// Why a /run body cannot be taken, or null. repos: the machine's own list, { short name: owner/name }.
 export function bodyError(body, repos) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
-	const { kind, prompt, model, timeoutMin, repo, branch, permissionMode, detach, steps, caller, parent, jobId } = body;
+	const { kind, prompt, model, timeoutMin, repo, address, branch, permissionMode, detach, steps, caller, parent, jobId } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
 	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
@@ -70,7 +78,14 @@ export function bodyError(body, repos) {
 	for (const [name, v] of [['detach', detach], ['steps', steps]]) if (v !== undefined && typeof v !== 'boolean') return refuse(400, `${name} must be true or false`);
 	for (const [name, v] of [['caller', caller], ['parent', parent]]) if (v !== undefined && !(typeof v === 'string' && NAME_RE.test(v))) return refuse(400, `${name} must be a short name`);
 	if ((repo === undefined) !== (branch === undefined)) return refuse(400, 'repo and branch go together');
-	if (repo !== undefined && !repos.includes(repo)) return refuse(400, `repo must be one of ${repos.join(', ') || '(none)'}`, { code: 'repo-not-listed' });
+	if (address !== undefined) {
+		if (!validAddress(address)) return refuse(400, 'address must be the owner/name of a GitHub repository', { code: 'bad-address' });
+		if (!(typeof repo === 'string' && REPO_RE.test(repo))) return refuse(400, 'address needs repo, a short name, and branch');
+	} else if (repo !== undefined) {
+		const names = Object.keys(repos);
+		if (!names.includes(repo)) return refuse(400, `repo must be one of ${names.join(', ') || '(none): this machine has no list, so the job must give the address'}`, { code: 'repo-not-listed' });
+		if (!validAddress(repos[repo])) return refuse(400, `this machine's list does not give ${repo} as owner/name`, { code: 'bad-address' });
+	}
 	if (branch !== undefined && !validBranch(branch)) return refuse(400, 'branch is not a valid branch name other than main or master');
 	if (permissionMode !== undefined && !(repo !== undefined && MODES.includes(permissionMode))) return refuse(400, `permissionMode needs repo and branch, and is one of ${MODES.join(', ')}`);
 	return null;
@@ -85,7 +100,7 @@ export function runArgs(body, dir) {
 }
 
 /**
- * config: { stateDir, scratch, slots, keys, repoKeys }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
+ * config: { stateDir, scratch, slots, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
  * logins' values, a list that may fill later; no answer or log line shows one.
  */
@@ -93,6 +108,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], log: logTo = () => {} }) {
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
+	const repos = config.service?.repos ?? {};
 	const jobsDir = path.join(config.stateDir, 'jobs');
 	const runDir = path.join(config.stateDir, 'run');
 	const listFile = path.join(config.stateDir, 'spillproof', 'list');
@@ -115,8 +131,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	// A record a restart cut off is stored as failed: the job is never started again.
 	for (const name of fs.readdirSync(jobsDir)) {
 		const id = name.replace(/\.json$/, '');
-		if (!JOB_ID_RE.test(id) || read(id)?.state === 'done') continue;
-		write(id, finishedAs(200, { jobId: id, exitCode: 1, reason: 'the job service restarted while this job ran; it was not started again' }));
+		const rec = JOB_ID_RE.test(id) ? read(id) : null;
+		if (!JOB_ID_RE.test(id) || rec?.state === 'done') continue;
+		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason: 'the job service restarted while this job ran; it was not started again' }));
 	}
 	prune();
 
@@ -173,13 +190,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const fail = (reason, status = 200) => ({ status, body: { jobId: id, exitCode: 1, reason } });
 		let work = null, given = {}, answer;
 		try {
-			if (body.repo) {
-				work = await checkouts.prepare({ jobId: id, repo: body.repo, branch: body.branch, listFile, step: text => { addStep(job, text); wake(job); } });
-				if (work.error) { const error = redact(work.error, job.secrets); work = null; return { status: 422, body: { jobId: id, error } }; }
+			if (job.address) {
+				work = await checkouts.prepare({ jobId: id, address: job.address, branch: body.branch, listFile, step: text => { addStep(job, text); wake(job); } });
+				if (work.error) { const error = redact(work.error, job.secrets), { code } = work; work = null; return { status: 422, body: { jobId: id, error, ...(code && { code }) } }; }
 			}
 			if (signal.aborted) return fail('cancelled before it started');
 			// Keys are read at the start of every job, so a changed key reaches this one with no restart.
-			const names = keyNames(config, body.repo);
+			const names = keyNames(config, job.address);
 			given = await keys.load(names).catch(() => null);
 			if (!given) { given = {}; return fail('the keys could not be read'); }
 			job.secrets.push(...Object.values(given));
@@ -190,7 +207,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			if (!cwd) stateFolder(scratch);
 			const childEnv = { ...jobEnv(env), ...given, ...(work?.env ?? {}), CELL_JOB_SETTINGS: settingsFile(job) };
 			job.state = 'running';
-			write(id, { state: 'running' });
+			write(id, { state: 'running', address: job.address });
 			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
 			let r;
 			try {
@@ -237,6 +254,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 				if (done?.patch) out.body.patch = done.patch;
 			}
 			if (job.cancelled) out = { status: 200, body: { ...out.body, jobId: job.id, exitCode: 1, state: 'cancelled', reason: ['cancelled by the caller', out.body.reason].filter(Boolean).join('; ') } };
+			if (job.address) out.body.address = job.address;
 			const messages = readMessages(job);
 			if (messages.length) out.body.messages = messages;
 			if (body.steps) out.body.steps = job.steps;
@@ -277,7 +295,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (raw === null) return send(refuse(413, `the body is over ${MAX_BODY_BYTES} bytes`));
 		let body;
 		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
-		const bad = bodyError(body, checkouts?.names() ?? []);
+		const bad = bodyError(body, repos);
 		if (bad) return send(bad);
 		// A caller that lost our answer sends its own id again: the job runs once.
 		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
@@ -299,9 +317,10 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
-		const job = { id, dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
+		// The address is settled once, here, and kept in the job's record.
+		const job = { id, address: body.repo === undefined ? undefined : body.address ?? repos[body.repo], dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN, ...secrets], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };
 		stateFolder(dir);
-		write(id, { state: 'queued' });
+		write(id, { state: 'queued', address: job.address });
 		live.set(id, job);
 		if (body.detach) {
 			send({ status: 202, body: { jobId: id, status: 'queued' } });
@@ -324,7 +343,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			await wait(job.waiters, until - now());
 			job = live.get(id);
 		}
-		if (job) return send({ status: 202, body: { jobId: id, status: job.state, ...(hold ? { held: true } : {}), ...steps(job.steps) } });
+		if (job) return send({ status: 202, body: { jobId: id, ...(job.address && { address: job.address }), status: job.state, ...(hold ? { held: true } : {}), ...steps(job.steps) } });
 		const rec = read(id);
 		if (rec?.state !== 'done') return send(refuse(404, 'no such job'));
 		const { steps: stored, ...body } = rec.body;
@@ -380,7 +399,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (!timingSafeEqual(sha256(req.headers.authorization ?? ''), want)) return send(refuse(401, 'unauthorized'));
 		const version = Number(req.headers['x-protocol-version'] ?? PROTOCOL_VERSION);
 		if (version !== PROTOCOL_VERSION) return send(refuse(426, `this service serves protocol ${PROTOCOL_VERSION}`));
-		if (get && route === '/repos') return send({ status: 200, body: { repos: checkouts?.names() ?? [] } });
+		if (get && route === '/repos') return send({ status: 200, body: { repos: Object.keys(repos) } });
 		if (get && route === '/sheet') {
 			const body = await sheet();
 			return send(body ? { status: 200, body } : refuse(404, 'not found'));

@@ -14,7 +14,7 @@ import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFa
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { installPoolshark } from './poolshark.mjs';
-import { exec, stateFolder, writeState } from './lib.mjs';
+import { exec, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
@@ -46,14 +46,13 @@ async function main(env = process.env) {
 	const poolshark = machine ? {} : await installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log });
 	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
 
-	const repos = JSON.parse(env.CELL_REPOS || '{}');
 	const config = {
 		stateDir, scratch, slots: Math.max(1, Number(env.CELL_SLOTS) || 1),
 		keys: (env.CELL_KEYS ?? '').split(/[\s,]+/).filter(Boolean), repoKeys: JSON.parse(env.CELL_REPO_KEYS || '{}'),
-		service: { repos },
+		service: { repos: repoList(env) },
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
-	const checkouts = createCheckouts({ root: scratch, stateDir, exec, env: { ...jobEnv(env), CELL_REPOS: env.CELL_REPOS || '{}' } });
+	const checkouts = createCheckouts({ root: scratch, stateDir, exec, env: jobEnv(env) });
 	await checkouts.sweep();
 
 	const provider = keyProvider(env);
