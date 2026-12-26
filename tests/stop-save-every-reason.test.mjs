@@ -112,3 +112,31 @@ test('a sweep tick while a withdrawn run is still live never moves swept_at past
   assert.ok(finished.includes(run), 'the sweep looks at the run once it is no longer live');
   assert.equal(whole(db, run).length >= 1, true, 'a whole save follows the stop');
 });
+
+test('a save that hangs holds no tick, and one that failed is not tried again at once', async () => {
+  let t = 1000, tries = 0, fail;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'A-1', source: 'test', job: 'build', intent: 'open', repo: 'x' });
+  db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'build' });
+  const save = () => { tries++; return new Promise((_, no) => { fail = no; }); };
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 0 }], slots: 1, runbooks, code: {}, log: () => {}, adapters: { agent: { finish: async () => null, save } } });
+  db.cutRun('A-1#1', 'step-limit');
+  db.moveRun('A-1#1', ['running'], 'waiting');
+  const pass = async ms => { t += ms; db.wake(); await ctl.tick(); await ctl.settle(); };
+  const began = Date.now();
+  await pass(0);
+  assert.ok(Date.now() - began < 20_000, 'the tick ended while the save still ran');
+  assert.equal(tries, 1);
+  await pass(120_000);
+  assert.equal(tries, 1, 'one save at a time');
+  fail(new Error('the folder is too big'));
+  await new Promise(ok => setTimeout(ok, 20));
+  await pass(120_000);
+  assert.equal(tries, 1, 'not again within 10 minutes');
+  await pass(9 * 60_000);
+  assert.equal(tries, 2, 'again after 10 minutes');
+  fail(new Error('the folder is too big'));
+  await new Promise(ok => setTimeout(ok, 20));
+  await pass(11 * 60_000);
+  assert.equal(tries, 2, 'the second wait is twice as long');
+});
