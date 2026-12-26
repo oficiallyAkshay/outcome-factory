@@ -11,7 +11,8 @@
 //     --steps (see stepsOf): each step the agent there takes is one stderr line "[<name>] step <text>" or "step <text>", for the card.
 //     A command that refuses --steps or --caller as an unknown argument (exit 2) gets the same job again without it (remoteCall).
 //   <cmd...> cancel <id>
-//     stops that job on the other machine.
+//     stops that job on the other machine. Its answer, or that of `status <id>`, says "saved <commit>" or "nothing to save" once the
+//     job has ended. OF_WAIT_MS in its environment is how long the engine waits for the answer.
 //   <cmd...> sheet [--host <address>]
 //     prints one JSON line: what that machine can host, the fields of checkSheet (src/needs.mjs): os, repos (the names the command
 //     uses), minutes, browser, board, rewrite, vault, build. --host names a burst cell, as for run. A command that does not know
@@ -287,7 +288,7 @@ export function jobAsk({ cmd, verb, id, cwd, env = process.env, spawner = spawn,
     const end = v => { clearTimeout(timer); resolve(v); };
     try {
       const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
+      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: { ...clean, OF_WAIT_MS: String(waitMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
       timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
       c.stdout.on('data', d => { out += d; });
       c.on('error', () => end(null));
