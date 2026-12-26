@@ -1,0 +1,1 @@
+Runs that wait their turn to open a pull request or to write to GitHub no longer read as an outage. The engine sends new pull requests one at a time, and two tickets in that queue counted as the same fault on two tickets, which stopped every new start. Only a real fault seen on two tickets, or one of the whole machine, holds new work.
