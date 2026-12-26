@@ -39,7 +39,7 @@ function world(t, releases, { branch } = {}) {
 	const base = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-spillproof-'));
 	t.after(() => fs.rmSync(base, { recursive: true, force: true }));
 	const origin = path.join(base, 'origin'), root = path.join(base, 'spillproof'), lines = [], asked = [];
-	const git = (...args) => execFileSync('git', ['-C', origin, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=t@example.invalid', ...args], { stdio: 'pipe' });
+	const git = (...args) => execFileSync('git', ['-C', origin, '-c', 'core.hooksPath=/dev/null', '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...args], { stdio: 'pipe' });
 	fs.mkdirSync(path.join(origin, 'bin'), { recursive: true });
 	git('init', '-q', '-b', 'main');
 	for (const [version, fault, takes] of releases.toReversed()) {
@@ -254,7 +254,7 @@ test("a job's variables and files name no other program, command or settings for
 test('the hook gives the screen what the start settled, and refuses when that cannot be read', async t => {
 	const w = world(t, [['0.3.0']]), origin = path.join(w.base, 'origin'), settings = path.join(w.base, 'result.json'), stub = path.join(w.base, 'stub.mjs');
 	fs.writeFileSync(stub, 'export const screen = async ({ use }) => ({ code: 1, why: JSON.stringify(use) });');
-	const env = { PATH: process.env.PATH, HOME: w.base, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid' };
+	const env = { PATH: process.env.PATH, HOME: w.base, GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid' };
 	execFileSync('git', ['-C', origin, 'branch', 'work']);
 	const checkouts = createCheckouts({ root: path.join(w.base, 'scratch'), stateDir: path.join(w.base, 'state'), env, screen: stub, screenSettings: settings, urlFor: () => origin });
 	const push = async jobId => {
