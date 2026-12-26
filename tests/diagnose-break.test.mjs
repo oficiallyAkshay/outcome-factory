@@ -6,7 +6,6 @@ import { executeRun, bundleOf } from '../src/runner.mjs';
 import { holdReason, inNoStream, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { settledMergeKey } from '../src/diagnose.mjs';
 
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
 const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
@@ -260,84 +259,6 @@ test('a cause in the owner classes still posts the question, with the cause name
   assert.equal(fixesOf(db).length, 0, 'nothing filed');
 });
 
-test('a push refused because the branch does not build on main goes back to the build to merge main once, with no question', async () => {
-  const db = board();
-  const run = start(db, 'B-1');
-  const told = [];
-  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { throw Object.assign(new Error('push of of/B-1 refused: it does not build on origin/main, so nothing was pushed; make the branch again from the current origin/main'), { kind: 'refused' }); } };
-  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
-  const first = await executeRun(db, run, engine);
-  assert.equal(first.redo, 'make', JSON.stringify(first));
-  assert.equal(db.openQuestion('B-1'), null, 'no question');
-  again(db, run);
-  await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /Cause: The branch does not build on the newest main.*merge origin\/main into this branch/s.test(i)), 'the build is told the cause and the merge');
-  assert.equal(db.openQuestion('B-1'), null, 'no question');
-});
-
-test('a branch that cannot update for conflicts goes back to the build to merge main once, then files an engine fix', async () => {
-  const db = board();
-  const run = start(db, 'C-1');
-  const told = [];
-  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { throw Object.assign(new Error('gh exited 1: X Cannot update PR branch due to conflicts'), { kind: 'fatal' }); } };
-  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
-  const first = await executeRun(db, run, engine);
-  assert.equal(first.redo, 'make', JSON.stringify(first));
-  assert.equal(db.openQuestion('C-1'), null);
-  again(db, run);
-  await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /Cause: The pull request branch cannot be brought up to date.*merge origin\/main into this branch.*never a force push/s.test(i)), 'the build is told the cause and the merge');
-  assert.equal(db.openQuestion('C-1'), null, 'no question');
-  const [fix] = fixesUnder(db, 'O-1');
-  assert.match(fix.body, /sent back once to rebase, and the branch still conflicts/);
-  assert.deepEqual(db.ticket('C-1').blockers, [fix.id], 'the fix sits under its own outcome');
-  assert.equal(fix.parent, 'O-1');
-});
-
-test('a branch GitHub cannot rebase goes back to the build once to be one commit on main; a second refusal files an engine fix, no question', async () => {
-  const db = board();
-  const run = start(db, 'R-1');
-  const told = [];
-  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { throw Object.assign(new Error("gh exited 1: GraphQL: This branch can't be rebased (mergePullRequest)"), { kind: 'refused', noRebase: true }); } };
-  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
-  const first = await executeRun(db, run, engine);
-  assert.equal(first.redo, 'make', JSON.stringify(first));
-  assert.equal(db.openQuestion('R-1'), null, 'no question on the first refusal');
-  again(db, run);
-  await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /Cause: GitHub cannot rebase.*one commit on top of the newest main.*git reset --soft origin\/main/s.test(i)), 'the build is told the cause and the one-commit fix');
-  assert.equal(db.openQuestion('R-1'), null, 'the second refusal asks no one');
-  const [fix, ...more] = fixesUnder(db, 'O-1');
-  assert.equal(more.length, 0);
-  assert.match(fix.body, /sent back once to make the branch one commit on top of main, and GitHub still refuses the merge/);
-  assert.equal(told.length, 2, 'sent back once only');
-});
-
-test('a merge commit the engine made after the send-back does not use it up: the build is sent back again, and the owner is not asked', async () => {
-  const db = board();
-  const run = start(db, 'R-2');
-  const told = [];
-  const agent = { run: async ({ instructions }) => { told.push(instructions); return { status: 'done', result: 'ok' }; } };
-  const waits = { merged: () => { throw Object.assign(new Error("gh exited 1: GraphQL: This branch can't be rebased (mergePullRequest)"), { kind: 'refused', noRebase: true }); } };
-  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
-  assert.equal((await executeRun(db, run, engine)).redo, 'make');
-  again(db, run);
-  // The build made one commit on main; main moved, and the engine merged main in to settle a conflict (the merge GitHub refuses).
-  db.addEntry({ ticket: 'R-2', kind: 'finding', key: `${settledMergeKey(run)}1`, body: { run, step: 'build/merged', commit: 'abc123' } });
-  const second = await executeRun(db, run, engine);
-  assert.equal(db.openQuestion('R-2'), null, 'no question: the merge commit is the engine\'s');
-  assert.equal(second.redo, 'make', JSON.stringify(second));
-  again(db, run);
-  await executeRun(db, run, engine);
-  assert.ok(told.at(-1).some(i => /engine's own/.test(i)), 'the build is told the merge commit is the engine\'s');
-  assert.equal(told.length, 3);
-  assert.equal(db.openQuestion('R-2'), null, 'no question');
-  assert.equal(fixesUnder(db, 'O-1').length, 1, 'a refusal with no new engine merge after the send-back files an engine fix');
-});
-
 test('with no HOME configured, no engine fix is filed on the user\'s board: it holds with an alarm, no question', async () => {
   const db = board();
   const run = start(db, 'N-0');
@@ -429,15 +350,4 @@ test('a step that fails three times in a row with the same shape fault stops its
   const res = await executeRun(db, run, engine);
   assert.notEqual(res.state, 'failed');
   assert.equal(fixesUnder(db, 'O-1').length, 1, 'the third failure files one engine fix');
-});
-
-test('a merge refused because the pull request stays a draft files an engine fix with its own cause code, and asks no one', async () => {
-  const db = board();
-  const run = start(db, 'R-9');
-  const agent = { run: async () => ({ status: 'done', result: 'ok' }) };
-  const waits = { merged: () => { throw Object.assign(new Error('gh exited 1: GraphQL: Pull Request is still a draft (mergePullRequest)'), { kind: 'refused' }); } };
-  const engine = { runbooks: { build }, rules, waits, adapters: { tracker: local({ db }), agent } };
-  await executeRun(db, run, engine);
-  assert.equal(db.openQuestion('R-9'), null);
-  assert.ok(db.keyed('fault:').some(e => e.body?.code === 'pr-draft'), 'the record carries the pr-draft code');
 });

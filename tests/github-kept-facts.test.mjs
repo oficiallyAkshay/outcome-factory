@@ -109,25 +109,6 @@ test('a rerun on the newest commit takes away what was kept of it', async () => 
   assert.equal((await hub().mainRun()).conclusion, 'failure', 'the old pass does not hide the failed rerun');
 });
 
-test('a merge reads the rules itself, never the kept ones', async () => {
-  const db = open(':memory:'), head = sha(7);
-  const k = answers({
-    'repos/o/r': { default_branch: 'main', allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false },
-    'repos/o/r/rules/branches/main': [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'gate' }] } }],
-    'repos/o/r/commits?sha=main': [commit(1, 0), commit(3, 3 * HOUR)],
-    [`repos/o/r/commits/${sha(1)}/check-runs`]: check(9, null, 'in_progress'),
-    [`repos/o/r/commits/${sha(3)}/check-runs`]: check(3, 'success'),
-    'repos/o/r/pulls/5': { number: 5, state: 'open', title: 't', changed_files: 1, head: { sha: head, ref: 'of/x', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } },
-    [`repos/o/r/commits/${head}/check-runs`]: check(20, 'success'),
-    [`repos/o/r/commits/${head}/status`]: { statuses: [] },
-  });
-  const git = async (_cmd, args) => (args[0] === 'rev-parse' ? `${head}\n` : '');
-  const hub = () => github({ repo: 'o/r', base: 'main', kernel: k, run: git, facts: keptFacts(db) });
-  assert.equal((await hub().mainRun()).conclusion, 'success');
-  k.routes['repos/o/r/rules/branches/main'] = [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'new-check' }] } }];
-  await assert.rejects(hub().merge(5), e => e.notGreen === true && /new-check/.test(e.message), 'a rule added since the kept one holds the merge');
-});
-
 test('a kept fact has an age, and with no database it lives as long as its reader', () => {
   let t = 5;
   const db = open(':memory:');

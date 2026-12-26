@@ -205,7 +205,7 @@ The command reads the GitHub owner, the clone folder, the tracker team and the r
 1. **Repository.** It makes `<owner>/<name>` private when it does not exist ([open-stream](reference/open-stream.md) takes `--public`).
 2. **Clone.** It clones the repository next to the others in `adapters.repos`.
 3. **Seed.** It adds each file of `seed/` the repository lacks (a rules file, an ignore list and a `gate` check) and pushes them to the default branch. A file already there is never replaced.
-4. **Auto-merge and protection.** It turns on auto-merge and makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
+4. **Protection.** It makes the default branch require the `gate` check. A branch with its own rules keeps them and gains `gate`.
 5. **Labels.** It makes `repo:<name>` and `stream:<id>` in the tracker's first team.
 6. **Config.** It adds the repository to `adapters.repos`, a lane for the stream and, while the remote command reads a list, the repository to `adapters.agent.remoteSlots.repos`. It keeps the old file beside the new one as `<config>.before-<name>`. The running engine takes the change at its next config read.
 
@@ -242,10 +242,10 @@ receipt says the priority was not set. Sending the same plan again never resets 
 
 ## A repair of a red main you file by hand
 
-The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start
-and while a merge waits, it reads the newest run of the required check on main once. With no open repair ticket
+The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. It also
+reads the newest run of the required check on main by itself, while the repository has a live run. With no open repair ticket
 it then files one. When you file the repair yourself, give its plan ticket `"role": "main-repair"`: the red main record then names your
-ticket and files no second one, and it goes first in the line of its repository. A red main holds no other pull request.
+ticket and files no second one. A red main holds no merge in the engine.
 
 The first paragraph of a repair ticket is the answer of the workflow `culprit.yml`, when the repository has one: "Broken by: pull request
 <n>, commit <sha>, ticket <id>. Fix or revert that merge first.", or "The failure did not repeat: <run link>.", or "The failure is repaired: a newer commit of main passed the gate. <run link>.", or "The culprit run gave
@@ -322,7 +322,7 @@ of its Done-when lines exactly is the ticket itself: the ticket stays open. For 
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
 part again waits too: its first look is in 30 minutes, and each next one is twice as far, up to a day. The ticket stays open, its run
 holds no slot while it waits, and the same run looks again at that time. A build whose branch holds commits not on main does not wait
-in its build step: the look may need its own merge. Its run goes on through push, checks and merge first, then waits, and the look
+in its build step: the look may need its own merge. Its run lands the work first, then waits, and the look
 comes after the merge. A look that finds it right ends the ticket; one that finds a fault commits a fix, which goes out as a second
 change on the same ticket.
 

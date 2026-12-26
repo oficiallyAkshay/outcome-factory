@@ -69,9 +69,9 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
 
 // A push the screen refused goes back to the agent once with the screen's own lines: it takes the finding out and commits again. The
 // screen reads every commit of the branch, so the text must be gone from the branch's history too (one commit of the same tree).
-const screenBack = err => `The push screen refused the branch: it found text the owner marked private. ${String(err).split('\n').filter(l => /^spillproof pre-push: (refused|the file)/.test(l)).join(' ')} Find the text with git log -p against the base, write it another way in the files, and make the branch one commit of the same tree so no earlier commit holds it. Commit it; the engine pushes again.`;
+const screenBack = err => `The push screen refused the branch: it found text the owner marked private. ${String(err).split('\n').filter(l => /^spillproof pre-push: (refused|the file)/.test(l)).join(' ')} Find the text with git log -p against the base, write it another way in the files, and make the branch one commit of the same tree so no earlier commit holds it. Commit it and push again.`;
 
 // A push the guard refused for a key goes back to the agent once: a key is never pushed, so it comes out of every new commit.
-const keyBack = err => `The push guard refused the branch: its new commits hold a key. ${String(err).split('\n').filter(l => /^push guard: refused/.test(l)).join(' ')} Find it with git log -p against the base, take it out of the files, and make the branch one commit of the same tree so no earlier commit holds it. A test builds a key-shaped sample from joined pieces. Commit it; the engine pushes again.`;
+const keyBack = err => `The push guard refused the branch: its new commits hold a key. ${String(err).split('\n').filter(l => /^push guard: refused/.test(l)).join(' ')} Find it with git log -p against the base, take it out of the files, and make the branch one commit of the same tree so no earlier commit holds it. A test builds a key-shaped sample from joined pieces. Commit it and push again.`;
 
 export const exec = (cmd, args, opts) => runTree(cmd, args, { explain: digest, ...opts });

@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
+import { landingFault } from '../src/landing.mjs';
 import { remoteOf, PLACE, STAYS, STAYWHY } from '../adapters/agent/remote.mjs';
 import { dropLeftoverStays } from '../adapters/agent/cells.mjs';
 import { rewriteDue } from '../src/rewrite-due.mjs';
@@ -36,7 +37,7 @@ async function sentBack() {
   const waits = { merged: async ({ ticket }) => {
     if (!ticket.id.startsWith('R') || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('checks failed'), { checksFailed: true, failedLog: 'spillproof ci: refused: a commit it holds' });
+    throw landingFault({ on: 'red', pr: 7, p: { head: 'h', checks: { failing: ['scan'] } }, branch: 'b' }, { text: 'land it', failure: { log: 'spillproof ci: refused: a commit it holds' } });
   } };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github: { rebaseOnly: async () => true } }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
   db.upsertTicket(T('H-1', 'other'));

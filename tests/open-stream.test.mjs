@@ -23,10 +23,8 @@ function fakeGithub(root, { protectionFails = false } = {}) {
     const key = args.join(' '), repo = hub.repos.get(SLUG);
     const fail = m => Object.assign(new Error(m), {});
     if (args[0] === 'repo' && args[1] === 'view') { if (!repo) throw fail('GraphQL: Could not resolve to a Repository'); return repo.branch ?? ''; }
-    if (args[0] === 'repo' && args[1] === 'create') { hub.writes.push(key); hub.repos.set(args[2], { auto: false, protection: null, branch: '' }); execFileSync('git', ['init', '-q', '--bare', '--initial-branch=main', hub.remote]); return ''; }
+    if (args[0] === 'repo' && args[1] === 'create') { hub.writes.push(key); hub.repos.set(args[2], { protection: null, branch: '' }); execFileSync('git', ['init', '-q', '--bare', '--initial-branch=main', hub.remote]); return ''; }
     if (args[0] === 'repo' && args[1] === 'clone') { hub.writes.push('clone'); execFileSync('git', ['clone', '-q', hub.remote, args[3]], { stdio: 'ignore' }); return ''; }
-    if (key.endsWith('--jq .allow_auto_merge')) return String(repo.auto);
-    if (args.includes('PATCH') && args[args.length - 1] === 'allow_auto_merge=true') { hub.writes.push('auto-merge'); repo.auto = true; return ''; }
     if (args[1]?.endsWith('/protection/required_status_checks') && args.length === 2) {
       if (!repo.protection) throw fail('gh: Branch not protected (HTTP 404)');
       return JSON.stringify({ strict: false, contexts: [], checks: repo.protection.required_status_checks.checks });
@@ -75,7 +73,7 @@ test('one command opens a stream: the config gains only the repository, its lane
   const { root, file, config } = setup(), gh = fakeGithub(root), lin = fakeLinear();
   const r = await openStream({ name: NAME, config: file, tracker: lin.tracker, run: gh.run, kernel: gh.kernel });
   assert.equal(r.ok, true, openStreamText(r));
-  assert.deepEqual(r.rows.map(x => [x.step, x.status]), [['repository', 'done'], ['clone', 'done'], ['seed', 'done'], ['auto-merge', 'done'], ['protection', 'done'], ['labels', 'done'], ['config', 'done']]);
+  assert.deepEqual(r.rows.map(x => [x.step, x.status]), [['repository', 'done'], ['clone', 'done'], ['seed', 'done'], ['protection', 'done'], ['labels', 'done'], ['config', 'done']]);
 
   const expected = structuredClone(config);
   expected.adapters.repos[NAME] = { path: join(root, 'repos', NAME), github: SLUG };
@@ -84,11 +82,10 @@ test('one command opens a stream: the config gains only the repository, its lane
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')), expected);
   assert.deepEqual(JSON.parse(readFileSync(`${file}.before-${NAME}`, 'utf8')), config);
 
-  // The repository holds the seed on its default branch, with the gate required and auto-merge on.
+  // The repository holds the seed on its default branch, with the gate required.
   for (const f of ['AGENTS.md', '.gitignore', '.github/workflows/gate.yml']) assert.ok(existsSync(join(root, 'repos', NAME, f)), f);
   assert.equal(execFileSync('git', ['--git-dir', gh.hub.remote, 'log', '--format=%an', '-1'], { encoding: 'utf8' }).trim(), 'Outcome Factory');
   const repo = gh.hub.repos.get(SLUG);
-  assert.equal(repo.auto, true);
   assert.deepEqual(repo.protection.required_status_checks.checks.map(c => c.context), ['gate']);
   assert.deepEqual(lin.made, [`repo:${NAME}`, `stream:${NAME}`]);
 
