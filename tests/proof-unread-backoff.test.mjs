@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { nextCheckOf, scheduleProofs } from '../src/proof-schedule.mjs';
-import { unreadRun, backoffAt, clearUnread, fileUnreadFix, causeOf } from '../src/proof-unread.mjs';
+import { unreadRun, backoffAt, clearUnread, clearUnreadCommands, fileUnreadFix, causeOf } from '../src/proof-unread.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 23, 12);
 const proof = { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 5, unit: 'minutes' },
@@ -116,4 +116,22 @@ test('a source that is pending files no fix ticket however often it is read, and
   clock.now = T0 + 31 * MIN;
   assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
   assert.equal(unreadRun(db.checkIns('G', 1)).n, 3);
+});
+
+test('a new engine copy reads again at once a command whose cause has no code, such as an indentation error', () => {
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: IndentationError: expected an indented block after \'for\' statement on line 15' });
+  clock.now = T0 + 11 * MIN;
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'clock', 'it waits before the new copy');
+  clearUnreadCommands(db);
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: clock.now }).kind, 'due');
+});
+
+test('an old unread read with no code and a pending reason is the cause source-pending and files no fix ticket', async () => {
+  const { db, clock, l, unread } = world();
+  const adapters = { tracker: { defaultJob: 'build', create: async () => { throw new Error('a pending source files nothing'); } } };
+  for (const m of [0, 10]) unread(T0 + m * MIN, { reason: 'the source could not be read: /bin/sh exited 1: only 0 of 214 things left alone have a size yet' });
+  clock.now = T0 + 11 * MIN;
+  assert.equal(unreadRun(db.checkIns('G', 1)).cause, 'source-pending');
+  assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
 });

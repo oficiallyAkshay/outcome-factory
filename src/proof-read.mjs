@@ -1,4 +1,4 @@
-// The proof check (owner, 2026-12-20): the only reader of a proof. When the scheduler (src/proof-schedule.mjs) names an outcome with
+// The proof check: the only reader of a proof. When the scheduler (src/proof-schedule.mjs) names an outcome with
 // due proofs, the engine starts one run of the job `proof-check` on that outcome, in its work stream and on one of its slots
 // (src/controller.mjs startProofChecks). One session reads every due proof of the outcome and gives one check-in for each; plain code
 // then counts the check-ins against each target and sets the state.
@@ -104,7 +104,7 @@ export function readCheckIns(answer, proofs, now) {
   return out;
 }
 
-// Whether code reads a due proof (owner, 2026-12-23): every typed source, on whatever machine can read it. Only a judged-text proof
+// Whether code reads a due proof: every typed source, on whatever machine can read it. Only a judged-text proof
 // is left to the agent read step. A source code cannot read at that moment gets an unread check-in with the reason, never an agent read.
 export const byCode = p => p.source?.type !== undefined && p.source.type !== 'judged-text';
 export { CODE_TIMEOUT };

@@ -1,7 +1,7 @@
 // Build what a job needs from an install's config: runbooks, adapters, code steps and wait checks.
 // The controller and every job process build it the same way, so a job runs the same in either.
 import { VERSION } from './update.mjs';
-import { clearUnread } from './proof-unread.mjs';
+import { clearUnreadCommands } from './proof-unread.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { recordFault } from './fault-record.mjs';
 import { factsText } from './facts.mjs';
@@ -64,7 +64,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   if (db?.raw) backfillPickLabels(db);
   if (db?.raw) mendCutPicks(db); // an open pick question's cut findings take their full text from the run's report
   if (db?.raw) { markSince(db); markStatusSince(db); } // when the stop causes were first stored: `stops --no-cause` reads only from then
-  if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnread(db); db.kv('engine:version', VERSION); } // a new engine copy may read what an older one could not (an option it refused, a fault it fixed)
+  if (db?.raw && db.kv('engine:version') !== VERSION) { clearUnreadCommands(db); db.kv('engine:version', VERSION); } // a new engine copy may read a command an older one could not
   if (db?.raw) mergeCauses(db); // open questions with one cause merge into the oldest, once; a repeat changes nothing
   if (db?.raw) closeFailureAsks(db, cfg.policy); // an open question on a failed step of no owner class closes and its step retries by rule, once
   if (db?.raw) settleRepicks(db); // a pick he already made in the same review is not asked again
@@ -120,7 +120,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
-    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
+    agent: Object.assign(a.repos ? routedAgent(repoMap, agentCfg) : cliAgent(agentCfg, { address: a.github?.repo }), { burst }, burst?.railway && { cells: railwayCells({ settings: burst.railway, finish: a.agent?.remoteSlots?.railwayOnly ?? [], vaults: a.agent?.secretVaults ?? [], reader: opReader({ run: runTree, by: 'railway-token' }), paceMs: 30_000, log: t => console.log(t) }) }),
     // A ticket names its repository (repos.<name>): its GitHub adapter and its agent's worktrees follow it.
     githubs: a.repos ? Object.values(a.repos).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })) : null,
     githubFor: a.repos ? ((t, run) => { const r = repoOf(repoMap, t?.repo); if (!r) throw new Error(`ticket ${t?.id} has no known repo (${t?.repo ?? 'none'})`); return gh(run && db ? pullHome(r, db.prOpened(run)) : r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches }); }) : null,
@@ -162,7 +162,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
 }
 
 // The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
-// A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
+// A public repository's name is no private word, anywhere: a listed word that is just that name is not read.
 // ghs: the GitHub adapters whose public names are taken out. The answer is kept an hour. With `batch` (many slugs -> Map of
 // visibility, adapters/github.mjs visibilities) all repositories are read in one call; when that fails each is asked by itself, as
 // with no batch. With `store` ({ get, set }, the database) every process of the engine shares the one answer: a job process reads
@@ -240,10 +240,27 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         try { diff = await g.diffChunks(a); }
         catch (e2) { throw Object.assign(refusal(`the diff cannot be read: ${e2.message}`), { faultCause: 'diff-unreadable' }); }
       }
+      const held = async list => {
+        // A protected line the base already holds (a '+' line it has, a '-' line it lacks) is the base's own text, replayed under another
+        // commit id: it is no stop of this branch. Only the protected rule is lightened; every other rule still reads every line.
+        const paths = [...new Set(list.flatMap(s => s.rule === 'protected' ? s.lines.filter(l => l.sign === '+' || l.sign === '-').map(l => l.path) : []))];
+        if (!paths.length || !g.baseLines) return list;
+        let base;
+        try { base = await g.baseLines({ ...a, paths }); } catch { return list; }
+        return list.map(s => {
+          if (s.rule !== 'protected') return s;
+          const lines = s.lines.filter(l => { const f = base[l.path]; return !(f && (l.sign === '+' ? f.has(l.text) : l.sign === '-' && !f.has(l.text))) && !(l.sign === '-' && f === null); });
+          if (lines.length === s.lines.length) return s;
+          const { whole, ...rest } = s;
+          return { ...rest, lines };
+        }).filter(s => s.lines.length);
+      };
+      const more = [];
       if (Array.isArray(diff)) {
         // "whole" (every changed line stopped) is true only of the whole diff, which no piece shows: it is dropped.
-        for (const piece of diff) stops.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
-      } else stops.push(...await screenDiff(diff, opts));
+        for (const piece of diff) more.push(...(await screenDiff(piece, opts)).map(({ whole, ...s }) => s));
+      } else more.push(...await screenDiff(diff, opts));
+      stops.push(...await held(more));
     }
     return { a, stops };
   };

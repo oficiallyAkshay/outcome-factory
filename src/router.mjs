@@ -6,7 +6,7 @@ import { layoutOf, modeOf, streamOf } from './lanes.mjs';
 import { watchHold, holdsWork, fixHold, fixOutcomes } from './watch.mjs';
 import { signOf } from './sign.mjs';
 import { unservedLines } from './filing-check.mjs';
-import { isGate } from './board-facts.mjs';
+import { isGate, faultFree } from './board-facts.mjs';
 import { isPrPace, isRepoFault, prTurnCause, BUDGET_WORDS } from './error-kind.mjs';
 import { handParked } from './hand-park.mjs';
 import { ARCHIVED_REASON } from './archived-wait.mjs';
@@ -15,8 +15,10 @@ import { rewriteDue } from './rewrite-due.mjs';
 import { isAway, cellGone } from '../adapters/agent/cells.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
-import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
+import { missingOf } from './missing.mjs';
+import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
 
 export { signOf };
 
@@ -104,18 +106,20 @@ export function holdReason(db, t, ctx) {
   // (src/questions.mjs). The planner's list of open questions answers with no query; a caller with no list asks the database.
   const asked = id => (ctx ? ctx.asked.has(id) : holdsWork(db, id));
   const n = kids.filter(k => openKid(k, asked)).length;
+  const gaps = t.job === 'review' && gapLines(db, t, kids, asked).length > 0; // a proof line whose finished work left a gap: its review starts now
   // Children a person parked while in progress are named, so an outcome that waits on work held by hand says so (src/hand-park.mjs).
   const hand = n ? kids.filter(k => handParked(db, k) !== null).length : 0;
-  if (n && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
+  if (n && !gaps && !staleLeft(db, t, kids) && !finishedLines(db, t, kids, asked).length) return { code: 'kids', text: `waits for ${n} open child ticket${n === 1 ? '' : 's'}${hand ? `, ${hand === n ? (n === 1 ? 'it' : 'all') : hand} held by hand` : ''}`, n, ...(hand ? { hand } : {}) };
   if (ctx ? ctx.billed.has(t.repo ?? '') : billingHold(db, t.repo)) return { code: 'billing', text: 'held: the repository has an open billing question' };
   // The planner's list is the open questions themselves, so it needs no second query; a caller with no list asks once.
   if (asked(t.id)) return { code: 'question', text: 'Waits for your answer' };
   // A fix outcome stays open while the watcher that files into it watches (src/watch.mjs): its review never closes it then.
   const fixes = !kids.some(k => openKid(k, asked)) && t.job && (ctx?.fixes ? ctx.fixes.has(t.id) : true) ? fixHold(db, t.id) : null;
   if (fixes) return { code: 'fixes', ...fixes };
-  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then.
-  const watch = watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
-  if (watch) return { code: 'watch', ...watch };
+  // A watched outcome waits for its next look, a wake event or its date (src/watch.mjs): no slot, no agent until then. A finished child
+  // on no line that left a part open starts that look at once (looseLeft).
+  const watch = gaps ? null : watchHold(db, t.id, ctx?.watched ? ctx.watched.get(t.id) ?? [] : db.lines(t.id));
+  if (watch && !(t.job === 'review' && looseLeft(db, t, kids))) return { code: 'watch', ...watch };
   // A ticket starts the same job again only when something changed since its last run ended (src/restart-gate.mjs). The start plan
   // (ctx.gate 'plan') asks for it itself when it places the ticket, so it can report a start that something tried: planState.
   const unchanged = ctx?.gate === 'plan' ? null : ctx?.judged && !ctx.judged.has(t.id) ? null : restartHold(db, t, { side: [...OWN_CLOCK] });
@@ -129,10 +133,10 @@ function blockHold(db, t, ctx) {
   // The ticket and the outcomes above it: work behind a finished blocker never holds on these.
   const own = new Set();
   for (let a = t, hops = 0; a && !own.has(a.id) && hops < 50; a = a.parent ? get(a.parent) : null, hops++) own.add(a.id);
-  // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
+  // A blocker the tracker cancelled holds nothing: its work will never be done, so waiting on it waits forever.
   // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
   // whose state it never said, still holds.
-  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || (!get(b) && closed.includes(b)) ? [] : [b])))];
+  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b, ctx) || (!get(b) && closed.includes(b)) ? [] : [b])))];
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
@@ -194,13 +198,50 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
   const work = kids.filter(k => !isGate(k));
   if (!work.some(k => openKid(k, asked))) return [];
   const all = db.lines(t.id);
-  const doneAt = k => db.entries(k.id, 'stage').filter(e => ['done', 'stopped'].includes(e.body.stage)).at(-1)?.at ?? 0;
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
   return all.filter(l => {
     if (l.proof) return false;
     const mine = work.filter(k => [k.line].flat().includes(l.line));
     return all.length > 1 && mine.length > 0 && !mine.some(k => openKid(k, asked)) && (l.at == null || l.at < Math.max(...mine.map(doneAt)));
   }).map(l => l.line);
 }
+
+// The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
+// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
+// The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
+// note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
+// Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open since the last look] }].
+export const GAPS = 'gaps:';
+export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) {
+  const lines = db.lines(t.id).filter(l => l.proof && !l.settled && l.state !== 'met' && l.mark?.state !== 'met');
+  if (!lines.length) return [];
+  const work = kids.filter(k => !isGate(k)), looks = db.entries(t.id, 'note').filter(e => e.key.startsWith(GAPS)).flatMap(e => e.body.looked ?? []);
+  const doneAt = k => db.entries(k.id, 'stage').filter(e => CLOSED_STAGE.includes(e.body.stage)).at(-1)?.at ?? 0;
+  return lines.flatMap(l => {
+    const mine = work.filter(k => [k.line].flat().includes(l.line));
+    if (!mine.length || mine.some(k => openKid(k, asked))) return [];
+    const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
+    const at = k => `${k.id}@${doneAt(k)}`, fresh = mine.filter(k => !seen.has(at(k)));
+    const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
+    const red = (l.mark?.state === 'not met' || l.state === 'not met') && (fresh.length > 0 || past.at(-1)?.why !== 'red');
+    if (!said.length && !red) return [];
+    return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at), left: said.map(k => k.id) }];
+  });
+}
+
+// A finished child on no line that left a part open after the last whole review of the outcome started: no line of its own brings a
+// review, so the outcome's next look starts now. That look reads it, so one record starts one look.
+function looseLeft(db, t, kids) {
+  const loose = kids.filter(k => !isGate(k) && CLOSED_STAGE.includes(k.stage) && ![k.line].flat().some(Number.isInteger)).map(k => missingOf(db, k.id)).filter(m => m.missing.length || m.findings.length);
+  if (!loose.length) return false;
+  const lineOnly = new Set(db.entries(t.id, 'note').map(e => e.key)), last = db.runsOf(t.id).findLast(r => r.state === 'done' && !lineOnly.has(lineReviewKey(r.id)));
+  return loose.some(m => m.time > (last?.started ?? 0));
+}
+
+// Whether the gaps alone start this review: no line is ready for a judgment, and other work is open or the lines only watch. Such a
+// run is a line review with no line to judge, never the whole review.
+export const gapsOnly = (db, t, kids = db.children(t.id), asked = id => db.openQuestion(id) !== null) =>
+  kids.some(k => openKid(k, asked)) || watchHold(db, t.id, db.lines(t.id)) !== null;
 
 // A review that filed nothing because the tree changed while it ran (a `stale:<run>` note) does not wait for the open children
 // when a Done-when line it left unmet has no open ticket: it runs again on the next tick and files that line's fix. This is the
@@ -211,7 +252,7 @@ function staleLeft(db, t, kids) {
   if (!stale.length) return false;
   const last = db.runsOf(t.id).findLast(r => r.state === 'done');
   if (!last || !stale.some(e => e.key === `stale:${last.id}`)) return false;
-  const served = new Set(kids.filter(k => !isGate(k) && !['done', 'stopped'].includes(k.stage)).flatMap(k => [k.line].flat()));
+  const served = new Set(kids.filter(k => !isGate(k) && !CLOSED_STAGE.includes(k.stage)).flatMap(k => [k.line].flat()));
   return db.lines(t.id).some(l => l.state === 'not met' && !served.has(l.line));
 }
 
@@ -244,7 +285,7 @@ export const NO_LINE = 'Not running: no line';
 export const UNPLACED_WHY = `${NO_LINE}. Put its outcome in a work stream (a stream:<id> label) to run it`;
 export const NO_LANE_WHY = `${NO_LINE}. No work stream takes its job`;
 export const outcomeKey = t => t.outcome ?? t.parent ?? t.id;
-export const settled = t => ['done', 'stopped'].includes(t.stage);
+export const settled = t => CLOSED_STAGE.includes(t.stage);
 // A stopped ticket the tracker cancelled, not one that failed or gave up.
 export const cancelled = t => !!t && t.stage === 'stopped' && t.intent === 'cancelled';
 // The blockers of a ticket the tracker cancelled: they no longer hold it, and its why says so.
@@ -667,7 +708,7 @@ export const FAR_HELD = 'farheld:';
 export const markSlotWait = (db, id) => { if (db.kv(`${SLOT_WAIT}${id}`) === null) db.kv(`${SLOT_WAIT}${id}`, db.now()); };
 const waitedSince = (db, r) => { const v = db.kv(`${SLOT_WAIT}${r.id}`); return v === null ? Infinity : Number(v); };
 
-// The order in which waiting runs take a slot (owner, 2026-12-23): Urgent first, a run that keeps its cell before one placed again,
+// The order in which waiting runs take a slot: Urgent first, a run that keeps its cell before one placed again,
 // then a run whose change is already built (agent work done) before one that must still build, then the run that waited longest for
 // a slot (a run not yet found without one counts as waiting from now), then the older run.
 // Each answer about a run is read once for the order, at the first comparison that asks it: a sort asks each run many times. It stays

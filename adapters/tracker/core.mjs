@@ -191,7 +191,7 @@ export function callCounter(now = Date.now, hourMs = 3600_000) {
   };
 }
 
-// Reads with a key a pool lends, writes with the install's own key (owner, 2026-12-22). `readKey.column` names the pool's
+// Reads with a key a pool lends, writes with the install's own key. `readKey.column` names the pool's
 // column: `poolshark lend <column>` prints one JSON line { secret, lease, lease_ends_at }, and `poolshark report <lease>
 // --remaining <n> --reset-at <time>` tells the pool each lent key's budget, so it lends the one with the most room. A lent key
 // the tracker limits is reported with 0 left and the read goes on at once with the next lease; the engine keeps no list of keys.
@@ -359,7 +359,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
 export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
-// Only the owner parks (owner, 2026-12-13): a ticket filed under another straight into Backlog, by an agent's call that named no
+// Only the owner parks: a ticket filed under another straight into Backlog, by an agent's call that named no
 // status, was never moved there, so it goes to the ready status. One he moved there stays, and so does one made before
 // `<name>:unpark-from` (the first pull that knew this rule). `moved()` asks the tracker whether its status ever changed.
 export async function unpark({ db, name, issue, map, moveTo, moved }) {

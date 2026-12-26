@@ -814,6 +814,10 @@
                 "id": {
                   "type": "string"
                 },
+                "name": {
+                  "type": "string",
+                  "description": "The name people read: the one set on the work stream, else one made from its id."
+                },
                 "values": {
                   "type": "array",
                   "items": {
@@ -4033,16 +4037,16 @@
     },
     "/api/lanes/{id}": {
       "post": {
-        "summary": "Set one lane's or pool's mode, slots or both in the config file. Body: { mode?, slots? }, at least one. The scheduler uses the new slots on its next tick, with no restart. A sum of slots above the machine total is not refused: higher-ranked work goes first.",
+        "summary": "Set one lane's or pool's mode, slots or both, or a work stream's name, in the config file. Body: { mode?, slots?, name? }, at least one. The scheduler uses the new slots on its next tick, with no restart. A sum of slots above the machine total is not refused: higher-ranked work goes first.",
         "security": [{ "bearer": [] }],
         "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
         "requestBody": {
           "required": true,
-          "content": { "application/json": { "schema": { "type": "object", "minProperties": 1, "properties": { "mode": { "$ref": "#/components/schemas/Mode" }, "slots": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "How many runs the lane or pool may hold at once. 0: its work waits until it has a slot again." } } } } }
+          "content": { "application/json": { "schema": { "type": "object", "minProperties": 1, "properties": { "name": { "type": "string", "maxLength": 40, "description": "The name people read for a work stream. Trimmed; empty clears it and the name made from the id comes back. 400 with the reason for a name over 40 characters, with a line break, or one another work stream already reads as (case ignored). A pool has no name." }, "mode": { "$ref": "#/components/schemas/Mode" }, "slots": { "type": "integer", "minimum": 0, "maximum": 1000, "description": "How many runs the lane or pool may hold at once. 0: its work waits until it has a slot again." } } } } }
         },
         "responses": {
           "200": { "description": "The lanes and pools, with the new mode or slots.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Lanes" } } } },
-          "400": { "description": "No mode and no slots, not a mode, or slots that are not a whole number from 0 to 1000.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "400": { "description": "None of mode, slots and name, not a mode, a name that is refused (too long, a line break or in use), a name for a pool, or slots that are not a whole number from 0 to 1000.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No lane or pool with this id.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The engine runs with no config file.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
@@ -4058,7 +4062,7 @@
             "labels": { "type": ["array", "null"], "items": { "type": "string" } },
             "repos": { "type": "array", "items": { "type": "string" } },
             "key": { "type": "string", "enum": ["repo", "team"] },
-            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
+            "streams": { "type": "array", "items": { "type": "object", "required": ["id", "values"], "properties": { "id": { "type": "string" }, "name": { "type": "string" }, "values": { "type": "array", "items": { "type": "string" } } } } },
             "machines": { "type": "array", "items": { "type": "string" }, "description": "The machines the engine reads a proof source on (filing.machines); a file or command read on another machine is refused. Empty: every named machine." },
             "open": { "type": "array", "items": { "type": "object", "required": ["id", "stream"], "properties": { "id": { "type": "string" }, "title": { "type": "string" }, "stream": { "type": "string" } } }, "description": "Each open outcome and its work stream: the draft check asks a fate for each one in the draft's work streams." }
           } } } } },
@@ -4100,6 +4104,7 @@
           "200": { "description": "Filed, or already filed by an earlier send of the same plan.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "400": { "description": "The body is not a JSON object.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is filed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "This engine has no tracker to file in.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "description": "The plan fails the check: faults, and nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "502": { "description": "The tracker did not answer, before any write or part way: the receipt names what is done; send the same plan again.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/FilingAnswer" }, { "$ref": "#/components/schemas/Error" }] } } } }
@@ -4447,7 +4452,7 @@
                       "items": {
                         "type": "object",
                         "properties": {
-                          "id": { "type": "string" }, "slots": { "type": "integer" }, "used": { "type": "integer" }, "off": { "type": "boolean" },
+                          "id": { "type": "string" }, "name": { "type": "string" }, "slots": { "type": "integer" }, "used": { "type": "integer" }, "off": { "type": "boolean" },
                           "n": { "type": "integer" }, "work": { "type": "number" }, "hours": { "type": "number" }, "add": { "type": "number" },
                           "run": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "Stretches of work as [from, to], in hours from now." },
                           "waits": { "type": "array", "items": { "type": "object", "properties": { "from": { "type": "number" }, "to": { "type": "number" }, "after": { "type": ["string", "null"], "description": "The work stream it waits for." } } } },
@@ -4523,6 +4528,10 @@
                         "properties": {
                           "id": {
                             "type": "string"
+                          },
+                          "name": {
+                            "type": "string",
+                            "description": "A work stream's name; a pool has none."
                           },
                           "used": {
                             "type": "integer"
@@ -4990,6 +4999,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5897,6 +5916,16 @@
           },
           "400": {
             "description": "Not a valid event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
             "content": {
               "application/json": {
                 "schema": {

@@ -24,31 +24,6 @@ const hex = n => n.toString(16).padStart(40, '0');
 const reply = body => `HTTP/2.0 200 X\n\n${JSON.stringify(body)}`;
 const folder = t => { const dir = mkdtempSync(join(tmpdir(), 'of-shared-')); t.after(() => rmSync(dir, { recursive: true, force: true })); return dir; };
 
-test('20 pull requests over 30 main commits in separate processes read the files of each commit once', async t => {
-  const dir = folder(t), file = join(dir, 'work.db'), socket = socketPathFor(file), asked = [];
-  open(file).close();
-  const commits = Array.from({ length: 30 }, (_, i) => ({ sha: hex(i + 1), commit: { message: `change ${i} (#${100 + i})` } }));
-  const run = async (_cmd, args) => {
-    const path = args.find(a => a.startsWith('repos/'));
-    asked.push(path);
-    if (/\/pulls\/\d+$/.test(path)) return reply({ number: 1, state: 'open', head: { sha: hex(1000 + Number(path.split('/').pop())) }, base: { ref: 'main' } });
-    if (/\/files\?/.test(path)) return reply([{ filename: 'a.js' }]);
-    if (/\/compare\//.test(path)) return reply({ files: [{ filename: 'a.js' }], commits });
-    // Only the oldest commit holds the shared file, so every commit is looked at.
-    return reply({ files: [{ filename: path.endsWith(hex(1)) ? 'a.js' : 'other.js', patch: 'x' }], commit: { message: 'change 0 (#100)' } });
-  };
-  // Two engines in turn, each with its own kernel and nothing kept but the database.
-  for (const half of [0, 1]) {
-    const served = await serveKernel(createKernel({ run, log: () => {} }), socket);
-    const got = await Promise.all(Array.from({ length: 10 }, (_, i) => ask(socket, file, String(half * 10 + i + 1))));
-    await served.close();
-    assert.deepEqual(got, Array(10).fill({ file: 'a.js', pr: 100 }));
-  }
-  const reads = asked.filter(p => /\/commits\/[0-9a-f]{40}$/.test(p));
-  assert.equal(reads.length, 30);
-  assert.equal(new Set(reads).size, 30);
-});
-
 test('a commit is kept with its file names and message only, and an old one is dropped', () => {
   let now = 1_000_000_000_000;
   const db = open(':memory:', { now: () => now });
@@ -65,13 +40,13 @@ test('two processes that ask the same main fact in one minute make one call; a l
   const kernel = createKernel({ run: async () => { calls++; await new Promise(ok => setTimeout(ok, 200)); return reply({ archived: false }); }, now: () => now, log: () => {} });
   const served = await serveKernel(kernel, socket);
   t.after(() => served.close());
-  assert.deepEqual(await Promise.all([ask(socket, '-', 'archived'), ask(socket, '-', 'archived')]), [false, false]);
+  assert.deepEqual(await Promise.all([ask(socket), ask(socket)]), [false, false]);
   assert.equal(calls, 1, 'two that ask together');
   now += SHARE_MS - 1;
-  await ask(socket, '-', 'archived');
+  await ask(socket);
   assert.equal(calls, 1, 'one that asks within the minute');
   now += 2;
-  await ask(socket, '-', 'archived');
+  await ask(socket);
   assert.equal(calls, 2);
   await kernel.get('repos/o/r', { shared: true, fresh: true });
   assert.equal(calls, 3, 'fresh takes nothing kept');
