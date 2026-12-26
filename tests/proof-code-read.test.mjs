@@ -247,6 +247,12 @@ test('on a Mac the GNU tar options are dropped from the command text, so an abso
   assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
 });
 
+test('on a Mac a script with nested indexes and a loop body keeps its indent', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4]]\nfor j in range(1):\n    if late(j, k[j + 1][1]): break\nPY";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+});
+
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const ctx = defaultContext({ machine: 'engine Mac' });
