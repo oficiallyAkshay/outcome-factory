@@ -162,7 +162,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
 }
 
 // The private words a public place is held to: screen.wordsFile, read again at each call, less the names of public repositories.
-// A public repository's name is no private word, anywhere (owner, 2026-12-09): a listed word that is just that name is not read.
+// A public repository's name is no private word, anywhere: a listed word that is just that name is not read.
 // ghs: the GitHub adapters whose public names are taken out. The answer is kept an hour. With `batch` (many slugs -> Map of
 // visibility, adapters/github.mjs visibilities) all repositories are read in one call; when that fails each is asked by itself, as
 // with no batch. With `store` ({ get, set }, the database) every process of the engine shares the one answer: a job process reads

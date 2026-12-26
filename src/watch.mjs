@@ -166,7 +166,7 @@ export function totalOf(fs) {
 }
 
 // ---- The words of a watch question --------------------------------------------------------------------------------------
-// Every watch question, of one report or many, reads (owner, 2026-12-18):
+// Every watch question, of one report or many, reads:
 //   Report: 10 slow reports, 15 events, 1 install
 //   You feel: the menu bar app stops responding
 //   Cause (likely): the 5-second refresh does all its work on the thread that draws the screen
@@ -412,7 +412,7 @@ export function revertRepo(db, t) {
 }
 
 // A fix after which a look still sees its finding is reverted: one revert ticket under the fix outcome, a build that reverts the fix's
-// pull request. It has the revert role, so it merges without the owner's yes (owner, 2026-12-11), and the repository of that pull
+// pull request. It has the revert role, so it merges without the owner's yes, and the repository of that pull
 // request, its fix ticket's: never one asked of the owner. Returns { fingerprint, fix, id } for each.
 export async function revertFixes(db, watcher, reverts, adapters) {
   const made = [];
@@ -561,7 +561,7 @@ function closeFindingQuestions(db, watcher, tracker) {
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
 // with no date (the owner stopped watching it) cannot wait: it is not met.
-// A line with a proof is never judged by a review (owner, 2026-12-20): the proof check reads it (src/proof-read.mjs), and its row is
+// A line with a proof is never judged by a review: the proof check reads it (src/proof-read.mjs), and its row is
 // the engine's. `states` holds each proof line's state (src/proof-watch.mjs lineStates): met is met, anything else waits, with no next
 // look and no wake (a proof wakes its proof check, never the review). A line no longer watched keeps its stored state (an open one
 // waits). The review's result, value and method for it are dropped.

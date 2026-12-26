@@ -69,7 +69,7 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 // What he approved is that yes, and it is not asked a second time (owner, 2026-12-19: "anythign approved is good to merge unless
 // i ask specifically for another look").
 async function ownerYes(db, run, ticket, outputs, n, adapters) {
-  // A revert of a fix a watch still sees merges without his yes (owner, 2026-12-11).
+  // A revert of a fix a watch still sees merges without his yes.
   if (ticket.roles?.includes(REVERT)) return;
   // A watch files a fix only after he ruled on it, so it merges, unless the fix ticket's own text asks him for a look.
   if (isWatchFix(db, ticket.id)) { if (!asksOwner(ticket)) return; }
@@ -79,7 +79,7 @@ async function ownerYes(db, run, ticket, outputs, n, adapters) {
   // A no with words is work to do, not a stop (ruling): the run goes back with them, and the next change is asked about again.
   const r = ruling(db, ticket.id, q, ['Merge it']);
   if (r?.go) return;
-  // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again (owner, 2026-12-10).
+  // A no he has answered past is spent: sending its words back after a later answer asked him the same pick again.
   const spent = r && !r.go && !r.sent && db.entries(ticket.id, 'answer').some(x => x.round > q.round);
   if (r?.stop && !spent) throw Object.assign(new Error('the owner did not approve the merge'), { kind: 'fatal' });
   if (r && !r.sent && !spent) throw sendBack(Object.assign(new Error('the owner sent the change back'), { kind: 'fatal' }), ticket.id, q.round, r, 'The merge is not approved. Change this branch and commit.');
@@ -480,7 +480,7 @@ export function builtins(adapters, rules = {}) {
           return false;
         }
         // The failing tests go with the error, so the redo can name them. A log that cannot be read never fails the step:
-        // the redo then goes without names (owner, 2026-12-10).
+        // the redo then goes without names.
         let failedTests = [];
         try { failedTests = ((await hub(ticket, run).failedTests?.(n)) ?? []).filter(t => t?.name).slice(0, 20); } catch { failedTests = []; }
         // The failing log goes too: a check that names no test (coverage, a lint) is fixed from its log alone (OSS-3372).
@@ -709,7 +709,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   let r = Object.values(outputs).find(v => v && typeof v === 'object' && v.verdict) ?? {};
   // A filing-only run (the job `filing`, started when an audit's picks wait) files the picks and never judges lines or closes the outcome.
   const only = outputs.filing?.only === true;
-  // A review judges work only, never a line that has a proof (owner, 2026-12-20): the proof check reads it (src/proof-read.mjs). Its
+  // A review judges work only, never a line that has a proof: the proof check reads it (src/proof-read.mjs). Its
   // entries for such lines are dropped, readings and all, and a whole review writes each one's row from the engine's state.
   // Only its `look` is kept: the minutes to the review's next look, for standing work the outcome gives it on a clock (src/watch.mjs judgedRows).
   const proven = new Set(db.lines(ticket.id).filter(l => l.proof).map(l => l.line));
@@ -871,7 +871,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const x of plans) if (x.ok && x.plan.ask) refuseChoices(db, ticket.id, x.plan.ask);
     const filed = [], refused = [];
     // A plan for the owner's picks (a filing-only run, or a plan that accounts for a pick) is the fixing goal: it sits BESIDE this
-    // outcome, extends the fix outcome an earlier filing made, and files approved work (owner, 2026-12-09).
+    // outcome, extends the fix outcome an earlier filing made, and files approved work.
     const owedSet = new Set(owed), names = namesOf(pending);
     const raiseAsks = async () => { for (const { plan, i, ok } of plans) {
       if (!ok || !plan.ask) continue;
@@ -1073,7 +1073,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     return repo ? { ...t, repo } : t;
   }) };
   const kept = r.tickets.filter(t => !waitsOnPick(t));
-  // Every work ticket it files must have a repository the engine can name (owner, 2026-12-11): an outcome over several repositories
+  // Every work ticket it files must have a repository the engine can name: an outcome over several repositories
   // has none to lend, and a ticket filed with none never starts and comes back to the owner as a question. So the review names it.
   if (rules.repos?.length) {
     const outcomeJob = adapters.tracker?.parentJob ?? 'review', lent = adapters.tracker?.repoFallback?.(ticket.id) ?? null;
@@ -1164,7 +1164,7 @@ async function moveLine(db, adapters, from, to, line) {
   return { from: l, line: n + 1, key: db.lines(to).find(x => x.line === n + 1)?.key ?? null };
 }
 
-// The owner's picks filed under this outcome, on the line they serve (owner, 2026-12-12), never as a root outcome beside it. The
+// The owner's picks filed under this outcome, on the line they serve, never as a root outcome beside it. The
 // review's plans that are not for picks are filed as plans; the leaves of a plan for picks, the fallback's tickets for picks it left
 // out, and the picks no plan accounts for are tickets here, in the order they were picked, with the blockers filePicksUnder gives.
 // Each pick is marked filed by the tickets that cover it; one already filed (by `covers`) files nothing more.

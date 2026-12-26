@@ -1,4 +1,4 @@
-// FILES is an intelligence-driven capability (owner, 2026-12-09): the outcome review's own agent session decides the shape of new
+// FILES is an intelligence-driven capability: the outcome review's own agent session decides the shape of new
 // work (a single outcome, a compound outcome, plain tickets, nested as deep as fits) and returns a plan tree; the engine gives that
 // session its context (preferences, reuse candidates, repos, the owner's picks), validates the plan and executes it. These tests
 // drive the review runbook with a stub review agent that returns plans.
@@ -283,7 +283,7 @@ test('a head whose leaves span more than one repo has no repo label (not its par
   assert.equal(w.db.ticket(one.head).repo, 'acme');
 });
 
-// ---- Consolidation: a picked finding is not always one ticket (owner, 2026-12-09) --------------------------------------------
+// ---- Consolidation: a picked finding is not always one ticket --------------------------------------------
 const merged = (db, id) => db.entries(id, 'covers')[0]?.body.keys;
 
 test('the fallback merges two picked findings of one repository that name the same file into one ticket that covers both', async () => {

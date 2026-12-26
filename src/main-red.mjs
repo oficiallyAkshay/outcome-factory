@@ -1,4 +1,4 @@
-// A red main repairs itself (owner, 2026-12-23). The events the engine already gets for a finished check are the only read: an event of
+// A red main repairs itself. The events the engine already gets for a finished check are the only read: an event of
 // a run on the base branch of a repository with a required check asks the host for the newest finished result of the required checks
 // (the newest commit with a finished, not cancelled run, at most 20 back), though newer commits are still waiting (nothing polls).
 //  - Failed: the failed jobs run again once. Passed on that rerun: the test is recorded as flaky with the link to the run; a test flaky

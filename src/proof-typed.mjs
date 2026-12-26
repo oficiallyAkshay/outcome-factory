@@ -51,7 +51,7 @@ export const SOURCES = {
   metric: { fields: ['provider', 'name'] , select: true },
   'judged-text': { fields: ['text', 'question'], evidence: true },
 };
-// The evidence a judged-text proof reads (owner, 2026-12-23): 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
+// The evidence a judged-text proof reads: 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
 // fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
 export const EVIDENCE_MAX = 5;
 export const STATES = ['locked', 'waiting', 'met', 'not met'];
@@ -260,7 +260,7 @@ export function redWhileOpen(proof) {
   return 'every' in t ? t.every * (MS[t.unit] ?? MS[`${t.unit}s`] ?? 0) >= MS.days : true;
 }
 
-// Whether an open build ticket under a line stops its proof from being READ (owner, 2026-12-24): only a judged-text proof that runs
+// Whether an open build ticket under a line stops its proof from being READ: only a judged-text proof that runs
 // more than once a day, because each of its reads pays for an agent. A clock of a day or slower, and every source code reads, are
 // never locked. An open ticket never stops, hides or restarts a proof's count: it only holds the line open (src/proof-watch.mjs closeMet).
 export function locksReads(proof) {
@@ -296,7 +296,7 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
-  // The run that stands now is judged (owner, 2026-12-24): a met proof can wait at the close gate for its build tickets, so a miss after
+  // The run that stands now is judged: a met proof can wait at the close gate for its build tickets, so a miss after
   // the run was long enough sets the count to 0.
   let start = null, done = null;
   for (const c of values) {

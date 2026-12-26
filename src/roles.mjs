@@ -5,7 +5,7 @@
 export const ROLE_HOST = 'https://board-role.invalid/';
 const ROLE_LINK = /^https:\/\/[a-z0-9-]+-role\.invalid\//;
 
-// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed (owner, 2026-12-09).
+// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed.
 export const PICK_ROLES = Object.freeze(['audit-pick', 'owner-review']);
 
 const written = url => Number(/[?&]at=(\d+)/.exec(url)?.[1] ?? 0);

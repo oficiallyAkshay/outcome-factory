@@ -359,7 +359,7 @@ title, answer, repo, line, findings: [{ key, title, body, done, repo }] }`) and 
 that holds the audit then runs with the answer and the findings in its `filing` context and the `audit-pick` preferences, and its
 `files` plan files them. A `need` entry on the audit ticket (`need:pick:<audit>:<round>`) marks the pick filed. A review that gives
 no plan for waiting picks (or only another verdict, other than `ask`) still files them, by the fallback: picks are never dropped.
-Where picks go (owner, 2026-12-12): a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
+Where picks go: a source that `filing.apart` names keeps its own fix outcome, and `filing.compound` takes the
 picks into the one compound outcome. Otherwise, when the outcome that holds the audit is open and has the Done-when line the pick serves
 (the finding's `line`, else the pick's), each picked finding (or each leaf of the review's plan for it) is a ticket under that outcome, on
 that line, never a root outcome beside it. Its blockers follow the outcome's order: the audit it came from while that audit is open, and an

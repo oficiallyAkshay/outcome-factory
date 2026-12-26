@@ -1,6 +1,6 @@
 // Audit findings go to the owner as a pick. When an agent step ends with findings, the step does not finish: it opens one
 // multi-pick question (one option per finding, "None of these", "Something else") and waits. The owner's answer files the
-// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end (owner, 2026-12-09).
+// picked findings as Backlog tickets under the ticket's conductor, and only then does the step end.
 // Findings come from the result's `findings` list ({ key, title, problem, evidence, done, line, repo, needsOwner }) and from nothing in
 // its prose.
 import { fileTree } from './outcome-file.mjs';
@@ -182,7 +182,7 @@ export function picksOf(question, a) {
     return t.split(/[;\n,]+/);
   });
   const tokens = pieces.map(v => names.get(String(v ?? '').toLowerCase().trim())).filter(Boolean).concat(found);
-  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick (owner, 2026-12-16).
+  // words: what he wrote besides the labels. A pick with words is a change he asks for, not a pick.
   const words = pieces.filter(v => !names.has(String(v ?? '').toLowerCase().trim()) && /[\p{L}\p{N}]/u.test(v)).map(v => v.trim()).join('\n');
   if (tokens.includes(NONE)) return { keys: [], other: '', none: true, unread: false, words };
   const keyOf = l => picks.find(p => (p.label ?? p.key) === l)?.key ?? l;

@@ -343,7 +343,7 @@ function gatherCheckIns(entries, manual = false, first = false) {
   }
   return [...by.values()].sort((a, b) => a.made - b.made);
 }
-// A changed proof never deletes a check-in (owner, 2026-12-20). The line's new mark and edits after its stored proof becomes `proof`,
+// A changed proof never deletes a check-in. The line's new mark and edits after its stored proof becomes `proof`,
 // by `by` at `at`: a new source or machine makes every earlier check-in history (the count restarts after `at`); a new target judges
 // the stored check-ins again, those since the last source change; any other change (window, trigger) keeps the mark. The edit, with
 // what changed (`changes`), is added to the line's edits; a first proof is no edit.
