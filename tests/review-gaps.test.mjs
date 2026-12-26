@@ -122,3 +122,53 @@ test('a proof that is not met with every ticket of its line done is a gap, once'
   db.addEntry({ ticket: 'G', kind: 'note', key: 'gaps:G#1', body: { text: 'Looked.', looked: [{ name: g.name, why: g.why, finished: g.finished }] } });
   assert.deepEqual(gapLines(red, db.ticket('G')), []);
 });
+
+test('an answer that would mark a gap as looked at with nothing filed goes back once, and the next answer decides', async () => {
+  for (const [bad, says] of [[{ verdict: 'more' }, /"more" and you named no ticket/], [{ verdict: 'wait' }, /"wait" and you named no ticket/], [{ verdict: 'wait', tickets: [TICKET] }, /only "more" files tickets/], [{ verdict: 'met', tickets: [TICKET] }, /only "more" files tickets/]]) {
+    const good = world([bad, { verdict: 'more', tickets: [TICKET] }]);
+    await good.turn();
+    assert.equal(good.backs().length, 1);
+    assert.match(good.backs()[0], says);
+    assert.deepEqual(good.filed().map(t => withKey(t.title)), ['Add the export button']);
+    const met = world([bad, { verdict: 'met' }]);
+    await met.turn();
+    assert.deepEqual([met.filed().length, gapLines(met.db, met.db.ticket('G')).length, met.runs()], [0, 0, 1]);
+  }
+});
+
+test('the second miss still files: the ticket the review gave, or one for the line with its open parts', async () => {
+  const gave = world([{ verdict: 'wait', tickets: [TICKET] }]);
+  await gave.turn(4);
+  assert.deepEqual(gave.filed().map(t => withKey(t.title)), ['Add the export button']);
+  const none = world([{ verdict: 'more' }]);
+  await none.turn(4);
+  assert.equal(none.filed().length, 1);
+  assert.match(none.filed()[0].body, /Left open: the export button; The list is slow/);
+  assert.equal(none.filed()[0].line, 1);
+});
+
+test('the open parts of the gap are read before those of newer tickets, however long these are', async () => {
+  const s = world([{ verdict: 'met' }]), { db } = s;
+  await new Promise(ok => setTimeout(ok, 5)); // the next tickets are newer
+  for (let i = 0; i < 12; i++) {
+    db.upsertTicket({ id: `K${i}`, source: 's', parent: 'G', job: 'build', intent: 'closed', line: 2 });
+    recordMissing(db, `K${i}`, { run: `K${i}#1`, step: 'build/make' }, { missing: Array.from({ length: 6 }, (_, j) => ({ part: `${i}.${j} ${'some long part text '.repeat(40)}`, state: 'new', repo: 'desk' })), findings: [] });
+  }
+  await s.turn();
+  assert.deepEqual(s.seen[0].find(c => c.id === 'A').missing, LEFT.missing);
+});
+
+test('a finished ticket on no line that left a part open starts the look of a watched outcome at once, and one time', () => {
+  const db = open(':memory:'), now = db.now(), later = now + 3 * 864e5;
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'desk', body: '## Done when\n- The export works' });
+  db.upsertTicket({ id: 'K', source: 's', parent: 'G', job: 'build', intent: 'closed', line: 1 });
+  db.judgeLines('G', 'r', [{ line: 1, state: 'wait', value: '1', method: 'm', next: later, due: now + 30 * 864e5 }]);
+  db.upsertTicket({ id: 'N', source: 's', parent: 'G', job: 'build', intent: 'closed' });
+  assert.equal(holdReason(db, db.ticket('G')).code, 'watch', 'nothing was left open');
+  recordMissing(db, 'N', { run: 'N#1', step: 'build/make' }, LEFT);
+  assert.equal(holdReason(db, db.ticket('G')), null);
+  db.startRun({ id: 'G#1', ticket: 'G', job: 'review' });
+  db.moveRun('G#1', ['running'], 'done', { reason: 'keep_open' });
+  db.refreshStage('G');
+  assert.equal(holdReason(db, db.ticket('G')).code, 'watch', 'that look read it');
+});

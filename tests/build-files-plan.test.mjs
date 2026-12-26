@@ -6,6 +6,7 @@ import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { END_CHECKS, walkEndChecks, GO } from '../src/end-checks.mjs';
+import { missingOf } from '../src/build-findings.mjs';
 import { parseResult, CONTRACT } from '../adapters/agent/result.mjs';
 
 const lanes = [{ id: 'of', key: 'repo', values: ['r'], slots: 1, mode: 'live' }, { id: 'rest', catchAll: true, slots: 1 }];
@@ -77,8 +78,10 @@ test('a plan from a build whose ticket does not file goes back once with the rea
   assert.match(a.back.text, /The reviews file/);
   db.addEntry({ ticket: 'T-1', kind: 'instruction', key: a.back.key, body: { text: a.back.text } });
   const c = mk({ filing: plan() });
-  c.sid = 'build/make';
-  assert.deepEqual(await filePlan(c), GO);
+  const waits = [];
+  Object.assign(c, { sid: 'build/make', mergesFirst: async () => false, lookLater: (minutes, why) => (waits.push(why), { state: 'waiting' }) });
+  assert.deepEqual((await filePlan(c)).end, { state: 'waiting' }, 'no review reads this ticket, so it stays open for the titles');
+  assert.deepEqual(waits, ['Build the first part; Build the second part']);
   assert.equal(c.out.filing, undefined);
   assert.equal(db.tickets().length, 1, 'nothing is filed');
   assert.match(db.entries('T-1', 'note').at(-1).body.text, /filed nothing/);
@@ -138,4 +141,35 @@ test('the job engine gives its adapters a door; with no engine serving the door 
     await assert.rejects(remoteDoor({ home, wait: 50, poll: 10 })(plan()), /no engine serves here/);
   } finally { rmSync(home, { recursive: true, force: true }); }
   assert.match((await import('node:fs')).readFileSync(new URL('../src/engine.mjs', import.meta.url), 'utf8'), /built\.adapters\.door \?\?= remoteDoor\(\)/);
+});
+
+test('the titles of a dropped plan are stored as missing parts beside the parts the build named', async () => {
+  const { db, mk } = setup();
+  db.upsertTicket({ id: 'O-1', source: 'test', title: 'The outcome', job: 'review', intent: 'open', body: '## Done when\n- It works' });
+  db.upsertTicket({ id: 'T-1', source: 'test', parent: 'O-1', line: 1, body: 'Build it.\n\n## Done when\n- The page loads' });
+  const a = await filePlan(mk({ filing: plan() }));
+  db.addEntry({ ticket: 'T-1', kind: 'instruction', key: a.back.key, body: { text: a.back.text } });
+  const c = Object.assign(mk({ filing: plan() }), { sid: 'build/make', undone: { parts: [{ part: 'the export', state: 'new', repo: 'r' }] } });
+  assert.deepEqual(await filePlan(c), GO);
+  assert.deepEqual(missingOf(db, 'T-1').missing.map(m => [m.part, m.repo]), [['the export', 'r'], ['Build the first part', 'r'], ['Build the second part', 'r']]);
+});
+
+test('the door refuses the build that calls it, and files for one whose ticket files, for a review and for a person', async () => {
+  const { db } = setup();
+  db.upsertTicket({ id: 'T-2', source: 'test', title: 'Build the page', body: '## Done when\n- The page loads', job: 'build', intent: 'open', repo: 'r' });
+  db.upsertTicket({ id: 'O-1', source: 'test', title: 'The outcome', job: 'review', intent: 'open', body: '## Done when\n- It works' });
+  db.startRun({ id: 'r2', ticket: 'T-2', job: 'build' });
+  db.startRun({ id: 'r3', ticket: 'O-1', job: 'review' });
+  const server = createApi(db, { tracker: local({ db }), lanes, repos: { r: {} }, token: 'made-up', log: () => {}, caller: async req => (req.headers['x-of-run'] ? { run: req.headers['x-of-run'], by: 'header' } : null) });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  const post = async (path, body, run) => { const r = await fetch(`http://127.0.0.1:${server.address().port}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer made-up', ...(run && { 'x-of-run': run }) }, body: JSON.stringify(body) }); return { code: r.status, error: (await r.json()).error }; };
+  try {
+    const n = db.tickets().length, no = await post('/api/filing', plan(), 'r2');
+    assert.equal(no.code, 403);
+    assert.match(no.error, /comes from the build of T-2, and a build files no tickets/);
+    assert.equal((await post('/api/goals', { text: 'A new goal' }, 'r2')).code, 403);
+    assert.equal((await post('/api/events', { type: 'ticket.upsert', key: 'k', payload: { id: 'N-1', title: 'New' } }, 'r2')).code, 403);
+    assert.equal(db.tickets().length, n, 'nothing is filed');
+    for (const [i, run] of ['r1', 'r3', 'a-run-of-another-engine', null].entries()) assert.equal((await post('/api/filing', plan({ key: `k${i}` }), run)).code, 200, String(run));
+  } finally { server.close(); }
 });

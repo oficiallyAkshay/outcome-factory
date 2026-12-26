@@ -4100,6 +4100,7 @@
           "200": { "description": "Filed, or already filed by an earlier send of the same plan.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "400": { "description": "The body is not a JSON object.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "No token or a wrong one.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is filed.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "This engine has no tracker to file in.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "422": { "description": "The plan fails the check: faults, and nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/FilingAnswer" } } } },
           "502": { "description": "The tracker did not answer, before any write or part way: the receipt names what is done; send the same plan again.", "content": { "application/json": { "schema": { "oneOf": [{ "$ref": "#/components/schemas/FilingAnswer" }, { "$ref": "#/components/schemas/Error" }] } } } }
@@ -4990,6 +4991,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Ticket"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5897,6 +5908,16 @@
           },
           "400": {
             "description": "Not a valid event.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The call comes from the agent of a build whose ticket does not file tickets: nothing is stored.",
             "content": {
               "application/json": {
                 "schema": {

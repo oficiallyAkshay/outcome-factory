@@ -8,7 +8,9 @@ import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
-import { isOpenOutcome } from './board-facts.mjs';
+import { filesTickets } from './filing-check.mjs';
+import { noPick } from './roles.mjs';
+import { ended, hasReview } from './board-facts.mjs';
 import { ownerAnswers } from './watch.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
@@ -197,31 +199,25 @@ export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(F
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 export const UNDONE_BACK = parts => `Your "leftOut" list names these parts as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Finish them now, in this ticket. What you cannot finish stays in "leftOut" (one entry each, with its "repo") when you end done again: the engine reports it to the review of the outcome, and no ticket is filed for it.`;
 
-// Whether a review will read what this ticket left open: it sits under an open outcome. With none, nobody files its missing part, so
-// the part is the ticket's own and the ticket stays open (src/end-checks.mjs undoneBack).
-export const reviewed = (db, ticket, parentJob = 'review') => !!ticket?.parent && isOpenOutcome(db, db.ticket(ticket.parent), parentJob);
+// May a build of this ticket file tickets? Only when that is the ticket's own job: it is an audit, its Done when says that it files, or it is
+// an audit ruled no pick. Every other gap is the review's to file. The filing plan of a result (src/end-checks.mjs filePlan) and a call from
+// the build itself (src/api.mjs, the ticket door) follow this one rule.
+export const buildFiles = (db, ticket, job) => job === 'audit' || filesTickets(ticket) || noPick(ticket, ticket?.parent ? db.ticket(ticket.parent) : null);
+// Why a call from the agent of run `id` may not file, or null. A run this board does not hold (an agent that tries a second engine) and
+// the runs of an outcome are no build of it.
+export function buildRefusal(db, id, parentJob = 'review') {
+  const run = db.run(id), t = run && db.ticket(run.ticket);
+  if (!t || hasReview(t, parentJob) || buildFiles(db, t, run.job)) return null;
+  return `nothing was filed: this call comes from the build of ${t.id}, and a build files no tickets. Finish the work in ${t.id}. Put what you cannot finish in "leftOut" of your result, and the review of the outcome files what is missing.`;
+}
 
-// What a build did not finish, stored on its ticket for the review of its outcome: a note whose body holds
-// { missing: [{ part, state, repo }], findings: [{ key, title, text, repo }] }. Each agent step of a run has its own record, and the newest
-// one of a step counts. A step that leaves nothing writes an empty record only over an earlier one, so a finished part is not reported again.
-const MISSING = 'missing:', NOTHING = Object.freeze({ missing: [], findings: [] });
+// Whether a review will read what this ticket left open: its parent has a review of its own and has not ended. A build ticket that only
+// holds children has none. With no review nobody files its missing part, so the part is the ticket's own and the ticket stays open
+// (src/end-checks.mjs undoneBack).
+export const reviewed = (db, ticket, parentJob = 'review') => { const p = ticket?.parent ? db.ticket(ticket.parent) : null; return hasReview(p, parentJob) && !ended(p); };
+
+// The parts and findings of that record (src/missing.mjs), as the build named them.
 const cutText = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 export const missingPart = ({ part, state, repo }, { repos, repoInfo, own = null } = {}) => ({ part: cutText(part, 1000), state, repo: knownRepo(repo, repos, repoInfo, own) });
 export const missingFinding = (f, own = null) => ({ key: f.key, title: cutText(labelOf(f), 200), text: cutText(f.text, 2000), repo: f.repo ?? own });
-const recordsOf = (db, id) => db.entries(id, 'note').filter(e => e.key?.startsWith(MISSING) && e.body?.run);
-export function recordMissing(db, id, { run, step }, { missing = [], findings = [] }) {
-  const all = recordsOf(db, id), last = all.filter(e => e.body.run === run && e.body.step === step).at(-1)?.body, had = missingOf(db, id);
-  const empty = !missing.length && !findings.length;
-  if (empty && !had.missing.length && !had.findings.length) return false;
-  if (last && JSON.stringify([last.missing, last.findings]) === JSON.stringify([missing, findings])) return false;
-  const said = [...missing.map(m => m.part), ...findings.map(f => f.title)];
-  return !!db.addEntry({ ticket: id, kind: 'note', key: `${MISSING}${id}:${run}:${all.length + 1}`,
-    body: { text: empty ? 'Nothing is left open now.' : `Left open, for the review of the outcome: ${said.join('; ')}`.slice(0, 1500), run, step, missing, findings } });
-}
-// The record of the ticket's last run that wrote one: { missing, findings }, each step's newest, with the key of the newest entry (`at`).
-export function missingOf(db, id) {
-  const all = recordsOf(db, id), last = all.at(-1);
-  if (!last) return { ...NOTHING, at: null };
-  const steps = new Map(all.filter(e => e.body.run === last.body.run).map(e => [e.body.step, e.body]));
-  return { missing: [...steps.values()].flatMap(b => b.missing ?? []), findings: [...steps.values()].flatMap(b => b.findings ?? []), at: last.key };
-}
+export { missingOf, recordMissing } from './missing.mjs';

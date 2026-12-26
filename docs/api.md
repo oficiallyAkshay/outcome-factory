@@ -919,6 +919,8 @@ outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the
   first ticket of the plan and what it waits on. 502 when the tracker fails part way, with the receipt so far and `error`: send
   the same plan again and it files the rest with no copy. 409 when the engine has no tracker.
+- A call from the agent of a build answers 403 and files nothing, unless its ticket's Done when says that it files tickets or it is an
+  audit. The engine knows the build by its run id. `POST /api/goals` and a `ticket.upsert` for a new ticket refuse it too.
 
 ## Lessons
 

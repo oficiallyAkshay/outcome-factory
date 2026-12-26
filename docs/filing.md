@@ -311,8 +311,11 @@ to give; a result with no `gate` field (a run that started before the field) end
 A build files no ticket. A `new` part is sent back once to finish it now. A part the build still lists after that is stored on its
 ticket as one record, `{ missing: [{ part, state, repo }], findings }`, and the build ends; its done comment names each part. The
 findings of a result whose `gate` is `fail` that are not the owner's call go into the same record. The review of the outcome reads
-the record and files the fewest tickets that cover it. A ticket under no open outcome has no review: its `new` part is its own work, so
-the ticket stays open and looks again, as for an `own` part. The setting `filing.leftoverParts` does nothing now; a config that has it still loads. An entry
+the record and files the fewest tickets that cover it. A ticket has no review when it has no parent, or its parent is closed or is no
+outcome with a review of its own. Its `new` parts and those findings are then its own work, so the ticket stays open and looks again, as for
+an `own` part. After 5 looks with the same parts open and nothing committed, the step ends with the fault code `stuck`: the engine files one
+fix for it or raises one alarm, and asks nothing. A `filing` plan from a build whose ticket does not file tickets goes back once; when it
+comes again, nothing is filed and its titles are stored as missing parts. The same build is refused at `outcome-factory file` and the API. The setting `filing.leftoverParts` does nothing now; a config that has it still loads. An entry
 that an open ticket already holds is `{"part", "ticket"}` and is not recorded. A `new` part whose text equals the build's title or one
 of its Done-when lines exactly is the ticket itself: the ticket stays open. For a `running` or `own` part the build is asked once to
 end with `"status":"waiting"`, `"waitsFor":"look-again"`, `"lookIn"` (the minutes to its next look) and `"watches"` (the ticket, pull request, release or process it watches, typed; one with no typed thing goes back once). A build that lists the
