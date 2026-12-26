@@ -471,7 +471,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A repository that is not private: the agent reads the private words before it writes, not after a refused push. They go only
       // in the prompt it is sent: the stored prompt (served by its hash, so it can leave the machine) never holds them.
       const sent = words.length ? `${head}${privateWordsPart(words)}${tail}` : prompt;
-      if (db && runId && composed?.composed) db.recordInputs(runId, step['id'] ?? '', { instructions: JSON.stringify(sentCounts(sent.slice(sent.indexOf('\n') + 1, sent.indexOf(`\n\nWork on ticket ${ticket['id']}:`)), composed, { name: basename(index), list: shippedLines(), alarm: db.alarms?.().find(a => a.key === 'engine:instructions-edited')?.text ?? '' })) });
+      // Every step that was sent instruction text leaves its counts, also one whose file the engine does not ship (nothing shipped can be missing: 0).
+      if (db && runId && text != null) db.recordInputs(runId, step['id'] ?? '', { instructions: JSON.stringify(sentCounts(sent.slice(sent.indexOf('\n') + 1, sent.indexOf(`\n\nWork on ticket ${ticket['id']}:`)), composed, { name: basename(index), list: shippedLines(), alarm: db.alarms?.().find(a => a.key === 'engine:instructions-edited')?.text ?? '' })) });
       if (db && runId) db.recordInputs(runId, step.id ?? '', { runbook: runbook && JSON.stringify(runbook), rules: text, brief: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, lessons: lessons.length ? lessons.join('\n') : null, merges: merged || null, labels: ticket.labels?.join('\n') || null, prompt, lockfile: lockfile(dir) });
       // The 1Password items the step names (src/secrets.mjs), as environment variables; their values are masked in all it writes.
       const secrets = await secretEnv(step.secrets, { vaults: cfg.secretVaults ?? [], reader: secretReader });
