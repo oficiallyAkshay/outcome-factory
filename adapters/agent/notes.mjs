@@ -3,11 +3,22 @@
 // go in the prompt with their paths, the way ./pack.mjs sends rule files. A kept file that is no note (a picture, a cache, an ignored
 // file), one that is not text or cannot be read, and notes past the budget stay in the saved copy: the brief names each with its
 // reason, and the next step makes it again or goes without. None of them ties the run to the engine machine.
+import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
 import { inRunFolder } from '../../src/documents.mjs';
+import { fenced } from './fence.mjs';
 import { PACK_MAX } from './pack.mjs';
+
+// Does a commit of the checkout hold the file with exactly this content? Then the file is the repository's, not a note of the run.
+export function heldByCommit(dir, refs, rel, buf) {
+  if (!dir) return false;
+  for (const ref of refs.filter(Boolean)) {
+    try { return execFileSync('git', ['cat-file', 'blob', `${ref}:${rel}`], { cwd: dir, maxBuffer: 1 << 28, stdio: ['ignore', 'pipe', 'ignore'] }).equals(buf); } catch { /* not in that commit */ }
+  }
+  return false;
+}
 
 const isText = buf => !buf.includes(0) && Buffer.from(buf.toString('utf8'), 'utf8').equals(buf);
 
@@ -23,11 +34,13 @@ export function keptNotes({ saved, dir, room = PACK_MAX }) {
     const at = [saved.kept && join(saved.kept, f.path), dir && join(dir, f.path)].find(p => p && existsSync(p));
     let buf;
     try { buf = at ? readFileSync(at) : null; } catch { buf = null; }
+    if (buf && heldByCommit(dir, [saved.head, 'HEAD'], f.path, buf)) continue; // the commit holds it: no note, no size
     if (!buf) { left.push({ name: f.path, why: 'it cannot be read' }); continue; }
     if (!isText(buf)) { left.push({ name: f.path, why: 'it is not text' }); continue; }
     size += buf.length;
     files.push({ name: f.path, text: buf.toString('utf8') });
   }
+  if (!files.length && !left.length) return { how: 'none' };
   if (size <= room) return { how: 'in prompt', files, left, text: notesText(files, left) };
   // Over the room: the same files go whole, compressed (gzip, base64) with the one command that writes them back at their paths.
   const packed = packedText(files, left);
@@ -58,5 +71,5 @@ export const packedText = (files, left = []) => {
 
 export const notesText = (files, left = []) => (files.length ? '\nThe notes of the run that stopped before this one are below, each under the path it had in its checkout. They are not in your checkout: ' +
   'write one at its path only if you need it, and never commit a file of .proof/ or .report/.\n' +
-  files.map(f => `\n=== note ${f.name} ===\n${f.text.replace(/\n$/, '')}\n=== end of ${f.name} ===\n`).join('') : '') +
+  files.map(f => `\n=== note ${f.name} ===\n${fenced(f.text)}\n=== end of ${f.name} ===\n`).join('') : '') +
   leftText(left);

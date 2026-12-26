@@ -28,7 +28,7 @@ export function mergeOf(db, outcome, l, now) {
 }
 
 // The state of line l's proof now, from its counted check-ins (those after the one its count restarted after) and its lock. This is the
-// close gate (owner, 2026-12-24): a proof is met only when its count meets the target, no holding build ticket is open and a good reading
+// close gate: a proof is met only when its count meets the target, no holding build ticket is open and a good reading
 // began after the last build ticket under the line was done. Until then it waits, and the reason names what is missing. The two sides
 // run at the same time: an open ticket never stops, hides or restarts the count, and only a bad reading sets it to 0.
 export function stateOf(db, outcome, l, lock, now) {
@@ -61,7 +61,7 @@ export async function proveLines(db, outcome) {
   for (const l of db.lines(outcome)) {
     if (!l.proof) continue;
     const lock = lockOn(db, outcome, l), s = stateOf(db, outcome, l, lock, now);
-    // An open build ticket never stops, hides or restarts the count (owner, 2026-12-24): `from` and `since` move only when the proof's
+    // An open build ticket never stops, hides or restarts the count: `from` and `since` move only when the proof's
     // source or machine changes, or a met line opens again, never when a ticket opens or closes. `lock` is the count of open tickets.
     const from = l.mark?.from ?? null, since = l.mark?.since ?? now, merge = mergeOf(db, outcome, l, now);
     const mark = { state: s.state, reason: s.reason, since, ...(from != null ? { from } : {}), ...(lock.waitsFor > 0 ? { lock: lock.waitsFor } : {}), ...merge };

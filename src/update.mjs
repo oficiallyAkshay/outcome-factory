@@ -113,7 +113,7 @@ try { live.exec('PRAGMA busy_timeout=5000'); live.exec("VACUUM INTO '" + copy.re
 const made = new DatabaseSync(copy);
 try { made.prepare("INSERT OR REPLACE INTO meta (key,value) VALUES ('files_from',?)").run(require('node:path').resolve(db) + '.files'); }
 catch (e) { if (!/no such table/.test(e.message)) throw e; } finally { made.close(); }`;
-async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 5 * 60_000 } = {}) {
+async function probe(dir, version, { timeout = 30_000, db = null, config: live = null, copyTimeout = 5 * 60_000 } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), 'of-probe-')), bin = join(dir, 'bin', 'of.mjs');
   // A crash's last line is node's version, so the reason is the first line that names an error.
   const why = t => { const ls = String(t ?? '').trim().split('\n'); return ls.find(l => /Error\b/.test(l)) ?? ls.pop(); };
@@ -146,6 +146,12 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
       // Wait for the exit, not only send the kill: a stop drains this probe, and an engine that exits before its child is reaped leaves it in the process table.
       if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); child.kill('SIGKILL'); await gone; }
     }
+    // The live settings file, loaded read only with the new code (`probe-config`): a release that refuses a setting of the running engine
+    // would die in a loop after the switch. It starts no adapter, takes no claim and writes nothing.
+    if (live && existsSync(live)) {
+      const cfg = await runKid(process.execPath, [bin, 'probe-config', live], { env, encoding: 'utf8', timeout });
+      if (cfg.status !== 0) return `version ${version} refuses the live settings: ${String(cfg.stderr || cfg.stdout || '').trim().split('\n')[0].replace(/^probe-config Error: /, '')}`;
+    }
     if (!db || !existsSync(db)) return null;
     // VACUUM INTO from a read-only connection: the copy holds every committed write (the WAL's too), and the live file is not written.
     // It runs in a child process with a time limit: on the engine thread a large or locked database held every timer and request.
@@ -163,14 +169,26 @@ async function probe(dir, version, { timeout = 30_000, db = null, copyTimeout = 
   } finally { process.removeListener('exit', atExit); rmSync(tmp, { recursive: true, force: true }); }
 }
 
+// Ends `work` after `ms` whatever it does: a body that stops half way does not always end by its signal, and one update that never
+// ends holds every later one (the timer and the app's button share it).
+const DOWNLOAD_MS = 5 * 60_000;
+async function bounded(ms, what, work) {
+  const stop = new AbortController();
+  let timer;
+  const late = new Promise((_, no) => { timer = setTimeout(() => { const e = new Error(`${what} did not finish within ${Math.round(ms / 1000)} s`); no(e); stop.abort(e); }, ms); });
+  try { return await Promise.race([work(stop.signal), late]); } finally { clearTimeout(timer); }
+}
+
 // An app-managed engine (the Mac app sets OF_ENGINE_HOME): each version unpacks into <home>/<version>, and the <home>/current link
 // points at the one to run. The new version must pass `check` (the probe) before the link moves; if not, it is removed.
-async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null } = {}) {
+async function installManaged(home, { version, tarball, digest, fetchImpl = outFetch, exec = run, check = probe, db = null, config = null, downloadMs = DOWNLOAD_MS } = {}) {
   const dir = join(home, version), tmp = join(home, `.${version}.part`), file = join(tmpdir(), `outcome-factory-${version}-${process.pid}.tgz`);
   if (!existsSync(join(dir, 'package.json'))) {
-    const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal: AbortSignal.timeout(120_000) });
-    if (!res.ok) throw new Error(`download ${res.status}`);
-    const bytes = Buffer.from(await res.arrayBuffer());
+    const bytes = await bounded(downloadMs, 'the download', async signal => {
+      const res = await fetchImpl(tarball, { headers: { 'user-agent': 'outcome-factory' }, signal });
+      if (!res.ok) throw new Error(`download ${res.status}`);
+      return Buffer.from(await res.arrayBuffer());
+    });
     if (digest && createHash('sha256').update(bytes).digest('hex') !== digest) throw new Error('the download does not match the SHA-256 the release states');
     writeFileSync(file, bytes);
     rmSync(tmp, { recursive: true, force: true }); mkdirSync(tmp, { recursive: true });
@@ -180,7 +198,7 @@ async function installManaged(home, { version, tarball, digest, fetchImpl = outF
     if (JSON.parse(readFileSync(join(tmp, 'package.json'), 'utf8')).version !== version) throw new Error('the package is not the version it claims');
     rmSync(dir, { recursive: true, force: true }); renameSync(tmp, dir);
   }
-  const bad = await check(dir, version, { db });
+  const bad = await check(dir, version, { db, config });
   if (bad) { rmSync(dir, { recursive: true, force: true }); throw Object.assign(new Error(bad), { check: true }); }
   const link = join(home, 'current'), next = join(home, '.current.next'); rmSync(next, { force: true }); symlinkSync(version, next); renameSync(next, link);
   return dir;
@@ -204,8 +222,8 @@ export function linkCommand(home, dir = commandDir()) {
 }
 
 // Either way the new code passes `check` before it replaces the running copy: a failed check changes nothing.
-// `db` is the live work database: the check opens a copy of it with the new code. `bin` (app-managed only): link the command there.
-export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, hold = null } = {}) {
+// `db` is the live work database: the check opens a copy of it with the new code; `config` is the live settings file, which it loads with the new code. `bin` (app-managed only): link the command there.
+export async function update({ current = VERSION, install = true, managed = process.env.OF_ENGINE_HOME || null, bin = null, exec = run, fetchImpl = outFetch, repo = REPO, isGlobal = () => globalInstall({ exec }), check = probe, db = null, config = null, hold = null, downloadMs } = {}) {
   let rel;
   try { rel = await latest({ repo, fetchImpl }); } catch (e) { return { state: 'failed', error: `check: ${e.message ?? e}`, ...(e.status && { status: e.status, ...(e.limited && { limited: true }) }) }; }
   if (!rel || compare(rel.version, current) <= 0) return { state: 'current', version: current };
@@ -213,7 +231,7 @@ export async function update({ current = VERSION, install = true, managed = proc
   if (wait > 0) return { state: 'held', version: rel.version, waitMs: wait };
   if (install && managed) {
     try {
-      await installManaged(managed, { ...rel, fetchImpl, exec, check, db });
+      await installManaged(managed, { ...rel, fetchImpl, exec, check, db, config, downloadMs });
       const command = bin ? linkCommand(managed, bin) : null; // bin: the folder of the outcome-factory command (null: tests, no link)
       return { state: 'installed', version: rel.version, ...(command ? { command } : {}) };
     }
@@ -224,7 +242,7 @@ export async function update({ current = VERSION, install = true, managed = proc
     return r.status === 0 ? null : r.error?.message ?? String(r.stderr ?? '').trim().split('\n').slice(-3).join(' '); };
   const stage = mkdtempSync(join(tmpdir(), 'of-stage-'));
   try {
-    const bad = await npm(['--prefix', stage]) ?? await check(join(stage, 'node_modules', 'outcome-factory'), rel.version, { db }).then(e => e && `check: ${e}`);
+    const bad = await npm(['--prefix', stage]) ?? await check(join(stage, 'node_modules', 'outcome-factory'), rel.version, { db, config }).then(e => e && `check: ${e}`);
     if (bad) return { state: 'failed', version: rel.version, error: bad };
   } finally { rmSync(stage, { recursive: true, force: true }); }
   const err = await npm(['--global']);

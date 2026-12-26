@@ -1,0 +1,1 @@
+The merge step no longer refuses a pull request as a moved head when the engine took a saved "of: unfinished" commit out of its branch: a head that is the engine's push with only those commits gone counts as the engine's own.

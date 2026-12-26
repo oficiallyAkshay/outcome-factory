@@ -1,0 +1,1 @@
+The filing guide sizes a proof's count by how often the case happens: a weekly job counts 4 in a row, not 50, and a new proof reads not met on the day it is filed because it counts good cases, not faults.

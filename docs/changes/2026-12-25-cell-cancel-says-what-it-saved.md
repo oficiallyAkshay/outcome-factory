@@ -1,0 +1,1 @@
+A cancel of a job on a cell now waits until the job has ended, and says what happened to its unsaved edits: the commit that reached the branch, nothing to save, or why they were not saved. The engine no longer raises an alarm for a stop whose edits were saved.

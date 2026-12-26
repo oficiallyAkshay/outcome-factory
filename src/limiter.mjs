@@ -37,7 +37,7 @@ export const SERVICES = {
   },
 };
 
-const MINUTE = 60_000, HOUR = 60 * MINUTE;
+import { MINUTE, HOUR } from './time.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // One of a kind with no pace of its own is given up sooner, and its room goes back to the caps: its asker went another way (the pull

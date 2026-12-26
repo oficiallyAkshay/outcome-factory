@@ -8,8 +8,9 @@
 import { fromOwner } from './inputs.mjs';
 import { describe, thingFault } from './thing.mjs';
 import { readThing, SLOW } from './moot.mjs';
+import { HOUR } from './time.mjs';
 
-export const HOUR = 3_600_000;
+export { HOUR };
 export const LIMIT_MS = 48 * HOUR;
 export const CHECK_KEY = 'oldwait:check', CHECK_EVERY_MS = 60_000;
 export const firstKey = ticket => `oldwait:first:${ticket}`;    // kv: { change, at } the first wait since the last change

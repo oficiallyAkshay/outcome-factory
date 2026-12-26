@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
 import { exec } from '../exec.mjs';
-import { isShortFault } from '../../src/error-kind.mjs';
+import { isShortFault, isPrPace } from '../../src/error-kind.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
 import { retireOldHistory } from '../../src/roots.mjs';
@@ -17,6 +17,14 @@ export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-fact
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 // A push to the remote takes its turn from the limiter (src/github-write.mjs); `push` of the GitHub adapter does it already.
+// A push the screen or the key guard refused, named by the cause the exec sets or, when the error came through a runner that sets none, by the
+// guard's own words (live, 2026-12-26: such a save was thrown and retried for hours, an alarm raised at each try).
+const refusalOf = e => {
+  if (['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) return e.faultCause;
+  const said = `${e?.message ?? ''}\n${e?.err ?? ''}\n${e?.out ?? ''}`;
+  if (/(?:^|\n|exited \d+: )spillproof pre-push: refused:/.test(said)) return 'push-screen-refused';
+  return /(?:^|\n|exited \d+: )push guard: refused: \d+ keys? found/.test(said) ? 'push-key-refused' : null;
+};
 const pushed = (limiter, key, fn) => write(limiter, 'git.push', `push:${key}`, fn);
 
 // A branch named for its ticket (a review branch, or an engine branch made before the name left the ticket id out).
@@ -115,31 +123,57 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
     if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
-      const send = () => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
-      let sent = await send().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+      const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
+      // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
+      let paced = null, refused = null;
+      const say = e => { if (isPrPace(e)) paced = e; const why = refusalOf(e); if (why) refused = { faultCause: why }; return String(e?.message ?? e).slice(0, 200); };
+      let sent = await send().then(() => null, say);
+      // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
+      // branch's first creation): it is tried twice more, the second time with no hook, before the branch is taken for moved apart.
+      for (const extra of [[], ['--no-verify']]) if (sent && !paced && /couldn't find remote ref/.test(sent)) sent = await send(...extra).then(() => null, say);
       // A branch the other machine moved on (its own saved commit, its work) refuses the push for good: take its tip in, with a plain merge
       // (never a force; a conflict is left as it was and stays a failed save), then push again.
       if (sent) {
         const tip = `refs/remotes/${remote}/${at}`;
         sent = await (async () => {
-          await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]);
+          if (paced) throw paced;
+          // A branch the remote does not hold yet has nothing to take in: the push's own answer is the cause, never the fetch's.
+          const first = sent;
+          try { await run('git', ['-C', path, 'fetch', '-q', remote, `+refs/heads/${at}:${tip}`]); }
+          catch (e) { throw /couldn't find remote ref/.test(String(e?.message ?? e)) ? new Error(first) : e; }
           if (!(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', 'HEAD', tip])))) {
             // Both sides edited the same lines: this run's saved work wins them (-X ours), and the other side's commits stay in the history.
-            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); throw e; } } }
+            try { await wip('merge', '-q', '--no-edit', tip); } catch { await ok(wip('merge', '--abort')); try { await wip('merge', '-q', '--no-edit', '-X', 'ours', tip); } catch (e) { if (!(await ownSide(wip, path))) { await ok(wip('merge', '--abort')); await wip('merge', '-q', '--no-edit', '-s', 'ours', tip).catch(async () => { await ok(wip('merge', '--abort')); throw e; }); } } }
             made.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD'])).trim();
             made.commits = [made.head, ...made.commits];
           }
           await send();
-        })().then(() => null, e => String(e?.message ?? e).slice(0, 200));
+        })().then(() => null, say);
       }
+      if (paced) throw Object.assign(new Error(String(paced.message ?? paced)), { kind: 'transient', ...(paced.retryAt && { retryAt: paced.retryAt }) });
       if (sent) { made.whole = false; made.files.push({ path: `branch ${at}`, where: 'failed', why: `push refused: ${sent}` }); }
+      // A push the screen or the key guard refused is refused again on every try: the commits stay in the kept folder and the stop is
+      // recorded once as not whole (`record`), so the sweep neither retries it nor raises the same alarm for each retry.
+      if (sent && refused) { made.record = true; made.refused = refused.faultCause; return made; }
     }
     if (!made.whole) throw Object.assign(new Error(`the worktree ${path} was kept: ${made.files.filter(f => f.where === 'failed').map(f => f.path).join(', ')} could not be saved (${made.files.filter(f => f.where === 'failed' && f.why).map(f => f.why).join('; ').slice(0, 300)})`), { kind: 'transient', saved: made });
     return made;
   }
 
+  // A worktree kept from before the engine branch left the ticket id sits on of/<ticket>: the step then ended "worktree is on a branch
+  // other than its own" on every retry. The old branch becomes the own branch (renamed), or is merged into it when that exists too.
+  async function ownBranch(path, b, ticket) {
+    const at = String(await run('git', ['-C', path, 'branch', '--show-current'])).trim();
+    if (!at || at === b || at !== ticketBranch(ticket ?? ticketOf(basename(path)), prefix)) return;
+    if (!(await has(b))) { await run('git', ['-C', path, 'branch', '-m', at, b]); return; }
+    await run('git', ['-C', path, 'checkout', '-q', b]);
+    const who = ['-c', `user.name=${BOARD_NAME}`, '-c', `user.email=${BOARD_EMAIL}`, '-c', 'commit.gpgsign=false'];
+    try { await run('git', ['-C', path, ...who, 'merge', '-q', '--no-edit', at]); } catch { await ok(run('git', ['-C', path, 'merge', '--abort'])); }
+  }
+
   // -X ours settles only clashing lines. A file one side deleted and the other edited (a run's own notes the other machine committed)
-  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left.
+  // still stops the merge: take this run's side of each (its file, or its deletion) and finish the merge. False: something else is left,
+  // and the caller records the other side's commits as merged with this run's tree (-s ours), so no conflict keeps a save open for good.
   async function ownSide(wip, path) {
     const left = String(await run('git', ['-C', path, 'diff', '--name-only', '--diff-filter=U', '-z'])).split('\0').filter(Boolean);
     if (!left.length) return false;
@@ -220,7 +254,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
         await dropIndexLock(path, 0);
         // git keeps a worktree locked as "initializing" until its add ends: an unlock that works means the add was killed.
         // A worktree kept from before the bare-clone repair gets it too: it is reused as it is, and git would refuse status there.
-        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
+        if (existsSync(join(path, '.git')) && !(await ok(git('worktree', 'unlock', path)))) { await workTree(path).catch(() => {}); await ownBranch(path, b, ticket).catch(() => {}); info.head = String(await run('git', ['-C', path, 'rev-parse', 'HEAD']).catch(() => '')).trim() || null; return path; }
         await git('worktree', 'remove', '--force', '--force', path).catch(() => rmSync(path, { recursive: true, force: true }));
       }
       mkdirSync(root, { recursive: true });
@@ -285,7 +319,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       } else if (theirs && mine !== theirs && (!mine || await anc(mine, theirs))) { await git('update-ref', `refs/heads/${b}`, theirs); mine = theirs; }
       // A saved commit that is on neither side (nor in main) is lost work: one alarm names it, and the run does not start.
       if (saved?.head && !(await Promise.all([mine, theirs, start].filter(Boolean).map(side => anc(saved.head, side)))).some(Boolean)) {
-        throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head) });
+        throw Object.assign(new Error(`the saved commit ${String(saved.head).slice(0, 12)} of ${ticket ?? id} is on neither the local branch nor ${remote}/${b}, so the run does not start`), { kind: 'fatal', missingSaved: String(saved.head), faultCause: 'saved-commit-missing' });
       }
       // A commit at the tip that only deletes most of the files of its parent is a save of a half removed folder, never work: it is dropped.
       for (let n = 0; n < 5 && mine; n++) {
@@ -341,104 +375,4 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       return saved;
     },
   };
-}
-
-// A branch that holds a merge commit in a repository that takes only rebase merges, made one commit on the newest main by the engine
-// itself: the tree of `head` (the head the pull request's checks read), the newest main as its only parent, `title` as its message and
-// the author of `head`. Pushed with `head` as the lease, so a branch that moved since the check is never overwritten (the push is
-// refused). When main moved again, it is merged in first; a conflict there is the build's, and the branch is left as it was (false).
-// Returns { same }: whether the new commit has the tree of `head`, or false when the engine cannot do it.
-export async function commitOnMain({ cwd, branch, head, title, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, limiter }) {
-  const git = (...a) => run('git', a, { cwd, timeout });
-  const out = async (...a) => String(await git(...a)).trim();
-  const sure = p => p.then(() => true, () => false);
-  if (!head || await out('rev-parse', '--abbrev-ref', 'HEAD') !== branch || await out('rev-parse', 'HEAD') !== head) return false;
-  base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim(), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
-  await git('fetch', '--quiet', remote, base);
-  const main = `refs/remotes/${remote}/${base}`;
-  if (await out('status', '--porcelain')) return false;
-  // The remote branch must still be the head that was checked.
-  const there = (await out('ls-remote', remote, `refs/heads/${branch}`)).split(/\s+/)[0];
-  if (there !== head) return false;
-  if (!(await sure(git('merge-base', '--is-ancestor', main, head)))) {
-    if (!(await sure(git('merge', '--no-edit', main)))) { await sure(git('merge', '--abort')); return false; }
-  }
-  const tree = await out('rev-parse', 'HEAD^{tree}'), same = tree === await out('rev-parse', `${head}^{tree}`);
-  const who = (await out('log', '-1', '--format=%an%n%ae', head)).split('\n');
-  const subject = String(title ?? '').trim() || await out('log', '-1', '--format=%s', head);
-  // The identity goes by the environment, which outranks the config and any stray GIT_AUTHOR_* or GIT_COMMITTER_* value of the process.
-  const env = { GIT_AUTHOR_NAME: who[0], GIT_AUTHOR_EMAIL: who[1], GIT_COMMITTER_NAME: who[0], GIT_COMMITTER_EMAIL: who[1] };
-  const made = String(await run('git', ['commit-tree', tree, '-p', main, '-m', subject], { cwd, timeout, env })).trim();
-  await git('reset', '--hard', '--quiet', made);
-  try { await (push ? push({ lease: head }) : pushed(limiter, `${branch}:${head}`, () => git('push', `--force-with-lease=refs/heads/${branch}:${head}`, remote, `HEAD:refs/heads/${branch}`))); }
-  catch (e) { await sure(git('reset', '--hard', '--quiet', head)); throw e; } // the branch stays as it was checked
-  return { same };
-}
-
-// Generated files whose conflicts settle without a session: a lock file takes main's version and is regenerated
-// (run), a changelog keeps both sides' lines (union). Config: adapters.github.generated.
-const GENERATED = [
-  { name: 'package-lock.json', take: 'main', run: 'npm install --package-lock-only --ignore-scripts' },
-  { name: 'pnpm-lock.yaml', take: 'main', run: 'pnpm install --lockfile-only --ignore-scripts' },
-  { name: 'yarn.lock', take: 'main', run: 'yarn install --mode update-lockfile' },
-  { name: 'CHANGELOG.md', take: 'union' }, { name: 'changelog.md', take: 'union' },
-];
-
-// Brings the branch in cwd up to the remote's main and pushes it when every conflict is in a generated file; true when the branch now
-// holds main. Any other conflict undoes the update and gives false: the session resolves it. Only `branch` (the run's own) is pushed,
-// through push() (the engine passes its screened push); a worktree on any other branch is left alone.
-// rebase: the repository allows only rebase merges, where a merge commit makes the pull request one GitHub cannot merge. The branch's
-// commits are then replayed on main (a merge commit already on it drops out), and the push leases the remote head read before.
-// Otherwise main is merged in, as a merge commit; merged(commit) is told of each merge commit the engine makes.
-export async function settleGenerated({ cwd, branch, generated = GENERATED, remote = 'origin', base, run = exec, push, timeout = DEFAULT_POLICY.pushTimeout, rebase = false, merged: madeMerge, limiter }) {
-  const git = (...a) => run('git', a, { cwd, timeout });
-  if (String(await git('rev-parse', '--abbrev-ref', 'HEAD')).trim() !== branch) return false;
-  // The base the run started from (agent.base); not set: the remote's default branch, main only when git cannot say.
-  base = String(base ?? await git('symbolic-ref', '--short', `refs/remotes/${remote}/HEAD`).then(s => String(s).trim(), () => 'main')).replace(/^refs\/heads\//, '').replace(new RegExp(`^${remote}/`), '');
-  await git('fetch', '--quiet', remote, base);
-  const how = f => generated.find(g => g.name === basename(f));
-  // Settles the conflicts of the step in hand. main is the side the update brings in: stage 3 in a merge, stage 2 in a rebase.
-  // A changelog keeps the branch's lines, then main's.
-  const settle = async () => {
-    const files = String(await git('diff', '--name-only', '--diff-filter=U')).split('\n').filter(Boolean);
-    if (!files.length || !files.every(how)) return false;
-    const [mine, main] = rebase ? [3, 2] : [2, 3];
-    for (const f of files) {
-      if (how(f).take === 'union') {
-        const stage = async n => String(await git('show', `:${n}:${f}`));
-        const dir = String(await git('rev-parse', '--absolute-git-dir')).trim();
-        const [o, b, t] = ['ours', 'base', 'theirs'].map(n => join(dir, `of-${n}`));
-        writeFileSync(o, await stage(mine)); writeFileSync(b, await stage(1)); writeFileSync(t, await stage(main));
-        writeFileSync(join(cwd, f), String(await git('merge-file', '-p', '--union', o, b, t)));
-      } else {
-        await git('checkout', rebase ? '--ours' : '--theirs', '--', f);
-        if (how(f).run) await run('sh', ['-c', how(f).run], { cwd, timeout });
-      }
-      await git('add', '--', f);
-    }
-    return true;
-  };
-  if (rebase) {
-    const ref = `refs/heads/${branch}`;
-    const lease = String(await git('ls-remote', remote, ref)).trim().split(/\s+/)[0] || null;
-    const step = (...a) => git('-c', 'core.editor=true', 'rebase', ...a).then(() => true, () => false);
-    let done = await step(`${remote}/${base}`);
-    while (!done) {
-      if (!(await settle())) { await git('rebase', '--abort'); return false; }
-      // A commit whose change main already holds once settled is still the branch's commit: it is kept, empty, never dropped.
-      if (!String(await git('diff', '--cached', '--name-only')).trim()) await git('commit', '-q', '--allow-empty', '--no-verify', '-C', 'REBASE_HEAD');
-      done = await step('--continue');
-    }
-    await (push ? push({ lease }) : pushed(limiter, `${ref}:${lease}`, () => git('push', `--force-with-lease=${ref}:${lease ?? ''}`, remote, `HEAD:${ref}`)));
-    return true;
-  }
-  const before = String(await git('rev-parse', 'HEAD')).trim();
-  if (!(await git('merge', '--no-edit', `${remote}/${base}`).then(() => true, () => false))) {
-    if (!(await settle())) { await git('merge', '--abort'); return false; }
-    await git('commit', '--no-edit');
-  }
-  const head = String(await git('rev-parse', 'HEAD')).trim();
-  if (head !== before && String(await git('rev-list', '--parents', '-n', '1', head)).trim().split(/\s+/).length > 2) await madeMerge?.(head);
-  await (push ? push() : pushed(limiter, `${branch}`, () => git('push', remote, `refs/heads/${branch}`)));
-  return true;
 }

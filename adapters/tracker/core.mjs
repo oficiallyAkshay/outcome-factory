@@ -9,6 +9,7 @@ import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
 import { asksLook } from '../../src/roles.mjs';
+import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -90,8 +91,9 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = 
 // may name several (src/router.mjs places it by them). A ticket to build with two repo: labels is refused. A missing repository is
 // not an unknown one (src/unstick.mjs finds it or asks). `tail` goes last in the ticket, so its content hash keeps its key order.
 const REPO_NAME = /^[A-Za-z0-9_.-]+$/;
-export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, parentJob }) {
-  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
+export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, repoInfo, parentJob }) {
+  // A label that is the GitHub name of a known repository stands for its key; any other name is kept, so it is held with its reason.
+  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5)).map(r => knownRepo(r, repos, repoInfo) ?? r);
   const gate = !kids && !!parent && rules.isGate(title, labels);
   const head = !!kids || (!gate && /^\s*parent:/i.test(title ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? ''));
   // A repo: name the ticket schema cannot hold (a slash, a space) is no repository: it would fail every upsert of the ticket.
@@ -189,7 +191,7 @@ export function callCounter(now = Date.now, hourMs = 3600_000) {
   };
 }
 
-// Reads with a key a pool lends, writes with the install's own key (owner, 2026-12-22). `readKey.column` names the pool's
+// Reads with a key a pool lends, writes with the install's own key. `readKey.column` names the pool's
 // column: `poolshark lend <column>` prints one JSON line { secret, lease, lease_ends_at }, and `poolshark report <lease>
 // --remaining <n> --reset-at <time>` tells the pool each lent key's budget, so it lends the one with the most room. A lent key
 // the tracker limits is reported with 0 left and the read goes on at once with the next lease; the engine keeps no list of keys.
@@ -357,7 +359,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
 export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
-// Only the owner parks (owner, 2026-12-13): a ticket filed under another straight into Backlog, by an agent's call that named no
+// Only the owner parks: a ticket filed under another straight into Backlog, by an agent's call that named no
 // status, was never moved there, so it goes to the ready status. One he moved there stays, and so does one made before
 // `<name>:unpark-from` (the first pull that knew this rule). `moved()` asks the tracker whether its status ever changed.
 export async function unpark({ db, name, issue, map, moveTo, moved }) {

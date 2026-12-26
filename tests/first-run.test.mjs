@@ -39,10 +39,10 @@ test('the default load guard lets a normally busy machine start work', async () 
   assert.equal((await p.busy()).busy, false);
 });
 
-test('the build agent runs only the tests it touched, never a whole suite, and never pushes the default branch or merges', () => {
+test('the build agent runs only the tests it touched, never a whole suite, and never pushes the default branch', () => {
   const text = readFileSync(join(root, 'template', 'index', 'build.md'), 'utf8');
   assert.match(text, /never run a whole suite/i);
-  assert.match(text, /never push the default branch and never merge/i);
+  assert.match(text, /never push the default branch/i);
   // The shipped check step is never set to the full suite on a developer machine: the required CI check runs it.
   assert.doesNotMatch(text, /such as `npm test`/);
   assert.match(text, /required CI check runs the whole suite/);

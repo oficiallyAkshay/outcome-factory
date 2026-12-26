@@ -201,3 +201,89 @@ test('the routed agent of a factory with repositories reads the watcher\'s vault
   try { await assert.rejects(agent.secrets(item('Allowed')), /no 1Password service account token is set/); }
   finally { if (was !== undefined) process.env.OP_SERVICE_ACCOUNT_TOKEN = was; }
 });
+
+// ---- Fault reports by class and place, and the count of bad ones (faults --reports) -----------------------------------------------
+import { reportCount, reportsNow, badReport, REPORTS_KEY, queries } from '../src/posthog-watch.mjs';
+import { recordFindings } from '../src/watch.mjs';
+
+const classed = (h, install, kind, file, fn, more = {}) => fault('engine_fault', h, install, kind, file, fn, { origin: 'ours', cause: 'unknown', app_version: '0.30.0', ...more });
+const OLD = (h, install, kind, file, fn) => fault('engine_fault', h, install, kind, file, fn, { app_version: '0.29.0' });
+
+test('the faults query reads the cause, the origin and the whole properties', () => {
+  assert.match(queries().faults, /properties\.cause AS cause/);
+  assert.match(queries().faults, /properties\.origin AS origin/);
+  assert.match(queries().faults, /toString\(properties\) AS props/);
+});
+
+test('old and classed reports of one place are one finding that keeps its state, fix and skip', () => {
+  const rows = [OLD(60, 'i1', 'crash', 'src/engine.mjs', 'tick'), classed(5, 'i1', 'crash', 'src/engine.mjs', 'tick')];
+  const [one, ...rest] = findingsOf(rows, [], { now: T0 });
+  assert.equal(rest.length, 0);
+  assert.equal(one.fingerprint, 'engine_fault:crash:src/engine.mjs#tick~unknown');
+  assert.equal(one.was, 'engine_fault:crash:src/engine.mjs#tick');
+  assert.equal(one.measure, 2);
+  // Before any classed row, the fingerprint is the old one.
+  assert.equal(findingsOf([rows[0]], [], { now: T0 })[0].fingerprint, 'engine_fault:crash:src/engine.mjs#tick');
+  // Two classes at one place are two findings.
+  const two = findingsOf([...rows, classed(4, 'i1', 'crash', 'src/engine.mjs', 'tick', { cause: 'loop' })], [], { now: T0 });
+  assert.equal(two.length, 2);
+
+  const db = open(':memory:');
+  const put = (fingerprint, extra) => db.putFinding('W', { fingerprint, title: 't', detail: 'd', measure: 1, seen: '0.29.0', state: 'fixing', looks: 1, ...extra });
+  put(one.was, { fix: 'OSS-1', fixedIn: 'abc', skipMeasure: 4 });
+  recordFindings(db, 'W', [one]);
+  const kept = db.findings('W');
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].fingerprint, one.fingerprint);
+  assert.equal(kept[0].state, 'fixing');
+  assert.equal(kept[0].fix, 'OSS-1');
+  assert.equal(kept[0].skipMeasure, 4);
+  db.close();
+});
+
+const good = (h = 3, more = {}) => classed(h, 'i1', 'crash', 'src/engine.mjs', 'tick', { error_name: 'typeerror', ...more });
+const count = rows => reportCount(rows, { now: T0 }).count;
+
+test('a good report reads 0 and each kind of bad report reads 1', () => {
+  assert.equal(count([good()]), 0);
+  const bad = {
+    'a property no list holds': good(3, { props: JSON.stringify({ kind: 'crash', message: 'x' }) }),
+    'a value its type refuses': good(3, { props: JSON.stringify({ kind: 'crash', file: '/home/x/y.mjs' }) }),
+    'a crash with no cause and no class': good(3, { cause: null, error_name: null }),
+    'a crash with the class other': good(3, { cause: null, error_name: 'other' }),
+    'a loop with origin ours and no class': classed(3, 'i1', 'loop', 'src/router.mjs', 'schedule', { cause: null }),
+    'a loop with origin none and no cause': classed(3, 'i1', 'loop', null, null, { origin: 'none', cause: null }),
+    'no origin': good(3, { origin: null }),
+    'origin unplaced': good(3, { origin: 'unplaced' }),
+    'origin ours with no file': good(3, { file: null, function: null }),
+    'origin none on a crash': good(3, { origin: 'none' }),
+    'a detect-only place': good(3, { file: 'src/faults.mjs', function: 'x' }),
+    'a diagnose place': good(3, { file: 'src/diagnose.mjs', function: 'diagnose' }),
+  };
+  for (const [name, row] of Object.entries(bad)) assert.equal(count([good(40), row]), 1, name);
+  // PostHog's own keys and an idle report with no class pass.
+  assert.equal(count([good(3, { props: JSON.stringify({ kind: 'crash', file: 'src/engine.mjs', $lib: 'x', $ip: null, origin: 'ours' }) })]), 0);
+  assert.equal(count([good(40), classed(3, 'i1', 'idle', null, null, { origin: 'none', cause: 'idle' })]), 0);
+  assert.equal(badReport(good()), null);
+});
+
+test('one finding with two class and place pairs adds 1; rows older than a day or before the first classed version add nothing', () => {
+  assert.equal(count([good(3), good(4, { cause: 'loop', error_name: null })]), 1);
+  assert.equal(count([OLD(3, 'i1', 'crash', null, null), good(30)]), 0); // an older version
+  assert.equal(count([good(40), good(30, { origin: null })]), 0); // a day old
+  assert.equal(count([good(40), good(3, { origin: null, app_version: '0.31.0' })]), 1); // a newer version that stops sending still counts
+});
+
+test('the reports number adds a sender with no classed report and a look older than 8 hours', () => {
+  const db = open(':memory:');
+  assert.ok(reportsNow(db) >= 1); // no look at all
+  const store = (rows, ago) => db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(rows, { now: T0 }), at: db.now() - ago * HOUR }));
+  const both = [good(40), fault('app_fault', 40, 'i2', 'crash', 'mac/main.swift', 'x', { origin: 'ours', cause: 'unknown', app_version: '0.31.0' })];
+  store(both, 1);
+  assert.equal(reportsNow(db), 0); // no rows after the first classed one, fresh look
+  store([good(40)], 1);
+  assert.equal(reportsNow(db), 1); // the Mac app has sent no classed report
+  store(both, 9);
+  assert.equal(reportsNow(db), 1); // a look 9 hours old
+  db.close();
+});

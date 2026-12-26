@@ -1,0 +1,1 @@
+The hourly counter check now also moves each public repository's Spillproof step to the latest release: it opens one pull request that sets the pin to the release commit, and it raises one alarm line for a repository that is behind or has no step.

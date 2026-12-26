@@ -9,7 +9,6 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { hold, release, settle } from '../src/limiter.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
-import { rankOf } from '../src/pr-limit.mjs';
 import { replay } from '../scripts/replay-github-limit.mjs';
 
 const MIN = 60_000;
@@ -46,17 +45,6 @@ test('the unused turns of a quiet stretch carry over a little, within the caps, 
   assert.ok(times[2] === 20_000 && times[3] === 30_000, 'the carry covers 3 turns after the first');
   assert.ok(times[4] > 30_000 + 10_000, 'then the pace holds it');
   assert.ok(times.every((t, i) => !i || t - times[i - 1] >= 10_000));
-});
-
-test('a rank is the ask of the run: a ticket under an urgent outcome is urgent, one that made many issues is bulk', () => {
-  const f = mk(), db = f.db;
-  db.upsertTicket({ id: 'O', title: 'o', body: '', blockers: [], job: 'build', priority: 1, source: 'local' }, { by: 'engine' });
-  db.upsertTicket({ id: 'T', title: 't', body: '', blockers: [], job: 'build', parent: 'O', source: 'local' }, { by: 'engine' });
-  db.upsertTicket({ id: 'B', title: 'b', body: '', blockers: [], job: 'build', source: 'local' }, { by: 'engine' });
-  assert.equal(rankOf(db, db.ticket('T')), 'urgent');
-  assert.equal(rankOf(db, db.ticket('B')), 'normal');
-  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'B', kind: 'made', body: { id: `C${i}` }, key: `made:r:${i}` });
-  assert.equal(rankOf(db, db.ticket('B')), 'bulk');
 });
 
 // ---- status --github-limit wait

@@ -12,7 +12,8 @@ import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
 export const CHANGES = ['jobs', 'watcher', 'changes', 'reader'];
-export const DAY_MS = 24 * 3600 * 1000;
+import { DAY } from './time.mjs';
+export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
@@ -87,10 +88,10 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
       return was;
     },
     // A live reading, kept with its time; readings older than a day go.
-    reading(c, { ok, detail = '' }) {
+    reading(c, { ok, detail = '', each = false }) {
       // A clean reading that follows a clean one within 10 seconds takes its place, so a burst (a job's every start) does not fill the
-      // file. Readings a sample apart (the changes check gives one a minute) each stay: the proof counts them one by one.
-      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
+      // file. `each` keeps every reading (the changes check gives one for each change the board sends): the proof counts them one by one.
+      edit(c, e => { const t = now(), rs = e.readings.filter(r => t - r.at < DAY_MS), last = rs.at(-1); if (!each && ok && last?.ok && t - last.at < BURST_MS) rs.pop(); e.readings = [...rs, { ok: !!ok, detail, at: t }]; });
     },
     // `trial check <change>`: 1 only when on, valid and every reading of the last 24 hours is clean. No reading in that time is an error.
     check(c) {

@@ -4,10 +4,15 @@
 //  - A write with no mark is a person's, from a browser: it is counted (the record's `people`) and never held, never an alarm.
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
-const MINUTE = 60_000, HOUR = 60 * MINUTE;
+import { MINUTE, HOUR } from './time.mjs';
+import { madeAway } from './pull-record.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
+// A pull request an agent opened on another machine is recorded as made away when the engine next looks at its landing, which can come
+// well after GRACE. A pull request with no turn and no record is named only after this long; until then the read of its repository
+// stays open at it, so the next pass sees it again with the record.
+export const PR_GRACE = 30 * MINUTE;
 const BEFORE = MINUTE; // a turn recorded this much before the time GitHub gives (the clocks differ)
 export const KEY = 'engine:write-bypass';
 const STATE = 'writeaudit:last';
@@ -47,19 +52,32 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   let last; try { last = JSON.parse(db.kv(STATE)); } catch { /* none yet */ }
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
-  const record = { at: now, upto, people: 0, factory: 0, bypass: [], failed: [] };
-  const passes = db.limitLogs({ since: since - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
-  for (const hub of (hubs ?? []).filter(h => h?.recentWrites)) {
-    let shown;
-    try { shown = (await hub.recentWrites(since, { prefix })).filter(w => w.at > since && w.at <= upto); }
-    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); continue; }
+  const record = { at: now, upto, people: 0, factory: 0, away: 0, held: 0, bypass: [], failed: [] };
+  // Each repository reads from its own cursor: one that cannot be read must not hold every other repository's window open, or
+  // their old writes are read and named again each pass.
+  const cursors = { ...(last?.cursors ?? {}) };
+  const open_ = (hubs ?? []).filter(h => h?.recentWrites);
+  const earliest = Math.min(since, ...open_.map(h => cursors[h.slug] ?? since));
+  const passes = db.limitLogs({ since: earliest - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
+  for (const hub of open_) {
+    let shown, reach = upto;
+    const hubSince = cursors[hub.slug] ?? since;
+    try { shown = (await hub.recentWrites(hubSince, { prefix })).filter(w => w.at > hubSince && w.at <= upto); }
+    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); cursors[hub.slug] = hubSince; continue; }
     const out = compare(shown, passes);
-    record.people += out.people; record.factory += out.factory;
+    // A pull request an agent opened on another machine took no turn there; the engine recorded it when it found it. It is counted, not named.
+    const away = out.bypass.filter(w => w.type === 'pr' && madeAway(db, hub.slug, w.id));
+    const held = out.bypass.filter(w => w.type === 'pr' && !away.includes(w) && w.at > now - PR_GRACE);
+    out.bypass = out.bypass.filter(w => !away.includes(w) && !held.includes(w));
+    for (const w of held) reach = Math.min(reach, w.at - 1);
+    cursors[hub.slug] = reach;
+    record.held += held.length;
+    record.people += out.people; record.factory += out.factory; record.away += away.length;
     record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
   }
-  // A hub that could not be read leaves the window open: the next pass reads it again from the same time.
-  const reached = record.failed.length ? since : upto;
-  db.kv(STATE, JSON.stringify({ ...record, upto: reached }));
+  // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time.
+  const reached = Math.min(upto, ...Object.values(cursors).filter(c => c >= since));
+  db.kv(STATE, JSON.stringify({ ...record, upto: reached, cursors }));
   let log = []; try { log = JSON.parse(db.kv(LOG) ?? '[]'); } catch { /* none yet */ }
   db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
   if (record.bypass.length) {

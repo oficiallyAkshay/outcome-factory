@@ -1,4 +1,4 @@
-// A link between tickets of two outcomes is refused wherever a link is written (owner, 2026-12-20): the graph drew it card to card,
+// A link between tickets of two outcomes is refused wherever a link is written: the graph drew it card to card,
 // as if the whole outcome waited. Each refusal names the outcome link to use. A link inside one outcome, and a link between two
 // outcomes, still save; an outcome link that would loop is refused.
 import { test } from 'node:test';
@@ -114,7 +114,7 @@ test('an audit fix filed under one outcome, from an audit under another, links t
   assert.deepEqual(db.ticket(inside).blockers, ['B-1'], 'inside one outcome the fix waits on its audit as before');
 });
 
-// The fix outcome (config filing.alarms.under, here NITS) never takes an outcome link (owner, 2026-12-21).
+// The fix outcome (config filing.alarms.under, here NITS) never takes an outcome link.
 const HOME = 'NITS';
 function withNits() {
   const db = board();

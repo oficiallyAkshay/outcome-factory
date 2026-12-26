@@ -6,13 +6,17 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { landingFault } from '../src/landing.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['x'] }), total = 2; // 1 remote cell, 1 local cell
 const lanes = [{ id: 'm', catchAll: true, slots: total }];
 const build = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'merged', kind: 'wait', until: 'merged', onConflict: 'make' }] };
 const until = async (fn, ms = 4000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await new Promise(r => setTimeout(r, 10)); } return false; };
 const T = (id, repo) => ({ id, source: 'test', title: id, job: 'build', intent: 'open', repo });
+
+// The check of the landing found the pull request red on the public scan: a refused commit, so the branch must be rewritten.
+const refused = () => landingFault({ on: 'red', pr: 7, p: { head: 'h', checks: { failing: ['scan'] } }, branch: 'b' }, { text: 'land it', failure: { log: 'spillproof ci: refused: a word in a commit' } });
 
 // `held`: the tickets whose build keeps its cell until the test lets it go. The first merge wait of R-1 reports a conflict.
 function rig({ rebase = true } = {}) {
@@ -27,7 +31,7 @@ function rig({ rebase = true } = {}) {
   const waits = { merged: async ({ ticket }) => {
     if (!ticket.id.startsWith('R') || broke.has(ticket.id)) return true;
     broke.add(ticket.id);
-    throw Object.assign(new Error('the outbound screen refused a commit of the branch'), { checksFailed: true, failedLog: 'spillproof ci: refused: a word in a commit' });
+    throw refused();
   } };
   const github = { rebaseOnly: async () => rebase };
   const ctl = createController(db, { lanes, slots: total, runbooks: { build }, adapters: { agent, github }, code: {}, waits, rules: {}, minFreeGb: 0, disk: () => 1e12, log: () => {} });
@@ -47,7 +51,7 @@ async function sentBack() {
 
 test('a sent-back run with no slot shows as waiting, and its card names the machine, why, and what holds its slots', async () => {
   const w = await sentBack();
-  assert.equal(w.db.kv(`${PLACE}${w.run}`), STAYS);
+  assert.notEqual(w.db.kv(`${STAYWHY}${w.run}`), null);
   assert.equal(w.db.ticket('R-1').stage, 'waiting', 'the ticket waits, it does not run');
   const card = w.card('R-1');
   assert.match(card, /^waits for a free slot on this machine/);

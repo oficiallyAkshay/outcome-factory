@@ -47,12 +47,15 @@ function usageOf(u, cost) {
   return { ...usage, tokens: usage.input + usage.output + usage.cacheRead + usage.cacheWrite, cost_usd: cost ?? 0 };
 }
 
+// A command cut to its first line and n characters says so with an ellipsis.
+const cut = (c, n) => { const l = c.split('\n')[0]; return l.length > n || l.length < c.trim().length ? `${l.slice(0, n)}…` : l; };
+
 // What an agent is doing, in a few plain words, from one tool call of the stream.
 export function actOf(name, input = {}) {
   const f = p => String(p ?? '').split('/').filter(Boolean).slice(-2).join('/');
   const t = { Read: () => `Reading ${f(input.file_path)}`, Edit: () => `Editing ${f(input.file_path)}`, Write: () => `Writing ${f(input.file_path)}`, MultiEdit: () => `Editing ${f(input.file_path)}`,
     Grep: () => `Searching for ${String(input.pattern ?? '').slice(0, 30)}`, Glob: () => `Finding ${String(input.pattern ?? '').slice(0, 30)}`,
-    Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${String(input.command ?? '').split('\n')[0].slice(0, 40)}`),
+    Bash: () => (input.description ? String(input.description).replace(/^./, c => c.toUpperCase()) : `Running ${cut(String(input.command ?? ''), 40)}`),
     WebFetch: () => 'Reading a web page', WebSearch: () => 'Searching the web', Task: () => 'Asking a helper', Agent: () => 'Asking a helper' }[name];
   return t ? t() : String(name ?? 'Working').replace(/^mcp__[^_]+__/, '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
 }

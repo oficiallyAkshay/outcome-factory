@@ -118,14 +118,14 @@ function stream(rows, opts = {}) {
   return { db, w, sent, readings, faults, leave: () => { res.leave(); db.close(); }, change: async () => { db.upsertTicket({ id: `S-${++n}`, source: 't', title: 'x', job: 'build' }); await new Promise(r => setTimeout(r, 20)); } };
 }
 
-test('live: the whole-board check runs at the first change and then at most once a minute', async () => {
+test('live: the whole-board check runs after each change by default, and a checkMs spaces it out', async () => {
   let v = 0;
-  const list = () => [{ id: 'a', v }], s = stream(list), every = stream(list, { checkMs: 0 });
+  const list = () => [{ id: 'a', v }], every = stream(list), s = stream(list, { checkMs: 60_000 });
   try {
     for (let i = 0; i < 4; i++) { v++; await s.change(); await every.change(); }
     assert.equal(s.sent.filter(e => e === 'ticket').length, 4, 'each change is still sent');
-    assert.equal(s.readings.length, 1); assert.equal(every.readings.length, 4);
-    assert.ok([...s.readings, ...every.readings].every(r => r.ok));
+    assert.equal(s.readings.length, 1); assert.equal(every.readings.length, 4, 'one reading for each change');
+    assert.ok([...s.readings, ...every.readings].every(r => r.ok && r.each));
   } finally { s.leave(); every.leave(); }
 });
 

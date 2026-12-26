@@ -89,3 +89,10 @@ test('a remote main that cannot be reached over the network waits and tries agai
   assert.equal(other.kind, 'refused');
   assert.equal(other.faultCause, 'remote-main-unread');
 });
+
+test('the run record of a connect timeout on port 443 ends transient, with no fault cause and no question', () => {
+  const e = mainUnread('of/OSS-4727', new Error("git exited 128: fatal: unable to access 'https://example.invalid/org/repo.git/': Failed to connect to example.invalid port 443 after 21993 ms: Couldn't connect to server"));
+  assert.equal(e.kind, 'transient');
+  assert.equal(e.faultCause, undefined);
+  assert.match(e.message, /remote main cannot be read/);
+});

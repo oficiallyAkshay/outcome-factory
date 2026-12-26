@@ -1,14 +1,14 @@
 // A build's list of finished work is never filed as new tickets. The engine reads the fields of a result (`gate`, `findings`,
 // `leftOut`) and nothing in its prose: a report whose gate field says fail and that gives no `findings` list goes back once for its
-// open items, the words of `result` never decide what is filed, and a "Not built:" sentence files no ticket of its own: the
-// `leftOut` entries are filed.
+// open items, the words of `result` never decide what is reported, and a "Not built:" sentence reports nothing of its own: the
+// `leftOut` entries and the findings are stored on the ticket for the review, and a build files no ticket.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { findingsOf } from '../src/picks.mjs';
-import { undoneEntries } from '../src/build-findings.mjs';
+import { undoneEntries, missingOf } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
 // The shape of a build's done report: a numbered list of what the run made, one open item.
@@ -28,28 +28,28 @@ function setup(make) {
   const go = id => { db.startRun({ id, ticket: 'B-1', job: 'build' }); return runJob(db, { run: id, runbook: BUILD, ticket: db.ticket('B-1'), adapters, code: { report: () => 'reported' } }); };
   const filed = () => db.children('O-1').filter(t => t.id !== 'B-1');
   const back = () => db.entries('B-1', 'instruction').map(e => e.body.text);
-  return { db, go, filed, back, sent, calls: () => n };
+  const kept = () => missingOf(db, 'B-1');
+  return { db, go, filed, kept, back, sent, calls: () => n };
 }
 
-test('a done report with a failed gate and a list of finished work: no ticket for the finished items, and the open item is asked for and filed', async () => {
-  const { go, filed, back, calls } = setup(n => (n === 1 ? { status: 'done', result: MADE, gate: 'fail' } : { status: 'done', result: MADE, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
+test('a done report with a failed gate and a list of finished work: no ticket for the finished items, and the open item is asked for and stored for the review', async () => {
+  const { go, filed, kept, back, calls } = setup(n => (n === 1 ? { status: 'done', result: MADE, gate: 'fail' } : { status: 'done', result: MADE, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
   const res = await go('B-1#1');
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 2, 'sent back once for the findings list');
   assert.match(back()[0], /open/, 'the send-back asks for open items only');
   assert.match(back()[0], /finished/);
-  const kids = filed();
-  assert.deepEqual(kids.map(t => t.title), [OPEN.title], 'only the open item is filed');
-  assert.ok(!kids.some(t => /fixture|fault found/.test(`${t.title} ${t.body}`)), 'no ticket for a finished item');
+  assert.deepEqual(kept().findings.map(f => f.title), [OPEN.title], 'only the open item is stored');
+  assert.deepEqual(filed(), []);
 });
 
 test('a failed gate field with no findings list goes back once, and a list in words is never read', async () => {
-  // The words alone would read as two findings: the engine asks for the list first, and files what the list gives.
+  // The words alone would read as two findings: the engine asks for the list first, and stores what the list gives.
   const words = 'Review done. Gate: FAIL. 1. The list loads slowly. Current: 2,000 rows load at once. 2. The date is cut. Current: the year is missing.';
-  const { go, filed, calls } = setup(n => (n === 1 ? { status: 'done', result: words, gate: 'fail' } : { status: 'done', result: words, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
+  const { go, kept, calls } = setup(n => (n === 1 ? { status: 'done', result: words, gate: 'fail' } : { status: 'done', result: words, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
   assert.equal((await go('B-1#1')).state, 'done');
   assert.equal(calls(), 2, 'sent back once');
-  assert.deepEqual(filed().map(t => t.title), [OPEN.title], 'the list is filed, never the words');
+  assert.deepEqual(kept().findings.map(f => f.title), [OPEN.title], 'the list is stored, never the words');
 });
 
 test('a report that keeps its list of finished work after the send-back files nothing from it and does not close', async () => {
@@ -67,13 +67,13 @@ test('an empty findings list after the send-back closes the build with nothing f
   assert.equal(filed().length, 0);
 });
 
-test('a result with the same fields files the same tickets however its prose is worded', async () => {
+test('a result with the same fields stores the same findings however its prose is worded', async () => {
   const prose = [MADE, 'Gate: PASS. Everything is fixed. Not built: nothing.', 'Still open: (1) The list loads slowly. (2) The date is cut. For the owner to pick: both.', ''];
   const titles = [];
   for (const result of prose) {
-    const { go, filed } = setup(() => ({ status: 'done', result, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
+    const { go, kept } = setup(() => ({ status: 'done', result, gate: 'fail', findings: [{ ...OPEN, needsOwner: false }] }));
     assert.equal((await go('B-1#1')).state, 'done');
-    titles.push(filed().map(t => t.title));
+    titles.push(kept().findings.map(f => f.title));
   }
   for (const t of titles) assert.deepEqual(t, [OPEN.title]);
 });
@@ -84,15 +84,13 @@ test('the reader of findings takes the findings list and nothing in the words', 
   assert.deepEqual(findingsOf({ status: 'done', result: 'Audit. 1. The list loads slowly. Current: 2,000 rows.', findings: [OPEN] }).map(f => f.title), [OPEN.title]);
 });
 
-test('a leftOut entry files a ticket and the sentence that points to leftOut files none', async () => {
+test('a leftOut entry is stored and the sentence that points to leftOut is not', async () => {
   assert.deepEqual(undoneEntries({ status: 'done', result: POINTS, leftOut: LEFT }).map(e => e.part), LEFT.map(e => e.part));
   assert.equal(undoneEntries({ status: 'done', result: POINTS }).length, 0, 'prose names no part');
-  const { go, filed } = setup(() => ({ status: 'done', result: POINTS, leftOut: LEFT }));
+  const { go, filed, kept } = setup(() => ({ status: 'done', result: POINTS, leftOut: LEFT }));
   assert.equal((await go('B-1#1')).state, 'done');
-  const kids = filed();
-  assert.equal(kids.length, 1, 'one ticket: the leftOut entry');
-  assert.match(kids[0].title, /ask the 3 sites/);
-  assert.ok(!kids.some(t => /still gave none/.test(`${t.title} ${t.body}`)), 'the sentence is filed nowhere');
+  assert.deepEqual(kept().missing, LEFT);
+  assert.deepEqual(filed(), []);
 });
 
 test('a label a report only quotes names no undone part', () => {

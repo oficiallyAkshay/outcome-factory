@@ -1,0 +1,1 @@
+The hourly Spillproof step now sends its writes through the write limiter, which refused them before and left a public repository behind with no pull request and no alarm. A repository that fails raises its spillproof-pin alarm with the reason, a list or release that cannot be read is logged, and the other repositories are still moved.

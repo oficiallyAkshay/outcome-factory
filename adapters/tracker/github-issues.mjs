@@ -30,7 +30,7 @@ export function githubIssues({
   apiKey = process.env.GITHUB_TOKEN, repo, team = 'GH', // repo: "owner/name"; team: the ticket id prefix (GH-12 is issue 12)
   fetchImpl = fetch, readyLabel = READY_LABEL, tokenOf = ghToken, // tokenOf: with no key, the token of the gh sign-in, read at the first call
   jobLabels = {}, defaultJob = 'build', designJob = null, parentJob = 'review',
-  states = {}, pushFrom = 'now', repos = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
+  states = {}, pushFrom = 'now', repos = null, repoInfo = null, teamRepos = {}, // teamRepos[team]: the repository a ticket with no repo: label lands in
   skipTitles = [], gateTitles = [], gateLabels = [], minRemaining = 5, now = () => Date.now(), limiter = null, // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter)
 } = {}) {
   const [owner, name] = String(repo ?? '').split('/');
@@ -103,7 +103,7 @@ export function githubIssues({
       const id = idOfNum(i.number), labels = labelsOf(i), state = stateOf(i);
       const blocks = (i.blockedBy?.nodes ?? []), blockers = blocks.map(b => idOfNum(b.number)), closedBlockers = blocks.filter(b => b.state === 'CLOSED').map(b => idOfNum(b.number));
       const parent = parentOf(i), kids = (i.subIssues?.totalCount ?? 0) > 0;
-      const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: fallbackRepo, state, rules, map, repos, parentJob });
+      const { repo: tRepo, job, head, tail } = ticketParts({ title: i.title, body: i.body, labels, kids, parent, teamRepo: fallbackRepo, state, rules, map, repos, repoInfo, parentJob });
       return { id, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team, ...(tRepo ? { repo: tRepo } : {}), ...(i.body != null ? { body: String(i.body).slice(0, 100_000) } : {}),
         parent, blockers, closedBlockers, labels, roles: labels.filter(l => l.startsWith('role:')).map(l => l.slice(5)), rank: -i.number, priority: 0,
         outcome: parent ?? id, job, signed: i.state !== 'CLOSED' && isBacklog(state) && head /* an open outcome without the ready label holds its tree */, ...tail };

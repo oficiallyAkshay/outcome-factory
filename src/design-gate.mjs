@@ -14,6 +14,9 @@ export { asksLook };
 
 export const DESIGN = 'design';
 export const isDesign = runbook => runbook?.id === DESIGN;
+// The job a look ticket takes: the config's `designJob`, else the design job whenever the install holds its runbook, so a board
+// that never set the key still runs the method (the live board ran none of it while the key stayed unset). Pure.
+export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runbooks?.[DESIGN] ? DESIGN : null);
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 
 const text = v => typeof v === 'string' && v.trim().length > 0;

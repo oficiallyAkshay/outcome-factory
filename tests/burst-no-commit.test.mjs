@@ -12,7 +12,7 @@ import { railwayCells } from '../adapters/agent/railway.mjs';
 import { burstCells, freeCell, takeCell, placeRun, farLost } from '../src/place.mjs';
 import { WANT, CELL } from '../src/burst.mjs';
 import { cellGone } from '../adapters/agent/cells.mjs';
-import { PLACE, HERE } from '../adapters/agent/remote.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
 import { standIn, world, TOKEN, RAILWAY } from './fixtures/railway-stand-in.mjs';
 
 const git = (repo, ...a) => execFileSync('git', ['-C', repo, '-c', 'user.name=Made Up', '-c', `user.email=${['made-up', 'example.invalid'].join('@')}`, ...a], { encoding: 'utf8' });
@@ -104,16 +104,15 @@ test('a ticket one cell refuses for its repository runs on another cell, with no
     db.kv(WANT, 0);
     busy(db, 'B1#1', 'B1');
     const first = db.kv(`${PLACE}B1#1`).slice('burst:'.length);
-    const back = farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300, 'B1');
+    const back = farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300);
     assert.equal(back.remote, true);
-    assert.equal(db.kvKeys(HERE).length, 0, 'no mark keeps the ticket here');
     const c = burstCells(db).find(x => x.id === first);
     assert.ok(c.older && c.behind && c.run === null);
     assert.ok(takeCell(db, 'B1#1'));
     assert.notEqual(db.kv(`${PLACE}B1#1`), `burst:${first}`, 'the ticket runs on the other cell');
-    // The same refusal with no cell still keeps the ticket here, as before.
-    db.kvDelete(`${PLACE}B1#1`);
-    farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'priv: repo must be one of: a, b' }), 300, 'B1');
-    assert.equal(db.kvKeys(HERE).length, 1);
+    // The same refusal from the other machine keeps this run here with the refusal's words, and never the ticket.
+    db.kv(`${PLACE}B1#1`, 'remote');
+    farLost(db, 'B1#1', Object.assign(new Error('refused'), { remoteDown: true, refused: 'repo must be one of: a, b' }), 300);
+    assert.deepEqual([db.kv(`${PLACE}B1#1`), db.kv('stayswhy:B1#1')], [null, 'its job was refused: repo must be one of: a, b']);
   } finally { await s.close(); }
 });

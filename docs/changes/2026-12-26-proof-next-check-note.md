@@ -1,0 +1,1 @@
+The proof card's next check has its release note. The note and its picture, `.github/notes/proof-next-check.svg`, tell a user that a proof card shows when the proof will be checked next. No behaviour changes.

@@ -3,13 +3,14 @@
 // first raise, when a phone accepted its alert and when it cleared (`push:cause:<cause>`): nothing is sent twice for a cause until it
 // has been clear for 24 hours, and not again after a restart. A send no phone accepted is tried again every 5 minutes. The alert of
 // a question (the Actions budget, the code host billing) is the message of its cause: the pass sends none and records that one.
+import { DAY } from './time.mjs';
 import { familyOf, todoOf, cleanCause } from './alarm-classes.mjs';
 import { billingHold } from './router.mjs';
 import { FIX_TITLE } from './alarm-fix.mjs';
 import { ended } from './board-facts.mjs';
 
 export const CAUSE = 'push:cause:', RAN = 'push:alarms-ran', ACCEPTED = 'push:accepted', ACCEPTED_QUESTIONS = 'push:accepted:questions';
-export const CAPACITY_KEY = 'capacity', DAY = 24 * 3600_000, RETRY_MS = 5 * 60_000, ON_TIME_MS = 5 * 60_000, LATE_MS = 10 * 60_000;
+export const CAPACITY_KEY = 'capacity', RETRY_MS = 5 * 60_000, ON_TIME_MS = 5 * 60_000, LATE_MS = 10 * 60_000;
 const ASKS = new Set(['budget', 'billing']); // a cause whose own question already sends its alert
 
 const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };

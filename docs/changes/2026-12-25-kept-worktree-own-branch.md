@@ -1,0 +1,1 @@
+A kept run worktree that still sits on the old ticket-named branch now moves to the run's own branch when it is reused, so the step no longer fails again and again with "worktree is on a branch other than its own".

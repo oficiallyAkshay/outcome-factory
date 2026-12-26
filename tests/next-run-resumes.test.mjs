@@ -189,3 +189,14 @@ test('--cold --list names each cold start, whether its entry predates the fix, a
   assert.equal(coldRows(db, 24).length, 2);
   assert.match(coldRows(db, 24)[0], /^T-1  \d{4}-.*(before|after) the fix  /);
 });
+
+test('a newest saved commit that is gone falls back to an older saved entry, and the missing alarm clears', async () => {
+  const r = rig();
+  const saved = await stop(r, 'R-1', { 'work.txt': 'edit\n' });
+  r.db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-2:1', body: { run: 'R-2', head: 'f'.repeat(40), files: [], commits: ['f'.repeat(40)], whole: true } });
+  r.db.alarm({ key: 'saved:missing:saved:R-2:1', ticket: 'T-1', text: 'old' });
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-3', ticket });
+  assert.ok(await r.wt.ancestor('R-3', saved.head, 'HEAD'));
+  assert.equal(readFileSync(join(got.path, 'work.txt'), 'utf8'), 'edit\n');
+  assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
+});

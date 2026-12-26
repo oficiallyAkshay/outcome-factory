@@ -1,0 +1,1 @@
+The engine's hourly count of GitHub calls no longer includes the reads of the limits, the calls GitHub refused as 401 and the calls that never reached it, and it now keeps a count for each sign-in and budget beside the number GitHub gives.

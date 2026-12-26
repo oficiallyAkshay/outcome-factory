@@ -4,6 +4,11 @@
 outcome-factory slots set <total|other-mac|railway> <n>
 outcome-factory slots check --counts
 outcome-factory slots check --sheets
+outcome-factory slots check --unnamed
+outcome-factory slots holds [--json] [--release <text>]
+outcome-factory slots why [--json]
+outcome-factory slots check --old-marks
+outcome-factory slots check --unexplained
 ```
 
 The slot counts are three numbers: `total` (the machine total, the config key `slots`), `other-mac` (the slots on the other Mac, `adapters.agent.remoteSlots.slots`) and `railway` (the Railway cells, `adapters.agent.burst.cells`). The engine Mac count is `total` less `other-mac`. One table on the board keeps every change: the time, the name, the old value, the new value and the source (`app or API`, `command` or `first start`). The newest row of a name is the count in force. A write of the value already in force adds no row.
@@ -16,8 +21,14 @@ At the first start the engine seeds the table from what is in force (a board ove
 
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
+`slots why` prints one reason for each free slot and each waiting ticket, from the running engine (the same text as `GET /api/cells` and the card). `slots check --old-marks` prints one number: old marks and runs that stay by an old mark, tries of the last 24 hours whose needs or sheet differ from a second table, 1 when a ticket needs what a free-slot machine lacks and no refusal row of the last 24 hours says so, and 1 when no try was recorded in 24 hours. `slots check --unexplained` prints one number: free slots and waiting tickets with no reason or two, and tickets told to wait for a slot while a free slot may host them. Both print 0 when all is well.
+
+`slots holds` lists the tickets that may not go to every machine, with the reason of each, and lets some go only when you ask: see [holds](holds.md).
+
 Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
 
-A repository in `adapters.agent.remoteSlots.railwayOnly` (also listed in `repos`) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
+A repository in `adapters.agent.remoteSlots.railwayOnly` (also in `repos` while the command reads that list) runs only on a Railway cell: it waits for one and never takes a slot on the other Mac or this one.
+
+`slots check --unnamed` prints one number, 0 when every try names its machine and sheet. It adds up the agent steps sent in the last 24 hours (a stored prompt) with no try that names the machine and a sheet hash, the tries whose machine is not the engine Mac, the other Mac or a cell the engine knows, or whose sheet hash the engine did not keep for that machine, the tries of an ended or dead run with no `ended` value, the runs that hold a slot their row does not name, and 1 when no agent step was sent in that time. See [the API](../api.md#runs).

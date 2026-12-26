@@ -6,10 +6,11 @@ import { chmodSync, lstatSync, mkdirSync, unlinkSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { RateLimited } from './github-kernel.mjs';
 import { writeKind } from './github-write.mjs';
+import { sleep } from './time.mjs';
 
 export const SOCKET_ENV = 'OF_GITHUB_SOCKET';
 const MAX_PATH = 100, MAX_REQUEST = 32 * 1024 * 1024;
-const PASSED = ['repo', 'cwd', 'own', 'merge', 'workflows', 'timeout', 'action', 'input', 'fresh', 'raw'];
+const PASSED = ['repo', 'cwd', 'own', 'timeout', 'action', 'input', 'fresh', 'raw', 'shared'];
 const FIELDS = ['message', 'name', 'out', 'err', 'status', 'kind', 'rateLimited', 'retryAt', 'github', 'timedOut', 'code', 'signIn', 'lentTried', 'conflict', 'faultCause'];
 const uid = () => process.getuid?.() ?? 0;
 const shortDir = () => `/tmp/of-gh-${uid()}`;
@@ -64,11 +65,10 @@ export async function serveKernel(kernel, socketPath) {
       taken = true;
       if (closing) return c.end(`${JSON.stringify({ notStarted: true })}\n`);
       busy.add(c);
-      let reply, noted = false;
+      let reply;
       try {
         const { op, args, path, opts } = JSON.parse(text.slice(0, end));
         const o = Object.fromEntries(PASSED.filter(k => opts?.[k] !== undefined).map(k => [k, opts[k]]));
-        o.onNote = () => { noted = true; };
         if (op === 'gh') reply = { out: await kernel.gh(args, o) };
         else if (op === 'get' && typeof path === 'string') reply = { out: await kernel.get(path, o) };
         else throw new Error('unknown request');
@@ -78,7 +78,7 @@ export async function serveKernel(kernel, socketPath) {
       if (c.destroyed) return done();
       c.once('finish', done);
       c.once('close', done);
-      c.end(`${JSON.stringify({ ...reply, ...(noted && { noted }) })}\n`);
+      c.end(`${JSON.stringify(reply)}\n`);
     });
   });
   await new Promise((ok, no) => {
@@ -94,7 +94,7 @@ export async function serveKernel(kernel, socketPath) {
     async close(waitMs = 10_000) {
       closing = true;
       const closed = new Promise(ok => server.close(() => ok()));
-      if (busy.size) await new Promise(ok => { const t = setTimeout(ok, waitMs); idle = () => { clearTimeout(t); ok(); }; });
+      if (busy.size) { const nap = sleep(waitMs); idle = () => nap.wake(); await nap; }
       for (const c of open) { if (busy.has(c)) c.destroy(); else c.destroySoon(); } // still busy: past its time
       await closed;
     },
@@ -127,13 +127,11 @@ export function createKernelClient(socketPath, { wait = 60_000, now = Date.now, 
       if (got.reply && !got.reply.notStarted) return got.reply;
       if (got.lost && got.sent && !again) throw away('it closed before it answered, so the write may have been made');
       if (now() >= until) throw away(got.lost ?? 'it is stopping');
-      await new Promise(ok => setTimeout(ok, pause));
+      await sleep(pause);
     }
   }
   const request = async (body, opts, again) => {
-    const { onNote, ...o } = opts;
-    const reply = await send({ ...body, opts: o }, again, (o.timeout ?? callMs) + 60_000);
-    if (reply.noted) try { onNote?.('merge-no-access'); } catch {}
+    const reply = await send({ ...body, opts }, again, (opts.timeout ?? callMs) + 60_000);
     if (!reply.error) return reply.out;
     const { rateLimited, retryAt, message, ...fields } = reply.error;
     const e = rateLimited ? new RateLimited(retryAt) : new Error(message);
@@ -141,7 +139,7 @@ export function createKernelClient(socketPath, { wait = 60_000, now = Date.now, 
   };
   return {
     // `gh api` with no method or field, `gh pr view` and the like are reads and may be sent again; anything else is sent once.
-    gh: (args, opts = {}) => request({ op: 'gh', args }, opts, !opts.merge && writeKind('gh', args) === null),
+    gh: (args, opts = {}) => request({ op: 'gh', args }, opts, writeKind('gh', args) === null),
     get: (path, opts = {}) => request({ op: 'get', path }, opts, true),
     close() {},
   };

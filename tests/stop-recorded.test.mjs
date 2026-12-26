@@ -89,3 +89,33 @@ test('the ticket API serves the stop, with no failure or retry count, until a ne
     assert.equal(again.stopped, null, 'a new run clears it');
   } finally { srv.close(); }
 });
+
+// A run saved whole earlier (a moot wait) and resumed under its own id, then stopped again: the same work gives the same save, and the
+// save after the new stop is still written (src/stops-unsaved.mjs counts a stop with no whole save after it).
+for (const [name, stop, reason] of [
+  ['a blocker above it', db => kid(db, 'A-1', 'A', { blockers: ['B-1'] }), 'blocker'],
+  ['a blocked outcome above it', db => goal(db, 'A', { repo: 'x', blockers: ['B-1'] }), 'outcome'],
+]) test(`a run saved and resumed, then stopped for ${name}, gets a whole save after the stop`, async () => {
+  const db = open(':memory:', { now: clock() });
+  goal(db, 'A', { repo: 'x' }); kid(db, 'A-1', 'A');
+  goal(db, 'B', { repo: 'y' }); kid(db, 'B-1', 'B', { repo: 'y', intent: 'held' });
+  const held = new Map();
+  const code = { ok: ctx => new Promise(ok => { held.set(ctx.ticket.id, () => ok({ ok: true })); }) };
+  const same = { head: 'abc', files: ['a.txt'], leftOut: [], kept: null, commits: ['abc'], whole: true };
+  const ctl = createController(db, { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], slots: 1, runbooks, code, adapters: { agent: { finish: async () => same } } });
+  await ctl.tick();
+  assert.ok(await until(() => held.has('A-1')));
+  const run = db.runsOf('A-1')[0].id;
+  // the earlier save of the same work, before the stop
+  db.addEntry({ ticket: 'A-1', kind: 'saved', key: `saved:${run}:1`, body: { run, cause: 'moot-wait', ...same } });
+  db.kv(`savedSig:${run}`, JSON.stringify([same.head, same.files, same.leftOut, null, true]));
+  stop(db);
+  await ctl.tick();
+  for (const f of held.values()) f();
+  await ctl.settle();
+  await ctl.tick(); // the sweep
+  await ctl.settle();
+  const cut = db.entries('A-1', 'stopped').find(e => e.body.run === run);
+  assert.equal(cut.body.reason, reason);
+  assert.ok(db.entries('A-1', 'saved').some(e => e.body.run === run && e.body.whole === true && e.at >= cut.at), 'a whole save follows the stop');
+});

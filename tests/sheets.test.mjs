@@ -167,13 +167,26 @@ test('a sheet the machine did not send, an empty sheet and an unknown word are n
   assert.equal(checkSheets(db) >= 0, true);
 });
 
-test('a sheet name that maps to no remoteSlots.repos key raises one alarm that names it; a clean sheet clears it', async () => {
+test('a sheet name that remoteSlots.repos leaves out raises no alarm and clears an old one', async () => {
   const db = mk(), c = ctx();
-  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac' })));
-  const alarm = db.alarms().filter(a => a.key === 'sheet-names:other Mac');
-  assert.equal(alarm.length, 1);
-  assert.match(alarm[0].text, /unmapped/);
-  assert.doesNotMatch(alarm[0].text, /alpha-repo|beta/);
-  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'beta'] })));
+  db.alarm({ key: 'sheet-names:other Mac', text: 'old' });
+  for (let i = 0; i < 2; i++) await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo', 'gamma'] })));
   assert.equal(db.alarms().filter(a => a.key === 'sheet-names:other Mac').length, 0);
+  assert.deepEqual(JSON.parse(db.sheetRows().find(r => r.machine === 'other Mac' && r.sent).body).repos.includes('gamma'), false);
+});
+
+test('an old sheet-names alarm of a machine that is gone is cleared at the next ask', async () => {
+  const db = mk(), c = ctx();
+  db.alarm({ key: 'sheet-names:cell:gone-for-good', text: 'old' });
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
+  assert.equal(db.alarms().filter(a => a.key.startsWith('sheet-names:') && a.count > 0).length, 0);
+});
+
+test('sweeping old sheet-names alarms records no recovery, so the alarm pass files no fix ticket for them', async () => {
+  const db = mk(), c = ctx();
+  for (let i = 0; i < 5; i++) db.alarm({ key: `sheet-names:cell:old-${i}`, text: 'old' });
+  await askSheets(db, c, answer(good({ os: 'mac', repos: ['alpha-repo'] })));
+  const rows = db.alarmRows().filter(r => r.key.startsWith('sheet-names:'));
+  const recovered = rows.reduce((n, r) => n + JSON.parse(r.recovered_at ?? '[]').length, 0);
+  assert.equal(recovered, 0);
 });

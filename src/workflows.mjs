@@ -167,7 +167,6 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
     if (s.kind === 'code' && !(s.run in code) && s.run !== 'workflow.file') problems.push(`${at}: no code step: ${s.run}`);
     if (s.kind === 'wait' && !(s.until in waits)) problems.push(`${at}: no wait check: ${s.until}`);
     if (s.kind === 'workflow' && !known(s.workflow)) problems.push(`${at}: no runbook or workflow: ${s.workflow}`);
-    if ('needs' in s) problems.push(`${at}: a step never carries "needs": only the engine writes needs`);
     if (Array.isArray(s.secrets)) for (const x of s.secrets) if (x && typeof x.vault === 'string' && !(cfg.adapters?.agent?.secretVaults ?? []).includes(x.vault)) problems.push(`${at}: names a 1Password item in vault "${x.vault}", which is not in secretVaults`);
     if (s.kind === 'agent' && cfg.base && s.index && !existsSync(resolve(cfg.base, s.index)) && !shipsIndex(resolve(cfg.base, s.index))) problems.push(`${at}: no index file: ${s.index}`);
   }

@@ -8,6 +8,7 @@ import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { httpError } from './http-error.mjs';
+import { sleep } from './time.mjs';
 
 export const PREVIEW_IDLE_MS = 30 * 60_000;
 export const PREVIEW_MAX = 3;
@@ -97,7 +98,7 @@ export function createPreviews({ repos, ticketRepo, answered = () => false, hot 
       while (!p.stopped && p.state === 'starting') {
         if (await answers(p.port)) { if (p.state === 'starting' && !p.stopped) p.state = 'ready'; break; }
         if (now() > until) return fail(p, `the page did not answer within ${setup.startSeconds ?? 120} seconds`);
-        await new Promise(r => setTimeout(r, pollMs));
+        await sleep(pollMs);
       }
     } catch (e) { fail(p, `the preview could not start: ${String(e.stderr || e.message || e).slice(0, 300)}`); }
   }
