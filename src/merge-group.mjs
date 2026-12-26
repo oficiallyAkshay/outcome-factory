@@ -49,7 +49,7 @@ export async function groupTurn(db, hub, run, ticket, { behind, clash = false, m
     if (!all.some(w => w.run === run)) all.push({ ...self, urgent: false });
     all.sort((a, b) => (b.urgent - a.urgent) || (a.since - b.since) || String(a.run).localeCompare(String(b.run)));
     const list = [];
-    for (const w of all) { if (list.length >= GROUP_MAX) break; if ((behind || !w.repair) && await green(hub, w)) list.push(w); } // a repair of a red main merges by itself: the others wait for a green main
+    for (const w of all) { if (list.length >= GROUP_MAX) break; if ((behind || !w.repair) && !db.meta(`nogroup:${w.run}`) && await green(hub, w)) list.push(w); } // a repair of a red main merges by itself: the others wait for a green main
     if (list.length < 2) {
       // Another run of the repository may reach its merge in a moment: the holder looks once more before it goes on alone.
       const others = db.tickets().some(x => x.id !== ticket.id && x.repo === ticket.repo && (x.intent ?? 'open') === 'open' && db.runsOf(x.id).some(r => ['running', 'waiting'].includes(r.state) && !list.some(w => w.run === r.id)));
@@ -93,7 +93,17 @@ async function drive(db, hub, key, st, ticket, pause) {
   }
   if (stale) {
     if (sub.group) await hub.groupClose?.(sub.group);
-    const g = await hub.groupOpen(sub.prs);
+    let g;
+    try { g = await hub.groupOpen(sub.prs); }
+    catch (e) {
+      // The push screen refused the group branch (it holds the pull requests' text): no retry clears it. The group is dropped and each pull request goes on alone.
+      if (e?.faultCause !== 'push-screen-refused') throw e;
+      st.runs = st.runs.filter(r => !sub.runs.includes(r));
+      st.queue.shift();
+      for (const r of sub.runs) db.meta(`nogroup:${r}`, 1); // no new group holds it either
+      wake(db, sub.runs);
+      return save();
+    }
     const out = sub.runs.filter((r, i) => g.left.includes(sub.prs[i]));
     st.runs = st.runs.filter(r => !out.includes(r));
     sub.prs = sub.prs.filter((n, i) => !out.includes(sub.runs[i]));
