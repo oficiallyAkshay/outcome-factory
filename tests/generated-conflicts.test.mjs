@@ -108,6 +108,25 @@ test('a settle whose push fails is recorded as a finding with the reason, not sw
   assert.match(found[0].body.error, /boom/);
 });
 
+// Replay of a run that stopped on a push the screen refused: the engine's own push of the settled branch was refused for a private
+// host name. That is no conflict: the build is sent back once with the screen's words, and the run asks no one.
+test('a settle whose push the screen refuses sends the build back with the screen\'s words, with no conflict code and no question', async () => {
+  // The remote is a plain repository whose main moved after the ticket branch was cut; the clone only fetches, and the push is the hub's.
+  const root = mkdtempSync(join(tmpdir(), 'of-gen-')), remote = join(root, 'remote'), work = join(root, 'work');
+  const git = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { cwd, encoding: 'utf8' });
+  git(root, 'init', '-q', '-b', 'main', remote);
+  writeFileSync(join(remote, 'CHANGELOG.md'), 'base\n'); git(remote, 'add', '.'); git(remote, 'commit', '-q', '-m', 'base');
+  git(remote, 'checkout', '-q', '-b', 'of/b-cd4a8a25abc2'); writeFileSync(join(remote, 'CHANGELOG.md'), 'base\nticket\n'); git(remote, 'commit', '-q', '-am', 'ticket');
+  git(remote, 'checkout', '-q', 'main'); writeFileSync(join(remote, 'CHANGELOG.md'), 'base\nmain\n'); git(remote, 'commit', '-q', '-am', 'main');
+  git(root, 'clone', '-q', '-b', 'of/b-cd4a8a25abc2', remote, work);
+  const refused = Object.assign(new Error('git exited 1: spillproof pre-push: refused: hostname x1 - private host name found'), { faultCause: 'push-screen-refused', sendBack: 'The push screen refused the branch: private host name found. Use a placeholder host.' });
+  const { db, r } = await conflictRun(work, { agent: { dir: async () => work }, github: { push: async () => { throw refused; } } });
+  assert.equal(r.redo, 'agent', JSON.stringify(r));
+  assert.match(db.entries('T-1', 'instruction')[0].body.text, /placeholder host/);
+  assert.ok(!db.keyed('fault:').some(e => e.body?.code === 'update-conflict'));
+  assert.equal(db.entries('T-1', 'question').length, 0);
+});
+
 // Where only rebase merges are allowed, GitHub refuses a branch that holds a merge commit ("This branch can't be rebased").
 const merges = (git, work) => git(work, 'rev-list', '--merges', 'origin/main..HEAD').trim();
 const subjects = (git, work) => git(work, 'log', '--format=%s', 'origin/main..HEAD').trim().split('\n');

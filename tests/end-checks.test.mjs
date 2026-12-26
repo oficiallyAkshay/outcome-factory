@@ -27,7 +27,7 @@ function mk(over = {}) {
 }
 
 test('the list holds each end check once, in its order', () => {
-  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
+  assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'seenRead', 'seenMac', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneFile',
     'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'buildFindings']);
 });
@@ -421,4 +421,26 @@ test('noPickFindings: a ruled ticket with the role audit-pick asks as before', a
   assert.equal(c.found.length, 3);
   await entry('pickPictures')(c);
   assert.equal(c.pick, true);
+});
+
+test('undoneBack: a second end that gives a new part names each ticket already filed, with its state', async () => {
+  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app' }] } });
+  db.upsertTicket({ id: 'T-9', source: 'test', title: 'filed before', body: '', job: 'build', intent: 'closed', repo: 'app' });
+  db.addEntry({ ticket: 'T-1', kind: 'note', key: 'undone-filed:T-1:T-9', body: { text: 'Filed T-9 for the part left undone: the peak footprint of /bin/ps as root' } });
+  const a = await entry('undoneBack')(c);
+  assert.match(a.back.text, /already filed: T-9 \(\w+\): "the peak footprint of \/bin\/ps as root"/);
+  assert.match(a.back.text, /"ticket": "<its id>"/);
+  assert.deepEqual(c.undone.parts.map(e => e.part), ['the peak footprint of the tool as root'], 'a part still given as new stays to be filed');
+});
+
+test('undoneBack: the first end of a build adds no list of filed tickets', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'a new part', state: 'new', repo: 'app' }] } });
+  assert.doesNotMatch((await entry('undoneBack')(c)).back.text, /already filed/);
+});
+
+test('undoneFile: an entry that names a filed ticket files nothing', async () => {
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app', ticket: 'T-9' }] } });
+  await entry('undoneBack')(c);
+  assert.deepEqual(c.undone.parts, []);
+  assert.deepEqual(await entry('undoneFile')(c), GO);
 });

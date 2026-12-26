@@ -32,9 +32,11 @@ export const timeOnly = (db, ticket, watch) => {
 export const TIME_BACK = `You ended with a wait for time to pass, and this ticket's Done when line has a proof, which reads a number over time. Waiting here repeats the proof's own check and holds the line. When all that is left is to read a number over time, end done: the proof reads it. When real work is left to do, send the same wait again and it stands. Send the whole RESULT line again.`;
 
 // The send-back of a result whose `leftOut` has a part in state running or own (or a new part that copies the ticket).
-export const LOOK_BACK = (runs, own) => [
+// `answers`: the rounds of the owner's earlier answers on this ticket, { ticket, round } each. With none, the text is as it was.
+export const LOOK_BACK = (runs, own, answers = []) => [
   runs.length && `Your result names as open only that something still runs: ${runs.map(p => `"${p.slice(0, 300)}"`).join('; ')}. That is no part to file as a new ticket: this ticket waits for it, unless it is only a number read over time on a line with a proof: the proof reads that, so end done.`,
   own.length && `These open parts say the same as this ticket's own Done when: ${own.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Filed, each would be a copy of this ticket, so the engine files none of them and this ticket stays open.`,
+  answers.length && `The owner answered earlier: ${answers.map(a => `${a.ticket} round ${a.round}`).join(', ')}. A part which one of those answers dropped or skipped is marked "skipped":{"ticket":"..","round":..} on its "leftOut" entry, with that ticket and round, and is never asked again: mark it and end done.`,
   `Build what can be built now. When the rest needs time, end with "status":"waiting", "waitsFor":"${LOOK}", "lookIn": the minutes until it is worth a look again and "watches": what it watches, as {"type":"ticket","id":".."}, {"type":"pull-request","repo":"..","number":..}, {"type":"release","tool":".."} or {"type":"process","pid":..}; when only time must pass and none of those ends the wait, {"type":"time","at":<the end time, within 24 hours, as a date or milliseconds>} with the reason in "result". The engine holds no slot while it waits and starts this ticket again then. Send the whole RESULT line again.`,
 ].filter(Boolean).join(' ');
 

@@ -99,6 +99,8 @@ export async function saveWork({ path, git, words, kept, started = 0, copy = cop
 
   // Copy what the commit left out, then read every listed file back.
   for (const [rel, why] of copies) {
+    // A note the saved commit already holds, with the same content, is the repository's own file: it is no note of this run.
+    if (why === 'run folder' && await blobSame(git, path, rel).catch(() => false)) continue;
     let ok = true;
     try { copy(join(path, rel), join(kept, rel)); } catch { ok = false; }
     if (!ok || !same(join(path, rel), join(kept, rel))) failed.add(rel);

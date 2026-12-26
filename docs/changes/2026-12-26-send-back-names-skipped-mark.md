@@ -1,0 +1,1 @@
+The send-back for an open part that repeats the ticket's own Done when now names the `skipped` mark when the ticket has an earlier answer. It lists the ticket and round of each answer and says a part an answer dropped is marked and never asked again. A ticket with no earlier answer gets the same text as before.

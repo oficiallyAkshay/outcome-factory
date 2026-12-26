@@ -11,7 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { assertValid, validate, SCHEMAS } from './schema.mjs';
 import { httpError } from './http-error.mjs';
 import { STOP_WHY } from './status-write.mjs';
-import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
+import { faultOf, stageOf, stageFacts, openQuestionRows, holdsNoWork, doneWhenDetail, tieOf, withKey, tickLine, OPEN_RUN, ENDED_RUN, sqlList, CAUSES, OWED_INTENT, tracked } from './stage.mjs';
 
 // The causes of a stop that the ticket card names; any other cut is written (cutRun) only to be counted (src/stops-unsaved.mjs).
 const CARD_STOPS = ['blocker', 'outcome', 'sign', 'pause', 'heat', 'order'];
@@ -28,10 +28,12 @@ import { isShortFault } from './error-kind.mjs';
 import { blobStore, cover, mirrorSteps, copyWhole, copyWholeAsync, sweepCopies, restoreFiles, filesDir, MARK } from './blobs.mjs';
 
 
+// The types of the events a proof can wait for, beside a closed ticket.
+const PROOF_TYPES = "'pr.merged','check.finished','release.published','proof.met','report.landed','note'";
+
 const COUNT = 'change INTEGER NOT NULL DEFAULT 0';
 const COUNTED = ['tickets', 'runs', 'steps', 'entries', 'outcomes', 'lines', 'alarms', 'lessons'];
-const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded']; // the states of a run that has ended (the ENDED list, as values)
-const OPEN = `'running','waiting','interrupted','cancelling'`, ENDED = `'done','failed','cancelled','superseded'`;
+const OPEN = sqlList(OPEN_RUN), ENDED = sqlList(ENDED_RUN);
 const ADDED = {
   tickets: ['team TEXT', `kind TEXT NOT NULL DEFAULT 'work'`, `intent TEXT NOT NULL DEFAULT 'open'`, 'opened INTEGER', 'seen TEXT', 'line INTEGER', COUNT,
     'priority INTEGER NOT NULL DEFAULT 0', `labels TEXT NOT NULL DEFAULT '[]'`],
@@ -179,6 +181,14 @@ function addExtras(db) {
   // The run list in its own order (page): without it each page sorted every run (live 2026-12-24: 13,300 runs, 21 to 41 ms a page, about
   // six pages a second, a fifth of the engine's work).
   db.exec('CREATE INDEX IF NOT EXISTS runs_newest ON runs (started DESC, id)');
+  // The tickets with a run that ended (runTickets), read from the index alone: each planning pass read every run row for it, 61 ms of
+  // each pass on a live board (2026-12-25).
+  db.exec('CREATE INDEX IF NOT EXISTS runs_ticket_state ON runs (ticket, state)');
+  // The events a proof can wait for (eventsPast): the first planning pass after each start opened every ticket copy on the board to find
+  // the closed ones, 3.8 s in which the engine answered nothing (live, 2026-12-25).
+  // SQLite takes such an index only for a query that holds the same condition, so the list of types is the one of eventsPast.
+  db.exec(`CREATE INDEX IF NOT EXISTS events_proof ON events (type) WHERE type IN (${PROOF_TYPES})`);
+  db.exec(`CREATE INDEX IF NOT EXISTS events_closed ON events (type) WHERE type='ticket.upsert' AND json_extract(payload,'$.intent')='closed'`);
   // Each run's ask for a turn of a paced kind and the time its write went through: the wait is the difference (outcome-factory status --github-limit wait).
   db.exec(`CREATE TABLE IF NOT EXISTS limiter_asks (service TEXT NOT NULL, run TEXT NOT NULL, kind TEXT NOT NULL, asked INTEGER NOT NULL, opened INTEGER, PRIMARY KEY (service, run))`);
   // Each refused answer, each first good answer after one, each planted-refusal check and each time the guard allows a call again
@@ -729,6 +739,7 @@ const LOOK_MS = 20;
 let writes = 0;
 
 // check: the start of serve, which runs the damage check. job: a job process, which skips what the engine start already did.
+export const CACHE_KIB = job => (job ? -2_048 : -16_384); // page cache of one connection, in KiB (negative = KiB): a job reads little, serve rereads the same hot pages
 export function open(path = ':memory:', { now = () => Date.now(), copyTo = null, pack: packCopies = false, log = m => console.error(m), check = false, job = false } = {}) {
   if (path !== ':memory:') mkdirSync(dirname(path), { recursive: true });
   const existed = path !== ':memory:' && existsSync(path) && statSync(path).size > 0;
@@ -750,9 +761,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     throw e;
   }
   // The pages read again in every pass stay in memory (SQLite keeps 2 MB unless told). A job process is short and reads little.
-  db.exec(`PRAGMA cache_size=${job ? -8_192 : -65_536}`);
+  db.exec(`PRAGMA cache_size=${CACHE_KIB(job)}`);
   let ticketsCache = null, tracker;
-  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`);
+  const endedMarks = db.prepare(`SELECT ticket, job, state, ended FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`);
   const ticketsAfter = db.prepare('SELECT *, (SELECT count(*) FROM tickets) AS total FROM tickets WHERE change > ?');
   const deepFreeze = t => { for (const v of Object.values(t)) if (v && typeof v === 'object') Object.freeze(v); return Object.freeze(t); };
   const thaw = t => { if (!t) return t; const c = { ...t }; for (const k in c) if (Array.isArray(c[k])) c[k] = [...c[k]]; return c; }; // a caller's own copy of a shared row
@@ -876,9 +887,10 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
   // every other read (2026-12-22), which held up every other answer of the engine.
   const newestEvent = db.prepare('SELECT MAX(rowid) AS id FROM events');
-  const eventsPast = db.prepare(`SELECT type, ticket, at, CASE type WHEN 'ticket.upsert' THEN '{"intent":"closed"}' ELSE payload END AS payload FROM events
-    WHERE rowid > ? AND rowid <= ? AND NOT (type='pr.merged' AND source='engine') AND (type IN ('pr.merged','check.finished','release.published','proof.met','report.landed','note')
-      OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY rowid`);
+  const eventsPast = db.prepare(`SELECT rowid AS id, type, ticket, at, payload FROM events
+      WHERE rowid > ?1 AND rowid <= ?2 AND type IN (${PROOF_TYPES}) AND NOT (type='pr.merged' AND source='engine')
+    UNION ALL SELECT rowid, type, ticket, at, '{"intent":"closed"}' FROM events
+      WHERE rowid > ?1 AND rowid <= ?2 AND type='ticket.upsert' AND json_extract(payload,'$.intent')='closed' ORDER BY id`);
   // The same events of a few tickets only, read by the index on the ticket: for a process that has not read the list. Each job is its own
   // process and asks once, as its run ends and with the database's write lock held: the whole list there read every event of the board
   // (0.5 to 4 s on a live board, 2026-12-25), and the engine and every other job stood still for it.
@@ -887,7 +899,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       OR (type='ticket.upsert' AND json_extract(payload,'$.intent')='closed')) ORDER BY at, rowid`);
   const proofEventList = () => {
     const to = newestEvent.get().id ?? 0;
-    if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(r => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
+    if (to > proofEvents.to) proofEvents = { to, list: [...proofEvents.list, ...eventsPast.all(proofEvents.to, to).map(({ id, ...r }) => ({ ...r, payload: JSON.parse(r.payload) }))].sort((a, b) => a.at - b.at) };
     return proofEvents.list;
   };
   const ASKS = ['entries:question', 'entries:answer', 'entries#settled']; // what an open question is read from (src/stage.mjs openQuestionRows)
@@ -913,6 +925,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     return { get: (...a) => copy(take('get', a)), all: (...a) => take('all', a).map(copy), one: (...a) => take('get', a), rows: (...a) => take('all', a), run: (...a) => p.run(...a) };
   };
   const cache = new Map();
+  const bookText = new Map(); // the runbooks' texts by hash (runbookOf)
   // Lines by outcome, in line order, for the outcomes the WHERE clause picks.
   // The whole list reads past the view (allRead): its memo keeps the answer, and its rows (two for each ticket on a live board) went over
   // the view's cap of 5,000 rows, so each build copied every row and then emptied the view of every other read (2026-12-20: half the
@@ -1739,11 +1752,18 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return st('UPDATE runs SET job_pid=?, job_started=? WHERE id=?').run(pid, started ?? null, id).changes === 1;
     }),
     run: id => st(RUN_SQL).get(id),
+    // The text of a runbook is kept by its hash, which names its content: a few dozen serve every run, and each read opened the stored
+    // file again and checked its hash. The caller gets its own object each time.
     runbookOf(id) {
       const h = st(RUNBOOK_HASH_SQL).get(id)?.h;
-      let b = null;
-      try { b = h && api.blob(h); } catch { /* a lost file has raised its alarm; the run is read as one that kept no runbook */ }
-      return b ? JSON.parse(Buffer.from(b.data).toString('utf8')) : null;
+      if (h && !bookText.has(h)) {
+        let b = null;
+        try { b = api.blob(h); } catch { /* a lost file has raised its alarm; the run is read as one that kept no runbook */ }
+        if (!b) return null;
+        if (bookText.size >= 200) bookText.clear();
+        bookText.set(h, Buffer.from(b.data).toString('utf8'));
+      }
+      return h ? JSON.parse(bookText.get(h)) : null;
     },
     runs: () => st('SELECT * FROM runs').all(),
     // The tickets that have a run; with `ended`, those that have a run that ended. One row a ticket, never every run.
@@ -1779,7 +1799,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     armedRuns: (...states) => st(`SELECT r.* FROM runs r JOIN meta p ON p.key='pr:'||r.id WHERE r.state IN (${states.map(() => '?').join(',')}) AND NOT EXISTS (SELECT 1 FROM meta d WHERE d.key='disarmed:'||r.id)`).all(...states),
     runsIn: (...states) => st(runsInSql(states)).all(...states),
     runsOf: ticket => st(RUNS_OF_SQL).all(ticket),
-    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN ('done','failed','cancelled','superseded') AND ended >= ?`).all(since),
+    runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each

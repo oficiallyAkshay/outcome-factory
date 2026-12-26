@@ -7,6 +7,7 @@ import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
+import { ownerAnswers } from './watch.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the filed ticket's (entry keys are unique)
@@ -138,13 +139,45 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // `result`: the words of a report are for people. An entry of a build is { part, state, repo }: `state` is running (something still
 // runs), own (the ticket's own Done when) or new (separate work, filed in `repo`). `ticket` names an open ticket that already holds the
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
-const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan } : { part: String(x ?? '') });
+const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
 export const STATES = ['running', 'own', 'new'];
-export function undoneEntries(out) {
+export function undoneEntries(out, skipped = () => false) {
   if (out?.status !== 'done') return [];
   const seen = new Set();
-  return listed(out).filter(e => !e.ticket && !e.plan && !seen.has(e.part) && seen.add(e.part));
+  return listed(out).filter(e => !e.ticket && !e.plan && !skipped(e) && !seen.has(e.part) && seen.add(e.part));
+}
+
+// A part the owner told the ticket to skip (live, 2026-12-25: "skip only the npm publish. do the rest" was listed as left out, filed as
+// a ticket and asked of him again). An entry marks it as `skipped: { ticket, round }`, the answer that said so. The mark counts only
+// when that answer exists on this ticket, its outcome or a ticket under them, and is his: an answer the engine decided is none
+// (ownerAnswers). Any other entry is an open part as before. No word of the part is read.
+export function skipAnswer(db, ticket, e) {
+  const m = e?.skipped;
+  if (!m || typeof m !== 'object') return null;
+  const scopes = [...new Set([ticket.id, holderOf(db, ticket)])];
+  return scopes.flatMap(id => ownerAnswers(db, id)).find(a => a.ticket === m.ticket && a.round === m.round) ?? null;
+}
+
+// The owner's answers a skipped mark can name for this ticket: { ticket, round } each, from this ticket and its outcome.
+export const answerMarks = (db, ticket) => [...new Set([ticket.id, holderOf(db, ticket)])].flatMap(id => ownerAnswers(db, id)).map(a => ({ ticket: a.ticket, round: a.round }));
+
+export function skippedParts(db, ticket, out) {
+  if (out?.status !== 'done') return [];
+  const seen = new Set();
+  return listed(out).flatMap(e => { const answer = skipAnswer(db, ticket, e); return answer && !seen.has(e.part) && seen.add(e.part) ? [{ part: e.part, answer }] : []; });
+}
+
+// Records each skipped part: one note on the ticket and one on its outcome with the part and his words, and the line the ticket serves
+// is stored as `skipped` (a settled line, like waived and dropped: it is not met, and every reader shows who skipped it).
+export function recordSkips(db, ticket, skips) {
+  const holder = holderOf(db, ticket), line = lineOf(ticket);
+  for (const { part, answer: a } of skips) {
+    const text = `The owner skipped this part of ${ticket.id}, so no ticket is filed for it: ${part}. His words (${a.ticket}, round ${a.round}): ${a.said || a.asked}`;
+    for (const id of new Set([ticket.id, holder])) db.addEntry({ ticket: id, kind: 'note', key: `skipped:${ticket.id}:${id}:${slugOf(part)}`, body: { text } });
+    const l = line && holder !== ticket.id ? db.lines(holder).find(x => x.line === line) : null;
+    if (l && l.state !== 'met') db.judgeLines(holder, 'engine', [{ line, state: 'met', value: 'skipped', evidence: `Skipped by the owner's answer on ${a.ticket}, round ${a.round}: ${part}`, settled: { kind: 'skipped', ticket: a.ticket, round: a.round } }]);
+  }
 }
 
 // A review's plan is the one place that files its findings: the engine files nothing from a review's summary (live, 2026-12-22: a
@@ -166,7 +199,15 @@ const flat = s => String(s ?? '').toLowerCase().replace(/\s+/g, ' ').replace(/[.
 export const sameLine = (ticket, part) => [String(ticket?.title ?? '').replace(FILED_TITLE, ''), ...doneWhenDetail(ticket?.body).map(l => l.text)].some(l => flat(l) && flat(l) === flat(part));
 
 const slugOf = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
-export const UNDONE_BACK = parts => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.`;
+// The tickets this ticket's builds already filed for parts left undone (id, part, state): a build ends more than once, and the agent may
+// word the same part differently each time. The engine never compares words: the send-back lists them and the agent names the same work.
+export function filedBefore(db, ticketId) {
+  return db.entries(ticketId, 'note').filter(e => e.key?.startsWith(`undone-filed:${ticketId}:`)).map(e => {
+    const id = e.key.slice(`undone-filed:${ticketId}:`.length).split(':')[0];
+    return { id, part: String(e.body?.text ?? '').replace(/^Filed \S+ for the part left undone: /, ''), state: db.ticket(id)?.stage ?? 'unknown' };
+  }).filter((f, i, all) => all.findIndex(g => g.id === f.id) === i);
+}
+export const UNDONE_BACK = (parts, before = []) => `Your "leftOut" list names these parts of the Done when as open: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. Carry on and build them now. If a part cannot be built in this ticket, end done again and keep that part in "leftOut" (one entry each): the engine files each one as a ticket under the same parent, links it, and then closes this one.${before.length ? ` This ticket already filed: ${before.map(f => `${f.id} (${f.state}): "${f.part.slice(0, 200)}"`).join('; ')}. On each entry that is the same work as one of these, add "ticket": "<its id>" and the engine files nothing for it; this holds for a ticket that is stopped or cancelled too. An entry you still give as new is filed.` : ''}`;
 
 // Files each undone part of `ticket`'s build as a ticket under its parent, on its line, that names the build; the build's result then
 // names each filed ticket, so its done comment links them. Once per part (the key). A filing that fails throws: the build does not close.
