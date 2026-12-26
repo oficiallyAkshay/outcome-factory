@@ -49,8 +49,9 @@ test('one the run never armed is not merged, and a merge held for an hour raises
 
 test('the adapter merges only a pull request the host calls ready', async () => {
   const calls = [];
-  const g = github({ repo: 'o/r', run: async (cmd, args) => { calls.push(args.join(' ')); return args.includes('rate_limit') ? '{}' : JSON.stringify({ mergeable_state: 'blocked' }); } });
-  assert.equal(await g.mergeIfReady(7), 'the host says blocked');
+  const g = github({ repo: 'o/r', run: async (cmd, args) => { calls.push(args.join(' ')); return args.includes('rate_limit') ? '{}' : JSON.stringify({ mergeable_state: 'blocked', base: { ref: 'main' } }); } });
+  // The reason behind a blocked host is read too: with the base branch known and no rule found, it adds nothing.
+  assert.match(await g.mergeIfReady(7), /^the host says blocked(?::|$)/);
   assert.equal(calls.filter(c => c.includes('pr merge')).length, 0);
 });
 
