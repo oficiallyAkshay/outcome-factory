@@ -203,3 +203,29 @@ test('every agent, also one on another machine or with no session to go on in, e
     assert.equal(waiting.condition, WORD, preset);
   }
 });
+
+test('work an older version sent back gets the landing text of today, once, and keeps the other words of its instructions', async () => {
+  const now = LAND({ branch: 'b' });
+  const old = now.replace(/^3\. Do not wait[^\n]*/m, '3. Wait for the checks yourself: `sleep 300`, then `gh pr checks <number>`, for $& and $1.');
+  assert.notEqual(old, now);
+  const kept = [`The checks of pull request 7 failed: gate. Finish the landing now. \n${old}`, 'Keep the blue button.', `Pull request 7 conflicts with main. Finish the landing now. \n${old}`];
+  const once = text => text.split(now).length - 1;
+  const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 't', job: 'build' }); db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
+  const said = `RESULT: {"status":"waiting","waitsFor":"${WORD}","result":"pushed"}`, stream = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S-1', model: 'm' })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: 'S-1', result: said, usage: {} })}\n`;
+  const ask = async (instructions, more = {}) => {
+    let input;
+    const agent = cliAgent({ preset: 'claude-code', run: async (cmd, args, o) => { input = o.input; return stream; } }, { scratch: mkdtempSync(join(tmpdir(), 'of-land-')) });
+    await agent.run({ db, run: 'r1', step: { id: 'make', lands: true }, index: 'i.md', ticket: { id: 'T-1', title: 'x' }, outputs: {}, landing: now, instructions, ...more }).catch(() => null);
+    return input;
+  };
+  for (const more of [{}, { resume: 'S-1' }]) {
+    const input = await ask(kept, more), at = JSON.stringify(more);
+    assert.doesNotMatch(input, /Wait for the checks yourself/, at);
+    assert.equal(once(input), 1, at);
+    for (const words of ['The checks of pull request 7 failed: gate.', 'Keep the blue button.', 'Pull request 7 conflicts with main.']) assert.ok(input.includes(words), `${at}: ${words}`);
+  }
+  assert.equal(once(await ask(['Keep the blue button.'])), 1, 'a start with no send-back gets the text too');
+  const hold = 'Commit the work and end: do not land it yet: he looks first.';
+  const held = await ask(kept, { landing: hold });
+  assert.ok(held.includes(hold) && !held.includes('Land the work yourself'), 'a step that must not land yet is not told to land by an old send-back');
+});
