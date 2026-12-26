@@ -103,8 +103,9 @@ test('the review fails a pull request whose kind does not match its change, and 
 test('a step that waits on a click the app does not report is refused with the note, before any CI run', async () => {
   const { noteGap } = await import('../scripts/pr-kind.mjs');
   const body = steps => `Closes T-1\nTitle: Open a question's page\nNote: Press the Open page button on a question to open its page in your browser.\nPicture: .github/notes/x.svg\nSteps: ${JSON.stringify(steps)}\nKind: feature`;
-  const bad = noteGap(body([{ target: '[data-open-page]', text: 'Press Open page.', until: 'click' }]));
-  assert.match(bad, /\[data-open-page\].*app-actions\.json/);
+  const bad = noteGap(body([{ target: '.not-listed', text: 'Press Open page.', until: 'click' }]));
+  assert.match(bad, /\.not-listed.*app-actions\.json/);
+  assert.equal(noteGap(body([{ target: '[data-open-page]', text: 'Press Open page.', until: 'click' }])), null);
   assert.match(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: '.nowhere' }])), /\.nowhere.*app-actions\.json/);
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: 'click' }])), null);
   assert.equal(noteGap(body([{ target: '.oc-card', text: 'Open an outcome.', until: '.gside' }])), null);
