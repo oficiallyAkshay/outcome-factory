@@ -1,8 +1,8 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
-// a Linux cell installs Pool Shark (./poolshark.mjs), then the service listens. A cell has no private name: the repositories, the token
-// and the keys' names are all variables.
+// a Linux cell installs Pool Shark (./poolshark.mjs) and waits for its clone of Spillproof (./spillproof.mjs), then the service listens.
+// A cell has no private name: the repositories, the token and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
-//   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO (the image sets it)
+//   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -14,6 +14,7 @@ import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFa
 import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { installPoolshark } from './poolshark.mjs';
+import { spillproofResult } from './spillproof.mjs';
 import { exec, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
@@ -52,9 +53,13 @@ async function main(env = process.env) {
 	delete env.CELL_SPILLPROOF_HASHES;
 
 	const tools = toolList();
-	// A Mac has its pinned copy on the PATH already (mac-tools.mjs). npm and the check get a job's environment without the GitHub token.
+	// A Mac has its pinned copies already (mac-tools.mjs). npm and the check get a job's environment without the GitHub token. The clone
+	// of Spillproof runs beside this process (start.sh); here the receiver only waits for its answer.
 	const { GH_TOKEN, ...installEnv } = jobEnv(env);
-	const poolshark = machine ? {} : await installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log });
+	const [poolshark, spillproof] = machine ? [{}, {}] : await Promise.all([
+		installPoolshark({ root: path.join(stateDir, 'poolshark-release'), repo: env.CELL_POOLSHARK_REPO, major: tools.poolshark?.major, env: installEnv, log }),
+		spillproofResult({ repo: env.CELL_SPILLPROOF_REPO }),
+	]);
 	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
 
 	const config = {
@@ -72,14 +77,14 @@ async function main(env = process.env) {
 		const failed = toolsOk ? [] : await toolFailures({ tools, env, run: exec });
 		toolsOk = !failed.length;
 		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : machine ? (onPath('cswap', env) ? [] : ['no account switcher (cswap)']) : login.accounts ? [] : loginFailures({ env });
-		return [...(poolshark.failed ?? []), ...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
+		return [...(poolshark.failed ?? []), ...(spillproof.failed ?? []), ...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
-	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}`);
+	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
 	// The first stop signal drains; a second one stops the running jobs.
 	await new Promise(resolve => {
 		let signals = 0;

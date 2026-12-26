@@ -26,6 +26,8 @@ export async function screen({ url, lines, env = process.env, ask = visibility, 
 	let head = ''; try { head = fs.readFileSync(list, 'utf8').split('\n', 1)[0]; } catch { /* no list */ }
 	if (head.trim() !== LIST_HEADER) return { code: 1, why: 'the private hash list is missing on this cell' };
 	const clean = Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|QUARANTINE_PATH)$/.test(k)));
+	// Spillproof 0.2 refuses a push when the remote's main moved and this clone lacks it, so its commits are read first, into no branch.
+	run('git', ['fetch', '--quiet', '--no-tags', '--no-write-fetch-head', url, 'HEAD'], { cwd, stdio: 'ignore', timeout: 60_000, env: { ...clean, GIT_TERMINAL_PROMPT: '0' } });
 	const r = run(process.execPath, [cli, '--push', cwd, '--remote', '', '--url', url ?? ''], { input: lines, encoding: 'utf8', timeout: 180_000, maxBuffer: 1 << 26, env: { ...clean, SPILLPROOF_WORDLIST: list } });
 	if (r.error || r.status === null) return { code: 1, why: 'Spillproof did not finish: push again' };
 	return { code: r.status === 0 ? 0 : 1, why: r.status === 0 ? undefined : String(r.stderr ?? '').split('\n').filter(Boolean).slice(-3).join(' ') || 'Spillproof refused the push' };
