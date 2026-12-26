@@ -77,5 +77,7 @@
    "picture": "docs/design/illustrations/stop-sign.svg", "steps": [{"target":".tbtn.gsign","text":"Click Stop sign on a work stream graph.","until":"click"},{"target":".oc-card","text":"Click an outcome card to put the sign on it. Nothing runs at it or after it until you take the sign off.","until":"click"}]},
   {"version": "0.7.0", "line": "Read what is new since a version: GET /api/notes returns the app and engine notes after it, newest first.",
    "drop": "about the notes feed, and only a developer feels it"},
-  {"version": "0.140.0", "title": "Run tickets in Docker containers", "picture": "docs/design/illustrations/docker-cells.svg"}
+  {"version": "0.140.0", "title": "Run tickets in Docker containers",
+   "sentence": "Tickets can now run in Docker containers on Railway, as many at once as you set, and each starts in 20 to 30 seconds.",
+   "picture": "docs/design/illustrations/docker-cells.svg", "steps": [{"target":"[data-act=\"setup:capacity\"]","text":"Capacity shows your cells at work: On Railway is the most that run at once, and the Railway line says how many are up and how many run a ticket. Both show once Railway is in your settings."}]}
  ]}
