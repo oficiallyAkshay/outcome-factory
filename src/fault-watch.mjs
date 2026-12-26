@@ -14,7 +14,8 @@
 // Confirmed is computed by `confirmation` from these typed fields and never from a stored yes.
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { containsFix } from './watch.mjs';
+import { containsFix, revertFixes, pullOf } from './watch.mjs';
+import { ask } from './questions.mjs';
 import { sameFault } from './fault-record.mjs';
 import { ROOT } from './code-place.mjs';
 import { VERSION } from './update.mjs';
@@ -26,7 +27,9 @@ const DAY = 86_400_000;
 export const CLOSE_REASONS = ['reverted', 'duplicate', 'cancelled-by-owner', 'unconfirmed'];
 export const WATCHING = 'Watching that the fault stays gone';
 export const UNCONFIRMED = 'Unconfirmed: the broken step did not run';
-const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:' };
+const K = { merged: 'faultmerged:', rel: 'faultrel:', held: 'faultheld:', pass: 'faultpass:', test: 'faulttest:', end: 'faultend:', reopen: 'faultreopen:', start: 'faultrelstart:', back: 'faultback:', ret: 'faultreturn:' };
+// A fix sent back to its build starts a new round: its merge, release, hold, passes and test are the round's own (the key is fix~round).
+const rk = (db, fix) => { const n = db.keyed(`${K.back}${fix}:`).length; return n ? `${fix}~${n}` : fix; };
 export const freeKey = fix => `faultfree:${fix}`;
 
 const exact = (db, key) => db.keyed(key).find(e => e.key === key) ?? null;
@@ -37,8 +40,8 @@ export const isFaultFix = (db, id) => !!id && db.keyed('diagnose:').some(e => e.
 // The typed records of the faults a fix was filed or joined for.
 export const recordsOf = (db, fix) => db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix === fix);
 
-export const mergeOf = (db, fix) => exact(db, `${K.merged}${fix}`);
-export const heldOf = (db, fix) => exact(db, `${K.held}${fix}`);
+export const mergeOf = (db, fix) => exact(db, `${K.merged}${rk(db, fix)}`);
+export const heldOf = (db, fix) => exact(db, `${K.held}${rk(db, fix)}`);
 const reopens = (db, fix) => db.keyed(`${K.reopen}${fix}:`);
 // How the fix ended, unless it was opened again since.
 export function endOf(db, fix) {
@@ -60,11 +63,11 @@ const inCheckout = commit => git('merge-base', '--is-ancestor', commit, 'HEAD').
 
 export async function recordMerge(db, fix, { commit, files = [], foreign = false, at = db.now() } = {}) {
   if (mergeOf(db, fix)) return mergeOf(db, fix);
-  put(db, `${K.merged}${fix}`, fix, `The fix ${fix} merged: ${WATCHING}.`, { commit: commit ?? null, files, foreign: !!foreign, at });
+  put(db, `${K.merged}${rk(db, fix)}`, fix, `The fix ${fix} merged: ${WATCHING}.`, { commit: commit ?? null, files, foreign: !!foreign, at });
   return mergeOf(db, fix);
 }
 export const recordTest = (db, fix, test) => {
-  if (test && typeof test.file === 'string' && typeof test.name === 'string') put(db, `${K.test}${fix}`, fix, `The fault test is ${test.file}: ${test.name}.`, { file: test.file, name: test.name });
+  if (test && typeof test.file === 'string' && typeof test.name === 'string') put(db, `${K.test}${rk(db, fix)}`, fix, `The fault test is ${test.file}: ${test.name}.`, { file: test.file, name: test.name });
 };
 
 // Look at whether the running engine holds the fix. A first yes is written once and sets the flag the router reads. With no release that
@@ -74,23 +77,23 @@ export async function checkHeld(db, fix, { hub = null, version = VERSION, holds 
   const m = mergeOf(db, fix);
   if (!m) return false;
   const { commit, foreign } = m.body.read;
-  let via = foreign ? 'merged and deployed' : null, v = exact(db, `${K.rel}${fix}`)?.body?.read?.version ?? null;
+  let via = foreign ? 'merged and deployed' : null, v = exact(db, `${K.rel}${rk(db, fix)}`)?.body?.read?.version ?? null;
   if (!via && commit && await Promise.resolve(holds(commit)).catch(() => false)) via = 'the checkout';
   if (!via && commit && !v) {
     try { v = (await hub?.releaseOf?.(commit)) ?? null; } catch { v = null; }
-    if (v) put(db, `${K.rel}${fix}`, fix, `The fix ${fix} is in ${v}.`, { version: v });
+    if (v) put(db, `${K.rel}${rk(db, fix)}`, fix, `The fix ${fix} is in ${v}.`, { version: v });
   }
   if (!via && v && containsFix(version, v)) via = `version ${version}`;
   if (via) {
-    put(db, `${K.held}${fix}`, fix, `The running engine holds the fix ${fix} (${via}).`, { version, via });
+    put(db, `${K.held}${rk(db, fix)}`, fix, `The running engine holds the fix ${fix} (${via}).`, { version, via });
     db.kv(freeKey(fix), '1');
     return true;
   }
   if (!v && commit) {
-    if (!exact(db, `${K.start}${fix}`) && typeof hub?.startRelease === 'function') {
-      try { await hub.startRelease(); put(db, `${K.start}${fix}`, fix, `The fix ${fix} merged and no release holds it: a release is started.`, {}); } catch { /* the next look tries again */ }
+    if (!exact(db, `${K.start}${rk(db, fix)}`) && typeof hub?.startRelease === 'function') {
+      try { await hub.startRelease(); put(db, `${K.start}${rk(db, fix)}`, fix, `The fix ${fix} merged and no release holds it: a release is started.`, {}); } catch { /* the next look tries again */ }
     }
-    if (now - m.at >= policy.fixRelease && put(db, `faultrelalarm:${fix}`, fix, `No release holds the fix ${fix}.`, {})) db.alarm({ key: `fix-release:${fix}`, ticket: fix, text: `The fix ${fix} merged, but no release holds it ${Math.round(policy.fixRelease / 3_600_000)} hours later.` });
+    if (now - m.at >= policy.fixRelease && put(db, `faultrelalarm:${rk(db, fix)}`, fix, `No release holds the fix ${fix}.`, {})) db.alarm({ key: `fix-release:${fix}`, ticket: fix, text: `The fix ${fix} merged, but no release holds it ${Math.round(policy.fixRelease / 3_600_000)} hours later.` });
   }
   return false;
 }
@@ -106,7 +109,7 @@ export function notePasses(db, fix, { version = VERSION } = {}) {
     for (const run of db.runsOf(ticket)) {
       const s = db.step(run.id, step);
       if (s?.state !== 'done' || s.at < held.at) continue;
-      if (put(db, `${K.pass}${fix}:${run.id}`, fix, `${ticket} completed ${step} on ${version}.`, { fix, step, version, ticket, at: s.at })) n++;
+      if (put(db, `${K.pass}${rk(db, fix)}:${run.id}`, fix, `${ticket} completed ${step} on ${version}.`, { fix, step, version, ticket, at: s.at })) n++;
     }
   }
   return n;
@@ -116,9 +119,9 @@ export function notePasses(db, fix, { version = VERSION } = {}) {
 // holding version since the merge; the named test among the merged files. `upTo` limits the records read (a fix that ended).
 export function confirmation(db, fix, { now = db.now(), policy = DEFAULT_POLICY, upTo = Infinity } = {}) {
   const m = mergeOf(db, fix), held = heldOf(db, fix), miss = [];
-  const passes = db.keyed(`${K.pass}${fix}:`).filter(e => e.body?.read?.at <= upTo);
+  const passes = db.keyed(`${K.pass}${rk(db, fix)}:`).filter(e => e.body?.read?.at <= upTo);
   const first = passes.length ? Math.min(...passes.map(p => p.body.read.at)) : null;
-  const test = exact(db, `${K.test}${fix}`)?.body?.read;
+  const test = exact(db, `${K.test}${rk(db, fix)}`)?.body?.read;
   if (!m) miss.push('not merged');
   if (!held) miss.push('the running engine does not hold the fix');
   if (first == null) miss.push('no pass of the broken step');
@@ -132,7 +135,10 @@ export function confirmation(db, fix, { now = db.now(), policy = DEFAULT_POLICY,
 function againOf(db, fix, upTo = Infinity) {
   const held = heldOf(db, fix), mine = recordsOf(db, fix).map(r => r.body);
   if (!held) return [];
-  return db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix !== fix && e.at > held.at && e.at <= upTo && mine.some(b => sameFault(b, e.body)));
+  // A record names the version it came from: with the release of the fix known, a version before it does not hold the fix and counts for nothing.
+  const rel = exact(db, `${K.rel}${rk(db, fix)}`)?.body?.read?.version ?? null;
+  const holds = v => !rel || !v || containsFix(v, rel);
+  return db.keyed('fault:').filter(e => e.kind === 'fault' && e.body?.fix !== fix && e.at > held.at && e.at <= upTo && holds(e.body?.version) && mine.some(b => sameFault(b, e.body)));
 }
 
 // End a fix ticket the engine ended: the typed reason and one comment. A confirmed fix closes through its report step; any other
@@ -167,7 +173,7 @@ export async function watchFix(db, { ticket, hub = null, tracker = null, pr = nu
     await recordMerge(db, fix, { commit, files: files.map(f => (typeof f === 'string' ? f : f.path ?? f.filename)).filter(Boolean), foreign, at: now });
   }
   const test = Object.values(outputs).findLast(v => v?.faultTest)?.faultTest;
-  if (!exact(db, `${K.test}${fix}`)) recordTest(db, fix, test);
+  if (!exact(db, `${K.test}${rk(db, fix)}`)) recordTest(db, fix, test);
   await checkHeld(db, fix, { hub, version, holds, policy, now });
   notePasses(db, fix, { version });
   const c = confirmation(db, fix, { now, policy });
@@ -183,15 +189,16 @@ export async function watchFix(db, { ticket, hub = null, tracker = null, pr = nu
   return false;
 }
 
-// A fix the engine ended unconfirmed is opened again by a later same fault on a version that holds it. Owner closes and cancels reopen nothing.
+// A fix the engine ended (confirmed or unconfirmed) is opened again by a later same fault on a version that holds it, with no revert. Owner closes and cancels reopen nothing.
 export function reopenAgain(db, tracker = null) {
   let n = 0;
   for (const fix of faultFixes(db)) {
     const e = endOf(db, fix);
-    if (e?.body?.read?.reason !== 'unconfirmed' || !heldOf(db, fix)) continue;
+    const why = e?.body?.read?.reason;
+    if ((why !== 'unconfirmed' && why !== 'confirmed') || !heldOf(db, fix)) continue;
     const again = againOf(db, fix).find(r => r.at > e.at);
     if (!again) continue;
-    if (db.reopen(fix, tracker?.name ?? null)) { put(db, `${K.reopen}${fix}:${again.key}`, fix, `The same fault came again: ${fix} is open again.`, { record: again.key }); n++; }
+    if (why === 'confirmed' ? db.reopenDone(fix, tracker?.name ?? null, { by: 'engine' }) : db.reopen(fix, tracker?.name ?? null)) { put(db, `${K.reopen}${fix}:${again.key}`, fix, `The same fault came again: ${fix} is open again.`, { record: again.key }); n++; }
   }
   return n;
 }
@@ -207,7 +214,7 @@ export function closedEarly(db, { policy = DEFAULT_POLICY, now = db.now() } = {}
     const e = endOf(db, f), reason = e?.body?.read?.reason;
     if (done(f) && since != null && doneAt(f) >= since && !confirmed.includes(f) && !['reverted', 'duplicate', 'cancelled-by-owner'].includes(reason)) n++;
     if (confirmed.includes(f) && reason === 'confirmed' && againOf(db, f).some(r => r.at > e.at) && ended(db.ticket(f))) n++;
-    if (reason === 'unconfirmed' && db.keyed(`${K.pass}${f}:`).length) n++;
+    if (reason === 'unconfirmed' && db.keyed(`${K.pass}${rk(db, f)}:`).length) n++;
     // A ticket the running engine's hold still keeps waiting on a fix it holds: the planner and the router would have freed it.
     if (heldOf(db, f) && !done(f)) n += db.tickets().filter(t => (t.blockers ?? []).includes(f) && !ended(t) && holdReason(db, t)?.open?.includes(f)).length;
   }
@@ -216,3 +223,44 @@ export function closedEarly(db, { policy = DEFAULT_POLICY, now = db.now() } = {}
 
 // The card of a merged fault fix that is still watched says so, in place of the deploy wait it sits in.
 export const watchingLabel = (db, id) => (mergeOf(db, id) && !endOf(db, id) ? WATCHING : null);
+
+const SENDBACKS = 2;
+// A fix with the fault back on a version that holds it: the fix is reverted (the revert merges without the owner), then the same ticket goes
+// back to its build behind the revert, with the new record as its instruction. After two send-backs the owner is asked. A fix that ended
+// is opened again by `reopenAgain`; a fix the owner closed or cancelled changes nothing. Each record is read once.
+export async function faultReturns(db, adapters = {}) {
+  let n = 0;
+  for (const fix of faultFixes(db)) {
+    const t = db.ticket(fix);
+    if (!t || !heldOf(db, fix) || endOf(db, fix) || ended(t) || !mergeOf(db, fix)) continue;
+    for (const rec of againOf(db, fix)) {
+      const key = `${K.ret}${fix}:${rec.key}`;
+      if (exact(db, key)) continue;
+      const sent = db.keyed(`${K.back}${fix}:`).length, code = rec.body?.code ?? 'the fault';
+      if (sent >= SENDBACKS) {
+        ask(db, fix, { text: `The fault ${code} came back again after the fix ${fix} was sent back ${sent} times: what now?`, class: 'owner', need: { kind: 'step', step: rec.body?.step ?? 'build/merged' }, suggestion: 'Leave the fix stopped',
+          choices: [{ label: 'Leave the fix stopped', description: 'The fix stays stopped and its broken ticket stays held until you decide.' }, { label: 'Send the fix back once more', description: 'The fix is reverted and built again with the newest record.' }],
+          evidence: [`cause code ${code} on ${rec.body?.version ?? 'a version that holds the fix'}`] });
+        put(db, key, fix, `The fault ${code} came back after ${sent} send-backs: the owner is asked.`, { asked: true });
+        n++; continue;
+      }
+      const m = mergeOf(db, fix).body.read, held = heldOf(db, fix).body.read;
+      const reverts = pullOf(db, fix) ? await revertFixes(db, fix, [{ fingerprint: code, fix, fixedIn: m.commit ?? held.version, state: rec.body?.version ?? null }], adapters).catch(e => { return []; }) : [];
+      const revert = reverts[0]?.id ?? null;
+      const text = [`The fault ${code} came back on ${rec.body?.version ?? 'a version that holds the fix'} after this fix merged.`,
+        revert ? `The fix was reverted by ${revert}; build the change again so the cause is gone.` : 'No pull request could be found to revert, so there is no revert; build the change again so the cause is gone.',
+        `New record: ${rec.key}${rec.body?.place?.file ? ` (${rec.body.place.file})` : ''}.`].join('\n');
+      db.tx(() => {
+        put(db, `${K.back}${fix}:${rec.key}`, fix, text, { record: rec.key, revert });
+        db.addEntry({ ticket: fix, kind: 'instruction', key: `faultinstr:${fix}:${rec.key}`, body: { text } });
+        const run = db.runsOf(fix).at(-1);
+        if (run) for (const s of db.runSteps(run.id)) if (/(^|\/)(make|check|pagereview|pagecheck|push|pr|arm|merged|deployed|report)$/.test(s.id)) db.setStep(run.id, s.id, 'redo');
+        if (revert) db.upsertTicket({ id: fix, source: t.source, blockers: [...new Set([...(t.blockers ?? []), revert])] }, { by: 'engine' });
+        db.kv(freeKey(fix), '0');
+        put(db, key, fix, `The fault ${code} came back: the fix is sent back${revert ? ` behind ${revert}` : ' with no revert'}.`, { revert });
+      });
+      n++;
+    }
+  }
+  return n;
+}

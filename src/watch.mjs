@@ -395,7 +395,7 @@ export async function readFixes(db, watcher, adapters) {
   }
   return again;
 }
-const pullOf = (db, id) => { const r = db.runsOf(id).findLast(x => db.pr(x.id)); return r ? db.pr(r.id) : null; };
+export const pullOf = (db, id) => { const r = db.runsOf(id).findLast(x => db.pr(x.id)); return r ? db.pr(r.id) : null; };
 // Why a ticket stopped: the error of its dropped run (src/runner.mjs keeps it as a finding entry), else its last failed step's.
 function stopReason(db, id) {
   const dropped = db.entries(id, 'finding').findLast(e => e.body?.dropped && e.body.error)?.body.error;
@@ -407,7 +407,7 @@ function stopReason(db, id) {
 // The repository of the fix pull request a revert ticket reverts (its filing record, the 'made' entry revert:<fix> on its parent), or null.
 export function revertRepo(db, t) {
   if (!t.roles?.includes(REVERT) || !t.parent) return null;
-  const fix = db.entries(t.parent, 'made').find(e => e.key?.startsWith('revert:') && e.body?.id === t.id)?.key.slice('revert:'.length);
+  const fix = db.entries(t.parent, 'made').find(e => e.key?.startsWith('revert:') && e.body?.id === t.id)?.key.slice('revert:'.length).replace(/:\d+$/, '');
   return (fix && db.ticket(fix)?.repo) || null;
 }
 
@@ -421,7 +421,7 @@ export async function revertFixes(db, watcher, reverts, adapters) {
     if (!t?.parent || !n) continue;
     const body = [`Revert pull request ${n}${merged && merged !== `pull request ${n}` ? ` (merge commit ${merged})` : ''}, the fix of ${fix}: the watch of ${watcher} still sees ${fp}${state ? ` on ${state}` : ''}, a state that holds the fix.`,
       'Make the revert with git revert of that merge, and nothing else. It merges without the owner\'s yes.', `Finding: ${fp}`].join('\n');
-    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
+    const id = await fileChild(db, adapters, t.parent, { title: `Revert: ${t.title ?? fix}`.slice(0, 200), body, job: adapters.tracker?.defaultJob ?? 'build', roles: [REVERT], key: `revert:${fix}:${n}`, closed: 'a revert undoes the fix where the fix sits, also once its holder closed', line: t.line ?? null, ...(t.repo ? { repo: t.repo } : {}) });
     db.addEntry({ ticket: watcher, kind: 'note', key: `reverted:${fix}`, body: { text: `${fp} is seen on a state that holds the fix ${fix}: ${id} reverts pull request ${n}, and ${fp} is asked again.` } });
     // The fix ticket keeps why it was reverted, as a held fix keeps why it holds.
     try { await adapters.tracker?.comment?.(fix, `Reverted: ${fp} is still seen${state ? ` on ${state}` : ''}, a state that holds this fix. ${id} reverts pull request ${n}.`, `reverted:${fix}`); } catch { /* the note on the watcher is the record */ }
