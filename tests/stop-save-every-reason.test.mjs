@@ -72,3 +72,43 @@ test('a parked run killed by the engine gets a whole save after the stop with it
   assert.deepEqual([after[0].body.head, after[0].body.files], [same.head, same.files]);
   assert.equal(unsavedStops(db), 0);
 });
+
+test('a run that ended with a stop and no earlier whole save gets a whole save from the after-stop save', async () => {
+  const { db, ctl, run } = setup('cancelled', async () => null);
+  db.cutRun(run, 'fix');
+  db.moveRun(run, ['running'], 'cancelled');
+  db.kv(`finished:${run}`, JSON.stringify({ head: 'fed', files: ['f.txt'], leftOut: [], kept: null, commits: ['fed'], whole: true }));
+  db.meta('swept_at', db.now() + 1000); // the sweep has already passed the run
+  assert.equal(unsavedStops(db), 1);
+  await ctl.tick();
+  await ctl.settle();
+  const after = whole(db, run);
+  assert.ok(after.length >= 1);
+  assert.equal(after[0].body.head, 'fed');
+  assert.equal(unsavedStops(db), 0);
+});
+
+test('a sweep tick while a withdrawn run is still live never moves swept_at past it', async () => {
+  let release;
+  const gate = new Promise(r => { release = r; });
+  let t = 1000;
+  const db = open(':memory:', { now: () => ++t });
+  db.upsertTicket({ id: 'A-1', source: 'test', job: 'build', outcome: 'a' });
+  const rb = { build: { id: 'build', steps: [{ id: 's', kind: 'code', run: 'hold' }] } };
+  const finished = [];
+  const ctl = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: rb, code: { hold: async () => { await gate; return { ok: true }; } },
+    adapters: { agent: { save: async () => null, finish: async ({ run }) => { finished.push(run); return null; } } } });
+  await ctl.tick();
+  const run = ctl.live()[0];
+  assert.ok(run, 'the run is live');
+  db.cutRun(run, 'fix');
+  db.moveRun(run, ['running'], 'cancelled'); // cancelled inside the job while still in the live map
+  await ctl.tick(); // a sweep tick sees it live and skips it
+  assert.equal(finished.includes(run), false);
+  release();
+  await ctl.settle();
+  await ctl.tick();
+  await ctl.settle();
+  assert.ok(finished.includes(run), 'the sweep looks at the run once it is no longer live');
+  assert.equal(whole(db, run).length >= 1, true, 'a whole save follows the stop');
+});
