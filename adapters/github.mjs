@@ -1643,18 +1643,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       }
       throw last;
     },
-    // Blocked with every check green is a rule the engine cannot meet by itself: a missing approving review is the usual one. Named, so the alarm
-    // says what to do instead of only that the host refuses. A read that fails adds nothing.
+    // Blocked with every check green is a rule the engine cannot meet by itself: a missing approving review, or a required check that is red
+    // on the head and on main too (the engine does not count that one, the host does). Named, so the alarm says what to do instead of only
+    // that the host refuses. A read that fails adds nothing.
     async blockedBy(number) {
       try {
-        const q = await prView(number, 'baseRefName');
+        const q = await prView(number, 'baseRefName,statusCheckRollup');
+        const names = await requiredChecks(q.baseRefName);
+        const red = summarizeChecks(newest((q.statusCheckRollup ?? []).filter(c => names.includes(c.name ?? c.context)))).failing;
+        const redSaid = red.length ? `: the required check ${red.join(', ')} is red on the head, and red on main too when the engine counts it green, so the host holds the merge until it passes` : '';
         const need = Math.max(0, ...[(await get(`${api}/rules/branches/${encodeURIComponent(q.baseRefName)}`)) ?? []].flat()
           .filter(r => r?.type === 'pull_request').map(r => Number(r.parameters?.required_approving_review_count) || 0));
-        if (!need) return '';
+        if (!need) return redSaid;
         const latest = new Map();
         for (const r of (await get(`${api}/pulls/${number}/reviews`)) ?? []) if (r?.user?.login && ['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED'].includes(String(r.state).toUpperCase())) latest.set(r.user.login, String(r.state).toUpperCase());
         const has = [...latest.values()].filter(x => x === 'APPROVED').length;
-        return has >= need ? '' : `: the branch rules need ${need} approving review${need > 1 ? 's' : ''}, and it has ${has}`;
+        return has >= need ? redSaid : `${redSaid}: the branch rules need ${need} approving review${need > 1 ? 's' : ''}, and it has ${has}`;
       } catch { return ''; }
     },
     // Merges now a pull request the host calls ready, with the same checks as merge(): each method the repository allows
