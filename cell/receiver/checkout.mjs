@@ -68,7 +68,7 @@ export function createCheckouts({ root, env = process.env, exec = run, stateDir 
 		return { GIT_CONFIG_COUNT: String(n + 1), [`GIT_CONFIG_KEY_${n}`]: 'core.hooksPath', [`GIT_CONFIG_VALUE_${n}`]: folder, GIT_TERMINAL_PROMPT: '0' };
 	}
 
-	const committer = async dir => (await git(dir, ['var', 'GIT_COMMITTER_IDENT'])).code === 0 ? [] : ['-c', 'user.name=Job service', '-c', 'user.email=job-service@example.invalid'];
+	const committer = async dir => (await git(dir, ['var', 'GIT_COMMITTER_IDENT'])).code === 0 ? [] : ['-c', 'user.name=Job service', '-c', 'user.email=noreply@example.invalid'];
 
 	async function saveEdits(dir) {
 		if (await out(dir, ['status', '--porcelain']) === '') return null;

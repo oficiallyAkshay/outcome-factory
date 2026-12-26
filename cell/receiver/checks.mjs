@@ -8,8 +8,16 @@ export const toolList = (root = new URL('..', import.meta.url)) => JSON.parse(fs
 
 const first = text => String(text).match(/\d+\.\d+(?:\.\d+)?/)?.[0] ?? null;
 
+const atLeast = (got, want) => {
+	const a = String(got ?? '').split('.').map(Number), b = String(want).split('.').map(Number);
+	for (let i = 0; i < b.length; i++) if (a[i] !== b[i]) return a[i] > b[i];
+	return true;
+};
+
 // Each tool runs `--version` once; the version found must start with the one listed. A tool with no listed version only has to run.
-export async function toolFailures({ tools = toolList(), env = process.env, run = exec } = {}) {
+export async function toolFailures({ tools = toolList(), env = process.env, run = exec, platform = process.platform } = {}) {
+	// On a Mac node and Rust are the machine's own: newer is fine.
+	const least = platform === 'darwin' ? ['node', 'cargo'] : [];
 	const want = [['git', ['--version'], null], ['gh', ['--version'], null], ['node', ['--version'], tools.node], ['claude', ['--version'], tools.claudeCode],
 		['cargo', ['--version'], tools.rust], ['rustfmt', ['--version'], null], ['gcc', ['--version'], null], ['chromium', ['--version'], null]];
 	const failed = [];
@@ -17,7 +25,7 @@ export async function toolFailures({ tools = toolList(), env = process.env, run 
 		const r = await run(cmd, args, { env, timeoutMs: 15_000 });
 		if (r.code !== 0) { failed.push(`${cmd} does not run`); continue; }
 		const got = first(r.stdout);
-		if (ver && !(got ?? '').startsWith(String(ver))) failed.push(`${cmd} is ${got ?? 'unknown'}, the list says ${ver}`);
+		if (ver && !(least.includes(cmd) ? atLeast(got, ver) : (got ?? '').startsWith(String(ver)))) failed.push(`${cmd} is ${got ?? 'unknown'}, the list says ${ver}`);
 	}
 	return failed;
 }

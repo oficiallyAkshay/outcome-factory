@@ -76,6 +76,13 @@ test('a job runs detached or held, and its answer is kept', async t => {
 	assert.deepEqual(got.json, { jobId: sent.json.jobId, lane: 'pool', account: 1, exitCode: 0, result: 'ok one', model: { main: 'm' } });
 	assert.equal((await s.call('/run', { kind: 'judgment', prompt: 'two' })).json.result, 'ok two');
 	assert.equal((await s.call('/jobs/0123456789ab')).status, 404);
+	// The caller's own id: the same job sent again after a lost answer runs once.
+	const own = { jobId: 'aaaabbbbcccc' };
+	assert.equal((await s.run('three', own)).json.jobId, own.jobId);
+	const again = await s.run('three', own);
+	assert.deepEqual([again.status, again.json.seen], [409, true]);
+	assert.equal((await s.end(own.jobId)).json.result, 'ok three');
+	assert.equal((await s.run('four', { jobId: 'no' })).status, 400);
 	assert.match((await s.run('x', { repo: 'other', branch: 'b' })).json.error, /repo must be one of app/);
 });
 

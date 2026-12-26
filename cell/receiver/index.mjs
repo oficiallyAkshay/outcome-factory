@@ -2,9 +2,9 @@
 //
 //   GET  /health   no auth: { ok, draining, cell }; 503 with `failed` when the cell cannot work
 //   GET  /version  no auth: { cell, protocol }
-//   POST /run      { kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
+//   POST /run      { jobId?, kind, prompt, model?, timeoutMin?, repo?, branch?, permissionMode?, detach?, steps?, caller?, parent?, words? }
 //                  detach: 202 { jobId, status: "queued" }; else 200 { jobId, lane, account, exitCode, result, ... }
-//                  409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
+//                  409 { seen } the caller's own jobId is known: the job was taken before; 409 { wordsWanted } asks for the private hash list; 429 at capacity (after a wait for a slot); 503 { draining }
 //   GET  /jobs/<id>[?hold=<s>&steps=<n>]   202 while it runs (held until it ends or a step past n), then the stored answer
 //   POST /jobs/<id>/cancel | /message      stop it, or give its agent a message before its next tool call
 //   GET  /repos, /room, /sheet
@@ -57,8 +57,9 @@ export function validBranch(b) {
 // Why a /run body cannot be taken, or null.
 export function bodyError(body, repos) {
 	if (body === null || typeof body !== 'object' || Array.isArray(body)) return refuse(400, 'body must be one JSON object');
-	const { kind, prompt, model, timeoutMin, repo, branch, permissionMode, detach, steps, caller, parent } = body;
+	const { kind, prompt, model, timeoutMin, repo, branch, permissionMode, detach, steps, caller, parent, jobId } = body;
 	if (!BUILT_IN_KINDS.includes(kind)) return refuse(400, `kind must be ${BUILT_IN_KINDS.join(', ')}`);
+	if (jobId !== undefined && !(typeof jobId === 'string' && JOB_ID_RE.test(jobId))) return refuse(400, 'jobId must be 12 hex characters');
 	if (typeof prompt !== 'string' || !prompt.trim()) return refuse(400, 'prompt must be a non-empty string');
 	if (model !== undefined && !(typeof model === 'string' && /^[A-Za-z0-9][A-Za-z0-9._[\]-]{0,63}$/.test(model))) return refuse(400, 'model must be a model id');
 	if (timeoutMin !== undefined && !(Number.isInteger(timeoutMin) && timeoutMin >= 1 && timeoutMin <= REMOTE_MAX_TIMEOUT_MINUTES)) return refuse(400, `timeoutMin must be a whole number from 1 to ${REMOTE_MAX_TIMEOUT_MINUTES}`);
@@ -272,6 +273,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		try { body = JSON.parse(raw); } catch { return send(refuse(400, 'body is not JSON')); }
 		const bad = bodyError(body, checkouts?.names() ?? []);
 		if (bad) return send(bad);
+		// A caller that lost our answer sends its own id again: the job runs once.
+		const seen = () => body.jobId !== undefined && (live.has(body.jobId) || read(body.jobId)) && refuse(409, 'the job was taken before', { seen: true, jobId: body.jobId });
+		if (seen()) return send(seen());
 		if (draining) return send(drainingAnswer());
 		if (body.repo !== undefined && body.words !== undefined) {
 			const no = takeWords(body.words);
@@ -285,7 +289,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		if (res.destroyed) return;
 		if (draining) return send(drainingAnswer());
 		if (live.size >= config.slots) return send(refuse(429, 'at capacity'));
-		let id = randomBytes(6).toString('hex');
+		if (seen()) return send(seen());
+		let id = body.jobId ?? randomBytes(6).toString('hex');
 		while (live.has(id) || read(id)) id = randomBytes(6).toString('hex');
 		const dir = path.join(runDir, id);
 		const job = { id, dir, inbox: path.join(dir, 'inbox'), stepFile: path.join(dir, 'steps'), stepsRead: 0, steps: [], secrets: [token, env.GH_TOKEN], waiters: new Set(), ac: new AbortController(), state: 'queued', cancelled: false, finish: null, deadline: now() + (body.timeoutMin ?? DEFAULT_TIMEOUT_MIN) * 60_000 };

@@ -1,7 +1,7 @@
 // The cell's start: the logins go to the account switcher and leave this process's environment, Pool Shark gets its settings,
 // then the service listens. A cell has no private name: the repositories, the token and the keys' names are all variables.
 //   CELL_TOKEN  CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_HASHES
-//   CELL_SLOTS  CELL_SCRATCH  PORT
+//   CELL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -24,14 +24,16 @@ const onPath = (name, env) => String(env.PATH ?? '').split(path.delimiter).map(d
 async function main(env = process.env) {
 	const log = text => process.stderr.write(`[cell] ${text}\n`);
 	if (!env.CELL_TOKEN) { log('CELL_TOKEN is not set'); return 1; }
-	const login = await importLogins({ env, exec });
+	// machine: a Mac's own pool of logins, already in its account switcher; nothing is imported there.
+	const machine = env.CELL_LOGIN_POOL === 'machine';
+	const login = machine ? { ok: true, accounts: 0 } : await importLogins({ env, exec });
 	for (const name of LOGIN_VARS) delete env[name];
 	const stateDir = env.POOLSHARK_STATE_DIR ?? '/var/lib/poolshark';
 	const scratch = env.CELL_SCRATCH || '/scratch';
 	stateFolder(stateDir);
 	env.POOLSHARK_STATE_DIR = stateDir;
 	env.POOLSHARK_CONFIG = path.join(stateDir, 'cell-poolshark.json');
-	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(login.accounts ? onPath('cswap', env) : null))}\n`);
+	writeState(env.POOLSHARK_CONFIG, `${JSON.stringify(poolConfig(machine || login.accounts ? onPath('cswap', env) : null))}\n`);
 	// The private list arrives as salted hashes only, goes to a file and leaves the environment.
 	writeList(env.CELL_SPILLPROOF_HASHES, path.join(stateDir, 'spillproof', 'list'));
 	delete env.CELL_SPILLPROOF_HASHES;
@@ -52,7 +54,7 @@ async function main(env = process.env) {
 	const preflight = async () => {
 		const failed = toolsOk ? [] : await toolFailures({ tools, env, run: exec });
 		toolsOk = !failed.length;
-		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : login.accounts ? [] : loginFailures({ env });
+		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : machine ? (onPath('cswap', env) ? [] : ['no account switcher (cswap)']) : login.accounts ? [] : loginFailures({ env });
 		return [...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];

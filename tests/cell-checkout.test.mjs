@@ -9,7 +9,7 @@ import { exec } from '../cell/receiver/lib.mjs';
 
 const base = mkdtempSync(join(tmpdir(), 'cell checkout-'));
 test.after(() => rmSync(base, { recursive: true, force: true }));
-const env = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 't@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 't@example.invalid', CELL_REPOS: '{"app":"acme/app"}' };
+const env = { PATH: process.env.PATH, HOME: base, GIT_CONFIG_NOSYSTEM: '1', GIT_AUTHOR_NAME: 't', GIT_AUTHOR_EMAIL: 'noreply@example.invalid', GIT_COMMITTER_NAME: 't', GIT_COMMITTER_EMAIL: 'noreply@example.invalid', CELL_REPOS: '{"app":"acme/app"}' };
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const origin = join(base, 'origin.git');
 const seed = join(base, 'seed');
