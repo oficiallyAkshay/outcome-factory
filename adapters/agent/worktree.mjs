@@ -17,6 +17,14 @@ export const BOARD_NAME = 'Outcome Factory', BOARD_EMAIL = 'noreply@outcome-fact
 
 // A ticket id as a git branch name: only letters, digits, '.', '_' and '-', no '..', no leading or trailing '.'.
 // A push to the remote takes its turn from the limiter (src/github-write.mjs); `push` of the GitHub adapter does it already.
+// A push the screen or the key guard refused, named by the cause the exec sets or, when the error came through a runner that sets none, by the
+// guard's own words (live, 2026-12-26: such a save was thrown and retried for hours, an alarm raised at each try).
+const refusalOf = e => {
+  if (['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) return e.faultCause;
+  const said = `${e?.message ?? ''}\n${e?.err ?? ''}\n${e?.out ?? ''}`;
+  if (/(?:^|\n|exited \d+: )spillproof pre-push: refused:/.test(said)) return 'push-screen-refused';
+  return /(?:^|\n|exited \d+: )push guard: refused: \d+ keys? found/.test(said) ? 'push-key-refused' : null;
+};
 const pushed = (limiter, key, fn) => write(limiter, 'git.push', `push:${key}`, fn);
 
 // A branch named for its ticket (a review branch, or an engine branch made before the name left the ticket id out).
@@ -118,7 +126,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
       let paced = null, refused = null;
-      const say = e => { if (isPrPace(e)) paced = e; if (['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) refused = e; return String(e?.message ?? e).slice(0, 200); };
+      const say = e => { if (isPrPace(e)) paced = e; const why = refusalOf(e); if (why) refused = { faultCause: why }; return String(e?.message ?? e).slice(0, 200); };
       let sent = await send().then(() => null, say);
       // A push that answers "couldn't find remote ref" ran a fetch of a branch the remote does not hold yet (a hook or a helper of the push, racing the
       // branch's first creation): it is tried twice more, the second time with no hook, before the branch is taken for moved apart.
