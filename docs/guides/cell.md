@@ -93,6 +93,8 @@ A job gives the address of its repository, `owner/name`. The receiver clones tha
 
 `node cell/mac.mjs install --root <folder> --config <file>` runs the same receiver as a launchd job, with no Docker. The listed tools are its own copies under the folder; Rust is one of them; Node, git and gh are the Mac's, and a missing or older one is reported, never installed. The Claude login is the Mac's own account pool.
 
+A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
+
 - `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).

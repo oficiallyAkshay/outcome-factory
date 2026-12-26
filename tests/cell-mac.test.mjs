@@ -182,7 +182,7 @@ test('one item can hold every key, the vault goes by name, and the sign-in may b
 	const w = world(t), file = path.join(w.base, 'sign-in');
 	fs.writeFileSync(file, `${SECRETS.connect}\n`, { mode: 0o600 });
 	const { keychainService: _, ...rest } = SETTINGS;
-	put(w.config, JSON.stringify({ ...rest, vault: 'Factory', item: 'Shared', tokenItem: 'SERVICE_TOKEN', connectTokenFile: file, hashList: '~/words' }));
+	put(w.config, JSON.stringify({ ...rest, vault: 'Factory', item: 'Shared', keyItems: { SHARE_KEY: 'Share key' }, tokenItem: 'SERVICE_TOKEN', connectTokenFile: file, hashList: '~/words' }));
 	put(path.join(w.home, 'words'), 'hashed words');
 	await w.mac.install({}, w.config);
 	const asked = [];
@@ -192,7 +192,7 @@ test('one item can hold every key, the vault goes by name, and the sign-in may b
 		return { ok: true, json: async () => json };
 	};
 	const env = await serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { PATH: '/usr/bin', HOME: w.home }, run: w.run, fetchImpl });
-	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM, env.CELL_SPILLPROOF_HASHES], ['yes-value', 'Shared', 'hashed words']);
+	assert.deepEqual([env.CELL_TOKEN, env.OP_ITEM, env.CELL_KEY_ITEMS, env.CELL_SPILLPROOF_HASHES], ['yes-value', 'Shared', '{"SHARE_KEY":"Share key"}', 'hashed words']);
 	assert.deepEqual(asked.map(a => a[0]), ['/v1/vaults?filter=name eq "Factory"', '/v1/vaults/v9/items?filter=title eq "Shared"', '/v1/vaults/v9/items/i9']);
 	assert.ok(asked.every(a => a[1] === `Bearer ${SECRETS.connect}`));
 	fs.chmodSync(file, 0o644);
