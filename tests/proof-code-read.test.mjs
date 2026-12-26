@@ -245,6 +245,8 @@ test('on a Mac the GNU tar options are dropped from the command text, so an abso
   const script = "python3 - <<'EOF'\nfor f in fs:\n    if ok(f):\n        n += 1\nEOF";
   assert.equal(dropGnuTarOptions(script, 'darwin'), script);
   assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
+  // An option that starts its own line takes only itself: the blanks before it are the indent of that line.
+  assert.equal(dropGnuTarOptions('for f in a; do\n    --wildcards x\ndone', 'darwin'), 'for f in a; do\n     x\ndone');
 });
 
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
