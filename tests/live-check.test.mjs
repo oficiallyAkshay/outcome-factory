@@ -103,6 +103,17 @@ test('a check that could not be made (the release is not installed yet) holds th
   assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0);
 });
 
+test('replay of a stopped run: two live checks that the installed engine cannot answer three times do not end the run', async () => {
+  const one = 'After release, does `slots check --old-marks` print 0 on the live system?', two = 'After release, does `slots check --unexplained` print 0 on the live system?';
+  const old = { unread: true, reason: 'The installed engine does not hold the change: the option is unknown to it.' };
+  const w = world({ makes: [{ leftOut: [{ part: one, state: 'live' }, { part: two, state: 'live' }] }], checks: [old, old, old, { value: 1, saw: 'prints 0' }] });
+  for (let i = 0; i < 6; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }
+  await w.pass(3);
+  assert.equal(w.calls.make.length, 1, 'the build was never sent back');
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0, 'no fault of live-check-failed');
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
 test('a cancelled ticket needs no check', async () => {
   const w = world();
   await w.pass();
