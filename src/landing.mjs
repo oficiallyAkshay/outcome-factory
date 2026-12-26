@@ -211,6 +211,7 @@ const shown = (s, failure) => {
 export function landingFault(state, { text, failure = {}, free = state.on === 'checks' }) {
   const { said, told } = shown(state, failure), red = state.on === 'red';
   return Object.assign(new Error(said), { landing: state.on, free, kind: red ? 'checks-failed' : state.on === 'conflict' ? 'conflict' : 'fatal', pr: state.pr ?? null, head: state.p?.head,
+    ...(!red && state.on !== 'conflict' && { faultCause: 'landing-unfinished' }),
     ...(red && SCAN_REFUSED.test(failure.log ?? '') && { rewrites: true }),
     ...(red && { checksFailed: true, failing: state.p.checks.failing, failedTests: failure.tests ?? [], failedLog: failure.log ?? '' }), ...(state.on === 'conflict' && { conflict: true }),
     sendBack: [`The work of this ticket is not finished: it is not on main yet. Branch: ${state.branch}.`, ...told, 'This is your work, never a question to the owner. Finish the landing now.', `\n${text}`].filter(Boolean).join(' ') });
