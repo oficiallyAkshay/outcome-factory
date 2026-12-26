@@ -492,7 +492,17 @@ export function createController(db0, cfg) {
   // Every stop of a run that is not live gets a whole save after it, whatever path wrote the stop (a step limit, a pause, a fix, a person,
   // a restart, a shutdown or a kill): a stop with no whole save after it is found here, once a minute, and saved again. When the work is
   // gone or unchanged, the run's last whole save stands in, so the record names the same head, files and leftOut (src/stops-unsaved.mjs).
-  let stopsSavedAt = -Infinity;
+  // It runs beside the tick: a folder of 2 GB took longer than the call's limit, was tried again a minute later, and each try held every
+  // start for 2 minutes (live, 2026-12-26). The tick waits SAVE_WAIT for it at most, and a save that failed waits 10 minutes, then twice
+  // as long each time, 6 hours at most.
+  const SAVE_WAIT = 3000, saveLater = new Map(); // run -> { n, at }
+  let stopsSavedAt = -Infinity, savingStops = null;
+  async function savesBeside() {
+    savingStops ??= saveAfterStops().catch(e => log(`saves after a stop failed: ${e.message ?? e}`)).finally(() => { savingStops = null; });
+    let timer;
+    await Promise.race([savingStops, new Promise(ok => { timer = setTimeout(ok, SAVE_WAIT); })]);
+    clearTimeout(timer);
+  }
   async function saveAfterStops(max = 8) {
     if (!adapters.agent?.save || db.now() < stopsSavedAt + 60_000) return;
     stopsSavedAt = db.now();
@@ -501,7 +511,7 @@ export function createController(db0, cfg) {
     let n = 0;
     for (const [id, c] of latest) {
       const r = db.run(id);
-      if (!r || live.has(id) || n >= max) continue;
+      if (!r || live.has(id) || n >= max || db.now() < (saveLater.get(id)?.at ?? 0)) continue;
       const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
       // An ended run the sweep has yet to look at is the sweep's (its own save names the cause); one it passed with no whole save is saved here.
       if (!prior && ENDED_RUN.includes(r.state) && (unswept.has(id) || (r.ended ?? 0) >= Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')))) continue;
@@ -511,13 +521,19 @@ export function createController(db0, cfg) {
         let fresh = ended ? null : await bound(adapters.agent.save({ run: id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }));
         if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = prior ? { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true } : NOTHING;
         // An ended run with no earlier whole save: its finished:<run> result, else an empty whole save (recordSaved).
+        if (live.has(id)) continue; // it went on while its work was saved: its next stop saves it
         recordSaved(r, ended && !prior ? null : fresh, c.body.reason);
-      } catch (e) { log(`${id} save after its stop failed: ${e.message ?? e}`); }
+        saveLater.delete(id);
+      } catch (e) {
+        const n = (saveLater.get(id)?.n ?? 0) + 1;
+        saveLater.set(id, { n, at: db.now() + Math.min(360, 10 * 2 ** (n - 1)) * 60_000 });
+        log(`${id} save after its stop failed: ${e.message ?? e}`);
+      }
     }
   }
 
   async function sweep() {
-    await saveAfterStops();
+    await savesBeside();
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
