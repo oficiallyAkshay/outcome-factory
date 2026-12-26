@@ -62,3 +62,41 @@ test('a database an older build took to schema 36 opens, keeps its columns and r
   assert.equal(again.raw.prepare('PRAGMA table_info(tickets)').all().some(c => c.name === 'paused'), false);
   again.close();
 });
+
+// A branch that took in main holds replayed copies of main's commits (other ids): their protected lines are main's own text.
+const replayHub = (diff, baseFiles) => ({ ...hubWith(diff), baseLines: async ({ paths }) => Object.fromEntries(paths.map(p => [p, baseFiles[p] ? new Set(baseFiles[p]) : null])) });
+const replayed = [diffOf('deploy/main.conf', ['+m = 1', '+m = 2', '-gone = 0']), diffOf('deploy/own.conf', ['+own = 1'])].join('\n');
+const mainHolds = { 'deploy/main.conf': ['m = 1', 'm = 2', ''], 'deploy/own.conf': ['base'] };
+
+test('outbound-screen-protected-lines-main-holds-are-not-asked', async () => {
+  const hub = replayHub(replayed, mainHolds);
+  const e = await stopOf(push(hub, { protected: ['deploy/**'] }));
+  assert.match(e.question.body, /deploy\/own\.conf \+own = 1/);
+  assert.doesNotMatch(e.question.body, /main\.conf/);
+  // Only main's lines: nothing is asked.
+  const quiet = replayHub(diffOf('deploy/main.conf', ['+m = 1', '-gone = 0']), mainHolds);
+  await push(quiet, { protected: ['deploy/**'] });
+  assert.deepEqual(quiet.pushed, ['of/T-1']);
+});
+
+test('outbound-screen-private-word-in-a-replayed-commit-still-stops', async () => {
+  const hub = replayHub(diffOf('deploy/main.conf', ['+m = 1 hushword']), { 'deploy/main.conf': ['m = 1 hushword'] });
+  const e = await stopOf(push(hub, { protected: ['deploy/**'], wordsFile: wordsFile('hushword') }));
+  assert.match(String(e.message + (e.question?.body ?? '')), /hushword|private/);
+  assert.deepEqual(hub.pushed, []);
+});
+
+test('outbound-screen-an-approved-protected-change-is-not-asked-again-when-main-moved', async () => {
+  const db = open(':memory:');
+  const own = diffOf('deploy/own.conf', ['+own = 1']);
+  const first = await stopOf(push(replayHub(own, mainHolds), { protected: ['deploy/**'] }, { db }));
+  assert.equal(first.blocked, true);
+  // The owner approves round 1 (the runner records the question under the screen's key; here it is written as it does).
+  db.upsertTicket({ id: 'T-1', title: 't', source: 'local', intent: 'open' });
+  db.addEntry({ ticket: 'T-1', kind: 'question', round: 1, key: 'q1', body: { ...first.question, screen: first.question.screen } });
+  db.addEntry({ ticket: 'T-1', kind: 'answer', round: 1, key: 'a1', body: { choice: 'Send them' } });
+  // Main moved: its commit is replayed onto the branch, the branch's own line is the same.
+  const hub = replayHub([diffOf('deploy/main.conf', ['+m = 1', '+m = 2']), own].join('\n'), mainHolds);
+  await push(hub, { protected: ['deploy/**'] }, { db });
+  assert.deepEqual(hub.pushed, ['of/T-1']);
+});
