@@ -507,12 +507,12 @@ export function createController(db0, cfg) {
       const r = db.run(id);
       if (!r || live.has(id) || n >= max) continue;
       const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
-      if (!prior) continue; // a run that never saved is the sweep's and the stop's own save
+      if (!prior && ENDED_RUN.includes(r.state)) continue; // an ended run that never saved is the sweep's
       n++;
       try {
         const ended = ENDED_RUN.includes(r.state);
         let fresh = ended ? null : await bound(adapters.agent.save({ run: id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }));
-        if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true };
+        if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = prior ? { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true } : NOTHING;
         recordSaved(r, fresh, c.body.reason);
       } catch (e) { log(`${id} save after its stop failed: ${e.message ?? e}`); }
     }
