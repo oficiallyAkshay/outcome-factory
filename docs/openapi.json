@@ -3267,6 +3267,14 @@
                   ],
                   "properties": {
                     "heat": { "$ref": "#/components/schemas/Heat" },
+                    "side": {
+                      "type": "object",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "properties": {
+                        "limit": { "type": "integer" },
+                        "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
+                      }
+                    },
                     "local": {
                       "type": "array",
                       "items": {
@@ -3379,7 +3387,7 @@
                     "pinned": {
                       "type": "object",
                       "description": "The same tickets by the same names.",
-                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
+                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
                     },
                     "remoteHeldFor": {
                       "type": "string",
