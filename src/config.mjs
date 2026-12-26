@@ -55,6 +55,7 @@ function resolveAdapterPaths(a = {}, base) {
 // A job process (job: true) runs from the run's stored runbook snapshot, so it skips a file that does not load and the
 // controller refuses it.
 const DESIGN_FILE = fileURLToPath(new URL('../template/runbooks/design.json', import.meta.url));
+const TEMPLATE_DIR = fileURLToPath(new URL('../template/', import.meta.url));
 function readDir(dir, schema, job, taken = {}) {
   const out = Object.create(null); // an id `constructor` is no runbook
   if (!existsSync(dir)) return out;
@@ -106,7 +107,12 @@ export function loadConfig(file, { job = false } = {}) {
   // The design method (template/runbooks/design.json): a board whose runbooks folder never got the file (an install older than the
   // method) still runs it, from the engine's own copy; its agent steps read the shipped index files the same way.
   if (!runbooks.design) {
-    try { runbooks.design = assertValid('runbook', JSON.parse(readFileSync(DESIGN_FILE, 'utf8'))); } catch (e) { if (!job) throw e; console.error(`skipping the shipped design runbook: ${e.message}`); }
+    try {
+      runbooks.design = assertValid('runbook', JSON.parse(readFileSync(DESIGN_FILE, 'utf8')));
+      // The index files come from the engine's own template folder: an older board's index folder holds none of the design files, so a
+      // path under the board would name files that are not there and every design step would fail to start.
+      for (const s of runbooks.design.steps) if (s.kind === 'agent' && s.index) s.index = join(TEMPLATE_DIR, s.index);
+    } catch (e) { if (!job) throw e; console.error(`skipping the shipped design runbook: ${e.message}`); }
   }
   for (const rb of Object.values(runbooks)) for (const s of rb.steps) if (s.kind === 'agent' && s.index) s.index = resolve(base, s.index);
   const workflows = readDir(join(base, cfg.workflows ?? 'workflows'), 'workflow', job, runbooks);
