@@ -10,6 +10,7 @@ import { github } from '../adapters/github.mjs';
 import { refusalLines, protectedOnly } from './screen.mjs';
 import { heldFile } from './landing-step.mjs';
 import { checkRoots, ownRoot } from './roots.mjs';
+import { remember } from './secrets.mjs';
 
 const [file, remote, url] = process.argv.slice(2);
 let tip = null, upstream = null;
@@ -21,6 +22,8 @@ try {
   const here = realpathSync(execFileSync('git', ['rev-parse', '--git-common-dir'], { encoding: 'utf8' }).trim());
   if (here !== s.common && url !== s.url) process.exit(0);
   if (remote !== s.remote && url !== s.url) say(`a run pushes only to the remote ${s.remote}, not ${remote}`);
+  // The secret values the session was given are in its environment, which this hook shares: the screen stops a push that holds one.
+  for (const name of s.secretEnv ?? []) remember(process.env[name]);
   const refs = readFileSync(0, 'utf8').split('\n').filter(Boolean).map(l => l.split(' '));
   // The base the branch starts from, by its name (origin/main), for the squash the refusal names.
   upstream = s.base ? `${s.remote}/${s.base}` : `${s.remote}/HEAD`;

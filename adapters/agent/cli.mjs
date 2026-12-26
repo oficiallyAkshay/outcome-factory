@@ -466,7 +466,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it.
-      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
+      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)),
+        secretEnv: [...(step.secrets ?? []), ...grant].map(x => x.env) }) : null; // the names of the session's secret variables, never a value
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
       // A run with no repository gets its kept files as its folder.

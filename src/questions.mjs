@@ -953,9 +953,11 @@ export const letOut = (db, stops, isBranch) => protectedOnly(stops) && db.keyed(
 export function pushAnswer(db, ticket, round) {
   const r = ruling(db, ticket, db.entries(ticket, 'question').find(e => e.round === round), GO), a = db.entries(ticket, 'answer').find(e => e.round === round);
   if (!r) return null;
-  const said = `The owner answered "${r.choice ?? 'no'}"${a?.body?.text && a.body.text !== r.choice ? ` and wrote: ${a.body.text}` : ''} on the protected paths of your change.`;
+  const said = `The owner answered${r.choice ? ` "${r.choice}"` : ''}${a?.body?.text && a.body.text !== r.choice ? ` and wrote: ${a.body.text}` : ''} on the protected paths of your change.`;
+  // Only his pick tells the agent to take the lines out: his words alone are passed on as he wrote them (as in `cleared`).
+  const told = TAKE_OUT.includes(r.choice) ? 'Take them out of every commit (squash the branch into one commit without them).' : r.words ? 'Do what he wrote.' : 'Do not push them again.';
   return r.go ? `${said} Exactly these lines may go out now, so do not change them. ${LAND_MARK}: push, open the pull request and merge it.`
-    : `${said} They do not go out: the push stays refused while a commit of the branch holds them. Take them out of every commit (squash the branch into one commit without them). When the rest of the work stands without them, land it. When it does not, end failed with his answer as the reason.`;
+    : `${said} They do not go out: the push stays refused while a commit of the branch holds them. ${told} When the rest of the work stands without them, land it. When it does not, end failed with his answer as the reason.`;
 }
 
 // What each answer does to the ticket when the stopped lines are all of its change, or lines its ticket asks for.
