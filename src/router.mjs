@@ -132,7 +132,7 @@ function blockHold(db, t, ctx) {
   // A blocker the tracker cancelled holds nothing (owner, 2026-12-10): its work will never be done, so waiting on it waits forever.
   // A blocker the board never read that the tracker reports closed (done or cancelled) holds nothing either; one it reports open, or
   // whose state it never said, still holds.
-  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b) || (!get(b) && closed.includes(b)) ? [] : [b])))];
+  const waits = (bs, closed = []) => [...new Set(bs.flatMap(b => (get(b)?.stage === 'done' ? behind(get, b, memo).filter(o => !own.has(o)) : cancelled(get(b)) || faultFree(db, b, ctx) || (!get(b) && closed.includes(b)) ? [] : [b])))];
   // A blocker stopped for any other reason (failed, gave up) still holds; its name says so, and src/unstick.mjs asks the owner once.
   const named = ids => ids.map(b => (get(b)?.stage === 'stopped' ? `${b} (stopped)` : b)).join(', ');
   const open = waits(t.blockers ?? [], t.closedBlockers);
