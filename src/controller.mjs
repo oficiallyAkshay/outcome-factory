@@ -52,7 +52,7 @@ import { intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE } from './sta
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isPrPace, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, isGithubLimit, isMachineFault, isPrPace, prTurnCause, isRepoFault, isShortFault, isTrackerLimit, POOL_FAULT_TEXT } from './error-kind.mjs';
 import { withEngine } from './proof-typed.mjs';
 import { time, holdWait, mendWaits } from './until.mjs';
 import { mootCheck, typeWaits, readersOf } from './moot.mjs';
@@ -1087,7 +1087,7 @@ export function createController(db0, cfg) {
     // A fault of a GitHub token pool has its own alarm (engine:config:github-pool, src/github-kernel.mjs), which ends when a lent token works:
     // counted here too, the outage text changed with each count and raised again while nothing recovered.
     const poolFault = o => /GitHub token pool/.test(String(o?.error ?? ''));
-    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o) && !poolFault(o)); // a remote job's fault is its ticket's alone
+    const stuck = waits.filter(o => o?.faults >= OUTAGE_HOLDS && !o.remote && !lost(o) && !broke(o) && !poolFault(o) && !prTurnCause(o?.error)); // a turn in the engine's pace or GitHub's shared wait is no fault (src/pr-limit.mjs); a remote job's fault is its ticket's alone
     const said = db.alarms().find(a => a.key === 'engine:outage');
     if (stuck.length) {
       const text = `${stuck.length} run${stuck.length === 1 ? ' is' : 's are'} held by a fault that keeps coming back: ${String(stuck[0].error).slice(0, 200)}`;

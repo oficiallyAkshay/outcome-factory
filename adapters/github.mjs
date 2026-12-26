@@ -956,6 +956,18 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       await fetchBase(base, dir, remote);
       return String(await run('git', [...logArgs(), '--reverse', '-M', `refs/remotes/${remote}/${base}..${await headOf(branch, commit, dir, remote)}`], { ...(dir && { cwd: dir }), whole: true }));
     },
+    // The lines of each named file as the base holds them: { path: Set of lines, or null when the base has no such file }. The outbound
+    // screen reads it to leave out a protected line the base already holds (a replayed copy of a base commit has another id).
+    async baseLines({ paths, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const out = {};
+      for (const p of paths) {
+        try { out[p] = new Set(String(await run('git', ['--no-replace-objects', 'show', `refs/remotes/${remote}/${base}:${p}`], { ...(dir && { cwd: dir }), whole: true })).split('\n')); }
+        catch { out[p] = null; }
+      }
+      return out;
+    },
     // The same text as diff, in pieces of at most about `limit` characters cut at line boundaries (src/screen.mjs diffSplitter), for a
     // diff too long to read whole: the whole of it is read, never a tail. Each piece reads as a diff of its own.
     async diffChunks({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote, limit = 4 * 2 ** 20 }) {
