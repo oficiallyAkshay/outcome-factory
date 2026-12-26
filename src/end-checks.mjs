@@ -22,6 +22,7 @@ import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, filedBefore, fileUndone, UNDONE_BACK, sameLine } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
+import { landsLater, onlyLands } from './landing.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -77,7 +78,8 @@ export function noteProof(db, ticket, at, proof) {
 
 const doneAgent = c => c.step.kind === 'agent' && c.out?.status === 'done';
 const laterSteps = c => c.runbook.steps.slice(c.runbook.steps.indexOf(c.step) + 1);
-const pushAfter = c => laterSteps(c).find(x => x.run === 'github.push');
+// The step after which this step's work is on main, or null: what a build must bring is asked of it here. A step that only lands was asked before.
+const pushAfter = c => onlyLands(c.step) ? null : landsLater(c.runbook, c.step);
 const nowTicket = c => c.db.ticket(c.ticket.id) ?? c.ticket;
 const hubOf = c => { try { return c.adapters.githubFor?.(c.ticket) ?? c.adapters.github; } catch { return null; } };
 const note = (c, key, text, more = {}) => c.db.addEntry({ ticket: c.ticket.id, kind: 'note', key, body: { text, ...more } });
@@ -410,7 +412,9 @@ async function filingOwed(c) {
 async function capOut(c) {
   c.gatedBy = c.found.length ? { result: c.out?.result } : null; // the text the gate reads, before the cap cuts it
   const push = c.step.kind === 'agent' && Array.isArray(c.out?.findings) && c.out.status === 'done' ? pushAfter(c) : null;
-  c.readOnly = !!push && await changedNothing(c.adapters, nowTicket(c), c.out, push);
+  // A branch the agent merged in this step adds nothing to main any more, and it is a change all the same: its own files say so.
+  c.readOnly = !!push && await changedNothing(c.adapters, nowTicket(c), c.out, push)
+    && !(await Promise.resolve(hubOf(c)?.changedFiles?.({ branch: push.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix), base: push.base, cwd: push.cwd })).catch(() => null))?.length;
   c.out = c.step.kind === 'agent' ? c.capOutput(c.out, c.cap) : c.out ?? null;
   if ((c.required || c.readOnly || c.untouched) && !c.found.length && !c.carry && c.out && typeof c.out === 'object') c.out = { ...c.out, noChange: true };
   return GO;

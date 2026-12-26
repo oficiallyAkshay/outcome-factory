@@ -31,7 +31,7 @@ try {
   for (const [, sha, ref] of refs) {
     tip = sha;
     const branch = ref.replace(/^refs\/heads\//, '');
-    if (!ref.startsWith('refs/heads/') || !s.branches.includes(branch)) say(`a run pushes only ${s.branches.join(', ')}, not ${ref}. The default branch and merges are the engine's`);
+    if (!ref.startsWith('refs/heads/') || !s.branches.includes(branch)) say(`a run pushes only ${s.branches.join(', ')}, not ${ref}. Work reaches the default branch only through a merged pull request`);
     if (/^0+$/.test(sha)) say(`a run deletes no branch (${branch})`);
     // The roots of the branch against the remote main's, read fresh: a branch of old history is never pushed, and an unreadable main stops it.
     const at = (s.base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${s.remote}/`), '');

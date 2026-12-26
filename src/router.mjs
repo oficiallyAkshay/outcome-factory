@@ -26,13 +26,11 @@ export { signOf };
 const heldBy = t => ((t.intent ?? 'open') !== 'open' ? `held: its intent is ${t.intent}` : null);
 
 // The start path asks only the intent half (holdReason); a waiting run asks both before it resumes, and so does the stop of a run.
-// A stop sign holds it too, except a run whose pull request waits to merge (merging): that one goes on and lands.
-// merging: the run's pull request is armed to merge. It goes on behind a stop sign and in a lane that is off: it starts no new work,
-// only reads the merge and closes its ticket, and a lane turned off after the arm left such runs waiting for ever (OSS-2293, 2026-12-12).
-export function mayMove(t, B, L, { merging = false } = {}) {
+// A stop sign and a lane that is off hold it too, also a run on its way to merge: its agent is the one that merges.
+export function mayMove(t, B, L) {
   const at = B.route(t);
   const lane = at && [...L.lanes, ...L.pools].find(x => x.id === at);
-  return !heldBy(t) && !!lane && (merging || modeOf(lane) === 'live') && (merging || !B.signed(t));
+  return !heldBy(t) && !!lane && modeOf(lane) === 'live' && !B.signed(t);
 }
 
 
@@ -367,10 +365,8 @@ export function checkingRuns(db) {
 
 const isAgentStep = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.kind === 'agent' && String(id).endsWith(`${rb.id}/${s.id}`));
 
-// The step that opens the pull request: the work is on its branch, and what is left is one call to GitHub, so it holds no slot. New pull
-// requests go out in turns, and a run whose turn came while the one local cell was taken lost it: two waited 1 and 2 hours past
-// their turn (live, 2026-12-25).
-const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => s.run === 'github.pr.open' && String(id).endsWith(`${rb.id}/${s.id}`));
+// The steps of an older runbook between the agent and the merge wait do nothing now (src/steps.mjs), so they hold no slot.
+const opensPull = (rb, id) => Array.isArray(rb?.steps) && rb.steps.some(s => ['github.push', 'github.pr.open', 'github.pr.merge'].includes(s.run) && String(id).endsWith(`${rb.id}/${s.id}`));
 
 const isWorkStep = (rb, id) => Array.isArray(rb?.steps) && !opensPull(rb, id) && rb.steps.some(s => s.kind !== 'wait' && String(id).endsWith(`${rb.id}/${s.id}`));
 
@@ -736,17 +732,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
       if (o.quiet) return 'waits for a moment with no run in progress on the other machine';
       if (o.archived) return `held: ${ARCHIVED_REASON}`;
       const n = u.events.includes('pr.merged') && (o.said?.pr ?? db.pr(r.id));
-      if (n && o.said?.on === 'group') return `merges with ${o.said.size - 1} other${o.said.size === 2 ? '' : 's'} after one check of all of them together${o.said.check ? `: group check on pull request ${o.said.check}` : ''}`;
       if (n && o.said?.on === 'budget') return BUDGET_WORDS;
-      // The words follow what is true now: the last read of the pull request (the merge look keeps it) and the present holder of the turn,
-      // never words stored when the wait began.
-      let read = []; try { read = JSON.parse(db.kv(`mlook:sig:${r.id}`) ?? 'null')?.[1] ?? []; } catch {}
-      if (n && o.said?.on === 'repair') return `conflicts with main again: pull request ${n} is repaired when fewer others are`;
-      if (n && read.includes('failed') && o.said?.on !== 'turn') return `a check of pull request ${n} failed: the engine reacts at its next look`;
-      if (n && o.said?.on === 'turn') {
-        const holder = turnHolder(db, t), ahead = holder && holder !== r.id ? db.pr(holder) : null;
-        return ahead ? `waits for pull request ${ahead} to merge first, then pull request ${n} is brought up to date` : `waits for its turn, then pull request ${n} is brought up to date`;
-      }
       if (n && o.said?.why) return `waits for pull request ${n} to merge: ${o.said.why}`;
       if (n) return o.said?.on === 'checks' ? `waits for checks on pull request ${n}` : `waits for pull request ${n} to merge`;
       return u.events.length ? `waits for ${u.events.join(', ')}` : `waits at step ${step.id}`;

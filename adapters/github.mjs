@@ -978,7 +978,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A commit whose change the base already holds is no change of this branch: a branch cut before the base's history was
       // rewritten carries the old copies of the base's own commits, under other ids. Only a commit with a change of its own counts.
       const own = await run('git', ['cherry', tip, head], dir ? { cwd: dir } : undefined);
-      return String(own).split('\n').some(l => l.startsWith('+'));
+      if (!String(own).split('\n').some(l => l.startsWith('+'))) return false;
+      // A squash merge puts the branch's commits on the base as one, under no id of theirs, and the base moves on after it. A merge of the
+      // branch that gives the base's own files adds nothing. A merge that conflicts, or a git that cannot try one, counts as a change.
+      const opt = dir ? { cwd: dir } : undefined, tree = await run('git', ['rev-parse', `${tip}^{tree}`], opt).then(o => String(o).trim(), () => null);
+      const merged = tree && await run('git', ['merge-tree', '--write-tree', tip, head], opt).then(o => String(o).split('\n')[0].trim(), () => null);
+      return !tree || merged !== tree;
     },
     // The paths the branch changes against the base (the pull request's file list): the build check reads whether one is a screen.
     async changedFiles({ branch, commit, base = baseName ?? 'HEAD', cwd: dir = cwd, remote = cfgRemote }) {

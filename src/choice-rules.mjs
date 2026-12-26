@@ -125,7 +125,7 @@ export function settledFaults({ text, choices = [], multi = false, commands = nu
 }
 
 export const askSettled = (text, faults) => `The engine did not show the owner your question (${String(text ?? '').slice(0, 1500)}): ${faults.join('; ')}. `
-  + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. The engine opens the pull request and merges.';
+  + 'Do not ask it again: use what he already said and finish the work. Push your own branch, or the review branch the ticket asks for, yourself. Land the work as your prompt says.';
 
 // A choice that has the engine act on the run's branch ("The engine resets the branch", "Let the engine force-push the clean
 // commit"). An answer is stored and handed to the build as words: no code resets, rewrites or force-pushes a branch for it. So the
