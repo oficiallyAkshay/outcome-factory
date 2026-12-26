@@ -10,14 +10,17 @@ import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND, landHere, landWait } from '../src/landing.mjs';
+import { LAND, landWait } from '../src/landing.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
 const MIN = 60_000, checks = (more = {}) => ({ failing: [], pending: [], cancelled: [], ...more });
 const RUNNING = checks({ pending: ['gate'] }), RED = checks({ failing: ['gate'] });
 
+// The word the landing text tells an agent to end with: the engine must take that one.
+const WORD = LAND({ branch: 'b' }).match(/"waitsFor":"([^"]+)"/)[1];
+
 // A board with one slot. `turns`: what each start of the agent does to the pull request 7 of A-1; it ends waiting unless it gives 'done'.
-function world({ turns, resumes = true, slots = 1 }) {
+function world({ turns, slots = 1 }) {
   let t = 1_800_000_000_000, n = 0;
   const w = { prs: {}, calls: [], reads: [], others: [] };
   const db = w.db = open(':memory:', { now: () => t });
@@ -30,7 +33,7 @@ function world({ turns, resumes = true, slots = 1 }) {
     w.calls.push(call);
     const end = await turns[Math.min(w.calls.length, turns.length) - 1](w);
     if (end === 'done') return { status: 'done', result: 'added the sum', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's1' } };
-    throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: 'merge', ...(resumes && { resumes: true }) } });
+    throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: WORD } });
   } };
   const adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (id, text) => { w.said = text; } } }, steps = builtins(adapters);
   const T = (id, more) => db.upsertTicket({ id, source: 'linear', job: 'build', intent: 'open', repo: 'r', title: 'Add a sum', body: 'Done when:\n- it adds', ...more });
@@ -182,32 +185,21 @@ test('a run that goes on to land its change takes the free slot before new work,
   assert.equal(w.others.length, before, 'and no second new build went before it');
 });
 
-test('an agent whose session cannot go on waits itself, and its run keeps to the slow send-back', async () => {
-  const w = world({ turns: [push(), stay], resumes: false });
-  await w.tick();
-  assert.equal(landWait(w.db, w.run().id), null);
-  assert.match(w.calls[0].landing, /two commands of `sleep 300`/);
-  for (let i = 0; i < 6; i++) await w.tick();
-  assert.ok(w.calls.length <= 3, String(w.calls.length));
-});
-
-test('the text for each place: the agent here ends its turn and reads no checks, one elsewhere reads them once in 10 minutes', async () => {
-  const far = LAND({ branch: 'b' }), here = landHere(far);
-  assert.doesNotMatch(far, /--watch --interval/);
-  assert.match(here, /Do not wait for the checks and do not read them/);
-  assert.doesNotMatch(here, /sleep 300|gh pr checks/);
-  assert.equal(here.split('\n').length, far.split('\n').length);
+test('every agent, also one on another machine or with no session to go on in, ends its turn and never waits for checks', async () => {
+  const far = LAND({ branch: 'b' });
+  assert.match(far, /Do not wait for the checks and do not read them/);
+  assert.doesNotMatch(far, /sleep \d|gh pr checks/);
   const db = open(':memory:'); db.upsertTicket({ id: 'T-1', source: 't', job: 'build' }); db.startRun({ id: 'r1', ticket: 'T-1', job: 'build' });
-  const said = 'RESULT: {"status":"waiting","waitsFor":"merge","result":"pushed"}', stream = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S-1', model: 'm' })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: 'S-1', result: said, usage: {} })}\n`;
+  const said = `RESULT: {"status":"waiting","waitsFor":"${WORD}","result":"pushed"}`, stream = `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S-1', model: 'm' })}\n${JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 1, session_id: 'S-1', result: said, usage: {} })}\n`;
   const ask = async preset => {
     let input;
     const agent = cliAgent({ preset, run: async (cmd, args, o) => { input = o.input; return preset === 'codex' ? said : stream; } }, { scratch: mkdtempSync(join(tmpdir(), 'of-land-')) });
     const e = await agent.run({ db, run: 'r1', step: { id: 'make', lands: true }, index: 'i.md', ticket: { id: 'T-1', title: 'x' }, outputs: {}, landing: far }).then(() => null, x => x);
     return { input, waiting: e.waiting };
   };
-  const claude = await ask('claude-code'), codex = await ask('codex');
-  assert.match(claude.input, /Do not wait for the checks/);
-  assert.equal(claude.waiting.resumes, true);
-  assert.match(codex.input, /sleep 300/);
-  assert.equal(codex.waiting.resumes, undefined);
+  for (const preset of ['claude-code', 'codex']) {
+    const { input, waiting } = await ask(preset);
+    assert.match(input, /Do not wait for the checks/, preset);
+    assert.equal(waiting.condition, WORD, preset);
+  }
 });
