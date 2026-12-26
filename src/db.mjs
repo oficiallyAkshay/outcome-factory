@@ -1670,6 +1670,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (r.changes) changed('alarm');
       return r.changes > 0; // true when an alarm was up and is now cleared (a recovery)
     },
+    // Drops every alarm row of a retired cause, its recoveries too: the cause no longer exists, so its clear is no recovery and
+    // must not count toward the repeat rule of the alarm pass (src/alarm-fix.mjs).
+    dropAlarms(prefix) {
+      const r = st('DELETE FROM alarms WHERE substr(key,1,?)=?').run(prefix.length, prefix);
+      if (r.changes) changed('alarm');
+      return r.changes;
+    },
     // Something acted on a standing alarm (a fix ticket, a retry, a question): what it did and when.
     alarmActed(key, action) {
       const r = st(`UPDATE alarms SET acted=1, action=?, acted_at=? WHERE key=? AND count>0 AND text<>''`).run(String(action).slice(0, 300), now(), key);
