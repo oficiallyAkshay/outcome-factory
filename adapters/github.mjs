@@ -4,7 +4,7 @@ import { checkRoots, ownRoot } from '../src/roots.mjs';
 import { run as outboundRun } from './outbound.mjs';
 // The commands of this adapter go through src/outbound.mjs: a refused answer of `gh` or `git` is logged with its target.
 const outRun = target => (cmd, args, opts) => outboundRun({ call: cmd === 'git' ? 'git' : 'gh', target }, cmd, args, opts);
-import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
+import { runsCounter } from '../src/clonometer-check.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { StringDecoder } from 'node:string_decoder';
 import { logArgs, diffSplitter } from '../src/screen.mjs';
@@ -782,9 +782,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = e => { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; };
       const files = (await json('api', `${api}/contents/.github/workflows?${ref}`).catch(missing)) ?? [];
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
-        if (!text(await json('api', `${api}/contents/${f.path}?${ref}`)).includes(CLONOMETER_ACTION)) continue;
-        const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=1`))?.workflow_runs?.[0];
-        seen.workflows.push({ path: f.path, conclusion: run?.conclusion ?? null });
+        if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
+        const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
+        seen.workflows.push({ path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null });
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
