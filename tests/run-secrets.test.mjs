@@ -4,7 +4,6 @@ import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { builtins } from '../src/steps.mjs';
 import { screened } from '../src/engine.mjs';
 import { opReader, guardedReader, secretEnv, secretFaults, mask, forget, MASK, TOKEN_VAR, grantOf, grantedEnv, forgetLimit, onLimit, limitHeld, readCounts } from '../src/secrets.mjs';
 import { remoteCall } from '../adapters/agent/remote.mjs';
@@ -61,12 +60,11 @@ test('a secret value is masked in the run log, a commit message, a ticket commen
   const out = screened({ tracker: { comment: async (t, text) => { said.push(text); } }, github: hub }, { screen: {}, db });
   await out.tracker.comment('T-1', `The key is ${VALUE}.`, 'k1');
   assert.deepEqual(said, [`The key is ${MASK}.`]);
-  const { code } = builtins(out, {});
-  await code['github.pr.open']({ db, run: 'r1', ticket, outputs: {}, step: { branch: 'of/T-1', body: `Reads ${VALUE}` } });
-  assert.equal(opened[0].body, `Reads ${MASK}\n\nKind: fix`, 'a body with no kind is opened as a fix');
+  await out.github.openPr({ ticket: 'T-1', branch: 'of/T-1', title: 'One', body: `Reads ${VALUE}` });
+  assert.equal(opened[0].body, `Reads ${MASK}`);
   assert.equal(await out.github.release({ ticket: 'T-1', tag: 'v1', title: 'One', notes: `Uses ${VALUE}` }), `Uses ${MASK}`);
   // A commit message cannot be written again after the fact: the push is refused, and the refusal shows the message masked.
-  const stop = await code['github.push']({ db, ticket, outputs: {}, step: { branch: 'of/T-1' } }).catch(x => x);
+  const stop = await out.github.push({ ticket: 'T-1', branch: 'of/T-1' }).catch(x => x);
   assert.match(stop.message, /a secret value read for a run is in \(commit message\): Use key \[secret\]/);
   assert.doesNotMatch(stop.message, new RegExp(VALUE));
   assert.deepEqual(pushed, []);

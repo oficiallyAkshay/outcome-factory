@@ -115,7 +115,7 @@ test('a page changed inside a build is refused without the brief, the board or a
 test('the build runbook holds the page brief and review as steps that run only for a page', () => {
   const build = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'build.json'), 'utf8'));
   const ids = build.steps.map(s => s.id);
-  assert.ok(ids.indexOf('pagebrief') < ids.indexOf('make') && ids.indexOf('make') < ids.indexOf('pagereview') && ids.indexOf('pagereview') < ids.indexOf('pagecheck') && ids.indexOf('pagecheck') < ids.indexOf('push'));
+  assert.ok(ids.indexOf('pagebrief') < ids.indexOf('make') && ids.indexOf('make') < ids.indexOf('pagereview') && ids.indexOf('pagereview') < ids.indexOf('pagecheck') && ids.indexOf('pagecheck') < ids.indexOf('look') && ids.indexOf('look') < ids.indexOf('land'));
   assert.equal(build.steps.find(s => s.id === 'pagecheck').onFail, 'make');
   const code = builtins({}).code;
   for (const s of build.steps.filter(s => s.when || s.run)) assert.ok(code[s.when ?? s.run], s.when ?? s.run);
