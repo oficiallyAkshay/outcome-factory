@@ -57,7 +57,7 @@ import { mootCheck, typeWaits, readersOf } from './moot.mjs';
 import { oldWaitCheck } from './old-waits.mjs';
 import { VERSION } from './update.mjs';
 import { recordFault } from './fault-record.mjs';
-import { selfTest, selfTestDue } from './stops-unsaved.mjs';
+import { selfTest, selfTestDue, unsavedCuts } from './stops-unsaved.mjs';
 
 // The four answers to a status question, and the meaning each saves for the status (adapters/tracker/core.mjs statusMap).
 export const STATUS_ASKED = 'status:asked:';
@@ -491,7 +491,33 @@ export function createController(db0, cfg) {
     catch (e) { log(`${r.id} work not saved: ${e.message ?? e}`); if (!isPrPace(e)) db.alarm({ key: `saved:${r.id}`, ticket: r.ticket, text: `${r.ticket}: the work of an interrupted run could not be saved whole. ${e.message ?? e}` }); }
   }
 
+  // Every stop of a run that is not live gets a whole save after it, whatever path wrote the stop (a step limit, a pause, a fix, a person,
+  // a restart, a shutdown or a kill): a stop with no whole save after it is found here, once a minute, and saved again. When the work is
+  // gone or unchanged, the run's last whole save stands in, so the record names the same head, files and leftOut (src/stops-unsaved.mjs).
+  let stopsSavedAt = -Infinity;
+  async function saveAfterStops(max = 8) {
+    if (!adapters.agent?.save || db.now() < stopsSavedAt + 60_000) return;
+    stopsSavedAt = db.now();
+    const latest = new Map();
+    for (const c of unsavedCuts(db)) latest.set(c.body.run, c);
+    let n = 0;
+    for (const [id, c] of latest) {
+      const r = db.run(id);
+      if (!r || live.has(id) || n >= max) continue;
+      const prior = db.entries(r.ticket, 'saved').filter(e => e.body?.run === id && e.body.whole === true).at(-1)?.body;
+      if (!prior) continue; // a run that never saved is the sweep's and the stop's own save
+      n++;
+      try {
+        const ended = ['done', 'failed', 'cancelled', 'superseded'].includes(r.state);
+        let fresh = ended ? null : await bound(adapters.agent.save({ run: id, db: db0, ticket: db0.ticket(r.ticket) ?? { id: r.ticket } }));
+        if (!fresh || (fresh.whole && !fresh.head && !(fresh.files ?? []).length && !fresh.kept)) fresh = { head: prior.head, files: prior.files, leftOut: prior.leftOut, kept: prior.kept, commits: prior.commits, machine: prior.machine, whole: true };
+        recordSaved(r, fresh, c.body.reason);
+      } catch (e) { log(`${id} save after its stop failed: ${e.message ?? e}`); }
+    }
+  }
+
   async function sweep() {
+    await saveAfterStops();
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
