@@ -517,7 +517,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // A run with no repository works there in the home repository's default branch and pushes nothing (remoteSlots.home).
       let at = far && db && runId ? String(db.kv(`${PLACE}${runId}`) ?? '') : '';
       // A run kept here only by its saved notes (an older entry that counted files the commit holds) is free again: its next step is placed anew.
-      if (staysHere(db, runId) && was && dir && keptNotes({ saved: was, dir }).how !== 'on this machine' && lastWhy(db, ticket?.id, runId)) { db.kvDelete(`${STAYWHY}${runId}`); }
+      if (db && runId && staysHere(db, runId) && was && dir && keptNotes({ saved: was, dir }).how !== 'on this machine' && lastWhy(db, ticket?.id, runId)) { db.kvDelete(`${STAYWHY}${runId}`); }
       // hereOk: this machine has what the ticket needs (src/needs.mjs). When it has not, no fault of a job elsewhere brings the run here: it
       // counts as a try there, and the step fails with the reason once its tries are used.
       const hereOk = !far || !db || !lacking(far, 'here', [...repoNeeds, ...needsOf(db, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])]).length;
