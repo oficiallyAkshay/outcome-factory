@@ -106,7 +106,7 @@ test('a review that asks puts the question on the outcome; the answer starts the
   assert.equal(reviews, 2);
 });
 
-// Changed on purpose (owner, 2026-12-09): the review no longer fails and stops the outcome. With a Done-when line not met it files one ticket
+// Changed on purpose: the review no longer fails and stops the outcome. With a Done-when line not met it files one ticket
 // for that line (tests/review-trigger.test.mjs); with no line open it asks the owner. Either way it never loops on nothing: the review
 // runs once, and the owner's answer is what starts the next one.
 test('a review that wants more but writes no ticket and has no open line asks the owner once, so it never loops on nothing', async () => {

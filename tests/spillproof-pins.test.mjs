@@ -25,6 +25,7 @@ function fake(files, { prs = [] } = {}) {
     if (p.startsWith('repos/o/R/contents/.github/workflows/')) return JSON.stringify({ content: b64(files[p.split('/').pop().split('?')[0]]), sha: 'blob1' });
     if (p.startsWith('repos/o/R/pulls?')) return JSON.stringify(prs);
     if (p.startsWith('repos/o/R/git/ref/heads/')) return JSON.stringify({ object: { sha: 'c'.repeat(40) } });
+    if (p === 'repos/o/R/pulls') return JSON.stringify({ number: 7 });
     return '{}';
   };
   return { calls, kernel: { gh } };
@@ -62,6 +63,12 @@ test('the hourly step lists the repository that pins an older release, then clea
   };
   const pin = async slug => (slug === 'o/R' ? state : 'current');
   assert.deepEqual(await watchPins(db, { kernel, pin }), { opened: ['o/R'], behind: ['o/R'] });
+  assert.equal(db.alarms().length, 0, 'a pin pull request just opened is no fault');
+  state = 'pending';
+  await watchPins(db, { kernel, pin });
+  assert.equal(db.alarms().length, 0, 'a fresh open pin pull request raises nothing');
+  state = 'open';
+  await watchPins(db, { kernel, pin });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9.9.9/);
   state = 'current';
   await watchPins(db, { kernel, pin });
@@ -71,4 +78,105 @@ test('the hourly step lists the repository that pins an older release, then clea
 test('latestRelease reads through an annotated tag', async () => {
   const kernel = { gh: async args => JSON.stringify(args[1].endsWith('/releases/latest') ? { tag_name: 'v1' } : args[1].includes('/git/ref/tags/') ? { object: { type: 'tag', sha: OLD } } : { object: { sha: NEW } }) };
   assert.deepEqual(await latestRelease(kernel), { tag: 'v1', sha: NEW });
+});
+
+test('a repository whose write fails gets an alarm with the reason, and the others are still moved', async () => {
+  const db = open(':memory:');
+  const kernel = {
+    get: async () => ({ body: { login: 'o' } }),
+    gh: async args => {
+      const p = args[1];
+      if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+      if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+      return JSON.stringify([{ nameWithOwner: 'o/Bad' }, { nameWithOwner: 'o/Good' }]);
+    },
+  };
+  let bad = true; const logs = [];
+  const pin = async (slug, r, k, limiter) => {
+    if (slug === 'o/Bad' && bad) throw new Error('GitHub write api.put did not take a turn\nmore');
+    return 'opened';
+  };
+  const out = await watchPins(db, { kernel, pin, log: m => logs.push(m) });
+  assert.deepEqual(out, { opened: ['o/Good'], behind: ['o/Good'] });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/Bad')).text, /could not be moved: GitHub write api.put did not take a turn$/);
+  assert.ok(logs.some(m => /o\/Bad/.test(m)));
+  // Once its pull request opens the alarm it has stays (no new one is raised) until the pin is current.
+  bad = false; await watchPins(db, { kernel, pin, log() {} });
+  assert.ok(db.alarms().some(a => a.key === pinAlarmKey('o/Bad')));
+  assert.ok(!db.alarms().some(a => a.key === pinAlarmKey('o/Good')));
+});
+
+test('pinOne sends each write through the limiter turn', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const kinds = [];
+  const limiter = { hold: kind => { kinds.push(kind); return null; }, settle: () => null };
+  assert.equal(await pinOne('o/R', rel, f.kernel, limiter), 'opened');
+  assert.deepEqual(kinds, ['api.post', 'api.put', 'api.post', 'pr.merge']);
+});
+
+test('a pin pull request older than the grace is open, a fresh one is pending', async () => {
+  const old = new Date(Date.now() - 3 * 3_600_000).toISOString(), fresh = new Date(Date.now() - 60_000).toISOString();
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: old }] }).kernel), 'open');
+  assert.equal(await pinOne('o/R', rel, fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 1, created_at: fresh }] }).kernel), 'pending');
+});
+
+test('a pin pull request is armed to merge itself, new or already open', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) });
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && a[2] === '7' && a.includes('--auto') && a.includes('--rebase')));
+  const g = fake({ 'ci.yml': wf(OLD) }, { prs: [{ number: 3, created_at: new Date(Date.now() - 9 * 3_600_000).toISOString() }] });
+  assert.equal(await pinOne('o/R', rel, g.kernel), 'open');
+  assert.ok(g.calls.some(a => a[0] === 'pr' && a[2] === '3' && a.includes('--auto')));
+});
+
+test('a repository that refuses auto-merge as clean has its pin pull request merged now', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => { if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Pull request is in clean status'); return inner(args); };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
+});
+
+test('a repository that does not allow auto-merge has its green pin pull request merged now', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+    if (args[0] === 'pr' && args[1] === 'view') { f.calls.push(args); return JSON.stringify({ mergeStateStatus: 'CLEAN' }); }
+    return inner(args);
+  };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
+});
+
+test('a repository that does not allow auto-merge keeps a pin pull request whose checks are not green', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => {
+    if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository (enablePullRequestAutoMerge)');
+    if (args[0] === 'pr' && args[1] === 'view') { f.calls.push(args); return JSON.stringify({ mergeStateStatus: 'BLOCKED' }); }
+    return inner(args);
+  };
+  await pinOne('o/R', rel, f.kernel);
+  assert.ok(!f.calls.some(a => a[0] === 'pr' && a[1] === 'merge' && !a.includes('--auto')));
+});
+
+test('a green pin pull request that will not merge puts the reason in the alarm', async () => {
+  const db = open(':memory:');
+  const seen = [];
+  const kernel = {
+    get: async () => ({ body: { login: 'o' } }),
+    gh: async args => {
+      const p = args[1];
+      if (args[0] === 'pr' && args.includes('--auto')) throw new Error('Auto merge is not allowed for this repository');
+      if (args[0] === 'pr' && args[1] === 'view') return JSON.stringify({ mergeStateStatus: 'CLEAN' });
+      if (args[0] === 'pr' && args[1] === 'merge') throw new Error('Resource not accessible by personal access token\nmore');
+      if (p === `repos/${SPILLPROOF}/releases/latest`) return JSON.stringify({ tag_name: 'v9.9.9' });
+      if (p.includes('/git/ref/tags/')) return JSON.stringify({ object: { type: 'commit', sha: NEW } });
+      if (p === 'repos/o/R') return JSON.stringify({ default_branch: 'main' });
+      if (p.startsWith('repos/o/R/contents/.github/workflows?')) return JSON.stringify([{ name: 'ci.yml', path: '.github/workflows/ci.yml' }]);
+      if (p.startsWith('repos/o/R/contents/.github/workflows/')) return JSON.stringify({ content: b64(wf(OLD)), sha: 'blob1' });
+      if (p.startsWith('repos/o/R/pulls?')) return JSON.stringify([{ number: 5, created_at: new Date(Date.now() - 3 * 3_600_000).toISOString() }]);
+      seen.push(args);
+      return JSON.stringify([{ nameWithOwner: 'o/R' }]);
+    },
+  };
+  await watchPins(db, { kernel, log() {} });
+  assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9\.9\.9 \(its pin pull request did not merge: Resource not accessible by personal access token\)/);
 });

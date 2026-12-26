@@ -2,7 +2,7 @@
 // a half-written runbook, a duplicate id or a workflow with a runbook's id is skipped for a job (strict for the controller).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, cpSync, existsSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
@@ -27,5 +27,13 @@ test('a job skips a runbook file that does not load; the controller load stays s
   assert.throws(() => loadConfig(file));
   const cfg = loadConfig(file, { job: true });
   assert.ok(cfg.runbooks.build);
-  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['build', 'filing', 'posthog-watch', 'proof-check', 'report'], 'the good file and the built-in filing-only, PostHog watcher, proof check and report runbooks; the bad files are skipped');
+  assert.deepEqual(Object.keys(cfg.runbooks).sort(), ['build', 'design', 'filing', 'posthog-watch', 'proof-check', 'report'], 'the good file and the shipped design runbook, the built-in filing-only, PostHog watcher, proof check and report runbooks; the bad files are skipped');
+});
+
+test('the shipped design runbook reads its index files from the engine template, which an older board folder lacks', () => {
+  const dir = install();
+  const cfg = loadConfig(join(dir, 'engine.json'), { job: true });
+  const agents = cfg.runbooks.design.steps.filter(s => s.kind === 'agent');
+  assert.ok(agents.length >= 4);
+  for (const s of agents) assert.ok(existsSync(s.index), `${s.id} reads ${s.index}`);
 });

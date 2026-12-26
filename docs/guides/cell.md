@@ -10,7 +10,7 @@ Cells are off until you add them to the settings. You need a Railway account, 1P
 2. Give the service its variables, and the size each cell gets (2 vCPU and 8 GB):
    - `CELL_TOKEN`: a long random value that you make. The engine shows it to each cell.
    - `CELL_CLAUDE_TOKENS`: the value that `claude setup-token` prints. For several logins, put a comma between them.
-   - `GH_TOKEN`: a GitHub token that can read and push to your repositories.
+   - `GH_TOKEN`: a GitHub token that can read and push to your repositories, and open and merge their pull requests. A job lands its own work.
 3. Put two values in a 1Password vault: the same `CELL_TOKEN`, and a Railway API token of your account or workspace (a project token does not work).
 4. Add this to `adapters` in your `outcome-factory.json`, with your own ids and names:
 
@@ -60,7 +60,19 @@ To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory b
 
 - The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
-- A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `cell` and `protocol`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
+- The number has three parts, such as `5.1.0`:
+
+| Part | Goes up when | Example |
+| --- | --- | --- |
+| First | An engine of the version before could not use the receiver: the job protocol or a setting it needs changed. | A route or a field of a job is gone |
+| Second | The receiver can do something new, or a tool moved to a new major version. | A new option of a job |
+| Third | A fix, or a small tool update. | A job's leftovers end with it |
+
+- A cell takes jobs while the first part of its version is the wanted one or the one before it. `GET /version` answers `cell` (the first part) and `version` (all three). A cell two behind in the first part gets no new job and is replaced once idle, also while its runs only wait.
+- Every cell whose version differs is replaced, and a new version does not wait for work to end. A quarter of the cells at a time take no new job. The job each one has is stopped, its edits are saved and its ticket starts again on another cell.
+- While no cell is up on the new version yet, that is one cell only, and only when there is no room for another.
+- A repository in `remoteSlots.railwayOnly` is never cut: its cell is replaced when its job ends.
+- Images 1 to 5 have a plain number. `5` counts as `5.0.0`.
 - Going back is naming the old number in the setting.
 
 ## Pool Shark at start
@@ -150,6 +162,7 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - With `CELL_SLOTS=0` and `CELL_CALL_SLOTS` above 0 the machine takes calls only. A job with a repository gets a 503 with the code `calls-only`. Without `CELL_CALL_SLOTS`, a `CELL_SLOTS` of 0 counts as 1.
 - When every slot is taken, a request waits up to 25 seconds. Then it gets a 429, and the caller asks again. Calls and jobs with a repository wait in two lines, each in the order of arrival. Neither line holds the other. A caller that asks again goes to the end of its line.
 - `/health` and `/room` give `slots` and `callSlots`, each with `limit` and `inUse`. `callSlots` is `null` when the limit is shared. `room` is about jobs with a repository. On a Mac, `status` gives both limits and `inUse`.
+- What a job left running ends with the job: every process that carries the job's own mark in its environment, all it started and its process group. The work of other jobs goes on.
 - A call works in an empty folder of its own, which is removed when it ends. It gets the keys of `CELL_KEYS` and the machine's GitHub token, but no key of `CELL_REPO_KEYS` and no shared build folder.
 
 ### Options, answer and waits of a call

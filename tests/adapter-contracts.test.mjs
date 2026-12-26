@@ -10,7 +10,7 @@ test('buildEngine builds with the built-in adapters', async () => {
 test('the adapters object holds only doors; what a run follows is the engine\'s rules', async () => {
   const e = await buildEngine({ adapters: {}, db: '/nonexistent/x.db', runbooks: {} });
   assert.deepEqual(Object.keys(e.adapters).filter(k => !['tracker', 'github', 'githubs', 'githubFor', 'agent', 'chat'].includes(k)), []);
-  assert.deepEqual(Object.keys(e.rules).sort(), ['agentBase', 'agentRemote', 'base', 'generated', 'screen']);
+  assert.deepEqual(Object.keys(e.rules).sort(), ['agentBase', 'agentRemote', 'base', 'screen']);
 });
 
 test('the served page folder reaches the rules, where the close step of page work reads it', async () => {

@@ -20,7 +20,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileS
 import { delimiter, join, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
-import { kindOf, noteOf, stepsOf, noStepsPlace, asks, PICTURE } from './pr-kind.mjs';
+import { kindOf, noteOf, stepsOf, noStepsPlace, asks, designFile, PICTURE } from './pr-kind.mjs';
 import { chromePath } from './chrome.mjs';
 
 export const WIDTHS = [1440, 1000, 700];
@@ -37,7 +37,7 @@ export function benchmarks() {
 
 // The actions the app's walkthrough reports, the words of a step that asks for one, and the key combinations that do.
 export function appActions() {
-  return JSON.parse(read('docs/design/app-actions.json'));
+  return JSON.parse(designFile('app-actions.json'));
 }
 export { asks };
 
@@ -79,7 +79,7 @@ export function page(notes) {
 .wn-foot{margin-top:auto;display:flex;justify-content:space-between;color:#8a8f98}
 </style></head><body><header class="wn-head"><a href="#">Back</a><h1>What's new</h1></header>
 <main class="wn-body"><section><h2>Dec 12 <span>0.0.0</span></h2><ul class="wn-grid">${notes.map(card).join('\n')}</ul></section></main>
-<div id="app-controls" hidden>${read('docs/design/app-controls.html')}</div></body></html>`;
+<div id="app-controls" hidden>${designFile('app-controls.html')}</div></body></html>`;
 }
 
 // Runs in the page: the facts of each card at the current width. Colours are read as the browser computes them, so a

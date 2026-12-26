@@ -2,6 +2,7 @@
 // every open, no cache longer than the request). Each measure comes back with the value just read and `read`, the
 // time it was read. A source that fails gives the report's saved value with `stale: true` and the `error`; it never
 // fails the other measures or the report. A report command (kind command) that fails or prints no number leaves its measure out.
+import { CLOSED_STAGE } from './stage.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { processKernel, asksWho } from './github-process.mjs';
 
@@ -80,7 +81,7 @@ export const engineReader = db => async ({ ref, metric = 'children' }) => {
   const kids = db.children(ref);
   if (metric === 'children') return kids.length;
   if (metric === 'done' || metric === 'stopped') return kids.filter(k => k.stage === metric).length;
-  if (metric === 'open') return kids.filter(k => k.stage !== 'done' && k.stage !== 'stopped').length;
+  if (metric === 'open') return kids.filter(k => !CLOSED_STAGE.includes(k.stage)).length;
   throw new Error(`the engine has no metric ${metric}`);
 };
 

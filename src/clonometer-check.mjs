@@ -6,17 +6,20 @@
 
 export const CLONOMETER_ACTION = 'oficiallyAkshay/clonometer';
 export const BADGE_FILE = 'badges/clones.json';
+// A workflow runs the counter when it names the action by owner, or by the owner of its own repository (a checkout of the action, then a local use).
+export const runsCounter = text => String(text ?? '').includes(CLONOMETER_ACTION) || /\$\{\{\s*github\.repository_owner\s*\}\}\/clonometer\b/.test(String(text ?? ''));
 export const alarmKey = slug => `clonometer:${String(slug).toLowerCase()}`;
 
 // facts: { visibility, fork, archived, workflows: [{ path, conclusion }], readme } -> the one sentence of the fault, or null.
-// A workflow in facts runs the counter action; conclusion is the last finished run's result, null when none finished.
+// A workflow in facts runs the counter action; conclusion is the last finished run's result, null when none finished; before is the result of the run ahead of it.
+// The counter runs every six hours and a run now and then fails on a one-off GitHub answer, so one failure after a good run is no fault: it needs two in a row.
 export function judge(f) {
   if (!f || f.visibility !== 'public' || f.fork || f.archived) return null;
   const flows = f.workflows ?? [];
   const faults = [];
   if (!flows.length) faults.push('no workflow runs the counter on the default branch');
   else if (!flows.some(w => w.conclusion)) faults.push('the counter has no finished run');
-  else if (flows.every(w => !w.conclusion || w.conclusion === 'failure')) faults.push('the last finished run of the counter failed');
+  else if (flows.every(w => !w.conclusion || (w.conclusion === 'failure' && w.before !== 'success'))) faults.push('the last finished run of the counter failed');
   if (!String(f.readme ?? '').includes(BADGE_FILE)) faults.push(`the README does not read ${BADGE_FILE}`);
   return faults.length ? `${faults.join('; ')}` : null;
 }
@@ -46,18 +49,19 @@ export async function listOwned(kernel) {
 
 // Reads every public repository of listOwned (never those of the other owners of the configured hubs) once and raises or clears its alarm. The slugs come from
 // GitHub, not from the settings: a repository the engine does not list gets a reader from make(slug), a listed one keeps its hub.
-// A list that fails leaves every alarm as it was; a facts read that fails leaves that repository's alarm as it was. An alarm
+// A list that fails leaves every alarm as it was (the result's `unread` names each failed read); a facts read that fails leaves that repository's alarm as it was. An alarm
 // of a repository that is no longer in the list (private, archived, gone) is cleared.
 // `guard(slug, settings, call)` (bin/of.mjs: src/refused-call.mjs guarded) makes a refused facts read once; it returns the call's value, or a marker that skips the repository.
+const withUnread = (list, unread) => Object.defineProperty(list, 'unread', { value: unread }); // not enumerable: the list still compares as the slugs
 export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x, call) => call() } = {}) {
   const known = new Map((hubs ?? []).filter(h => h?.slug).map(h => [String(h.slug).toLowerCase(), h]));
   let slugs, whole;
   try {
     const list = await listOwned(kernel);
-    if (!list) return [];
+    if (!list) return withUnread([], ['no signed-in GitHub user was read']); // a read that gave no user is no pass: read again soon
     ({ slugs, whole } = list);
-  } catch { return []; }
-  const raised = [], seen = new Set();
+  } catch (e) { return withUnread([], [e?.message ?? 'the list']); }
+  const raised = [], unread = [], seen = new Set();
   for (const slug of slugs) {
     if (seen.has(slug.toLowerCase())) continue;
     seen.add(slug.toLowerCase());
@@ -65,12 +69,13 @@ export async function watchClonometer(db, hubs, { kernel, make, guard = (_s, _x,
     if (!hub?.counterFacts) continue;
     let facts;
     // A repository whose facts read is refused is read once, then skipped while the settings and the engine start stay the same.
-    try { facts = await guard(slug, [...known.keys()], () => hub.counterFacts()); } catch { continue; }
+    try { facts = await guard(slug, [...known.keys()], () => hub.counterFacts()); } catch (e) { unread.push(`${slug}: ${e?.message ?? e}`); continue; }
     if (typeof facts === 'symbol') continue; // refused before: not read this pass
     const why = judge(facts);
     if (why) { db.alarm({ key: alarmKey(slug), text: `${slug}: ${why}` }); raised.push(slug); }
     else db.clearAlarm(alarmKey(slug));
   }
   if (whole) for (const a of db.alarms()) if (a.key.startsWith('clonometer:') && !seen.has(a.key.slice(11))) db.clearAlarm(a.key);
-  return raised;
+  // `unread`: the reads that failed (a GitHub rate limit, a network fault). Their alarms stand as they were; the caller reads again soon, not an hour later.
+  return withUnread(raised, unread);
 }

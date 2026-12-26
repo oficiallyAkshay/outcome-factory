@@ -17,6 +17,7 @@ import { settledFaults } from '../src/choice-rules.mjs';
 import { NONE } from '../src/picks.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { world as pushWorld, guarded } from './fixtures/push-world.mjs';
 
 const MAKE = { id: 'make', kind: 'agent', index: '/b.md' };
 // A run over one ticket; the agent records what it is told and does what `act` says.
@@ -31,19 +32,18 @@ const world = (steps, { act = () => ({ status: 'done', result: 'x' }), hub = {},
   const reply = body => answer(db, 'T-1', { round: db.openQuestion('T-1').round, ...body });
   return { db, go, told, reply };
 };
-const diff = ['diff --git a/deploy/a.conf b/deploy/a.conf', '--- a/deploy/a.conf', '+++ b/deploy/a.conf', '@@ -1 +1 @@', '+a = 1'].join('\n');
-const stopped = () => world([MAKE, { id: 'push', kind: 'code', run: 'github.push', with: { branch: 'of/b-cd4a8a25abc2' } }], { hub: { diff: async () => diff, named: async () => true, push: async () => 'of/b-cd4a8a25abc2' }, screen: { protected: ['deploy/**'] } });
 
-for (const [name, body] of [['Stop with words', { choice: 'Stop', text: 'Keep the old value.' }], ['words that name no choice', { text: 'Keep the old value.' }], ['Take them out with words', { choice: 'Take them out', text: 'Keep the old value.' }]]) {
+for (const [name, choice, text] of [['Stop with words', 'Stop', 'Keep the old value.'], ['words that name no choice', undefined, 'Keep the old value.'], ['Take them out with words', 'Take them out', 'Keep the old value.']]) {
   test(`an outbound screen answer, ${name}, sends the work back with the words`, async () => {
-    const { go, told, reply } = stopped();
-    await go();
-    reply(body);
-    assert.equal((await go()).redo, 'make');
-    await go();
-    assert.match(told.at(-1), /Keep the old value/);
-    // Only a pick of taking the lines out tells the agent to take them out: words alone are passed on as written (OSS-2598).
-    assert.equal(/Take the stopped lines out/.test(told.at(-1)), body.choice === 'Take them out');
+    const w = pushWorld([guarded, () => ({ status: 'failed', result: 'stuck', tried: 'x', suggestion: 'y' })]);
+    assert.equal((await w.go()).state, 'waiting');
+    w.say(choice, text);
+    await w.go();
+    assert.match(w.prompts[1], /The owner answered.* and wrote: Keep the old value\./);
+    // Only a pick of taking the lines out tells the agent to take them out, and no answer is made up for him: words alone are passed on as written (OSS-2598).
+    assert.equal(/Take them out of every commit/.test(w.prompts[1]), choice === 'Take them out');
+    assert.equal(/The owner answered "/.test(w.prompts[1]), choice !== undefined);
+    assert.doesNotMatch(w.remote(), /of\//, 'nothing left');
   });
 }
 
@@ -156,7 +156,7 @@ test('an agent run pushes its own and review branches, screened, and never the d
   assert.equal(results.review, 'pushed');
   assert.equal(results.named, 'pushed');
   assert.match(results.stranger, /a run pushes only/);
-  assert.match(results.main, /default branch and merges are the engine's/);
+  assert.match(results.main, /Work reaches the default branch only through a merged pull request/);
   assert.match(results.word, /private-words/);
   assert.match(results.word, /file c\.txt \(added line\): "zebracorn"/);
   assert.ok(existsSync(ran), "the repository's own pre-push still runs");

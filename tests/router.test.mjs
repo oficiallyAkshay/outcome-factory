@@ -2,9 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { plan, ideal, billingHold, holdContext, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
+import { SIDE_JOBS, SIDE_LIMIT } from '../src/job-kinds.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
+import { OTHER, inputsHash } from '../src/tries.mjs';
+import { hashOf } from '../src/sheets.mjs';
 import { createApi } from '../src/api.mjs';
 
 const clock = (start = 1000) => { let t = start; const f = () => ++t; f.jump = ms => (t += ms); return f; };
@@ -103,9 +106,9 @@ test('a job in a pool runs in the pool, whatever the lane; the review still wait
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1', { job: 'triage' }); kid(db, 'ABC-3', 'ABC-1');
   goal(db, 'XYZ-1', { repo: 'api-svc' });
-  assert.deepEqual(ids(plan(db, L())), ['ABC-2@checks', 'ABC-3@web']);
+  assert.deepEqual(ids(plan(db, L())), ['XYZ-1@checks', 'ABC-2@checks', 'ABC-3@web'], 'the review of XYZ-1 is a side job: it takes no slot of the pool');
   assert.equal(explain(db, 'ABC-1', L()), 'waits for 2 open child tickets');
-  assert.equal(explain(db, 'XYZ-1', L()), '2nd in checks, 1 slot');
+  assert.match(explain(db, 'XYZ-1', L()), /^starts next in checks/);
 });
 
 test('a ticket on a blocker or a question holds no slot; blockers cross lanes', () => {
@@ -135,7 +138,10 @@ test('a running ticket the other machine could not run says why it runs here', (
   const db = fresh();
   goal(db, 'ABC-1', { repo: 'web-app' }); kid(db, 'ABC-2', 'ABC-1');
   db.startRun({ id: 'ABC-2#1', ticket: 'ABC-2', job: 'build', lane: 'web' }); db.setIntent('ABC-2', 'open');
-  db.kv('here:ABC-2', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
+  const body = { os: 'linux', repos: ['web-app'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' };
+  db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true });
+  db.tryOpen({ run: 'ABC-2#1', step: 'make', ticket: 'ABC-2', machine: OTHER, sheet: hashOf(body), needs: [], inputs: inputsHash(db, db.ticket('ABC-2')) });
+  db.tryEnd(1, 'lacked', 'its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)', 'ticket');
   assert.equal(explain(db, 'ABC-2', L()), 'running now on this machine: its job runner refused the step (web-app: the job service rejected the job: repo must be one of alpha, beta)');
 });
 
@@ -270,8 +276,10 @@ test('random boards keep the router invariants', () => {
     for (const p of picks) {
       assert.ok(isReady(db, db.ticket(p.ticket.id)), ctx);
       assert.equal(B.route(p.ticket), p.lane, ctx);
-      used[p.lane] = (used[p.lane] ?? 0) + 1;
+      if (!p.side) used[p.lane] = (used[p.lane] ?? 0) + 1;
     }
+    const side = picks.filter(p => p.side).length;
+    assert.ok(side <= SIDE_LIMIT, ctx);
     for (const x of [...lay.lanes, ...lay.pools]) if (used[x.id] > (runningBefore[x.id] ?? 0)) assert.ok(used[x.id] <= x.slots, `${ctx}: ${x.id} over its slots`);
     // Work conserving: a ready ticket that is not picked sits in a full lane or pool.
     const picked = new Set(picks.map(p => p.ticket.id));
@@ -281,7 +289,11 @@ test('random boards keep the router invariants', () => {
       assert.ok(typeof why === 'string' && why.length > 0, ctx);
       if (B.unplaced(t) && !['done', 'stopped'].includes(t.stage) && !picked.has(id)) { if (isReady(db, t) && B.route(t)) assert.equal(why, UNPLACED_WHY, ctx); }
       else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
-      else if (isReady(db, t) && B.route(t)) {
+      else if (isReady(db, t) && B.route(t) && SIDE_JOBS.has(t.job)) {
+        const off = [...lay.lanes, ...lay.pools].find(x => x.id === B.route(t)).slots === 0;
+        assert.ok(off || side === SIDE_LIMIT, `${ctx}: ${id} left out of a free side place`);
+        assert.match(why, off ? /has 0 slots: it starts nothing/ : /^waits: \d+ of 3 side jobs run/, ctx);
+      } else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
         assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?(; it no longer waits on [\w, -]+: cancelled)?$/, `${ctx}: ${id} ${why}`);
       }
@@ -369,7 +381,7 @@ test('a blocker borrows the rank of the higher lane it holds up', () => {
   goal(db, 'L-1', { labels: ['stream:low'] }); kid(db, 'L-2', 'L-1');
   assert.deepEqual(ids(plan(db, lanes)), ['L-2@low'], 'the blocker of a top-lane ticket goes before the mid lane');
   db.setIntent('L-2', 'closed');
-  assert.deepEqual(ids(plan(db, lanes)), ['A-2@top']);
+  assert.deepEqual(ids(plan(db, lanes)), ['L-1@low', 'A-2@top'], 'the review of L-1 takes no slot');
 });
 
 const WIDE = layoutOf([{ id: 'all', catchAll: true, slots: 5 }], 5, []);

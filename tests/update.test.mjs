@@ -340,3 +340,53 @@ test('an update does not switch while the live work database fails its damage ch
   assert.equal(readlinkSync(join(home, 'current')), '0.1.0');
   assert.equal(existsSync(join(home, '0.2.0')), false);
 });
+
+// A release cut from an earlier commit: it knows no `receiver` setting, so it refuses the live file (0.149.0 did, and died in a loop).
+const REFUSES_SETTING = `${HEALTHY}
+if (cmd === 'probe-config') { const { readFileSync } = await import('node:fs'); if (readFileSync(arg, 'utf8').includes('receiver')) { console.error('probe-config Error: invalid config: $.adapters.agent.remoteSlots.receiver: unknown field'); process.exit(1); } console.log('the settings load'); }`;
+
+test('an update whose new code refuses the live settings is not switched to, and the live files stay as they were', async () => {
+  const { mkdtempSync, mkdirSync, symlinkSync, readlinkSync, existsSync, readFileSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { createHash } = await import('node:crypto');
+  const { open } = await import('../src/db.mjs');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-'));
+  mkdirSync(join(home, '0.1.0')); symlinkSync('0.1.0', join(home, 'current'));
+  const dir = mkdtempSync(join(tmpdir(), 'of-live-'));
+  const live = join(dir, 'work.db'), config = join(dir, 'outcome-factory.json');
+  open(live).close();
+  const sum = f => createHash('sha256').update(readFileSync(f)).digest('hex');
+  writeFileSync(config, JSON.stringify({ adapters: { agent: { remoteSlots: { receiver: 'a-made-up-value' } } } }));
+  const before = [sum(config), sum(live)];
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, config, fetchImpl: await tarball(REFUSES_SETTING) });
+  assert.equal(r.state, 'failed');
+  assert.match(r.error, /^check: version 0\.2\.0 refuses the live settings: invalid config: \$\.adapters\.agent\.remoteSlots\.receiver: unknown field$/);
+  assert.doesNotMatch(r.error, /made-up-value/);
+  assert.equal(readlinkSync(join(home, 'current')), '0.1.0', 'the running version stays');
+  assert.equal(existsSync(join(home, '0.2.0')), false);
+  assert.deepEqual([sum(config), sum(live)], before, 'the settings file and the work database are not written');
+  // The next check tries the newest release again: one that accepts the same file is installed as before.
+  assert.deepEqual(await update({ current: '0.1.0', repo: 'o/r', managed: home, db: live, config, fetchImpl: await tarball(`${HEALTHY}\nif (cmd === 'probe-config') console.log('ok');`) }), { state: 'installed', version: '0.2.0' });
+  assert.deepEqual([sum(config), sum(live)], before);
+});
+
+test('the real probe-config loads a valid settings file and names only the path of a refused one', async () => {
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const bin = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'of-cfg-')), file = join(dir, 'outcome-factory.json');
+  writeFileSync(file, '{}');
+  assert.equal(spawnSync(process.execPath, [bin, 'probe-config', file], { encoding: 'utf8' }).status, 0);
+  writeFileSync(file, JSON.stringify({ nonsenseSetting: 'a-made-up-value' }));
+  const bad = spawnSync(process.execPath, [bin, 'probe-config', file], { encoding: 'utf8' });
+  assert.equal(bad.status, 1);
+  assert.match(bad.stderr, /nonsenseSetting: unknown field/);
+  assert.doesNotMatch(bad.stderr, /made-up-value/);
+  writeFileSync(file, '{"a": "a-made-up-value" oops');
+  const junk = spawnSync(process.execPath, [bin, 'probe-config', file], { encoding: 'utf8' });
+  assert.equal(junk.status, 1);
+  assert.doesNotMatch(junk.stderr, /made-up-value/);
+});

@@ -1,5 +1,5 @@
-// One busy hour of GitHub calls, counted: 43 repositories, 45 pull requests that wait and 50 merges in 10 of them, a push by someone
-// else now and then in three more, the rest quiet. The real kernel, adapter, controller, merge steps, GitHub poll, runner watch and
+// One busy hour of GitHub calls, counted: 43 repositories, 45 pull requests that their agents land and 50 merges in 10 of them, a push by
+// someone else now and then in three more, the rest quiet. The calls counted are the engine's own: the agents use their own gh. The real kernel, adapter, controller, landing check, GitHub poll, runner watch and
 // hourly checks run on a stand-in GitHub that answers as GitHub does: each answer has an ETag of that token and that body (a file's or
 // folder's: of what it holds), a "not modified" answer costs nothing, a "not found" always costs one, every answer says what is left of
 // the token's hour, and the repository inside an answer changes with every push. The engine starts again every 12 minutes, as it does
@@ -49,20 +49,19 @@ function standIn(checkouts) {
   const runState = run => (t >= run.from + run.takes ? { status: 'completed', conclusion: 'success' } : { status: t >= run.from + 20_000 ? 'in_progress' : 'queued', conclusion: null });
   const passed = sha => runState(commits.get(sha).run).status === 'completed';
   const behind = (r, p) => !ancestor(r.main, p.head);
-  const ready = (r, p) => passed(p.head) && !(r.strict && behind(r, p));
   function merge(r, p) {
     r.main = commit([r.main], `${p.title} (#${p.number})`, p.files, ciTime(p.number));
-    Object.assign(p, { open: false, merged: true, sha: r.main, updated: t, auto: null });
+    Object.assign(p, { open: false, merged: true, sha: r.main, updated: t });
     r.pushed = t; r.merges++;
   }
-  // GitHub's own automatic merge.
-  const advance = () => { for (const r of repos) for (const p of r.pulls.values()) if (p.open && p.auto && ready(r, p)) merge(r, p); };
+  // The agent of each pull request merges it once its checks pass.
+  const advance = () => { for (const r of repos) for (const p of r.pulls.values()) if (p.open && passed(p.head)) merge(r, p); };
 
   function openPull(r, ticket, sofar = 0) {
     const number = r.next++, branch = `of/${ticket}`;
     const head = commit([r.main], `work of ${ticket}`, [`src/${ticket}.mjs`], ciTime(number + repos.indexOf(r)));
     commits.get(head).run.from -= sofar;
-    r.pulls.set(number, { number, branch, head, local: head, title: `Change ${ticket}`, files: [`src/${ticket}.mjs`], open: true, merged: false, sha: null, auto: null, updated: t, computedFor: null });
+    r.pulls.set(number, { number, branch, head, local: head, title: `Change ${ticket}`, files: [`src/${ticket}.mjs`], open: true, merged: false, sha: null, updated: t, computedFor: null });
     r.branches.add(branch); r.pushed = t;
     return number;
   }
@@ -76,7 +75,7 @@ function standIn(checkouts) {
   // ----- the answers -----
   const repoBody = r => ({ full_name: r.slug, private: false, fork: false, archived: false, default_branch: 'main', created_at: iso(START - 900 * MIN), pushed_at: iso(r.pushed), updated_at: iso(r.pushed), open_issues_count: [...r.pulls.values()].filter(p => p.open).length, allow_squash_merge: true, allow_merge_commit: false, allow_rebase_merge: false });
   const pullBody = (r, p) => ({
-    number: p.number, html_url: `https://github.com/${r.slug}/pull/${p.number}`, state: p.open ? 'open' : 'closed', title: p.title, updated_at: iso(p.updated), auto_merge: p.auto, merge_commit_sha: p.sha,
+    number: p.number, html_url: `https://github.com/${r.slug}/pull/${p.number}`, state: p.open ? 'open' : 'closed', title: p.title, updated_at: iso(p.updated), auto_merge: null, merge_commit_sha: p.sha,
     head: { ref: p.branch, sha: p.head, repo: repoBody(r) }, base: { ref: 'main', sha: commits.get(p.head).parents.at(-1), repo: repoBody(r) },
   });
   // GitHub works out whether a pull request merges after it is first asked, again after each move of main.
@@ -129,12 +128,6 @@ function standIn(checkouts) {
     }
     if ((x = /^pulls\/(\d+)$/.exec(rest))) return [200, onePull(r, r.pulls.get(Number(x[1])))];
     if ((x = /^pulls\/(\d+)\/files$/.exec(rest))) return [200, r.pulls.get(Number(x[1])).files.map(filename => ({ filename }))];
-    if ((x = /^pulls\/(\d+)\/update-branch$/.exec(rest)) && method === 'PUT') {
-      const p = r.pulls.get(Number(x[1]));
-      p.head = commit([p.head, r.main], `Merge branch 'main' into ${p.branch}`, [], ciTime(p.number + repos.indexOf(r)));
-      p.updated = t; r.pushed = t;
-      return [202, { message: 'Updating pull request branch.' }];
-    }
     if ((x = /^commits\/([^/]+)\/check-runs$/.exec(rest))) {
       const c = commits.get(shaOf(r, x[1])), runs = c?.run ? [checkBody(r, c)].filter(k => !q.get('check_name') || k.name === q.get('check_name')) : [];
       return [200, { total_count: runs.length, check_runs: runs }];
@@ -165,20 +158,6 @@ function standIn(checkouts) {
   };
   async function gh(args, token) {
     if (args[0] === 'repo') { spend(token); sent.all++; return JSON.stringify(repos.slice(0, 25).map(r => ({ nameWithOwner: r.slug }))); }
-    if (args[0] === 'pr') {
-      spend(token); sent.all++;
-      const r = repos.find(x => x.slug === args[args.indexOf('--repo') + 1]), p = r.pulls.get(Number(args[2]));
-      if (args[1] === 'merge' && args.includes('--disable-auto')) { p.auto = null; p.updated = t; return ''; }
-      if (args[1] === 'merge') {
-        if (args[args.indexOf('--match-head-commit') + 1] !== p.head) throw new Error('gh exited 1: GraphQL: Head branch was modified. Review and try the merge again.');
-        if (ready(r, p)) merge(r, p);
-        else if (args.includes('--auto')) { p.auto = { merge_method: 'squash' }; p.updated = t; }
-        else throw new Error('gh exited 1: Pull request is not mergeable');
-        return '';
-      }
-      unknown.push(args.join(' '));
-      return '';
-    }
     let method = 'GET', url = null, etag = null, include = false;
     for (let i = 1; i < args.length; i++) {
       if (args[i] === '-H') etag = /^If-None-Match: (.*)$/.exec(args[++i])?.[1] ?? etag;
@@ -211,7 +190,7 @@ function standIn(checkouts) {
     return JSON.stringify({ secret: token, lease: token, lease_ends_at: iso(t + 60 * MIN) });
   };
 
-  // ----- git in a checkout: only what a merge reads about the engine's own branch -----
+  // ----- git in a checkout: what the engine reads about a branch -----
   const git = r => async (cmd, args) => {
     const [a, b, c, d] = args, of = ref => (ref.startsWith('refs/remotes/') ? r.main : ref);
     // The commits of `to` that `from` lacks, newest first.
@@ -241,10 +220,9 @@ function standIn(checkouts) {
 const proofs = [['pr-merged', 32], ['release-published', 13], ['ci-finished', 6]].flatMap(([event, n]) => Array.from({ length: n }, (_, i) =>
   [`W-${event}-${i}`, [{ line: 1, state: 'open', mark: { since: START }, proof: { trigger: { type: 'event', event }, source: { repo: `o/r${(i * 3) % REPOS}` } } }]]));
 
-// most: the counted calls of the hour, a little over what was measured on 2026-12-25 (2,535 and 2,782). Before the kept facts and the
-// quiet repositories the same two hours counted 5,696 and 5,938.
-for (const { name, checkouts, most } of [{ name: 'a checkout of each', checkouts: true, most: 2700 }, { name: 'no checkout', checkouts: false, most: 2950 }])
-test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 merges, with a new sign-in every 12 minutes`, { timeout: 600_000 }, async t_ => {
+// most: the counted calls of the hour, a little over what was measured.
+for (const { name, checkouts, most } of [{ name: 'a checkout of each', checkouts: true, most: 1350 }, { name: 'no checkout', checkouts: false, most: 1350 }])
+test(`a busy hour of 43 repositories (${name}), 45 pull requests open at once and 50 merges, with a new sign-in every 12 minutes`, { timeout: 600_000 }, async t_ => {
   const clock = Date.now, keepDir = mkdtempSync(join(tmpdir(), 'of-calls-'));
   Date.now = () => t;
   t = START;
@@ -255,16 +233,15 @@ test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 
   const repos = () => Object.fromEntries(gh.repos.map((r, i) => [`r${i}`, { github: r.slug, ...(i === 0 && { requiredCheck: 'test' }) }]));
   const facts = keptFacts(db, { now: () => t });
   // As the engine makes them (src/engine.mjs): a new adapter for each look at a ticket.
-  let kernel, lendMerge, poll, runner;
-  const hubOf = r => github({ repo: r.slug, cwd: `/x/${r.slug}`, run: gh.git(r), kernel, facts, mergeToken: lendMerge, limiter: writeLimiter(db), limits: { unknownMs: 1 } });
+  let kernel, poll, runner;
+  const hubOf = r => github({ repo: r.slug, cwd: `/x/${r.slug}`, run: gh.git(r), kernel, facts, limiter: writeLimiter(db), limits: { unknownMs: 1 } });
   const repoOf = name => gh.repos[Number(name.slice(1))];
   const hubs = [];
   // A start of the engine: what lived in memory is gone, and the pool lends new tokens.
   async function start() {
     kernel?.close();
     const lend = lender({ lend: ['pool', 'lend', 'read'], report: ['pool', 'report'], run: gh.run, now: () => t });
-    lendMerge = lender({ lend: ['pool', 'lend', 'merge'], run: gh.run, now: () => t });
-    kernel = createKernel({ run: gh.run, lend, lendMerge, db, keepDir, now: () => t, log: () => {} });
+    kernel = createKernel({ run: gh.run, lend, db, keepDir, now: () => t, log: () => {} });
     hubs.splice(0, Infinity, ...gh.repos.map(hubOf));
     poll = githubPoll(watchedDb, { repos, kernel, now: () => t });
     runner = runnerFallback(db, { repos, kernel, now: () => t });
@@ -276,9 +253,8 @@ test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 
   t = START;
   gh.sent.all = gh.sent.free = 0; gh.sent.by.clear();
   await start();
-  const adapters = { github: hubs[0], githubs: hubs, githubFor: ticket => ({ ...hubOf(repoOf(ticket.repo)), groupOpen: undefined }) };
-  // The stand-in does not model the branches of a group check, so merges here are single ones; tests/merge-group.test.mjs holds the groups.
-  const { code: steps, waits } = builtins(adapters);
+  const adapters = { github: hubs[0], githubs: hubs, githubFor: ticket => hubOf(repoOf(ticket.repo)) };
+  const { code: steps, waits: checks } = builtins(adapters);
   const code = {
     ...steps,
     opened: ({ db, run, ticket }) => {
@@ -287,7 +263,9 @@ test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 
       return true;
     },
   };
-  const runbooks = { ship: { id: 'ship', steps: [{ id: 'open', kind: 'code', run: 'opened' }, { id: 'arm', kind: 'code', run: 'github.pr.arm' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] } };
+  // The agent's own time: it ends once its pull request is merged, and the engine reads nothing while it lasts.
+  const waits = { ...checks, agent: ({ db, run, ticket }) => repoOf(ticket.repo).pulls.get(db.pr(run)).merged };
+  const runbooks = { ship: { id: 'ship', steps: [{ id: 'open', kind: 'code', run: 'opened' }, { id: 'agent', kind: 'wait', until: 'agent' }, { id: 'merged', kind: 'wait', until: 'github.pr.merged' }] } };
   const c = createController(db, { lanes: [{ id: 'main', catchAll: true, slots: 80 }], slots: 80, runbooks, code, waits, adapters });
   const file = n => db.upsertTicket({ id: `A-${n}`, source: 'test', job: 'ship', outcome: `A-${n}`, intent: 'open', repo: `r${(n - 1) % BUSY}` });
   const turn = async () => { await c.tick(); await c.settle(); };
@@ -324,8 +302,8 @@ test(`a busy hour of 43 repositories (${name}), 45 waiting pull requests and 50 
   const pulls = gh.repos.flatMap(r => [...r.pulls.values()]);
   assert.deepEqual(gh.unknown, [], 'the stand-in answered every request');
   assert.ok(gh.leases() >= 5, 'the sign-in changed at each start');
-  assert.equal(waited, AT_START, `${AT_START} pull requests wait`);
-  assert.deepEqual(pulls.filter(p => p.open).map(p => p.title), [], 'every armed green pull request merged');
+  assert.equal(waited, AT_START, `${AT_START} agents land at once`);
+  assert.deepEqual(pulls.filter(p => p.open).map(p => p.title), [], 'every green pull request merged');
   assert.equal(gh.repos.reduce((n, r) => n + r.merges, 0), ALL);
   assert.equal(db.tickets().filter(x => x.stage === 'done').length, ALL, 'and every run saw its merge');
   assert.equal(counts.total, gh.sent.all, 'the kernel counts every request GitHub got');

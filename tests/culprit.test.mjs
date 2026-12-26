@@ -205,3 +205,15 @@ test('a skipped run is never a newer green, and an unreadable answer is not a pa
   assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => { throw new Error('x'); })), null);
   assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => true)), 'D');
 });
+
+test('a failed test-mac job of every name the gate emits becomes a check', async () => {
+  const jobs = [
+    { id: 1, name: 'test-mac (macos-latest, 22, 1/1, 25)', conclusion: 'failure' },
+    { id: 2, name: 'test-mac (macos-latest, 24, 1/1, tests/a.test.mjs tests/b.test.mjs, 5)', conclusion: 'timed_out' },
+    { id: 3, name: 'test-mac (macos-latest, 24, 3/5)', conclusion: 'failure' },
+  ];
+  const r = await parseFailed(jobs, async () => '');
+  assert.deepEqual(r.unrunnable, []);
+  assert.deepEqual(r.checks.map((c) => [c.os, c.node, c.shard]), [['macos-latest', 22, '1/1'], ['macos-latest', 24, '1/1'], ['macos-latest', 24, '3/5']]);
+  assert.ok(r.checks.every((c) => c.job === 'test'));
+});

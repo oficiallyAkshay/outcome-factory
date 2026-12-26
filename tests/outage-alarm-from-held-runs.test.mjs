@@ -93,3 +93,18 @@ test('the outage alarm is raised once while the same fault holds, though its cou
   await ctl.tick();
   assert.equal(db.alarmed('engine:outage').count, 1);
 });
+
+test('runs waiting for a turn to open a pull request raise no outage alarm: a turn is no fault', async () => {
+  const db = open(':memory:');
+  const hold = (id, error) => {
+    db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 14, kind: 'transient', error, until: { kind: 'time', at: db.now() + 3.6e6 } });
+    db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
+  };
+  hold('A-1', 'New pull requests go out one at a time, so GitHub does not refuse them: the next try is at 03:09 UTC.');
+  hold('B-1', 'GitHub takes no new pull requests for now: the next try is at 03:10 UTC.');
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
+  await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
+});

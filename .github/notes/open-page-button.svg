@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 384" width="640" height="384" role="img" aria-label="A question with an Open page button">
+<title>A question with an Open page button</title>
+<defs><pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(255,255,255,.08)"/></pattern></defs>
+<rect width="640" height="384" fill="#0D1117"/><rect width="640" height="384" fill="url(#dots)"/>
+<g font-family="Inter, -apple-system, Segoe UI, sans-serif">
+<rect x="120.5" y="80.5" width="400" height="224" rx="10" fill="#18191b" stroke="#34343A"/>
+<rect x="144" y="106" width="60" height="8" rx="4" fill="#2a2c31"/>
+<text x="144" y="146" font-size="18" font-weight="600" fill="#e6e6e6">Which look do you pick?</text>
+<rect x="144" y="166" width="340" height="8" rx="4" fill="#2a2c31"/>
+<rect x="144" y="184" width="260" height="8" rx="4" fill="#2a2c31"/>
+<rect x="144" y="226" width="130" height="36" rx="8" fill="#E0A458"/>
+<text x="209" y="249" font-size="14" font-weight="600" fill="#0f1011" text-anchor="middle">Open page ↗</text>
+<rect x="290" y="226" width="100" height="36" rx="8" fill="#2a2c31"/>
+<rect x="306" y="241" width="68" height="6" rx="3" fill="#454850"/>
+</g>
+</svg>

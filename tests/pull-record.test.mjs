@@ -1,15 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { recordPull, ticketOfPull } from '../src/pull-record.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { githubHook, github, prEvent } from '../adapters/github.mjs';
+import { githubHook, prEvent } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
-import { branchFor } from '../adapters/agent/worktree.mjs';
 
 const REPO = 'acme/app';
 const board = () => {
@@ -66,22 +61,12 @@ test('a stray on a branch with no ticket number is settled by its record, and an
   assert.equal(db.alarmed(`pull-unmatched:${REPO}#8`).count, 2, 'the same alarm repeats, never a second one');
 });
 
-test('the engine writes the record when it opens the pull request', async () => {
-  const d = mkdtempSync(join(tmpdir(), 'rec-'));
-  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const repo = join(d, 'repo');
-  g(d, 'init', '-q', '-b', 'main', 'repo');
-  g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
-  writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base');
-  g(d, 'clone', '-q', '--bare', 'repo', 'remote.git'); g(repo, 'remote', 'add', 'origin', join(d, 'remote.git')); g(repo, 'fetch', '-q', 'origin');
-  g(repo, 'checkout', '-q', '-b', branchFor('T-1')); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
-  const real = github({ cwd: repo, base: 'main' });
-  const hub = { ...real, slug: REPO, openPr: async () => `https://github.com/${REPO}/pull/41` };
-  const { code } = builtins({ github: hub });
+test('the engine writes the record when the landing check finds the pull request the agent opened', async () => {
+  const pr = { state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'of/zz9', head: 'h' };
+  const { waits } = builtins({ github: { slug: REPO, findPr: async () => ({ number: 41 }), pr: async () => pr } });
   const db = board();
-  const outputs = {};
-  outputs.push = await code['github.push']({ ticket: { id: 'T-1' }, outputs, step: { base: 'main', cwd: repo } });
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: { id: 'T-1' }, outputs, step: {} });
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { branch: 'of/zz9' } }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => e.landing === 'green'); // not merged yet: back to its agent
   assert.equal(db.pr('T-1#1'), 41);
   assert.equal(ticketOfPull(db, 'zz/')('whatever', 'no id', { repo: REPO, number: 41 }), 'T-1');
 });

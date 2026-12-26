@@ -2,9 +2,11 @@
 // names a ticket and never asks for work. One table on the board keeps them (machine_sheets): machine, hash of the needs fields and
 // build, body, whether the machine sent it, time. A new hash adds a row; the same hash moves the time; rows older than 30 days go.
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS } from './needs.mjs';
 import { CELL } from './burst.mjs';
+import { sleep } from './time.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -98,6 +100,9 @@ export function repoKeysAlarm(db, far, repoKeys) {
 // A repos name of a sent sheet that remoteSlots.repos leaves out is left out of the stored sheet. That is the owner's choice of which
 // repositories a burst machine takes, so it is no fault and raises no alarm. The alarm the older code raised is cleared when seen.
 const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}`);
+// An alarm of a machine that is gone (a cell that was stopped) is never asked again, so its row is dropped at every ask. A clear would
+// count as a recovery, and many of them file a fix ticket for a cause that no longer exists.
+const sweepNamesAlarms = db => db.dropAlarms?.('sheet-names:');
 
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
@@ -117,10 +122,11 @@ async function one(db, machine, host, ctx, ask, build = null) {
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
 // A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
 // and the next ask always starts.
-const within = (p, ms) => new Promise(resolve => { const t = setTimeout(resolve, ms); Promise.resolve(p).catch(() => {}).finally(() => { clearTimeout(t); resolve(); }); });
+const within = (p, ms) => { const nap = sleep(ms); Promise.resolve(p).catch(() => {}).finally(() => nap.wake()); return nap; };
 export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
   putEngine(db, ctx);
+  sweepNamesAlarms(db);
   if (!ctx.far) return;
   const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
   await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
@@ -140,4 +146,20 @@ export function checkSheets(db, now = db.now()) {
   const sent = new Set(db.sheetRows().filter(r => r.sent && now - r.at <= FRESH_MS).map(r => r.machine));
   const expected = [ENGINE, ...(otherMac > 0 ? [OTHER] : []), ...cells.map(c => cellName(c.id))];
   return n + expected.filter(m => !sent.has(m)).length;
+}
+
+// The job runner's version: the first line `<cmd> --version` prints, or null when it prints none within a few seconds. The sheet of the
+// other machine carries it (askSheets, `runner`).
+export function runnerVersion(cmd, { spawner = spawn, waitMs = 5000 } = {}) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const c = spawner(cmd[0], [...cmd.slice(1), '--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(null));
+      c.on('close', code => end(code === 0 ? out.trim().split('\n')[0].slice(0, 80) || null : null));
+    } catch { end(null); }
+  });
 }

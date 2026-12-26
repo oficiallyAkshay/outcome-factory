@@ -1,17 +1,16 @@
-// GitHub's limit on new pull requests holds only the pull request step: another ready build starts, and the runs at that step
-// share one wait with one try at a time (5 minutes, doubled to 30).
+// GitHub's limit on new pull requests: the sessions that open them share one wait with one try at a time (5 minutes, doubled to 30).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { builtins } from '../src/steps.mjs';
 import { classify, isGithubLimit, isPrPace } from '../src/error-kind.mjs';
-import { prLimitHold, prLimitSettle } from '../src/pr-limit.mjs';
+import { writeLimiter } from '../src/pr-limit.mjs';
 import { SERVICES } from '../src/limiter.mjs';
 
 const { first: PR_LIMIT_FIRST, max: PR_LIMIT_MAX } = SERVICES.github.wait, { gap: PR_PACE, max: PR_PACE_MAX, min: PR_MIN } = SERVICES.github.slow['pr.new'];
 
 const WORDS = 'GraphQL: was submitted too quickly (createPullRequest)';
 const MIN = 60_000;
+const prLimitHold = (db, run, o) => writeLimiter(db).hold('pr.new', run, o), prLimitSettle = (db, run, e) => writeLimiter(db).settle('pr.new', run, e);
 
 test('the words of the new pull request limit are read as GitHub\'s limit', () => {
   assert.ok(isGithubLimit({ message: WORDS }));
@@ -19,56 +18,23 @@ test('the words of the new pull request limit are read as GitHub\'s limit', () =
   assert.ok(!isGithubLimit({ message: 'GraphQL: Could not resolve to a Repository' }));
 });
 
-// Four runs at the pull request step: GitHub refuses until `open` is set; `calls` counts the asks that reached it.
 function four() {
   let t = 1_000_000_000_000;
-  const db = open(':memory:', { now: () => t });
-  const state = { refuse: true, calls: 0 };
-  const github = { openPr: async () => { state.calls++; if (state.refuse) throw new Error(WORDS); return 'https://github.com/o/r/pull/7'; } };
-  const step = builtins({ github }, {}).code['github.pr.open'];
-  db.upsertTicket({ id: 'A-1', source: 'local', job: 'build', title: 'a' });
-  for (const n of [1, 2, 3, 4]) db.startRun({ id: `r${n}`, ticket: 'A-1', job: 'build' });
-  const ask = run => step({ db, run, key: `${run}:open`, ticket: db.ticket('A-1'), outputs: { make: { status: 'done', result: 'r' } }, step: {} }).then(v => ({ ok: v }), e => ({ e }));
-  return { db, state, ask, all: () => Promise.all(['r1', 'r2', 'r3', 'r4'].map(ask)), at: ms => { t += ms; }, now: () => t };
+  return { db: open(':memory:', { now: () => t }), at: ms => { t += ms; }, now: () => t };
 }
 
-test('four runs at the pull request step make one try for each wait, and the card says when the next try is', async () => {
-  const f = four();
-  assert.ok((await f.ask('r1')).e, 'the first refusal sets the wait');
-  const first = await f.all();
-  assert.equal(f.state.calls, 1, 'none of the four asks GitHub');
-  assert.ok(first.every(r => r.e), 'all four are held');
-  const text = first.map(r => r.e.message);
-  assert.ok(text.every(m => /^GitHub takes no new pull requests for now/.test(m) && isGithubLimit({ message: m })));
-  assert.ok(first.some(r => r.e.retryAt === f.now() + PR_LIMIT_FIRST && /the next try is at \d\d:\d\d UTC\.$/.test(r.e.message)), 'the trying run waits 5 minutes');
-  f.at(PR_LIMIT_FIRST - 1000);
-  await f.all();
-  assert.equal(f.state.calls, 1, 'no ask before the wait ends');
-  f.at(2000);
-  const second = await f.all();
-  assert.equal(f.state.calls, 2, 'one try, not four, for the second wait');
-  assert.ok(second.some(r => r.e?.retryAt === f.now() + 2 * PR_LIMIT_FIRST), 'the wait doubles');
-});
-
-test('the wait doubles to 30 minutes, and a pass lets every run go on', async () => {
-  const f = four();
-  await f.ask('r1');
-  let waits = [5 * MIN];
-  f.at(5 * MIN);
-  for (let i = 0; i < 4; i++) {
-    const r = (await f.all()).find(x => x.e && /next try/.test(x.e.message) && x.e.retryAt - f.now() > MIN);
-    waits.push(r.e.retryAt - f.now());
+test('the wait doubles to 30 minutes, with one try for each', () => {
+  const f = four(), waits = [];
+  for (let i = 0; i < 5; i++) {
+    waits.push(prLimitSettle(f.db, 'r1', new Error(WORDS)).retryAt - f.now());
+    const held = prLimitHold(f.db, 'r2');
+    assert.match(held.message, /^GitHub takes no new pull requests for now.*the next try is at \d\d:\d\d UTC\.$/);
+    assert.ok(isGithubLimit(held));
     f.at(waits.at(-1));
+    assert.equal(prLimitHold(f.db, 'r1'), null, 'one try');
   }
   assert.deepEqual(waits, [5, 10, 20, 30, 30].map(m => m * MIN));
   assert.equal(PR_LIMIT_MAX, 30 * MIN);
-  f.state.refuse = false;
-  const before = f.state.calls;
-  const go = await f.all();
-  assert.ok(go.some(r => r.ok), 'the trying run opens its pull request');
-  for (let i = 0; i < 4; i++) { await f.all(); f.at(PR_PACE_MAX); }
-  assert.ok((await f.all()).every(r => r.ok), 'after a pass the others go out, each at its turn');
-  assert.ok(f.state.calls > before + 1);
 });
 
 test('a run that is lost mid-try does not hold the others for ever, and another refusal leaves the wait alone', () => {

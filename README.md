@@ -85,7 +85,7 @@ Outcome Factory takes the goals you rank and works each one to done, on your own
 ## Work streams
 
 A work stream (a lane in the config) is a row: a filter (repositories or tracker teams) and a fixed number of slots. An outcome's `stream:<id>` label puts it in that work stream. One catch-all work stream takes the rest, and asks you which work stream runs each outcome in it. A config with no work stream (one made by an earlier version, or by hand) loads with one catch-all work stream `main` of 2 slots; it is written to the file on its first change.
-Pools run triage and review for every work stream. Inside a work stream, goals go in your order; one goal waits on another only through a blocker.
+Pools run jobs such as triage for every work stream, and an outcome's review runs beside the slots. Inside a work stream, goals go in your order; one goal waits on another only through a blocker.
 The fields are in the [config README](template/README.md#a-lane).
 
 ## Fit

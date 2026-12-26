@@ -9,14 +9,14 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, utimesSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { needRow, NEED } from '../src/needs.mjs';
+import { needRow, NEED, recordNeed } from '../src/needs.mjs';
 import { placeRun, cellView, longestAgentMs, seats, burstOk } from '../src/place.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { jobRepos } from '../adapters/agent/remote.mjs';
-import { remoteCall, remoteOf, remoteNote, homeNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, HERE, FAILS, FAILS_IN_ROW, STAYS, DOWN_WHY } from '../adapters/agent/remote.mjs';
-import { farFailed, OUT, dropWrongStays } from '../adapters/agent/cells.mjs';
+import { remoteCall, remoteOf, remoteNote, homeNote, commitNote, needsNote, jobMinutes, SAVE_EDITS, UNFINISHED_MARK, dropUnfinished, PLACE, DOWN, DIRECT, RECEIVER, RECEIVER_DOWN, FAILS, FAILS_IN_ROW, DOWN_WHY, STAYWHY, jobRepos } from '../adapters/agent/remote.mjs';
+import { farFailed, OUT } from '../adapters/agent/cells.mjs';
 import { CELL, JOB } from '../src/burst.mjs';
 import { freeCell } from '../src/place.mjs';
+import { otherBranchPush } from '../cell/client.mjs';
 import { seenFaults } from '../src/seen-build.mjs';
 import { explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
@@ -31,12 +31,9 @@ const tmp = () => mkdtempSync(join(tmpdir(), 'of-remote-test-'));
 noHooks({ before, after });
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000001000000010806000000', 'hex'); // a picture's first bytes: enough to keep
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
-// A job runner's own brief check: a job may push only its own branch, so a `git push` command in the brief to any other branch
-// refuses the whole job before it starts (exit 2). The branches each such push names, other than `branch`.
-export const otherPushes = (brief, branch) => [...String(brief).matchAll(/\bgit\s+push\b([^\n`;&|]*)/g)]
-  .flatMap(m => m[1].split(/\s+/).filter(t => t && !t.startsWith('-')).slice(1))
-  .map(spec => spec.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '').replace(/^["'<]|["'>.,]$/g, ''))
-  .filter(d => d && d !== 'HEAD' && d !== branch);
+// The job client's own brief check (cell/client.mjs), the real one: a job may push only its own branch, so a `git push` command in the
+// brief to any other branch refuses the whole job before it starts (exit 2). The fake runner below asks it too.
+const CLIENT = new URL('../cell/client.mjs', import.meta.url).href;
 const until = async (ok, ms = 8000) => { const end = Date.now() + ms; while (!ok() && Date.now() < end) await new Promise(r => setTimeout(r, 25)); return ok(); };
 
 // A job runner with the shape the engine asks for. FAKE_MODE: ok (works in a clone of FAKE_ORIGIN and pushes the branch),
@@ -56,9 +53,9 @@ const arg = n => rest[rest.indexOf(n) + 1];
 const prompt = readFileSync(0, 'utf8');
 const unknown = (e.FAKE_UNKNOWN ?? '').split(' ').find(f => f && rest.includes(f));
 if (unknown) { log('unknown ' + unknown); process.stderr.write('[runner] unknown argument ' + unknown + '\\n'); process.exit(2); }
-const otherPushes = ${otherPushes.toString()};
-const other = arg('--branch') ? otherPushes(prompt, arg('--branch')) : [];
-if (other.length) { log('refused ' + other[0]); process.stderr.write('usage: the brief asks to push to branch ' + other[0] + ', but this job may push only to ' + arg('--branch') + '\\n'); process.exit(2); }
+const { otherBranchPush } = await import(${JSON.stringify(CLIENT)});
+const other = arg('--branch') ? otherBranchPush(prompt, arg('--branch')) : null;
+if (other) { log('refused ' + other); process.stderr.write('usage: ' + other + '\\n'); process.exit(2); }
 log('run ' + JSON.stringify({ repo: arg('--repo'), branch: arg('--branch'), timeout: arg('--timeout'), mode: arg('--permission-mode'), model: rest.includes('--model') ? arg('--model') : null, caller: rest.includes('--caller') ? arg('--caller') : null, cwd: process.cwd(), tag: e.OF_JOB_TAG ?? null, told: /another machine/.test(prompt), steps: rest.includes('--steps') }));
 const again = /ended done with no "commit" field/.test(prompt);
 if (again) log('again');
@@ -132,9 +129,9 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
     const push = /Commit your work and push it with \`([^\`]+)\`/.exec(prompt)[1];
     try { execFileSync('bash', ['-c', push], { cwd: c, env: gitEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); }
     catch (x) {
-      if (!existsSync(join(c, '.git', 'rebase-merge')) && !existsSync(join(c, '.git', 'rebase-apply'))) { process.stderr.write(String(x.stderr)); process.exit(1); }
+      if (!existsSync(join(c, '.git', 'MERGE_HEAD'))) { process.stderr.write(String(x.stderr)); process.exit(1); }
       const theirs = g(c, 'rev-parse', 'origin/' + arg('--branch')).trim();
-      g(c, 'rebase', '--abort');
+      g(c, 'merge', '--abort');
       process.stdout.write('RESULT: ' + JSON.stringify({ status: 'failed', result: 'my commits conflict with the branch', conflict: 'made-there.txt, branch ' + arg('--branch') + ', mine ' + made + ', the branch ' + theirs }) + '\\n');
       process.exit(0);
     }
@@ -201,7 +198,7 @@ test('remote slots are off without a command or a count, 0 slots are not off, an
   assert.equal(remoteOf({ cmd: ['x'] }), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser'], other: [], cells: [] }, repoNeeds: {} });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data'], other: [], cells: [] }, repoNeeds: {} });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1, steps: false }).steps, undefined, 'steps: false turns them off');
   assert.equal(remoteOf({ cmd: ['/opt/bin/poolshark', 'x'], slots: 1 }).steps, undefined, 'poolshark does not take --steps: off by default');
@@ -344,7 +341,6 @@ test('a refused --steps holds no ticket, uses no try and does not pause the othe
     assert.deepEqual(rig.here, [], 'the step ran on the other machine');
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 1);
     assert.equal(rig.db.kv(DOWN), null, 'the other machine is not paused');
-    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket is not held here');
     assert.equal(rig.db.kv('remote:fails'), null, 'no failure is counted');
   } finally { rig.done(); }
 });
@@ -663,6 +659,87 @@ test('a step placed on a Railway cell with no address, or held by another run, i
   }
 });
 
+// The job receiver of this machine (remoteSlots.receiver): the run has a local slot and no place mark; the other machine's command would fail.
+const receiverRig = (w, mode, answer, set = {}) => {
+  const rig = agentRig(w, mode, answer, undefined, { cmd: ['false'], receiver: { cmd: w.cmd }, ...set });
+  rig.db.kvDelete(`${PLACE}T-1#1`);
+  return rig;
+};
+
+test('the receiver of this machine: a step of a run in a local slot goes to it, its commits come back, and the slot stays a local one', async () => {
+  const w = world(), rig = receiverRig(w, 'ok');
+  try {
+    const out = await rig.go();
+    assert.equal(out.result, 'added made-there.txt');
+    assert.deepEqual(rig.here, [], 'the engine started no agent itself');
+    assert.ok(existsSync(join(rig.agent.dir({ run: 'T-1#1' }), 'made-there.txt')));
+    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
+    assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null);
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a step the engine alone can host is started by the engine', async () => {
+  const cases = {
+    'a need by name': r => r.db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body: 'b', labels: ['needs:signed-in-browser'] }),
+    'a run that stays here': r => r.db.kv(`${STAYWHY}T-1#1`, 'it stays on this machine'),
+    'an earlier failure there': r => r.db.kv(`${DIRECT}T-1#1`, 'it failed'),
+    'a receiver that is down': r => r.db.kv(RECEIVER_DOWN, r.now() + 1000),
+    'a branch to rewrite': r => r.db.addEntry({ ticket: 'T-1', kind: 'instruction', key: 'i1', body: { text: 'rebase', rewrites: true } }),
+  };
+  for (const [name, set] of Object.entries(cases)) {
+    const w = world(), rig = receiverRig(w, 'ok');
+    try {
+      set(rig);
+      assert.equal((await rig.go()).result, 'ran here', name);
+      assert.equal(w.said().filter(l => l.startsWith('run ')).length, 0, name);
+    } finally { rig.done(); }
+  }
+});
+
+test('the receiver of this machine takes no job: the step goes on here with no try charged, and the other machine is not held', async () => {
+  const w = world(), rig = receiverRig(w, 'closed');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.kind, 'transient');
+    assert.equal(e.retryAt, rig.now());
+    assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes runs');
+    assert.equal(Number(rig.db.kv(RECEIVER_DOWN)), rig.now() + 300_000);
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a job that failed is tried next by the engine, and a stop cancels the job there', async () => {
+  let w = world(), rig = receiverRig(w, 'fail');
+  try {
+    assert.match((await rig.go().catch(x => x)).message, /model call failed/);
+    assert.ok(rig.db.kv(`${DIRECT}T-1#1`));
+    assert.equal(rig.db.kv(FAILS), null, 'it counts as no failure of the other machine');
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+  w = world(); rig = receiverRig(w, 'hang');
+  try {
+    const stop = new AbortController();
+    const p = rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's1' }, ticket: rig.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(x => x);
+    assert.ok(await until(() => w.said().some(l => l.startsWith('run '))));
+    await until(() => /job abc12345/.test(JSON.stringify(rig.db.run('T-1#1'))), 2000);
+    stop.abort();
+    assert.ok((await p).aborted);
+    assert.ok(await until(() => w.said().includes('cancel abc12345')));
+    assert.equal(JSON.parse(rig.db.kv('stopped:T-1#1')).cell, RECEIVER);
+    assert.equal(rig.db.kv(`${DIRECT}T-1#1`), null, 'a stop is no fault of the receiver');
+  } finally { rig.done(); }
+});
+
+test('the receiver of this machine: a job that says it needs the signed-in browser goes on here, and nobody is asked', async () => {
+  const w = world(), rig = receiverRig(w, 'browser');
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.lacks, true, e.message);
+    assert.deepEqual(needRow(rig.db, 'T-1').needs, ['signed-in-browser']);
+    assert.equal((await rig.go()).result, 'ran here');
+  } finally { rig.done(); }
+});
+
 test('a job the other machine does not take: the run loses its place, placements hold, and the step waits as a fault that charges no try', async () => {
   const w = world(), rig = agentRig(w, 'busy');
   try {
@@ -767,14 +844,13 @@ test('a job with no answer (exit 5): the next try asks for the old job, then goe
     assert.equal(e.remote, true);
     assert.equal(e.retryAt, rig.now(), 'tried again at once: a fault with its own retry time charges no try');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the first no answer keeps the place: the step may go there again');
-    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket\'s later runs may go there again');
     // The card shows the first 120 characters (src/router.mjs waitWhy): they say what happened and where the step goes.
     // Live, 2026-12-22: the card held only the engine's own words, cut before the job runner's reason.
     assert.match(e.message.slice(0, 120), /^the other machine gave no answer, so the next try asks if its job is still there: \[runner\] settled: no answer/);
     assert.match(e.message, /still there: \[runner\] settled: no answer from the job service/, 'the job runner\'s lane line is left out');
     const e2 = await rig.go().catch(x => x);
     assert.match(e2.message.slice(0, 120), /^the other machine gave no answer 2 times, so the next try runs here: \[runner\] settled: no answer/);
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'two tries with no answer: the next try runs on this machine');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'two tries with no answer: the next try runs on this machine');
     assert.equal((await rig.go()).result, 'ran here');
     assert.deepEqual(rig.here, ['claude']);
     assert.equal(w.said().filter(l => l.startsWith('run ')).length, 2, 'two requests there, no third');
@@ -839,39 +915,11 @@ test('a job for a repository the other machine does not hold: the card gives the
     assert.doesNotMatch(e.message, /no lane/);
     // The words are the job service's own line: no lane line before it, and no repository named as the thing lacked.
     assert.equal(e.message, 'the job was refused: [runner] job failed: the job service rejected the job: repo must be one of alpha, beta, gamma');
-    assert.deepEqual([rig.db.kv(`${HERE}T-1`), rig.db.kv(`${NEED}T-1`)], [null, null], 'a refusal is no need of the ticket');
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'this run goes on here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'this run goes on here');
     assert.match(rig.db.kv('stayswhy:T-1#1'), /^its job was refused: \[runner\] job failed: the job service rejected the job: repo must be one of alpha/);
     assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total: 3 }), 'remote', 'its next run may go there');
     assert.equal(rig.db.kv(DOWN), null, 'the other machine still takes the other tickets');
     assert.equal(rig.db.kv(OUT), null);
-  } finally { rig.done(); }
-});
-
-test('a step there that names a need this machine has: the run loses its place, asks nobody, runs here with the reason, and the ticket stays here', async () => {
-  const w = world(), rig = agentRig(w, 'needs', undefined, undefined, { has: { here: ['vault'] } });
-  try {
-    const e = await rig.go().catch(x => x);
-    assert.equal(e.kind, 'transient', e.message);
-    assert.equal(e.remote, true);
-    assert.equal(e.lacks, true, 'a try that ends in the other machine lacks adds no fault to the step');
-    assert.equal(e.blocked, undefined, 'no question to the owner');
-    assert.equal(e.retryAt, rig.now());
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), null);
-    assert.equal(rig.db.kv(DOWN), null, 'the other machine is fine: other runs still go there');
-    assert.deepEqual([needRow(rig.db, 'T-1').needs, needRow(rig.db, 'T-1').why], [['vault'], 'it needs the 1Password sign-in']);
-    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'no new hold is written');
-    assert.ok(w.said()[0].includes('"told":true'));
-    // Placed again, the same step runs here with the reason in its prompt.
-    const out = await rig.go();
-    assert.equal(out.result, 'ran here');
-    assert.deepEqual(rig.here, ['claude']);
-    assert.match(rig.prompts[0], /Another machine could not run this ticket's step, so it runs here: it needs the 1Password sign-in\./);
-    // A later run of the ticket takes a local cell while the remote one is free; another ticket of the repository still goes there.
-    const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], has: { here: ['vault'] } });
-    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote, total: 3 }), 'local');
-    rig.db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', repo: 'r', title: 'Another' });
-    assert.equal(placeRun(rig.db, rig.db.ticket('T-2'), { remote, total: 3 }), 'remote');
   } finally { rig.done(); }
 });
 
@@ -896,8 +944,7 @@ test('a run placed there for an archived repository runs its step here and asks 
     assert.deepEqual(w.said(), [], 'no job went to the other machine');
     assert.deepEqual(rig.here, ['claude'], 'the agent ran on this machine');
     assert.match(rig.db.kv('stayswhy:T-1#1'), /archived/);
-    assert.equal(rig.db.kv(`${HERE}T-1`), null);
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'the run stays here');
   } finally { rig.done(); }
 });
 
@@ -918,7 +965,7 @@ test('a run placed there whose first push the screen refuses runs its step here 
     const out = await go();
     assert.equal(out.status, 'done', 'no fault and no question to the owner');
     assert.deepEqual(w.said(), [], 'no job went to the other machine');
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'the run stays here');
   } finally { rig.done(); }
 });
 
@@ -940,7 +987,6 @@ test('a remote run blocked on anything else still asks the owner', async () => {
     const e = await rig.go().catch(x => x);
     assert.equal(e.blocked, true, e.message);
     assert.equal(e.question.text, 'Which colour should the badge be?');
-    assert.equal(rig.db.kv(`${HERE}T-1`), null);
   } finally { rig.done(); }
 });
 
@@ -961,13 +1007,12 @@ test('a step here that names a need this machine has asks the owner once, as any
   const w = world(), rig = agentRig(w, 'ok', 'RESULT: {"status":"blocked","needs":["signed-in-browser"],"result":"Sign in to the 1Password app?","class":"accounts","suggestion":"Sign in","evidence":"op says signed out"}\n');
   try {
     rig.db.kvDelete(`${PLACE}T-1#1`);
-    rig.db.kv(`${HERE}T-1`, 'it needs the 1Password sign-in');
+    recordNeed(rig.db, 'T-1', ['signed-in-browser'], { why: 'it needs the 1Password sign-in' });
     const e = await rig.go().catch(x => x);
     assert.equal(e.blocked, true, e.message);
     assert.equal(e.kind, 'fatal');
     assert.equal(e.question.text, 'Sign in to the 1Password app?');
     assert.deepEqual(w.said(), [], 'nothing went to the other machine');
-    assert.equal(rig.db.kv(`${HERE}T-1`), 'it needs the 1Password sign-in');
   } finally { rig.done(); }
 });
 
@@ -977,7 +1022,11 @@ test('a run with no repository: with a home repository it takes a remote cell an
   db.upsertTicket({ id: 'R-1', source: 'test', job: 'review', title: 'Review the outcome' });
   const total = 2;
   assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), total }), 'local', 'no home: a run with no repository is local');
-  assert.equal(placeRun(db, db.ticket('R-1'), { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], home: 'r' }), total }), 'remote');
+  const homed = { remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], home: 'r' }), total };
+  assert.equal(placeRun(db, db.ticket('R-1'), homed), 'local', 'an outcome review is a side job of this machine');
+  db.upsertTicket({ id: 'R-2', source: 'test', job: 'audit', title: 'Read the web' });
+  assert.equal(placeRun(db, db.ticket('R-2'), homed), 'remote', 'any other job with no repository goes there');
+  // A review that an earlier version placed there ends there.
   const w = world();
   sh(w.repo, 'fetch', '-q', 'origin'); sh(w.repo, 'remote', 'set-head', 'origin', 'main');
   assert.ok(db.startRun({ id: 'R-1#1', ticket: 'R-1', job: 'review', lane: 'x', owner: 'me' }));
@@ -1062,13 +1111,14 @@ test('a turn of the write limiter while the work comes back keeps its own words 
 // The runner refuses a brief that names a push to any branch but the ticket's (0.69.4 named a second pictures branch: every job refused).
 test('the full brief of a repository step passes the job runner\'s own check, and a run with no repository is told to push nothing', () => {
   const branch = 'of/b-cd4a8a25abc2', note = remoteNote(branch);
-  assert.deepEqual(otherPushes(note, branch), []);
+  for (const text of [note, remoteNote(branch, 60, needsNote(null, 'cells')), `${note}${commitNote(branch)}`]) assert.equal(otherBranchPush(text, branch), null);
   assert.ok([...note.matchAll(/git push origin HEAD:(\S+?)`/g)].length >= 2, 'the work and the pictures both go to the ticket branch');
-  assert.deepEqual(otherPushes(homeNote(), 'main'), []);
+  assert.equal(otherBranchPush(homeNote(), 'main'), null);
   assert.doesNotMatch(homeNote(), /git push/);
   assert.match(homeNote(), /needs a screenshot/);
   // The check itself catches what 0.69.4 sent.
-  assert.ok(otherPushes(`push them with \`git push -q -f origin "$(git commit-tree x)":refs/heads/pictures/${branch}\``, branch).length);
+  assert.match(otherBranchPush(`push them with \`git push -q -f origin "$(git commit-tree x)":refs/heads/pictures/${branch}\``, branch), /but this job may push only to/);
+  assert.match(otherBranchPush(note, 'of/other'), /push to branch of\/b-cd4a8a25abc2, but this job may push only to of\/other/, 'the pushes of the note are read');
 });
 
 test('a brief the job runner refuses: the step runs here at once, the same remote try is not made again, and the ticket is not held', async () => {
@@ -1078,10 +1128,9 @@ test('a brief the job runner refuses: the step runs here at once, the same remot
     assert.equal(e.kind, 'transient', e.message);
     assert.equal(e.remote, true);
     assert.equal(e.retryAt, rig.now(), 'no wait');
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS);
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null);
     assert.equal(rig.db.kv(DOWN), null, 'the other machine is fine: other runs still go there');
     assert.match(rig.db.kv('stayswhy:T-1#1'), /^its job was refused: .*may push only to/);
-    assert.equal(rig.db.kv(`${HERE}T-1`), null);
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude']);
@@ -1095,17 +1144,15 @@ test('an old hold that keeps a ticket here ends with its ticket: done, cancelled
   const db = open(':memory:', { now: () => ++t });
   try {
     const remote = remoteOf({ cmd: ['x'], slots: 1, repos: ['r'] }), T = (id, intent = 'open') => ({ id, source: 'test', job: 'build', repo: 'r', title: id, intent });
-    for (const [id, intent] of [['T-open'], ['T-done', 'closed'], ['T-off', 'cancelled'], ['T-failed']]) { db.upsertTicket(T(id, intent)); db.kv(`${HERE}${id}`, 'it needs the sign-in'); }
+    for (const [id, intent] of [['T-open'], ['T-done', 'closed'], ['T-off', 'cancelled'], ['T-failed']]) { db.upsertTicket(T(id, intent)); recordNeed(db, id, ['signed-in-browser'], { why: 'it needs the sign-in' }); }
     assert.ok(db.startRun({ id: 'T-failed#1', ticket: 'T-failed', job: 'build', lane: 'x', owner: 'me' })); // a failed run stops its ticket: it may be tried again, so its mark stays
     db.moveRun('T-failed#1', ['running'], 'failed');
-    db.kv(`${HERE}T-gone`, 'it needs the sign-in'); // no such ticket
+    recordNeed(db, 'T-gone', ['signed-in-browser'], { why: 'it needs the sign-in' }); // no such ticket
     assert.deepEqual([db.ticket('T-done').stage, db.ticket('T-off').stage, db.ticket('T-failed').stage], ['done', 'stopped', 'stopped']);
     assert.equal(placeRun(db, db.ticket('T-open'), { remote, total: 3 }), 'local', 'an open ticket stays here');
-    assert.deepEqual(db.kvKeys(HERE), [`${HERE}T-failed`, `${HERE}T-open`]);
     // Closed, then opened again: its mark went with the close, so its next run is tried on the other machine.
     db.upsertTicket(T('T-open', 'closed'));
     cellView(db, { remote, total: 3 });
-    assert.equal(db.kv(`${HERE}T-open`), null);
     db.upsertTicket(T('T-open'));
     assert.equal(placeRun(db, db.ticket('T-open'), { remote, total: 3 }), 'remote');
   } finally { db.close(); }
@@ -1179,7 +1226,7 @@ test('a row of failures there: the card and the alarm begin with what the job ru
   assert.match(alarms[0].text, /has taken no job for 1 minute: settled: no answer from the job service/);
 });
 
-test('a branch that moved while the job ran: the job\'s commits land on top of it, and the commit already there stays', async () => {
+test('a branch that moved while the job ran: the job merges it in, and the commit already there stays', async () => {
   const w = world(), rig = agentRig(w, 'moved');
   try {
     const out = await rig.go();
@@ -1188,7 +1235,8 @@ test('a branch that moved while the job ran: the job\'s commits land on top of i
     assert.ok(existsSync(join(dir, 'made-there.txt')), 'the job\'s commit is in the run worktree');
     assert.ok(existsSync(join(dir, 'moved.txt')), 'the commit that moved the branch is kept');
     assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), sh(w.origin, 'rev-parse', `refs/heads/${out.branch}`).trim());
-    assert.deepEqual(sh(dir, 'log', '--format=%s', '-2').trim().split('\n'), ['work from the other machine', 'a push while the job ran'], 'the job\'s commit sits on top of the moved branch');
+    assert.deepEqual(sh(dir, 'log', '--format=%s', '-1', '--first-parent', 'HEAD^1').trim(), 'work from the other machine');
+    assert.equal(sh(dir, 'log', '--format=%s', '-1', 'HEAD^2').trim(), 'a push while the job ran', 'the moved branch is merged in, with no commit written again');
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote');
   } finally { rig.done(); }
 });
@@ -1231,7 +1279,7 @@ test('a refused push to a branch that did not move says the job rewrote the bran
     assert.match(e.message, /The next try runs on this machine/);
     assert.doesNotMatch(e.message, /the branch moved/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'the run stays here');
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
     assert.deepEqual(rig.here, ['claude'], 'the next try ran on this machine');
@@ -1248,28 +1296,12 @@ for (const [mode, n] of [['prepush', 3], ['prepush13', 13]]) test(`a push the re
     assert.match(e.message, new RegExp(`prepush: ${n} fault\\(s\\)`));
     assert.doesNotMatch(e.message, /rewrote/);
     assert.equal(rig.db.kv(`${PLACE}T-1#1`), 'remote', 'the run keeps its place: it may run on any machine');
-    assert.equal(rig.db.kv(`${HERE}T-1`), null, 'the ticket is not kept on the engine machine');
     assert.match(rig.db.kv('pushfaults:T-1'), new RegExp(`^prepush: ${n} fault\\(s\\)`));
     const out = await rig.go();
     assert.equal(out.result, 'fixed', 'the next try, sent there again, was told the faults');
     assert.equal(rig.db.kv('pushfaults:T-1'), null, 'the faults are dropped once a push passed');
     assert.deepEqual(rig.here, []);
   } finally { rig.done(); }
-});
-
-test('the update drops once the stay-here mark a push check refusal got, and keeps the one a non-fast-forward refusal got', () => {
-  const db = open(':memory:');
-  const w = (ticket, text) => db.alarm({ key: `a:${ticket}`, ticket, text });
-  w('T-8', 'the push of the other machine to the branch of/b-44b179f3e383 was refused: the job rewrote the branch. The next try runs on this machine. prepush: 3 fault(s)');
-  w('T-7', 'the push of the other machine to the branch of/b-3dd2fe2950b2 was refused: the job rewrote the branch. The next try runs on this machine. ! [rejected] HEAD -> of/b-3dd2fe2950b2 (non-fast-forward)');
-  db.runsOf = t => [{ id: `${t}#1` }];
-  db.kv(`${PLACE}T-8#1`, STAYS); db.kv(`${PLACE}T-7#1`, STAYS);
-  assert.equal(dropWrongStays(db), 1);
-  assert.equal(db.kv(`${PLACE}T-8#1`), null);
-  assert.equal(db.kv(`${PLACE}T-7#1`), STAYS);
-  db.kv(`${PLACE}T-8#1`, STAYS);
-  assert.equal(dropWrongStays(db), 0, 'once');
-  assert.equal(db.kv(`${PLACE}T-8#1`), STAYS);
 });
 
 test('a job the command settled (exit 5, do not re-run): the same request is never sent again, and after two tries with no answer the step runs here', async () => {
@@ -1285,7 +1317,7 @@ test('a job the command settled (exit 5, do not re-run): the same request is nev
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
     const e2 = await rig.go().catch(x => x);
     assert.match(e2.message, /^the other machine gave no answer 2 times, so the next try runs here: .*do not re-run/);
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'the run stays here');
     assert.equal(rig.db.kv(FAILS), null, 'a replayed answer is no failure of that machine');
     const out = await rig.go();
     assert.equal(out.result, 'ran here');
@@ -1303,9 +1335,8 @@ test('a job stopped at its limit there keeps its commits, and the next try runs 
     assert.equal(e.remote, true, 'no outage of either machine');
     assert.match(e.message, /^the job on the other machine was stopped at its limit of 10 minutes\. 1 commit of it is on the branch of\/b-cd4a8a25abc2 and in this worktree; edits it had not committed are lost with its checkout there\. The next try runs on this machine/);
     assert.equal(e.retryAt, rig.now(), 'the next try waits for nothing');
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS, 'the run stays here');
+    assert.notEqual(rig.db.kv(`${STAYWHY}T-1#1`), null, 'the run stays here');
     assert.match(rig.db.kv('stayswhy:T-1#1'), /^its job there was stopped at the 10-minute limit of the step/);
-    assert.deepEqual([rig.db.kv(`${HERE}T-1`), rig.db.kv(`${NEED}T-1`)], [null, null], 'the ticket is not held');
     assert.equal(rig.db.kv(FAILS), null, 'a job stopped at its limit is no failure of that machine');
     // The commit the stopped job made is on the ticket's branch and in the run's worktree; its edit with no commit is not.
     const dir = rig.agent.dir({ run: 'T-1#1' });
@@ -1358,7 +1389,7 @@ test('the job there is told its limit, the same minutes the command gets, and a 
   assert.match(SAVE_EDITS('of/b-cd4a8a25abc2', 2), /\+ 60 - \$\(date \+%s\) \)\); \[ \$s -gt 60 \]/, 'a short job: at its half');
   assert.match(note, /When that commit is already there as you finish, leave it: commit and push on top of it as before/);
   assert.match(note, /Still commit and push after each part of the work/);
-  assert.deepEqual(otherPushes(note, 'of/b-cd4a8a25abc2'), [], 'a job runner takes the brief: it names no push to another branch');
+  assert.equal(otherBranchPush(note, 'of/b-cd4a8a25abc2'), null, 'a job runner takes the brief: it names no push to another branch');
   assert.doesNotMatch(remoteNote('of/b-cd4a8a25abc2'), /This job is stopped/);
   const db = open(':memory:'), remote = remoteOf({ cmd: ['x'], slots: 2, repos: ['r'], timeoutMin: 120 });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 't' });
@@ -1444,36 +1475,6 @@ test('commits that conflict with the moved branch send the run back to its build
   } finally { rig.done(); }
 });
 
-// Live, 2026-12-22: a Railway cell lacked a browser, and the ticket then waited for the engine machine although the other machine had one.
-test('a need a step names goes to the place that has it, never back to one that lacks it; with no such place the card says so', async () => {
-  const w = world(), has = { here: [], other: ['desktop-app'] }, rig = agentRig(w, 'mac', undefined, undefined, { has });
-  try {
-    const at = h => ({ remote: remoteOf({ cmd: ['x'], slots: 1, repos: ['r'], has: h }), total: 3 });
-    rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
-    rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
-    const e = await rig.go().catch(x => x);
-    assert.deepEqual([e.kind, e.blocked, needRow(rig.db, 'T-1').needs], ['transient', undefined, ['desktop-app']]);
-    const t = rig.db.ticket('T-1');
-    assert.equal(placeRun(rig.db, t, at(has)), 'remote', 'the other machine has it');
-    assert.equal(burstOk(rig.db, t, at(has).remote), false, 'no cell again');
-    // The settings alone move it: this machine has it, then nothing has it.
-    assert.equal(placeRun(rig.db, t, at({ here: ['desktop-app'] })), 'local');
-    assert.equal(placeRun(rig.db, t, at()), null, 'it waits, and goes round no machines');
-    assert.match(seats(rig.db, at()).why(t), /^needs desktop-app: no machine has desktop-app/);
-  } finally { rig.done(); }
-});
-
-test('a step on this machine that names a need it lacks keeps its work here until it moves, and asks nobody', async () => {
-  const w = world(), rig = agentRig(w, 'ok', 'RESULT: {"status":"blocked","needs":["gpu"],"result":"It needs a gpu"}\n', undefined, { has: { other: ['gpu'] } });
-  try {
-    rig.db.kvDelete(`${PLACE}T-1#1`);
-    const e = await rig.go().catch(x => x);
-    assert.deepEqual([e.kind, e.blocked, e.retryAt], ['transient', undefined, rig.now()]);
-    assert.equal(rig.db.kv(`${PLACE}T-1#1`), STAYS);
-    assert.equal(placeRun(rig.db, rig.db.ticket('T-1'), { remote: rig.agent.remoteSlots, total: 3 }), 'remote');
-  } finally { rig.done(); }
-});
-
 test('a repository that only a Railway cell can host: a refused job, a stop at the limit and a named need never bring the run here', async () => {
   for (const mode of ['rejected', 'limit', 'needs']) {
     const w = world(), rig = agentRig(w, mode, undefined, undefined, { railwayOnly: ['r'] });
@@ -1482,7 +1483,7 @@ test('a repository that only a Railway cell can host: a refused job, a stop at t
       rig.db.kv(`${PLACE}T-1#1`, 'burst:cell-1');
       const e = await rig.go().catch(x => x);
       assert.equal(e.kind, 'transient', `${mode}: ${e.message}`);
-      assert.notEqual(rig.db.kv(`${PLACE}T-1#1`), STAYS, mode);
+      assert.equal(rig.db.kv(`${STAYWHY}T-1#1`), null, mode);
       assert.deepEqual(rig.here, [], mode);
       assert.notEqual(placeRun(rig.db, rig.db.ticket('T-1'), { remote: rig.agent.remoteSlots, total: 3 }), 'local', mode);
       assert.notEqual(placeRun(rig.db, rig.db.ticket('T-1'), { remote: rig.agent.remoteSlots, total: 3 }), 'remote', mode);
@@ -1520,4 +1521,182 @@ test('the notes for the other machine do not tell the agent to manage its temp f
   for (const note of [remoteNote('of/b-cd4a8a25abc2'), homeNote()]) {
     assert.doesNotMatch(note, /TMPDIR|mktemp|rm -rf/, 'the job service owns the folder');
   }
+});
+
+// OSS-4727: the tries. Each send of one agent step to one machine is one row, with the machine, the sheet, the needs and how it ended.
+const sheetsFor = (db, machines) => { for (const m of machines) db.sheetPut({ machine: m, hash: `h-${m.replace(/\W/g, '')}`, body: JSON.stringify({ os: 'linux', repos: ['r', 'none'], minutes: 90, browser: false, board: false, rewrite: false, vault: false, build: 'r1' }), sent: true }); };
+
+test('a try names the machine, the sheet, the needs, its start and its end on each of the three machine kinds, and the run holds the machine of its last try', async () => {
+  const kinds = [['engine Mac', null], ['other Mac', 'remote'], ['cell:cell-1', 'burst:cell-1']];
+  for (const [machine, place] of kinds) {
+    const w = world(), rig = agentRig(w, 'ok');
+    try {
+      sheetsFor(rig.db, ['engine Mac', 'other Mac', 'cell:cell-1']);
+      rig.db.kv(`${CELL}cell-1`, JSON.stringify({ id: 'cell-1', state: 'up', url: 'https://cell-1.example.invalid', startedAt: 1, upAt: 1, idleSince: null, run: 'T-1#1' }));
+      if (place) rig.db.kv(`${PLACE}T-1#1`, place); else rig.db.kvDelete(`${PLACE}T-1#1`);
+      rig.wait(5);
+      const out = await rig.go();
+      assert.equal(out.status, 'done', machine);
+      const [t, ...rest] = rig.db.triesOf('T-1#1');
+      assert.equal(rest.length, 0, `${machine}: one send is one try`);
+      assert.deepEqual([t.machine, t.step, t.n, t.ticket, t.ended, t.reach], [machine, 's1', 1, 'T-1', 'done', null]);
+      assert.equal(t.sheet, `h-${machine.replace(/\W/g, '')}`, `${machine}: the sheet hash the engine kept for it`);
+      assert.deepEqual(t.needs, [], 'the needs of the step, as needsOf names them: none for a plain ticket');
+      assert.ok(t.start > 0 && t.end >= t.start, `${machine}: start and end`);
+      assert.match(t.inputs, /^[0-9a-f]{16}$/);
+      assert.equal(rig.db.run('T-1#1').machine, machine);
+      assert.equal(rig.db.kv(`${PLACE}T-1#1`), place, `${machine}: the slot is the same as before`);
+    } finally { rig.done(); }
+  }
+});
+
+test('a try ends lacked only for what its machine lacks: a blocked needs-engine answer is lacked for the ticket; a cancel, a restart and an account limit are not', async () => {
+  const ends = {};
+  const w = world(), needs = agentRig(w, 'needs');
+  try { await needs.go().catch(() => null); ends.needs = needs.db.triesOf('T-1#1').at(-1); } finally { needs.done(); }
+  const w2 = world(), cancelled = agentRig(w2, 'hang');
+  try {
+    const stop = new AbortController();
+    const going = cancelled.agent.run({ db: cancelled.db, run: 'T-1#1', step: { id: 's1' }, ticket: cancelled.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
+    assert.ok(await until(() => w2.said().some(l => l.startsWith('run '))));
+    assert.equal(cancelled.db.triesOf('T-1#1').at(-1).ended, null, 'open while the call runs');
+    // An engine restart closes the open try.
+    assert.equal(cancelled.db.triesRestart(), 1);
+    ends.restart = cancelled.db.triesOf('T-1#1').at(-1);
+    stop.abort(); await going;
+    assert.equal(cancelled.db.triesOf('T-1#1').at(-1).ended, 'restart', 'the first end stands');
+  } finally { cancelled.done(); }
+  const w3 = world(), stopped = agentRig(w3, 'hang');
+  try {
+    const stop = new AbortController();
+    const going = stopped.agent.run({ db: stopped.db, run: 'T-1#1', step: { id: 's1' }, ticket: stopped.db.ticket('T-1'), outputs: {}, signal: stop.signal }).catch(e => e);
+    assert.ok(await until(() => w3.said().some(l => l.startsWith('run '))));
+    stop.abort(); await going;
+    ends.cancel = stopped.db.triesOf('T-1#1').at(-1);
+  } finally { stopped.done(); }
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-2', source: 'test', job: 'build', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-2#1', ticket: 'T-2', job: 'build', lane: 'x', owner: 'me' }));
+  const limit = cliAgent({ run: async () => { throw Object.assign(new Error('Claude usage limit reached'), { kind: 'transient' }); }, output: 'text' });
+  await limit.run({ db, run: 'T-2#1', step: { id: 's1' }, ticket: db.ticket('T-2'), outputs: {} }).catch(() => null);
+  ends.limit = db.triesOf('T-2#1').at(-1);
+  assert.deepEqual([ends.needs.ended, ends.needs.reach, ends.needs.machine], ['lacked', 'ticket', 'other Mac']);
+  assert.deepEqual([ends.cancel.ended, ends.restart.ended, ends.limit.ended], ['cancelled', 'restart', 'failed']);
+  for (const k of ['cancel', 'restart', 'limit']) assert.equal(ends[k].reach, null, k);
+});
+
+test('a try cannot be written with a slot kind for a machine, a reach with no lack, or a lack with no reach', () => {
+  const db = open(':memory:');
+  const base = { run: 'R#1', step: 's', ticket: 'T', needs: { repo: 'r' } };
+  assert.throws(() => db.tryOpen({ ...base, machine: 'railway' }), /constraint/i);
+  assert.throws(() => db.tryOpen({ ...base, machine: 'cell:' }), /constraint/i);
+  const id = db.tryOpen({ ...base, machine: 'engine Mac' });
+  assert.throws(() => db.tryEnd(id, 'asleep'), /constraint/i);
+  assert.throws(() => db.tryEnd(id, 'lacked', 'why', null), /constraint/i);
+  assert.equal(db.tryEnd(id, 'done', 'x', 'run'), true, 'a reach given to a done end is dropped');
+  assert.equal(db.triesOf('R#1')[0].reach, null);
+});
+
+test('the place and goes rows of live runs move into the run row, the rows of ended runs go, and a start that stops halfway copies again to the same result', async () => {
+  const { DatabaseSync } = await import('node:sqlite');
+  const file = join(tmp(), 'board.db');
+  const first = open(file);
+  for (const id of ['A', 'B', 'C', 'D']) { first.upsertTicket({ id, source: 'test', job: 'build', title: id }); assert.ok(first.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', owner: 'me' })); }
+  first.moveRun('D#1', ['running'], 'cancelled');
+  first.close();
+  // The rows of the old shape: each in the intake table, the new columns gone.
+  const raw = new DatabaseSync(file);
+  raw.exec('ALTER TABLE runs DROP COLUMN slot; ALTER TABLE runs DROP COLUMN machine; DROP TABLE tries');
+  const put = (n, v) => raw.prepare('INSERT INTO intake (name,value) VALUES (?,?)').run(n, v);
+  put('place:A#1', 'remote'); put('place:B#1', 'burst:cell-1'); put('cell:goes:C#1', '1700000000000'); put('place:D#1', 'remote'); put('cell:goes:D#1', '1'); put('place:GONE#1', 'remote');
+  raw.close();
+  for (let i = 0; i < 2; i++) {
+    const db = open(file);
+    assert.equal(db.kv('place:A#1'), 'remote', 'a live run keeps its slot');
+    assert.equal(db.kv('place:B#1'), 'burst:cell-1');
+    assert.equal(db.kv('cell:goes:C#1'), '1');
+    assert.equal(db.kv('place:C#1'), null, 'a run that goes on and has no place is local');
+    assert.equal(db.run('C#1').slot, 'local+goes');
+    assert.equal(db.run('D#1').slot, null, 'an ended run keeps no slot');
+    assert.deepEqual(db.kvKeys('place:'), ['place:A#1', 'place:B#1']);
+    assert.deepEqual(db.kvKeys('cell:goes:'), ['cell:goes:C#1']);
+    assert.equal(db.slotRowsLeft(), 0, 'no row is left in the intake table');
+    db.close(); // the second open finds the shape whole and changes nothing
+  }
+  const db = open(file);
+  assert.equal(db.kvDelete('place:A#1'), true);
+  assert.equal(db.run('A#1').slot, null);
+  assert.equal(db.kvDelete('place:A#1'), false);
+  db.close();
+});
+
+test('slots check --unnamed counts a step sent with no named try, a try of an unknown machine, an open try of a dead run, and a missing send', async () => {
+  const { checkUnnamed } = await import('../src/tries.mjs');
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  assert.equal(checkUnnamed(db), 1, 'no agent step was sent in the last 24 hours');
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('T-1#1', 's1', { prompt: 'p' });
+  assert.equal(checkUnnamed(db), 1, 'a prompt was stored and no try names the machine and the sheet');
+  sheetsFor(db, ['engine Mac']);
+  const id = db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
+  assert.equal(checkUnnamed(db), 0, 'the step has a named try');
+  db.tryEnd(id, 'done');
+  assert.equal(checkUnnamed(db), 0);
+  db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'cell:gone', sheet: 'h-x' });
+  assert.equal(checkUnnamed(db), 1, 'a try of a cell the engine does not know, with a sheet it did not keep: counted once');
+  assert.equal(checkUnnamed(db, { cells: [{ id: 'gone' }] }), 1, 'the unkept sheet still counts');
+  db.moveRun('T-1#1', ['running'], 'cancelled');
+  assert.equal(checkUnnamed(db), 2, 'an open try of an ended run');
+  db.triesRestart();
+  assert.equal(checkUnnamed(db), 1);
+  t += 25 * 3_600_000;
+  assert.equal(checkUnnamed(db), 1, 'a day later no step was sent in the last 24 hours');
+});
+
+test('slots check --unnamed counts no try of a cell that is gone while the engine keeps its sheet', async () => {
+  const { checkUnnamed } = await import('../src/tries.mjs');
+  const db = open(':memory:', { now: () => 1e12 });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('T-1#1', 's1', { prompt: 'p' });
+  sheetsFor(db, ['cell:old']);
+  db.tryEnd(db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'cell:old', sheet: 'h-cellold' }), 'done');
+  assert.equal(checkUnnamed(db, { cells: [] }), 0, 'the cell is gone from the list of live cells; its sheet is kept');
+});
+
+test('slots check --unnamed does not count a step sent before the first try was written', async () => {
+  const { checkUnnamed } = await import('../src/tries.mjs');
+  let t = 1e12;
+  const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'x' });
+  assert.ok(db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' }));
+  db.recordInputs('T-1#1', 'old', { prompt: 'p' });
+  t += 3_600_000; // the release: tries are written from here
+  sheetsFor(db, ['engine Mac']);
+  db.recordInputs('T-1#1', 'first', { prompt: 'p' });
+  db.tryOpen({ run: 'T-1#1', step: 'first', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
+  t += 1000;
+  db.recordInputs('T-1#1', 'new', { prompt: 'p' });
+  assert.equal(checkUnnamed(db), 1, 'a step sent after the first try with no try counts');
+  db.tryOpen({ run: 'T-1#1', step: 'new', ticket: 'T-1', machine: 'engine Mac', sheet: 'h-engineMac' });
+  assert.equal(checkUnnamed(db), 0, 'the step sent before the first try is not counted');
+});
+
+test('a refusal of the one question stops both the start pass and the step send: nothing is sent to the machine that lacked', async () => {
+  const { mayTake } = await import('../src/may-host.mjs');
+  const { inputsHash } = await import('../src/tries.mjs'), { hashOf } = await import('../src/sheets.mjs');
+  const w = world(), rig = agentRig(w, 'ok');
+  try {
+    sheetsFor(rig.db, ['engine Mac', 'other Mac']);
+    const ticket = rig.db.ticket('T-1'), remote = { cmd: w.cmd, slots: 1, repos: ['r'], timeoutMin: 90, home: 'r', has: { here: [], other: [], cells: [] } };
+    assert.equal(mayTake(rig.db, 'other Mac', ticket, remote), true, 'before the refusal the start pass may take it');
+    const id = rig.db.tryOpen({ run: 'T-1#1', step: 's1', ticket: 'T-1', machine: 'other Mac', sheet: hashOf(JSON.parse(rig.db.sheetRows().find(r => r.machine === 'other Mac').body)), needs: [], inputs: inputsHash(rig.db, ticket) });
+    rig.db.tryEnd(id, 'lacked', 'it needs the engine', 'ticket');
+    assert.equal(mayTake(rig.db, 'other Mac', ticket, remote), false, 'the start pass refuses');
+    const out = await rig.go().catch(e => e);
+    assert.deepEqual(w.said().filter(l => l.startsWith('run ')), [], 'the step send sent nothing to the other Mac');
+    assert.ok(out, 'the step ended here or waited, never there');
+  } finally { rig.done(); }
 });

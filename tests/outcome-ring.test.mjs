@@ -1,4 +1,4 @@
-// A link that would make two outcomes wait on each other is refused (owner, 2026-12-18): links are between tickets, and the wait
+// A link that would make two outcomes wait on each other is refused: links are between tickets, and the wait
 // holds whole outcomes. The shape: outcome O-1 is blocked by outcome O-2, and a ticket under O-2 is linked to wait on a ticket
 // under O-1. No ticket link rings, yet nothing on either side can finish.
 import { test } from 'node:test';

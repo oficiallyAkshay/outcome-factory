@@ -34,17 +34,19 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
-export const STAYS = 'here'; // place:<run id> = STAYS: the run stays on this machine for the rest of its steps, in a local cell (./cells.mjs stayHere)
-export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = why the run stays here (./cells.mjs stayHere); the card shows it
+export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
 export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
+// The job receiver of this machine (remoteSlots.receiver, cell/mac.mjs): a step of a run in a local slot goes to it instead of being
+// started by the engine. The slot stays a local one: nothing here places a run.
+export const RECEIVER = 'receiver'; // the name of its jobs in the records of a stop and of a job with no answer (./cli.mjs runnerOf)
+export const DIRECT = 'direct:'; // direct:<run id> = why the later steps of the run are started by the engine itself: a job of it failed there
+export const RECEIVER_DOWN = 'receiver:down'; // until this time (ms) no step goes to it: it did not take the last job
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
-export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: an old hold, written by earlier versions only (./here.mjs)
-export const HERE = 'here:'; // here:<ticket id> = why the other machine could not run its step: an old hold, written by earlier versions only (./here.mjs)
 export const NOT_TAKEN = new Set([2, 3, 10]); // the command's exit codes for a job that never started: a call it does not accept, no room, a refusal
 // The job service there answered the job itself with a refusal (a repository it does not hold, a prompt too large): the job never
 // started, and the same job is refused again, so it is a refused call (as exit 2), though the command exits 1 (live, 2026-12-22).
@@ -91,7 +93,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
 }
 
 // Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
@@ -108,7 +110,7 @@ export function reachOf(far, repos, burst) {
 // The command and environment of a call to a burst cell (--host, or about a job sent there): burst.cmd (src/burst.mjs), else the
 // remote command; burst.railway.cellToken is read from the vault, or from the macOS login Keychain ({ keychain }), held in this process, masked, and given to the command only, as
 // CELL_TOKEN. A cell keeps the command its jobs were sent with, across a change of the settings either way: ref is what the cell runs, a
-// cell version (a number: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
+// cell version (2 or 5.2.0: cell/client.mjs) or a commit (it was built by an upload: the remote command, as before). With neither set this is the remote command with the engine's environment. own: burst's command is in use.
 const CELL_TOKENS = new WeakMap(); // by the burst settings, which every agent of the engine shares
 async function keychainToken({ service, account }, run) {
   // A failed read gives its command's words only, never its output.
@@ -124,7 +126,7 @@ export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
   return async (far, ref_ = null) => {
     set ??= burst ? burstOf(burst, 0) : {}; // 0: a past endsAt never stops a call about a job
     const ref = set.railway?.cellToken;
-    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
+    const kind = burst?.cmd != null || ref_ == null ? null : /^\d+(\.\d+\.\d+)?$/.test(ref_) ? 'image' : 'upload'; // a burst.cmd of the owner's own serves every cell
     if (kind === 'upload' || (!set.cmd && !ref)) return { cmd: far.cmd, env: process.env, own: false };
     let token = ref && CELL_TOKENS.get(burst);
     if (ref && !token) CELL_TOKENS.set(burst, token = ref.keychain ? await keychainToken(ref.keychain, keychainRun) : await guardedReader([{ env: 'CELL_TOKEN', ...ref }], vaults, reader)(ref));
@@ -155,7 +157,8 @@ export function needsNote(far, place) {
   if (place === 'here' && !more.length) return '';
   return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
     'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
-    'Use a name from the list when one fits. Else give a short new name, such as "board-data" (live data of the board), "desktop-app" (an app to build or open) or "long-run" (more time than the limit). ' +
+    'Use a name from the list when one fits. Else give a short new name, such as "desktop-app" (an app to build or open), "long-run" (more time than the limit) or "more-cores". ' +
+    'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
     'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
 }
 
@@ -220,8 +223,8 @@ export async function dropUnfinished(git, dir, from, { remote = 'origin', branch
   await g('reset', '-q', to);
   return { tip: to, edits: await g('rev-parse', `${to}^{tree}`) !== await g('rev-parse', `${tip}^{tree}`), now: id => map.get(id) ?? id };
 }
-export const PUSH_WORK = branch => `git fetch origin ${branch} && git rebase origin/${branch} && git push origin HEAD:${branch}`;
-export const remoteNote = (branch, minutes = 0, needs = needsNote(null, 'other')) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command puts your commits on top of it. Never force a push and never drop a commit the branch holds. When the rebase conflicts, run \`git rebase --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}\n${needs}${picturesNote(branch)}`;
+export const PUSH_WORK = branch => `git fetch origin ${branch} && git merge --no-edit origin/${branch} && git push origin HEAD:${branch}`;
+export const remoteNote = (branch, minutes = 0, needs = needsNote(null, 'other')) => `\nYou run on another machine, in a fresh checkout of the branch ${branch}. Commit your work and push it with \`${PUSH_WORK(branch)}\` before you write the RESULT line: work that is not pushed is lost. The branch may have moved while you worked: that command merges it into your work. Never force a push and never drop a commit the branch holds. When that merge conflicts, run \`git merge --abort\` and end with status "failed" and "conflict": the conflicting files, the branch and both commits (yours and the branch's). A file outside the repository does not come back. Put the full id of your last commit in the RESULT line as "commit", or "commit": null when you made no commit. A push that is refused says why: fix that and push again; if you cannot, end failed with the reason.${limitNote(branch, minutes)}\n${needs}${picturesNote(branch)}`;
 
 // The same for a run with no repository of its own: it works there in a checkout of the home repository and pushes nothing.
 // What a build reads when the engine sends its step there again: its earlier job ended done with no "commit" field and the branch
@@ -240,7 +243,7 @@ export const COMES_HOME = path => PICTURE.test(path) || String(path).startsWith(
 export const PICTURES_MARK = 'of: pictures';
 export const PICTURES_PUSH = branch => `git add -f -- <the paths> && git commit -q -m "${PICTURES_MARK}" && git push origin HEAD:${branch}`;
 export const picturesNote = branch => `Pictures and reports: each picture your RESULT names (a screenshot, the picture of a choice or a finding) and each report it names (a file of .report/) is a file in your checkout, its path relative to the checkout's top folder. Never commit it with your work. ` +
-  `After your work is pushed and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
+  `After your work is pushed (when you land it in this step: only after the pull request says MERGED, so it never holds them) and before you write the RESULT line, commit all of them at once and push them, from the top folder, with this command (<the paths> is the list of their paths): \`${PICTURES_PUSH(branch)}\`. ` +
   `The engine takes that commit off the branch again. Your RESULT's "commit" is still the last commit of your work, before the pictures. A picture or a report that is not pushed this way does not come back.\n`;
 
 // The pictures commit at `tip` of the fetched branch, or null when `tip` is no such commit: one parent, the message PICTURES_MARK,

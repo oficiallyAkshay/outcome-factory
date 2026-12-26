@@ -320,3 +320,35 @@ test('a cell Railway lists for under 15 minutes after its stop raises neither th
     assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed after 15 minutes: a leak');
   } finally { await s.close(); }
 });
+
+test('a cell marked dead by the job path has its grace counted from its first stop, not from the epoch', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s, w.now);
+    await started(w, p, 1);
+    s.keep = true;
+    const c = burstCells(w.db)[0];
+    w.db.kv(`burst:cell:${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' })); // as adapters/agent/cells.mjs writes it: no stopAt
+    w.db.kv(WANT, 1);
+    for (let i = 0; i < 10; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.deepEqual(w.db.alarms().filter(a => a.key.startsWith('burst:')).map(a => a.key), [], 'lag after a dead mark raises no alarm within 15 minutes');
+    for (let i = 0; i < 12; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed after 15 minutes: a leak');
+  } finally { await s.close(); }
+});
+
+test('a cell whose stop was held back for an hour gets its 15 minutes of lag counted from the stop Railway answered', async () => {
+  const s = await standIn();
+  try {
+    const w = world({ idleMinutes: 5 }), p = provider(s, w.now);
+    await started(w, p, 1);
+    s.keep = true;
+    const c = burstCells(w.db)[0];
+    w.db.kv(`burst:cell:${c.id}`, JSON.stringify({ ...c, state: 'stopping', why: 'the burst is closed', tries: 0, nextAt: w.db.now(), stopAt: w.db.now() - 60 * MIN })); // marked an hour ago, its stop held back since
+    w.db.kv(WANT, 1);
+    for (let i = 0; i < 10; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.deepEqual(w.db.alarms().filter(a => a.key.startsWith('burst:')).map(a => a.key), [], 'lag after the first answered stop raises no alarm within 15 minutes');
+    for (let i = 0; i < 12; i++) { w.tick(MIN); await p.tick(w.db, w.burst); }
+    assert.ok(w.db.alarms().some(a => a.key.startsWith('burst:leak:')), 'still listed 15 minutes after that stop: a leak');
+  } finally { await s.close(); }
+});

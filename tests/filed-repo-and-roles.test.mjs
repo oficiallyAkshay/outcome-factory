@@ -63,7 +63,7 @@ test('Linear create writes the role record link for a ticket filed with roles', 
   assert.equal(a.title, 'Role: owner-review');
 });
 
-// No filed ticket lacks a repository (owner, 2026-12-10): under an outcome with no label of its own, a ticket takes its "Repository:"
+// No filed ticket lacks a repository: under an outcome with no label of its own, a ticket takes its "Repository:"
 // line, else the one the tickets serving its Done-when line share, else the one the tickets beside it share.
 test('a ticket filed under an outcome with no repo takes its Repository line, its Done-when line\'s tickets, else the tickets beside it', async () => {
   const { db, tracker, seen } = world(null);

@@ -104,7 +104,7 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
   try {
     const s = await (await fetch(`${base}/api/stats`)).json();
     assert.deepEqual(s.slots, { used: 1, total: 2, burst: { used: 0, total: 0 } });
-    assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }]);
+    assert.deepEqual(s.lanes, [{ id: 'main', name: 'Main', used: 1, slots: 2 }]);
     assert.equal((await (await fetch(`${base}/api/lanes`)).json()).lanes[0].used, 1);
   } finally { srv.close(); }
 });
@@ -120,7 +120,7 @@ test('stats give stage counts, slots per lane, and claim-to-done times', async (
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
   assert.deepEqual(s.stages, { done: 2, running: 1 }); // C has a live run, so it is running
-  assert.deepEqual(s.lanes, [{ id: 'main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
+  assert.deepEqual(s.lanes, [{ id: 'main', name: 'Main', used: 1, slots: 2 }, { id: 'audits', used: 0, slots: 1 }]);
   assert.deepEqual(s.slots, { used: 1, total: 3, burst: { used: 0, total: 0 } }); // no burst block: Railway has no slots
   assert.deepEqual(s.claim_to_done.last5.ms, [100, 90, 80, 70, 60]);
   assert.equal(s.claim_to_done.last5.avg_ms, 80);
@@ -273,7 +273,7 @@ test('GET /api/lanes gives the key, each lane and pool, its slots and how many r
   const { srv, base } = await serve(db, LANES);
   try {
     assert.deepEqual(await (await fetch(`${base}/api/lanes`)).json(), { key: 'repo', total: 4, cap: 4, heat: { machines: [], slots: { local: { settings: 4, total: 4 } } },
-      lanes: [{ id: 'web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
+      lanes: [{ id: 'web', name: 'Web', values: ['web-app'], slots: 2, used: 1, mode: 'live' }, { id: 'rest', name: 'Rest', values: [], slots: 1, used: 0, mode: 'live', catchAll: true }],
       pools: [{ id: 'checks', jobs: ['review'], slots: 1, used: 0, mode: 'live' }] });
   } finally { srv.close(); }
 });

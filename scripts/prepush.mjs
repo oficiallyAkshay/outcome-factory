@@ -1,32 +1,12 @@
-// The quick pre-push check: the leak scan, the pull request's kind, then only the tests that touch what this branch changed.
-// Each runs the gate's own code, so it fails with the message the gate gives.
+// The quick pre-push check, a few seconds: the leak scan, the pull request's kind, and whether each changed code file parses.
+// It runs no test: CI runs them all. The scan and the kind run the gate's own code, so they fail with its message.
 // Install once: git config core.hooksPath scripts/hooks   (or run `npm run prepush` by hand).
 // Changed = files that differ from the merge base with origin/main, plus uncommitted and untracked files.
 // The kind is read from PR_BODY, else from the branch's open pull request (gh); with neither, it is checked when the body exists.
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { kindFault } from './pr-kind.mjs';
-import { runTests } from './test.mjs';
-
-const CODE = /^(src|adapters|bin)\/.+\.mjs$/;
-const ENGINE = /^(src|adapters|bin|template|schemas)\/|^package\.json$/;
-// A test that reads the whole tree, not one module: the docs it checks against the schema and the code can move with any change.
-const WHOLE = ['tests/doc-facts.test.mjs'];
-
-// Which test files to run for a list of changed paths.
-// A changed test runs itself; a changed module runs every test that names it;
-// a changed engine file that no test names is left to CI, which runs everything; any change runs the tests that read the whole tree.
-export function pickTests(changed, testFiles, read) {
-  const picked = new Set(changed.length ? WHOLE : []);
-  for (const f of changed) {
-    if (testFiles.includes(f)) { picked.add(f); continue; }
-    if (!ENGINE.test(f)) continue;
-    const users = CODE.test(f) ? testFiles.filter(t => read(t).includes(f)) : [];
-    users.forEach(t => picked.add(t));
-  }
-  return testFiles.filter(t => picked.has(t));
-}
 
 const git = (...a) => { try { return execFileSync('git', a, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); } catch { return ''; } };
 
@@ -49,11 +29,9 @@ async function main() {
   const fault = body === null ? null : kindFault(body);
   if (fault) { console.error(`prepush: ${fault}`); process.exit(1); }
   if (body === null) console.log('prepush: no pull request body yet, so its kind is not checked (set PR_BODY to check it)');
-  const testFiles = readdirSync('tests').filter(f => f.endsWith('.test.mjs')).map(f => `tests/${f}`).sort();
-  const picked = pickTests(changedFiles(), testFiles, f => readFileSync(f, 'utf8'));
-  if (!picked.length) { console.log('prepush: no engine change, no tests to run'); return; }
-  console.log(`prepush: ${picked.length} of ${testFiles.length} test files`);
-  process.exit(await runTests(picked));
+  const broken = changedFiles().filter(f => /\.m?js$/.test(f) && existsSync(f)).filter(f => run(['--check', f]));
+  if (broken.length) { console.error(`prepush: these files do not parse: ${broken.join(', ')}`); process.exit(1); }
+  console.log('prepush: passed; CI runs the tests');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

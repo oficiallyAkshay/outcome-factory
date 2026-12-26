@@ -1,0 +1,1 @@
+A finished change waits for its checks without a slot. The agent ends its turn, and the engine starts it again in the same session when GitHub says that the checks ended. The agent then merges, before any new work starts. With no message for 15 minutes, the engine reads the pull request once.
