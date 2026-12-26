@@ -34,7 +34,7 @@ import { modeOf, layoutOf, byLabel, STREAM } from '../src/lanes.mjs';
 import { scheduler, pullSeconds } from '../src/scheduler.mjs';
 import { pace as joinPasses } from '../src/pace.mjs';
 import { FULL_MS } from '../src/pass-gate.mjs';
-import { githubPoll } from '../src/github-poll.mjs';
+import { githubPoll, watched } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
 import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
@@ -43,7 +43,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
+import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -67,6 +67,8 @@ import { reportsNow } from '../src/posthog-watch.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
 import { tracker } from '../src/drain.mjs';
 import { register, secrets } from '../src/webhooks.mjs';
+import { hookHealth } from '../src/hook-health.mjs';
+import { hookDoor } from '../src/hook-door.mjs';
 import { readMemory, formatMemory } from '../src/memory.mjs';
 import { reading, append as logMemory, mark as markMemory, readLog, logFile, windowMax, overheadMax, EVERY_MS as MEMORY_EVERY_MS } from '../src/memory-log.mjs';
 import { trialGuard, trialFile } from '../src/trial.mjs';
@@ -144,9 +146,10 @@ async function bootOne(cfg, check) {
     watcher: { dir: dirname(resolve(cfg.db)), on: () => trialGuard({ file: trialFile(cfg.db), root }).active('watcher') },
     remoteMeter: () => b.machine.remote(), // the other machine's meter, shared with GET /api/meters (remoteSlots.guard)
     awake: platform.awake, log: m => console.log(new Date().toISOString(), m) });
-  const hooks = secrets(cfg); // webhook secrets from `webhooks register`; set, the tracker pull is a slow fallback
+  const hooks = secrets(cfg); // webhook secrets from `webhooks register`; with the tracker's set, its pull is a slow fallback
+  if (hooks?.github) adapters.heard = hookHealth(db, { log: m => console.log(new Date().toISOString(), m) }); // what GitHub's messages tell the merge look and the poll
   const machine = createMeters({ config: cfg.meters, guard: cfg.guard, base: dirname(resolve(o.config)) }); // one meter reader for the API and the controller
-  b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks, repos, setRepos, lend, kernel, machine };
+  b = { cfg, pinned: cfg, booted: cfg, code, waits, db, adapters, rules, ctl, proc, hooks, hooked: !!hooks?.linear, repos, setRepos, lend, kernel, machine };
   restartNeeded(db, []); // a start applies every key
   moveLists(db, cfg);
   // A board ticket that is not in the connected tracker is filed there now, and its copy closed (src/off-tracker.mjs).
@@ -443,10 +446,12 @@ const commands = {
     if (managed) { const why = linkCommand(managed); if (why) { console.log(new Date().toISOString(), `command: ${why}`); fault(b.db, 'command', why); } else healed(b.db, 'command'); }
     const port = b.cfg.port;
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
+    const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
+      names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
     const api = createApi(b.db, { token, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
-      hooks: { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...b.hooks }, limits: b.cfg.apiLimits,
+      hooks: hookOpts, limits: b.cfg.apiLimits,
       updates: { status: () => updateStatus(), run: () => updateNow(), setAuto: on => (autoSwitch = on), notes: () => notesNow(), picture: (tag, name) => notePicture(tag, name), restart: () => restartOnce(VERSION) } });
     b.gate = () => api.changed();
     b.adapters.door = api.door;
@@ -560,8 +565,16 @@ const commands = {
     const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
-    // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub (no webhook reaches this machine).
-    const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), kernel: b.kernel });
+    // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
+    const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), kernel: b.kernel,
+      health: b.adapters.heard ?? null, backupMs: (b.cfg.webhooks?.fallbackMinutes ?? SCHEMAS.config.properties.webhooks.properties.fallbackMinutes.default) * 60_000 });
+    // The door GitHub's messages come in by, on a port of its own (webhooks.port), so its public address reaches nothing else.
+    if (b.cfg.webhooks?.port && b.hooks?.github) {
+      const door = hookDoor(createHooks(b.db, hookOpts));
+      door.on('error', e => fault(b.db, 'webhook-door', e));
+      door.listen(b.cfg.webhooks.port, '127.0.0.1', () => healed(b.db, 'webhook-door'));
+      door.unref();
+    }
     // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
     const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, kernel: b.kernel, limiter: writeLimiter(b.db), log: m => console.log(new Date().toISOString(), m) });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {

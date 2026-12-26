@@ -1544,9 +1544,13 @@ export function createController(db0, cfg) {
   const mergeHold = held => held?.output?.until?.kind === 'event' && !!held.output.until.events?.includes('pr.merged') && !held.output.kind
     && MERGE_ON.includes(held.output.said?.on) && Number.isInteger(held.output.said?.pr);
   const mergeLooked = held => mergeHold(held) && !!(adapters.githubFor || adapters.github?.prStates);
-  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_DISAGREE = 'mlook:disagree:', MERGE_LOOK_MS = 30_000, SAFETY_MS = 60 * 60_000;
+  const MERGE_SIG = 'mlook:sig:', MERGE_WAKE = 'mlook:wake:', MERGE_DISAGREE = 'mlook:disagree:', MERGE_LOOK_MS = 30_000, TOLD_LOOK_MS = 5 * 60_000, SAFETY_MS = 60 * 60_000;
   const FLAGS = ['closed', 'conflict', 'failed', 'clash'];
   const lookedAt = new Map(), limitedUntil = new Map(), redAt = new Map();
+  const again = new Set(); // the repositories a message started the last look of: GitHub's list may be older than its message, so one more look follows
+  const asking = new Set(); // the repositories whose messages are asked for now (src/hook-health.mjs)
+  // The part of a kept answer that GitHub tells by a message: open or closed, head, armed, the runs. A conflict is worked out here.
+  const hostPart = kept => { try { const [sig] = JSON.parse(kept); try { return JSON.stringify(JSON.parse(sig).slice(0, 4)); } catch { return sig; } } catch { return kept; } };
   let lookNext = null; // when the next look of a repository falls due (nextDue)
   const wakeMerge = id => { if (db.kv(`${MERGE_WAKE}${id}`) === null) db.kv(`${MERGE_WAKE}${id}`, '1'); };
   // The runs in a merge wait, by repository: the key is the hub's slug.
@@ -1579,18 +1583,20 @@ export function createController(db0, cfg) {
   }
   // What one repository's read says, against the last answers: a run whose own pull request changed is marked to start. A first answer
   // counts as a change, as the run's own read may be older. One that waits for the turn starts only for a state that sends it away.
-  function applyLook(key, asked, list) {
+  // unheard: no message told of a change since this time (the look before), so a change found now had none.
+  function applyLook(key, asked, list, unheard = null) {
     const group = mergeWaits().get(key);
     if (!group) return;
     const got = new Map(list.map(p => [p.number, p])), closed = new Set();
-    let disagree = 0; // waiting runs whose wait says checks while the read says failed, and no change woke them
+    let disagree = 0, silent = null; // waiting runs whose wait says checks while the read says failed, and no change woke them
     for (const { id, n, on, at } of group.runs) {
       if (!asked.has(n)) continue; // it began to wait while this read ran: the next one reads it
       const p = got.get(n);
       if (!p) continue; // it could not be read: no change
       const sig = p.signature ?? 'unread', flags = FLAGS.filter(f => p[f] || (f === 'closed' && sig === 'closed'));
       if (flags.includes('closed')) closed.add(id);
-      const now = JSON.stringify([sig, flags]);
+      const now = JSON.stringify([sig, flags]), was = db.kv(`${MERGE_SIG}${id}`);
+      if (was !== null && hostPart(was) !== hostPart(now)) silent ??= `a change of pull request #${n}`;
       if (db.kv(`${MERGE_SIG}${id}`) === now) { if (flags.includes('failed') && on === 'checks') {
         // The stored wait says checks, the read says failed, and the change is already marked seen: a reaction that did not store its
         // new state. The run is woken again (not within a look of its own last change, which the checks may still be catching up with).
@@ -1605,7 +1611,10 @@ export function createController(db0, cfg) {
     if (db.kv(`${MERGE_DISAGREE}${group.hub.slug}`) !== String(disagree)) db.kv(`${MERGE_DISAGREE}${group.hub.slug}`, String(disagree));
     // A moved main changes no pull request's signature, yet may leave a green one behind: the holder of the turn reads, else one green one.
     // The one that just merged or closed is woken by its own change and brings nothing up to date: another is picked.
-    if (!noteMain(db, group.hub.slug, list.find(p => p.main)?.main)) return;
+    const moved = noteMain(db, group.hub.slug, list.find(p => p.main)?.main);
+    if (moved) silent ??= 'a new commit on main';
+    if (silent && unheard !== null) adapters.heard?.suspect(key, silent, unheard);
+    if (!moved) return;
     const may = mayStart();
     for (const xs of Map.groupBy(group.runs, x => x.ticket.repo ?? '').values()) {
       const open = xs.filter(x => !closed.has(x.id) && may(x.id)), holder = turnHolder(db, xs[0].ticket);
@@ -1613,23 +1622,41 @@ export function createController(db0, cfg) {
       if (one) wakeMerge(one.id);
     }
   }
+  // A look at main takes what was told of it, and gives it back when it read nothing.
+  function lookRed(key, hub) {
+    const heard = adapters.heard, told = heard?.toldMain(key);
+    heard?.takeMain(key);
+    beside(`merge-red:${key}`, async () => { try { await lookMain(mainCtx(hub, {})); } catch (e) { if (told) heard.giveBackMain(key); log(`main of ${hub?.slug}: ${e.message ?? e}`); } });
+  }
   // One read for each repository of all its waiting pull requests, beside the tick, then what the database alone says (the turn, the
   // red main). Only a run it marks starts. A look that finds nothing writes nothing and sends nothing.
   function mergeLookTick() {
     lookNext = null;
     const soon = at => { lookNext = Math.min(lookNext ?? Infinity, at); };
     let may;
-    for (const [key, { hub, runs }] of mergeWaits()) {
+    // With GitHub's messages coming in (src/hook-health.mjs), a message starts the look and the timed one is a slow backup. Two looks are
+    // never closer than MERGE_LOOK_MS, so many messages cost no more than the timer did.
+    const heard = adapters.heard, groups = mergeWaits();
+    for (const key of asking) if (!groups.has(key)) { heard?.wants(key, []); asking.delete(key); }
+    for (const [key, { hub, runs }] of groups) {
+      if (heard && key) { heard.wants(key, runs.map(x => x.n)); asking.add(key); }
+      const live = !!key && !!heard?.live(key), mainGap = live && !heard.toldMain(key) ? TOLD_LOOK_MS : 0;
       if (hub?.prStates) {
+        // A run with no answer yet is looked at soon: what was told of its pull request before it began to wait was heard by nobody.
+        const fresh = live && runs.some(x => db.kv(`${MERGE_SIG}${x.id}`) === null);
+        const gap = () => (live && !fresh && !again.has(key) && !heard.told(key) ? TOLD_LOOK_MS : MERGE_LOOK_MS);
         // The kept answers of runs that ended go.
         for (const k of db.kvKeys(MERGE_SIG)) if (!['running', 'waiting', 'interrupted'].includes(db.run(k.slice(MERGE_SIG.length))?.state)) db.kvDelete(k);
-        const name = `merge-look:${key}`, due = () => Math.max((lookedAt.get(key) ?? -Infinity) + MERGE_LOOK_MS, limitedUntil.get(key) ?? -Infinity);
+        const name = `merge-look:${key}`, due = () => Math.max((lookedAt.get(key) ?? -Infinity) + gap(), limitedUntil.get(key) ?? -Infinity);
         if (db.now() >= due() && !chores.has(name)) {
+          const before = lookedAt.get(key), told = live && heard.told(key), second = again.delete(key), others = live ? heard.take(key) : [];
+          if (told) again.add(key);
           lookedAt.set(key, db.now());
           beside(name, async () => {
             const asked = runs.map(x => x.n);
-            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked))) ?? []); }
+            try { applyLook(key, new Set(asked), (await bound(hub.prStates(asked, { others }))) ?? [], live && !told && !second && before !== undefined ? before : null); }
             catch (e) {
+              if (told) heard.giveBack(key, others);
               if (e?.retryAt > db.now()) limitedUntil.set(key, e.retryAt); // a spent limit: no wake, and no look before its reset
               log(`merge look of ${key || 'a repository'} not read: ${e.message ?? e}`);
             }
@@ -1641,12 +1668,12 @@ export function createController(db0, cfg) {
       const held = runs.filter(x => x.red), red = held.length > 0 && !!redWhy(db, hub?.slug);
       if (!red) for (const x of held) wakeMerge(x.id);
       if (red) {
-        if (db.now() >= (redAt.get(key) ?? -Infinity) + MERGE_LOOK_MS) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
-        soon(redAt.get(key) + MERGE_LOOK_MS);
+        if (db.now() >= (redAt.get(key) ?? -Infinity) + Math.max(mainGap, MERGE_LOOK_MS)) { redAt.set(key, db.now()); lookRed(key, hub); }
+        soon(redAt.get(key) + Math.max(mainGap, MERGE_LOOK_MS));
       } else if (hub?.mainRun && !offRepos(db).includes(String(hub.slug))) {
         // Main may turn red with no event to say so: its tip is looked at again until its own checks have ended, while a merge is armed or waits.
-        const due = () => Math.max(nextMainLook(db, hub.slug), (redAt.get(key) ?? -Infinity) + LOOK_GAP_MS);
-        if (db.now() >= due()) { redAt.set(key, db.now()); beside(`merge-red:${key}`, () => look(hub)); }
+        const due = () => Math.max(nextMainLook(db, hub.slug), (redAt.get(key) ?? -Infinity) + Math.max(mainGap, LOOK_GAP_MS));
+        if (db.now() >= due()) { redAt.set(key, db.now()); lookRed(key, hub); }
         soon(due());
       }
       for (const xs of Map.groupBy(runs, x => x.ticket.repo ?? '').values()) {

@@ -1053,7 +1053,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
-    async prStates(numbers = []) {
+    // others: the numbers a message told of another check for, whose own reads are then made now.
+    async prStates(numbers = [], { others: toldOthers = [] } = {}) {
       if (!numbers.length) return [];
       const open = await openPulls();
       const recent = (await get(`${api}/actions/runs?per_page=100`))?.workflow_runs ?? [];
@@ -1091,7 +1092,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         }
         // Checks that are no Actions run (another app's check runs, commit statuses) are in no list of runs. Their two reads are per
         // head and count whenever an Actions job of the head moves, so they are made at most every 5 minutes, not at each look.
-        if (Date.now() - k.otherAt >= OTHER_CHECKS_MS) {
+        if (Date.now() - k.otherAt >= OTHER_CHECKS_MS || toldOthers.includes(number)) {
           const checks = (await checkRunsAt(head)).filter(c => c.app?.slug !== 'github-actions');
           const statuses = await paged(`${api}/commits/${head}/status?per_page=100`, 'statuses');
           Object.assign(k, {
@@ -1903,18 +1904,47 @@ export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
 const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
 export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
   payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
-export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
+// A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
+const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
+export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
+// The messages the engine asks GitHub for (src/webhooks.mjs). A check run is asked for other apps' checks: an Actions job shows in its run.
+export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'];
+const PR_MOVES = new Set(['auto_merge_disabled', 'auto_merge_enabled', 'closed', 'converted_to_draft', 'edited', 'opened', 'ready_for_review', 'reopened', 'synchronize']);
+// What a message says of the merge waits of its repository (src/hook-health.mjs): look: something a wait reacts to changed; prs: the
+// pull requests it names (none: any may be meant); main: it is about the default branch; others: a check that is no Actions run.
+export function hookTold(kind, body) {
+  const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
+  if (!repo) return null;
+  const say = more => ({ repo, look: true, prs: [], main: false, others: false, ...more }), nums = xs => (xs ?? []).map(p => p.number).filter(Number.isInteger);
+  const quiet = { repo, look: false, prs: [], main: false, others: false };
+  if (kind === 'pull_request') return PR_MOVES.has(body.action) ? say({ prs: [body.pull_request?.number ?? body.number].filter(Number.isInteger) }) : quiet;
+  if (kind === 'push') return base && body.ref === `refs/heads/${base}` ? say({ main: true }) : quiet; // a pull request's own push comes as synchronize
+  if (kind === 'workflow_run') return ['completed', 'requested'].includes(body.action) ? say({ prs: nums(body.workflow_run?.pull_requests), main: !!base && body.workflow_run?.head_branch === base }) : quiet;
+  if (kind === 'check_run') return body.action === 'completed' && body.check_run?.app?.slug !== 'github-actions' ? say({ prs: nums(body.check_run?.pull_requests), others: true }) : quiet;
+  if (kind === 'status') return say({ others: true });
+  return quiet;
+}
+
 export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}) {
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
-    event(body, { headers }) {
-      const kind = headers['x-github-event'], repo = body?.repository?.full_name;
+    told: (body, { headers }) => hookTold(headers['x-github-event'], body),
+    // names: the repositories of the settings (null: any). A message of another one is no event, and one spelled in other letters takes
+    // the settings' spelling, so its event has the key the poll gives it. keeps: whether a finished run that is no ticket's and not of
+    // the default branch is stored (a proof waits for it); every other one only tells of the merge waits (told).
+    event(body, { headers, names = null, keeps = null }) {
+      const kind = headers['x-github-event'], said = body?.repository?.full_name;
+      const repo = names ? names().find(n => n.toLowerCase() === String(said).toLowerCase()) : said;
+      if (!repo) return null;
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) return prEvent(repo, body.pull_request, ticketFor);
-      if (kind === 'workflow_run' && body.action === 'completed') return runEvent(repo, body.workflow_run, ticketFor);
+      if (kind === 'workflow_run' && body.action === 'completed') {
+        const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
+        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;
+      }
       if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;
     },
