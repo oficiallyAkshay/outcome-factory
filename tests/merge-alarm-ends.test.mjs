@@ -17,3 +17,12 @@ test('an old merge alarm goes with its history, so its clear is no recovery for 
   clearOldMergeAlarms(db);
   assert.equal(db.alarmRows().filter(r => r.key === 'merge-stuck:E-1').length, 0);
 });
+
+test('a retired merge alarm that is still in the store files no fix ticket and is dropped by the alarm pass', async () => {
+  const { survey, actOnAlarms } = await import('../src/alarm-fix.mjs');
+  const db = open(':memory:');
+  for (let i = 0; i < 3; i++) db.alarm({ key: 'merge-stuck:E-2', ticket: 'E-2', text: 'pull request 70 has not merged', cause: 'held' });
+  assert.equal(survey(db).groups.length, 0);
+  await actOnAlarms(db, {}, {});
+  assert.equal(db.alarmRows().length, 0);
+});

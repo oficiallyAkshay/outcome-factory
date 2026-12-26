@@ -8,6 +8,7 @@
 
 // A class the failed step stored (src/runner.mjs failStep: classOf keeps only the install's own list, else 'other'): any class but 'other' is his.
 import { ticketOver } from './stage.mjs';
+import { OLD_MERGE_ALARM } from './alarm-classes.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -107,7 +108,6 @@ export function releaseOldLookHolds(db) {
 }
 
 // The alarms of the merges an older engine made: nothing raises or clears them now, so the first tick takes them away.
-const OLD_MERGE_ALARM = /^(?:merge-stuck|rearm|behind|held|disarm|disarmfail|disarmwait):|^engine:config:github-merge-pool$/;
 export function clearOldMergeAlarms(db) {
   // The rows go with their history: a clear would count as a recovery, and three of them file the fix ticket of a cause nothing raises.
   for (const a of db.alarmRows()) if (OLD_MERGE_ALARM.test(a.key)) db.dropAlarms(a.key);
