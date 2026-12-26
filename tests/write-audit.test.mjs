@@ -39,7 +39,7 @@ test('a clean hour clears the alarm; a pass runs once an hour; an unreadable rep
   const f = mk();
   await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
   f.at(EVERY);
-  const bad = await auditWrites({ db: f.db, hubs: [hub([{ type: 'pr', id: 1, at: f.now() - 20 * MIN, mark: 'branch of/z' }])], now: f.now() });
+  const bad = await auditWrites({ db: f.db, hubs: [hub([{ type: 'pr', id: 1, at: f.now() - 40 * MIN, mark: 'branch of/z' }])], now: f.now() });
   assert.equal(bad.bypass.length, 1); assert.equal(alarm(f).count, 1);
   assert.equal(await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() + MIN }), null, 'not yet an hour');
   f.at(EVERY);
@@ -88,11 +88,26 @@ test('a pull request an agent opened on another machine is counted as made away 
   recordPull(f.db, { ticket: 'T-1', repo: 'acme/app', branch: 'of/b-away', number: 21, away: true });
   recordPull(f.db, { ticket: 'T-2', repo: 'acme/app', branch: 'of/b-here', number: 22 });
   const shown = [
-    { type: 'pr', id: 21, at: f.now() - 20 * MIN, mark: 'branch of/b-away' },
-    { type: 'pr', id: 22, at: f.now() - 20 * MIN, mark: 'branch of/b-here' },
-    { type: 'pr', id: 23, at: f.now() - 20 * MIN, mark: 'branch of/b-unknown' },
+    { type: 'pr', id: 21, at: f.now() - 40 * MIN, mark: 'branch of/b-away' },
+    { type: 'pr', id: 22, at: f.now() - 40 * MIN, mark: 'branch of/b-here' },
+    { type: 'pr', id: 23, at: f.now() - 40 * MIN, mark: 'branch of/b-unknown' },
   ];
   const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
   assert.deepEqual(r.bypass.map(w => w.id), [22, 23], 'only a pull request recorded as made away is excused');
   assert.equal(r.away, 1);
+});
+
+test('a pull request with no turn and no record is held while it is young, then excused once its record came', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  const young = { type: 'pr', id: 31, at: f.now() - 10 * MIN, mark: 'branch of/b-late' };
+  const r1 = await auditWrites({ db: f.db, hubs: [hub([young])], now: f.now() });
+  assert.deepEqual(r1.bypass, [], 'a young pull request is not named yet');
+  assert.equal(r1.held, 1);
+  recordPull(f.db, { ticket: 'T-3', repo: 'acme/app', branch: 'of/b-late', number: 31, away: true });
+  f.at(EVERY);
+  const r2 = await auditWrites({ db: f.db, hubs: [hub([young])], now: f.now() });
+  assert.deepEqual(r2.bypass, [], 'the record that came later excuses it');
+  assert.equal(r2.away, 1);
 });
