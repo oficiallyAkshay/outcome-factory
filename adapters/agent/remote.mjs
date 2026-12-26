@@ -41,6 +41,11 @@ export const REWRITE_WHY = 'its branch is rewritten, and the other machine canno
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
 export const DOWN_WHY = 'remote:down:why'; // the reason line of that hold: what the command gave for that job, or the words of the failures (GET /api/cells remoteDownReason)
+// The job receiver of this machine (remoteSlots.receiver, cell/mac.mjs): a step of a run in a local slot goes to it instead of being
+// started by the engine. The slot stays a local one: nothing here places a run.
+export const RECEIVER = 'receiver'; // the name of its jobs in the records of a stop and of a job with no answer (./cli.mjs runnerOf)
+export const DIRECT = 'direct:'; // direct:<run id> = why the later steps of the run are started by the engine itself: a job of it failed there
+export const RECEIVER_DOWN = 'receiver:down'; // until this time (ms) no step goes to it: it did not take the last job
 export const FAILS = 'remote:fails'; // { words, n }: the jobs that failed there in a row with the same words (./cells.mjs farFailed)
 export const FAILS_IN_ROW = 3; // that many equal failures in a row: no new run is placed there for remoteSlots.downSec
 export const NOCELL = 'nocell:'; // nocell:<ticket id> = why a Railway cell could not run its step: an old hold, written by earlier versions only (./here.mjs)
@@ -91,7 +96,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
 }
 
 // Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
