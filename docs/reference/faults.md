@@ -63,7 +63,7 @@ A fault fix stays open after its merge and watches; no agent runs and it holds n
 
 ## faults --reports
 
-`faults --reports` prints one number: the bad fault reports the last look of the PostHog watcher found. The goal is 0. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+`faults --reports` prints the bad fault reports the last look of the PostHog watcher found. The first line is the bare number; the goal is 0. Each line after it names one bad group: its fingerprint and what is missing (a cause class, a place, or a stated reason for none), a sender with no classed report, or an old look. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
 
 | Part | Adds |
 | --- | --- |

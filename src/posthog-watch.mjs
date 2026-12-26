@@ -240,19 +240,39 @@ export function reportCount(faultRows, { now = Date.now(), plan = PLAN } = {}) {
   }
   const from = now - (plan.reports?.hours ?? 24) * HOUR, fps = fingerprints(rows, plan.detectOnly), pairs = new Map();
   let count = 0;
+  const groups = new Map(); // fingerprint + reason -> the bad group, so a person can see which watcher groups fail
   for (const r of rows) {
     const first = senders[SENDERS[r.event]].first;
     if (!first || r.t < from || r.t > now || !r.app_version || cmpVersion(r.app_version, first) < 0) continue;
-    if (badReport(r, plan)) count++;
+    const why = badReport(r, plan);
+    if (why) {
+      count++;
+      const fingerprint = r.event === 'app_fault' && r.kind === 'shown' ? `app_fault:shown:${r.function ?? 'unknown'}` : baseOf(r, plan.detectOnly).fp;
+      groups.set(`${fingerprint} ${why}`, { fingerprint, why });
+    }
     if (r.event === 'app_fault' && (r.kind === 'shown' || r.kind === 'engine_crash')) continue;
     if (!isClassed(r)) continue;
     const fp = baseOf(r, plan.detectOnly).fp; // the finding the reports had before they took a class
     (pairs.get(fp) ?? pairs.set(fp, new Set()).get(fp)).add(`${classOf(r) ?? ''}|${r.file ?? ''}#${r.function ?? ''}`);
   }
-  for (const set of pairs.values()) if (set.size > 1) count++;
-  return { count, senders };
+  for (const [fingerprint, set] of pairs) if (set.size > 1) { count++; groups.set(`${fingerprint} two-places`, { fingerprint, why: 'two-places' }); }
+  return { count, senders, groups: [...groups.values()].slice(0, 200) };
 }
 export const REPORTS_KEY = 'reports:last';
+// What each reason of a bad group says is missing.
+const WHY = { class: 'no cause class', 'loop-cause': 'no cause', origin: 'no place and no stated reason for none', property: 'a property its event does not list', 'detect-only': 'a place that only detects', 'two-places': 'two different class and place pairs' };
+/** What faults --reports prints: the count alone on the first line, then one line per bad group: its fingerprint and what is missing. */
+export function reportsLines(db, { plan = PLAN } = {}) {
+  let last = null;
+  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
+  if (!last) lines.push('no look has read PostHog yet');
+  else {
+    for (const [name, s] of Object.entries(last.senders ?? {})) if (!s?.first) lines.push(`sender:${name} no report with a cause class or a place has arrived yet`);
+    if (db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR) lines.push('look: the last look that read PostHog is older than 8 hours');
+  }
+  return [String(reportsNow(db, { plan })), ...lines];
+}
 /** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
 export function reportsNow(db, { plan = PLAN } = {}) {
   let last = null;

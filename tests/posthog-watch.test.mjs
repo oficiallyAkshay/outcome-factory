@@ -203,7 +203,7 @@ test('the routed agent of a factory with repositories reads the watcher\'s vault
 });
 
 // ---- Fault reports by class and place, and the count of bad ones (faults --reports) -----------------------------------------------
-import { reportCount, reportsNow, badReport, REPORTS_KEY, queries } from '../src/posthog-watch.mjs';
+import { reportsLines, reportCount, reportsNow, badReport, REPORTS_KEY, queries } from '../src/posthog-watch.mjs';
 import { recordFindings } from '../src/watch.mjs';
 
 const classed = (h, install, kind, file, fn, more = {}) => fault('engine_fault', h, install, kind, file, fn, { origin: 'ours', cause: 'unknown', app_version: '0.30.0', ...more });
@@ -285,5 +285,24 @@ test('the reports number adds a sender with no classed report and a look older t
   assert.equal(reportsNow(db), 1); // the Mac app has sent no classed report
   store(both, 9);
   assert.equal(reportsNow(db), 1); // a look 9 hours old
+  db.close();
+});
+
+test('faults --reports lists each bad group by fingerprint and what is missing, after the bare count', () => {
+  const db = open(':memory:');
+  const app = fault('app_fault', 40, 'i2', 'crash', 'mac/main.swift', 'x', { origin: 'ours', cause: 'unknown', app_version: '0.31.0' });
+  const noPlace = good(3, { origin: 'unplaced', file: null, function: null });
+  const noClass = good(3, { cause: null, error_name: null });
+  const fine = good(4, { file: 'src/other.mjs', function: 'run' });
+  const rows = [good(40), app, noPlace, noClass, fine];
+  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount(rows, { now: T0 }), at: db.now() }));
+  const out = reportsLines(db);
+  assert.equal(out[0], '2'); // the first line is the bare count
+  assert.equal(out.length, 3);
+  assert.ok(out.some(l => /no place and no stated reason for none/.test(l)));
+  assert.ok(out.some(l => /^engine_fault:crash:src\/engine\.mjs#tick no cause class$/.test(l)));
+  assert.ok(!out.some(l => l.includes('src/other.mjs'))); // a report with a class and a place is neither counted nor listed
+  db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount([good(40), app, fine], { now: T0 }), at: db.now() }));
+  assert.deepEqual(reportsLines(db), ['0']);
   db.close();
 });

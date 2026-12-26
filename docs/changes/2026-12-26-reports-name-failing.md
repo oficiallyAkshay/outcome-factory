@@ -1,0 +1,1 @@
+`faults --reports` now lists each failing fault report group after the count: its fingerprint and what is missing, a cause class, a place or a stated reason for none. The first line is still the bare count.
