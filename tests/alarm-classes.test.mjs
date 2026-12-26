@@ -128,7 +128,7 @@ test('raising one cause 100 times sends one change on the stream and one row hol
   const seen = [];
   db.on('change', k => seen.push(k));
   const before = db.raw.prepare(`SELECT value FROM meta WHERE key='change'`).get().value;
-  for (let i = 0; i < 100; i++) db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'pull request 5 has not merged', cause: 'held' });
+  for (let i = 0; i < 100; i++) db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'pull request 5 has not merged', cause: 'held' });
   assert.equal(seen.filter(k => k === 'alarm').length, 1);
   const rows = db.alarms();
   assert.equal(rows.length, 1);
@@ -152,17 +152,17 @@ test('a new cause and a raise after a clear each start a new episode at count 1'
   const db = open(':memory:', { now: () => t });
   const seen = [];
   db.on('change', k => seen.push(k));
-  db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'a', cause: 'merge-off' });
-  t = 2000; db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'a', cause: 'merge-off' });
+  db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'a', cause: 'merge-off' });
+  t = 2000; db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'a', cause: 'merge-off' });
   assert.deepEqual([db.alarms()[0].count, db.alarms()[0].first], [2, 1000]);
-  t = 3000; assert.equal(db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'b', cause: 'behind-base' }), 1);
-  assert.deepEqual([db.alarms()[0].count, db.alarms()[0].first, db.alarms()[0].cause], [1, 3000, 'merge-stuck:behind-base']);
-  db.alarmActed('merge-stuck:OSS-1', 'filed a fix ticket');
+  t = 3000; assert.equal(db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'b', cause: 'behind-base' }), 1);
+  assert.deepEqual([db.alarms()[0].count, db.alarms()[0].first, db.alarms()[0].cause], [1, 3000, 'stuck:behind-base']);
+  db.alarmActed('stuck:OSS-1', 'filed a fix ticket');
   assert.equal(db.alarms()[0].acted, 1);
-  t = 4000; assert.equal(db.clearAlarm('merge-stuck:OSS-1'), true);
-  const cleared = db.raw.prepare(`SELECT * FROM alarms WHERE key='merge-stuck:OSS-1'`).get();
-  assert.deepEqual([cleared.count, cleared.class, cleared.cause, cleared.acted, cleared.acted_at, JSON.parse(cleared.recovered_at)], [0, 'fix', 'merge-stuck:behind-base', 1, 3000, [4000]]);
-  t = 5000; assert.equal(db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'b', cause: 'behind-base' }), 1);
+  t = 4000; assert.equal(db.clearAlarm('stuck:OSS-1'), true);
+  const cleared = db.raw.prepare(`SELECT * FROM alarms WHERE key='stuck:OSS-1'`).get();
+  assert.deepEqual([cleared.count, cleared.class, cleared.cause, cleared.acted, cleared.acted_at, JSON.parse(cleared.recovered_at)], [0, 'fix', 'stuck:behind-base', 1, 3000, [4000]]);
+  t = 5000; assert.equal(db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'b', cause: 'behind-base' }), 1);
   const again = db.alarms()[0];
   assert.deepEqual([again.count, again.first, again.acted], [1, 5000, 0]);
   assert.equal(seen.filter(k => k === 'alarm').length, 5); // raise, cause change, acted, clear and raise after clear; the repeat sends none
@@ -178,8 +178,8 @@ test('a recovery list keeps the last day only', () => {
 test('two tickets with the same failure get the same cause; a short fault is a wait with an end time', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
-  db.alarm({ key: 'merge-stuck:OSS-1', ticket: 'OSS-1', text: 'x', cause: 'held' });
-  db.alarm({ key: 'merge-stuck:OSS-2', ticket: 'OSS-2', text: 'x', cause: 'held' });
+  db.alarm({ key: 'stuck:OSS-1', ticket: 'OSS-1', text: 'x', cause: 'held' });
+  db.alarm({ key: 'stuck:OSS-2', ticket: 'OSS-2', text: 'x', cause: 'held' });
   const [a, b] = db.alarms();
   assert.equal(a.cause, b.cause);
   fault(db, 'ci-runner', Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }));

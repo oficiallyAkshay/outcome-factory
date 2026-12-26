@@ -26,3 +26,9 @@ test('a retired merge alarm that is still in the store files no fix ticket and i
   await actOnAlarms(db, {}, {});
   assert.equal(db.alarmRows().length, 0);
 });
+
+test('a retired merge alarm is never stored, whichever writer raises it', () => {
+  const db = open(':memory:');
+  for (let i = 0; i < 3; i++) db.alarm({ key: 'merge-stuck:E-3', ticket: 'E-3', text: 'pull request 48 has not merged in 60 minutes', cause: 'held' });
+  assert.equal(db.alarmRows().length, 0);
+});
