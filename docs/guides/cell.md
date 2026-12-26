@@ -7,7 +7,7 @@ One job receiver for every machine, kept in `cell/`. A Railway cell runs it from
 Cells are off until you add them to the settings. You need a Railway account, 1Password with a service account token (`OP_SERVICE_ACCOUNT_TOKEN`) for the engine, and a Claude login.
 
 1. In a Railway project, make one empty service. This is the cell service: the engine gives it the image and starts each cell as a copy of it.
-2. Give the service its variables, and the size each cell gets (2 vCPU and 4 GB is enough):
+2. Give the service its variables, and the size each cell gets (2 vCPU and 8 GB):
    - `CELL_TOKEN`: a long random value that you make. The engine shows it to each cell.
    - `CELL_CLAUDE_TOKENS`: the value that `claude setup-token` prints. For several logins, put a comma between them.
    - `GH_TOKEN`: a GitHub token that can read and push to your repositories.
