@@ -34,6 +34,7 @@ import { openBurst, closeBurst, stopBurst, cellStarted, railwayHeld, CELL, WANT,
 import { burstCells, limitOf, jobLeft, backgroundOn, backgroundLost, cellSaving, CELLSAVE } from './cells.mjs';
 import { PLACE } from './remote.mjs';
 import { sleep, HOUR, MINUTE } from '../../src/time.mjs';
+import { OPEN_RUN } from '../../src/stage.mjs';
 
 export const API = 'https://backboard.railway.com/graphql/v2';
 const SPEND = 'burst:spend:'; // burst:spend:<burst id> = { ms, at, from, hourMs }: the cell-time the burst ran so far, and in the hour that began at `from`
@@ -46,7 +47,7 @@ const FAILS = 'burst:railway:fails'; // { n, reason, nextAt }: the starts that f
 const FAILING = 'burst:railway:failing'; // the alarm of 3 failed starts in a row
 const LEAK = 'burst:leak:'; // the alarm key of a cell Railway did not confirm gone
 const STARVED = 'burst:starved', WAITED = 'burst:waited', FAIL = 'burst:railway:fail'; // the alarm of a ticket that waits with no cell; since when; the last start's fault
-const KEPT = ['running', 'waiting', 'interrupted', 'cancelling']; // a run in one of these keeps its place on a cell (src/place.mjs)
+// A run in an open state keeps its place on a cell (src/place.mjs).
 const UP = new Set(['SUCCESS']);
 const STARTING = new Set(['BUILDING', 'DEPLOYING', 'INITIALIZING', 'QUEUED', 'WAITING', 'NEEDS_APPROVAL']);
 
@@ -442,14 +443,19 @@ async function cellPass(db, burst, { api, say, upMs }) {
     return same.get(`${a} ${b}`);
   };
   const img = json(db, IMAGE, {}), latest = await api.head(false).catch(() => null), target = latest && latest === img.bad ? img.good : latest;
-  for (const c of all().filter(c => c.state === 'up' || c.state === 'starting')) {
-    const older = api.takes ? !api.takes(c.ref, img.good) : await differs(c.ref, img.good), behind = await differs(c.ref, target);
-    if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
+  const seen = [];
+  for (const c of all().filter(c => c.state === 'up' || c.state === 'starting')) seen.push({ c, older: api.takes ? !api.takes(c.ref, img.good) : await differs(c.ref, img.good), behind: await differs(c.ref, target) });
+  // Room for the first cell on a newer version. With every place taken and work always waiting, a cell that ends its job got the next one
+  // before it was seen idle, so no cell on the newer version ever started and none counted as older (live, 2026-12-25). So one cell
+  // takes no new run: the one already chosen, else a free one.
+  if (seen.length && seen.length >= Math.min(burst.maxCells, limitOf(db, 'burst', burst.cells)) && seen.every(x => x.behind && !x.older)) {
+    (seen.find(x => x.c.older) ?? seen.find(x => !runOn.has(x.c.id)) ?? seen[0]).older = true;
   }
+  for (const { c, older, behind } of seen) if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
   // A place a run keeps on a cell while it waits is as good as a job: the cell is not stopped. An older cell takes no new run, so there a
   // waiting run's place keeps nothing: its work is on its branch and it is placed again (./cells.mjs cellGone). Kept, such cells stood
   // free but unusable for as long as their runs waited, and no new cell could start in their room (live, 2026-12-25: 7 of 20).
-  const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && KEPT.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
+  const kept = c => db.kvKeys(PLACE).some(k => db.kv(k) === `burst:${c.id}` && OPEN_RUN.includes(db.run(k.slice(PLACE.length))?.state) && !(c.older && db.run(k.slice(PLACE.length)).state === 'waiting'));
   // A cell that holds the background work of a waiting run is in use until that run's look (at most 2 hours): no idle stop, no stop for
   // the limit, and it counts against the limit on cells.
   const held = id => backgroundOn(db, id).length > 0;

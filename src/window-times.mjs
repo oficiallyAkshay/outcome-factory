@@ -5,7 +5,7 @@ import { httpError } from './http-error.mjs';
 // The times the window measures (POST /api/window-times). The engine cannot time a wait alone: while its one thread is busy, a request
 // waits before the engine knows of it. The window or the menu bar sends batches; one JSON object a line lands in state/window-times.jsonl.
 export const KINDS = ['read', 'poll', 'save', 'held', 'draw', 'restart'];
-export const KEEP = { read: 20_000, other: 5_000 }; // the newest reads, and the newest rows of each other kind
+export const KEEP = { read: 20_000, other: 5_000, failed: 200 }; // the newest reads, the newest rows of each other kind, and the newest failed reads or polls (a failed or offline read never pushes a real row out)
 export const MAX_BATCH = 1000;
 const FIELDS = ['at', 'kind', 'ms', 'jobs', 'ok', 'what'];
 // `what` is a route pattern or a page name: no space, no ticket id, no long number, no uuid. A row never carries a title or a text.
@@ -25,18 +25,19 @@ export function check(row, jobs) {
   return { at: row.at, kind: row.kind, ms: row.ms, jobs: row.jobs ?? jobs, ok: row.ok, what: row.what };
 }
 
-// A line that does not parse (a file torn by a crash of an older writer) is left out.
+// A line that does not parse (a file torn by a crash of an older writer) is left out, and so is a row of another writer: one without a numeric `at` (such as the `ts` rows) or with a kind or `ms` the proofs cannot read.
+const proper = r => Number.isFinite(r.at) && KINDS.includes(r.kind) && Number.isFinite(r.ms) && typeof r.ok === 'boolean';
 export function load(file) {
   if (!existsSync(file)) return [];
   const rows = [];
-  for (const line of readFileSync(file, 'utf8').split('\n')) { try { const r = JSON.parse(line); if (r && typeof r === 'object') rows.push(r); } catch {} }
+  for (const line of readFileSync(file, 'utf8').split('\n')) { try { const r = JSON.parse(line); if (r && typeof r === 'object' && proper(r)) rows.push(r); } catch {} }
   return rows;
 }
 
 export function trim(rows) {
   const seen = {}; const out = [];
   for (let i = rows.length - 1; i >= 0; i--) { // from the newest
-    const k = rows[i].kind === 'read' ? 'read' : rows[i].kind, cap = k === 'read' ? KEEP.read : KEEP.other;
+    const r = rows[i], k = !r.ok && (r.kind === 'read' || r.kind === 'poll') ? 'failed' : r.kind, cap = k === 'read' ? KEEP.read : k === 'failed' ? KEEP.failed : KEEP.other;
     if ((seen[k] = (seen[k] ?? 0) + 1) <= cap) out.push(rows[i]);
   }
   return out.reverse();

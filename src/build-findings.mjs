@@ -6,7 +6,7 @@ import { fileChild, knownRepo } from './child.mjs';
 import { raise, ruling, titleBody } from './questions.mjs';
 import { findingsOf, labelOf, plainOf, TECH } from './picks.mjs';
 import { isRef } from './pictures.mjs';
-import { doneWhenDetail, addLine, keyless } from './stage.mjs';
+import { doneWhenDetail, addLine, keyless, CLOSED_STAGE } from './stage.mjs';
 import { ownerAnswers } from './watch.mjs';
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
@@ -141,7 +141,7 @@ export async function askChildFindings(db, adapters, rules, outcome) {
 // part, `plan` the number (from 1) of the ticket of a review's plan that holds it. A part that is held is no undone part.
 const entryOf = x => (typeof x === 'object' && x ? { part: String(x.part ?? x.title ?? x.text ?? ''), state: x.state, repo: x.repo, ticket: x.ticket, plan: x.plan, skipped: x.skipped } : { part: String(x ?? '') });
 const listed = out => (Array.isArray(out?.leftOut) ? out.leftOut : out?.leftOut ? [out.leftOut] : []).map(entryOf).map(e => ({ ...e, part: e.part.replace(/\s+/g, ' ').trim() })).filter(e => e.part);
-export const STATES = ['running', 'own', 'new'];
+export const STATES = ['running', 'own', 'new', 'live']; // live: src/live-check.mjs
 export function undoneEntries(out, skipped = () => false) {
   if (out?.status !== 'done') return [];
   const seen = new Set();
@@ -231,7 +231,7 @@ function chainTarget(db, ticket, repo) {
   return db.tickets().filter(t => t.id !== ticket.id && unstarted(db, t) && sameRepo(t, repo) && inChain(t))
     .sort((a, b) => (b.created ?? 0) - (a.created ?? 0) || (b.id > a.id ? 1 : -1))[0] ?? null;
 }
-const unstarted = (db, t) => !['done', 'stopped'].includes(t.stage) && !db.runsOf(t.id).length;
+const unstarted = (db, t) => !CLOSED_STAGE.includes(t.stage) && !db.runsOf(t.id).length;
 const sameRepo = (t, repo) => (t.repo ?? null) === (repo ?? null);
 // A part as a tracker may give it back: a line key, a backslash before a mark, the case and a last full stop are no difference.
 const asLine = s => flat(keyless(String(s ?? '').replace(/\\(?=[^a-z0-9\s])/gi, '')));
