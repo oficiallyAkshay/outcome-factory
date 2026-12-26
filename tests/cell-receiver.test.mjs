@@ -23,6 +23,13 @@ else if (prompt === 'place') { const files = fs.readdirSync('.'); fs.writeFileSy
 else if (prompt === 'spent') process.stdout.write(JSON.stringify({ result: 'r', model: 'claude-x', model_run: null, input_tokens: 12, output_tokens: 0, cache_read_input_tokens: null, total_cost_usd: 0.25 }));
 else if (prompt === 'sleep') setInterval(() => {}, 1000);
 else if (prompt === 'stubborn') { process.on('SIGTERM', () => {}); fs.writeFileSync(process.env.TMPDIR + '/pid', String(process.pid)); setInterval(() => {}, 1000); }
+else if (prompt.startsWith('leave ')) {
+	// As an agent's shell does it: a group of its own, a child in it, and a parent that ends.
+	const code = "process.on('SIGTERM', () => {}); const c = require('child_process').spawn('sleep', ['300'], { stdio: 'ignore' }); require('fs').writeFileSync(process.argv[1], process.pid + ' ' + c.pid); setInterval(() => {}, 1000);";
+	const file = process.env.TMPDIR + '/' + prompt.slice(6);
+	spawn(process.execPath, ['-e', code, file], { detached: true, stdio: 'ignore' }).unref();
+	const wait = setInterval(() => { if (fs.existsSync(file)) { clearInterval(wait); if (prompt === 'leave b') setInterval(() => {}, 1000); else done('left'); } }, 20);
+}
 else if (prompt === 'steps') {
 	const transcript = process.env.TMPDIR + '/transcript';
 	fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'Looking\\nnow' }] } }) + '\\n');
@@ -216,6 +223,22 @@ const cancelled = async (s, over = {}) => {
 	while ((await s.call(`/jobs/${id}`)).json.status !== 'running') await new Promise(r => setTimeout(r, 10));
 	return { id, ask: (query = '') => s.call(`/jobs/${id}/cancel${query}`, {}) };
 };
+
+test('what a job left in the background ends with the job, and the work of another job goes on', async t => {
+	const s = await start(t);
+	const pids = n => fs.readFileSync(path.join(s.dir, n), 'utf8').split(' ').map(Number);
+	const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+	const send = async prompt => { const r = await s.run(prompt, { repo: 'app', address: 'acme/app', branch: 'work' }); assert.equal(r.status, 202, JSON.stringify(r.json)); return r.json.jobId; };
+	const other = await send('leave b');
+	while (!fs.existsSync(path.join(s.dir, 'b')) || pids('b').length < 2) await new Promise(r => setTimeout(r, 20));
+	const r = await s.end(await send('leave a'));
+	assert.deepEqual([r.json.exitCode, r.json.result], [0, 'left']);
+	assert.deepEqual(pids('a').map(alive), [false, false], 'its background program and the child of that are gone');
+	assert.deepEqual(pids('b').map(alive), [true, true], 'the other job still has its own');
+	await s.call(`/jobs/${other}/cancel`, {});
+	await s.end(other);
+	assert.deepEqual(pids('b').map(alive), [false, false]);
+});
 
 test('a cancel waits until the work is saved; two at once, a later one and the status give the same words, also after a restart', async t => {
 	let ended = false;
