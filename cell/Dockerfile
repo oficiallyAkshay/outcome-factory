@@ -1,12 +1,13 @@
 # The cell image: tools only. No key, no private name, nothing personal: this repository is public.
 # Built once by the cell-image workflow and published; every Railway cell starts from that one image. The versions are in
 # tools.json and the cell's own number is in VERSION: change either and the number goes up.
+# Pool Shark is not in the image: the receiver installs its latest release at each start (receiver/poolshark.mjs),
+# from the repository POOLSHARK_REPO names.
 FROM node:22-trixie-slim
 
 ARG CLAUDE_CODE_VERSION
 ARG CLAUDE_SWAP_VERSION
 ARG PLAYWRIGHT_VERSION
-ARG POOLSHARK_COMMIT
 ARG POOLSHARK_REPO
 ARG SPILLPROOF_REPO
 ARG SPILLPROOF_COMMIT
@@ -24,12 +25,6 @@ RUN apt-get update \
 RUN npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" && npm cache clean --force
 # The account switcher Pool Shark reads: a cell can hold several logins.
 RUN PIPX_HOME=/opt/pipx PIPX_BIN_DIR=/usr/local/bin pipx install "claude-swap==${CLAUDE_SWAP_VERSION}"
-# Pool Shark, pinned to one commit: it stays the part that picks the Claude account. The receiver starts it as a command.
-RUN git init -q /opt/poolshark \
-	&& git -C /opt/poolshark fetch -q --depth 1 https://github.com/${POOLSHARK_REPO}.git "${POOLSHARK_COMMIT}" \
-	&& git -C /opt/poolshark checkout -q --detach FETCH_HEAD \
-	&& test "$(git -C /opt/poolshark rev-parse HEAD)" = "${POOLSHARK_COMMIT}" \
-	&& rm -rf /opt/poolshark/.git && cd /opt/poolshark && npm install -g . && chmod -R a+rX /opt/poolshark
 # One headless browser with fonts, in a shared path; the last step draws a page and fails the build when it cannot.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
 RUN npm install -g "playwright-core@${PLAYWRIGHT_VERSION}" \
@@ -67,7 +62,7 @@ WORKDIR /app
 COPY cell/VERSION cell/tools.json ./cell/
 COPY cell/receiver ./cell/receiver
 RUN mkdir -p /scratch /var/lib/poolshark && chown node:node /scratch /var/lib/poolshark && ln -s /opt/rustup /home/node/.rustup
-ENV CELL_VERSION=${CELL_VERSION} DISABLE_AUTOUPDATER=1 POOLSHARK_STATE_DIR=/var/lib/poolshark
+ENV CELL_VERSION=${CELL_VERSION} CELL_POOLSHARK_REPO=${POOLSHARK_REPO} DISABLE_AUTOUPDATER=1 POOLSHARK_STATE_DIR=/var/lib/poolshark
 USER node
 RUN d="$(mktemp -d)" && cd "$d" && cargo init --lib --name probe -q && cargo generate-lockfile -q \
 	&& cargo test --locked -q && cargo clippy --locked -- -D warnings && cargo fmt --check \

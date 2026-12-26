@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { main } from '../cell/client.mjs';
+import { main, otherBranchPush } from '../cell/client.mjs';
 import { open } from '../src/db.mjs';
 import { burstOf, CELL } from '../src/burst.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
@@ -317,4 +317,9 @@ test('a fixed machine: --at and the Keychain token serve every verb; no other pl
     assert.equal((await call(['--keychain', 'svc:me', 'repos', '--host', 'http://mac.invalid:1'], /^http:\/\/mac\.invalid:1$/))[0], 2, 'only as the fixed machine');
     for (const at of ['http://192.0.2.4:1', 'http://100.128.0.1:1', 'http://example.com:1']) assert.equal((await call(['--at', at, '--keychain', 'svc:me', 'repos']))[0], 2, at);
   } finally { await s.close(); }
+});
+
+test('a push command whose code span closes on its own line names the job branch, not one with a backtick', () => {
+	for (const end of ['`', '`.', '`,']) assert.equal(otherBranchPush(`Save the work with \`git add -A &&\ngit push origin HEAD:of/b-1${end}`, 'of/b-1'), null, end);
+	assert.match(otherBranchPush('git push origin HEAD:of/b-2`', 'of/b-1'), /push to branch of\/b-2, but/);
 });
