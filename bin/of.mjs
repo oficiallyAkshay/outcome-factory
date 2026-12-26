@@ -573,7 +573,8 @@ const commands = {
       door.unref();
     }
     // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
-    const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, kernel: b.kernel, limiter: writeLimiter(b.db), log: m => console.log(new Date().toISOString(), m) });
+    const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, kernel: b.kernel, limiter: writeLimiter(b.db), log: m => console.log(new Date().toISOString(), m),
+      health: b.adapters.heard ?? null, backupMs: (b.cfg.webhooks?.fallbackMinutes ?? SCHEMAS.config.properties.webhooks.properties.fallbackMinutes.default) * 60_000 });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
       try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { faultSoon(b.db, 'github-poll', e); }
     }));
