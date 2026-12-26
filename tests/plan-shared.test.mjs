@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { planBuilds } from '../src/router.mjs';
+import { planBuilds, fits } from '../src/router.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
@@ -61,4 +61,21 @@ test('nextDue builds no plan for a waiting run whose wait is not over, and still
   assert.ok(due < 5_100_000, 'and it is the time of a waiting run that has no free slot');
   await ctl.shutdown({ grace: 0 });
   rmSync(dir, { recursive: true, force: true });
+});
+
+test('an ask for one waiting run goes over the tickets that can start, not every open ticket of a board of 4,000', async () => {
+  const db = open(':memory:', { now: clock() });
+  const L = { lanes: [{ id: 'x', key: 'repo', values: ['x'], slots: 1 }], pools: [], total: 1 };
+  // 4,000 tickets that nothing lets start: each waits on a ticket that never ends.
+  db.upsertTicket({ id: 'gate', source: 'test', job: 'build', repo: 'x', blockers: ['gate-2'] });
+  db.upsertTicket({ id: 'gate-2', source: 'test', job: 'build', repo: 'x', blockers: ['gate'] });
+  for (let i = 0; i < 4000; i++) db.upsertTicket({ id: `t-${i}`, source: 'test', job: 'build', repo: 'x', blockers: ['gate'] });
+  const start = id => { db.upsertTicket({ id, source: 'test', job: 'build', repo: 'x' }); assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build })); return `${id}#1`; };
+  start('busy-1');
+  const ids = Array.from({ length: 40 }, (_, i) => { const r = start(`w-${i}`); assert.ok(db.moveRun(r, ['running'], 'waiting')); return `w-${i}`; });
+  fits(db, L, ids[0]); // the first ask builds what the others share
+  const before = planBuilds.scanned;
+  for (const id of ids) fits(db, L, id);
+  const scanned = planBuilds.scanned - before;
+  assert.ok(scanned <= ids.length * 50, `${scanned} tickets went over in 40 asks`);
 });
