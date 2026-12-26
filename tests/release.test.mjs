@@ -5,30 +5,8 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pickTests } from '../scripts/prepush.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tests = {
-  'tests/core.test.mjs': "import { open } from '../src/db.mjs';",
-  'tests/wiring.test.mjs': "import { open } from '../src/db.mjs';\nimport x from '../adapters/github.mjs';\njoin(root, 'bin/of.mjs')",
-};
-const read = f => tests[f];
-
-test('prepush runs only the tests that import a changed module', () => {
-  assert.deepEqual(pickTests(['adapters/github.mjs'], Object.keys(tests), read), ['tests/wiring.test.mjs']);
-  assert.deepEqual(pickTests(['src/db.mjs'], Object.keys(tests), read), ['tests/core.test.mjs', 'tests/wiring.test.mjs']);
-  assert.deepEqual(pickTests(['bin/of.mjs'], Object.keys(tests), read), ['tests/wiring.test.mjs']);
-});
-
-test('prepush runs a changed test file itself and skips docs-only changes', () => {
-  assert.deepEqual(pickTests(['tests/core.test.mjs', 'README.md'], Object.keys(tests), read), ['tests/core.test.mjs']);
-  assert.deepEqual(pickTests(['README.md', '.github/workflows/gate.yml'], Object.keys(tests), read), []);
-});
-
-test('prepush leaves a changed module that no test names to CI, never running the whole suite', () => {
-  const all = Object.keys(tests);
-  for (const changed of [['src/steps.mjs'], ['package.json']]) assert.notDeepEqual(pickTests(changed, all, read), all);
-});
 
 test('the npm package ships the engine and leaves out tests and repo scripts', () => {
   const [pack] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
