@@ -51,7 +51,7 @@ export function otherBranchPush(prompt, branch) {
   for (const command of commandsOf(prompt)) {
     const args = command.replace(/^git\s+push\b/, '').split('&')[0].replace(/(?:^|\s)\d*(?:>>?|<(?![^\s<>]*>))\s*\S*/g, ' ').split(/\s+/).filter(t => t && !t.startsWith('-'));
     for (const spec of args.slice(1)) {
-      const dest = spec.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '').replace(/^["'<]|["'>.,]$/g, '');
+      const dest = spec.replace(/^\+/, '').split(':').pop().replace(/^refs\/heads\//, '').replace(/^["'<`]+|["'>.,`]+$/g, '');
       if (dest && dest !== 'HEAD' && dest !== branch) return `the brief asks to push to branch ${dest}, but this job may push only to ${branch}; name that one branch and nothing else`;
     }
   }
