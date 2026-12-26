@@ -10,26 +10,27 @@
 //    with db.alarmActed(key, 'fix <id>')) is adopted: that ticket is the cause's, and no second one is filed.
 //  - No tracker, or no open outcome to file under: an `owner` alarm says so. A refused filing is held, with a growing wait.
 // `survey` reads and writes nothing, so the pass and the check `alarms check unacted` read the same facts.
+import { HOUR } from './time.mjs';
 import { writeFix, coveredBy } from './fixes.mjs';
 import { engineLine } from './filing-check.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 import { fault, healed, RECUR } from './engine-alarm.mjs';
 import { cleanCause } from './alarm-classes.mjs';
 
-export const STAND = 3600_000, GRACE = 600_000, DAY = RECUR.hours * 3600_000, HOLD = 30 * 60_000, HOLD_MAX = 12 * 3600_000;
+export const STAND = 3600_000, GRACE = 600_000, RECUR_SPAN = RECUR.hours * HOUR, HOLD = 30 * 60_000, HOLD_MAX = 12 * 3600_000;
 const BOOT = Date.now(); // the start of this engine process
 const CAUSE = 'alarmcause:', DUE = 'alarmdue:', HELD = 'alarmhold:', RAN = 'alarmpass:ran';
 export const FIX_TITLE = /^Fix the recurring alarm (\S+)$/;
 
 const read = (db, name) => { try { return JSON.parse(db.kv(name) ?? 'null'); } catch { return null; } };
 const stateOf = t => !t ? 'done' : t.intent === 'cancelled' ? 'canceled' : t.intent === 'closed' || t.stage === 'done' ? 'done' : 'open';
-const standing = (r, now) => r.count > 0 && r.text && now - r.last <= DAY; // a row last raised over a day ago waits until it is raised again
+const standing = (r, now) => r.count > 0 && r.text && now - r.last <= RECUR_SPAN; // a row last raised over a day ago waits until it is raised again
 const recovered = r => { try { return JSON.parse(r.recovered_at ?? '[]'); } catch { return []; } };
 
 function tally(rows, now, e) {
   const from = e?.from ?? 0, t = { raises: 0, recoveries: 0, stood: false, first: Infinity, last: 0, fix: false };
   for (const r of rows) {
-    t.recoveries += recovered(r).filter(x => x >= from && now - x <= DAY).length;
+    t.recoveries += recovered(r).filter(x => x >= from && now - x <= RECUR_SPAN).length;
     if (standing(r, now) && r.class === 'fix' && r.last >= from) {
       t.fix = true;
       t.raises += r.first >= from ? r.count : Math.max(1, r.count - (e?.seen?.[r.key] ?? r.count));
@@ -50,6 +51,7 @@ export function survey(db, { now = db.now(), bootAt = BOOT } = {}) {
   for (const name of db.kvKeys(CAUSE)) { const e = read(db, name); if (e?.ticket) byTicket.set(e.ticket, name.slice(CAUSE.length)); }
   for (const r of rows) {
     if (!r.cause || !['fix', 'wait'].includes(r.class)) continue;
+    if (r.key.startsWith('engine:stuck:')) continue; // a held step files nothing (src/failure.mjs holdFailure): its holds repeat by design
     if (r.count > 0 && r.ticket && db.ticket(r.ticket) && ended(db.ticket(r.ticket))) continue; // an alarm about a closed or canceled ticket
     if (r.count > 0 && !standing(r, now) && !recovered(r).length) continue;
     const on = r.count > 0 && r.ticket ? byTicket.get(r.ticket) : null;
@@ -156,7 +158,7 @@ export function unactedCount(db, { now = db.now(), bootAt = BOOT } = {}) {
   }
   n += [...by.values()].filter(x => x > 1).length + [...norm.values()].filter(s => s.size > 1).length;
   for (const r of db.alarms()) {
-    if (now - r.last > DAY) continue;
+    if (now - r.last > RECUR_SPAN) continue;
     if (!r.class) n++;
     else if (r.class === 'wait' && (r.until == null || now - r.until > GRACE)) n++;
   }

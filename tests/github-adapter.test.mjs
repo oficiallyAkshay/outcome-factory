@@ -33,17 +33,16 @@ const green = path => (/pulls\/7$/.test(path) ? pull() : /commits\/a+\/check-run
       : /commits\?sha=main/.test(path) ? [{ sha: 'm1' }] : /commits\/m1\/check-runs/.test(path) ? { check_runs: [done('lint')] }
         : /commits\/main\/check-runs/.test(path) ? { check_runs: [done('test')] } : /^repos\/o\/r$/.test(path) ? {} : '');
 
-for (const [what, read, rules] of [['the rules of the branch', /rules\/branches/], ['the runs of the head', /actions\/runs\?head_sha/],
-  ['the commits of main', /commits\?sha=main/], ['the result on main', /commits\/m1\/check-runs/], ['main with no required check named', /commits\/main\/check-runs/, []]]) {
+for (const [what, read] of [['the rules of the branch', /rules\/branches/], ['the runs of the head', /actions\/runs\?head_sha/]]) {
   test(`a merge is refused when the read of ${what} hits a limit`, async () => {
     const limit = new RateLimited(Date.now() + 60_000);
-    const { g, calls } = hub(path => (read.test(path) ? limit : rules && /rules\/branches/.test(path) ? rules : /branches\/main\/protection/.test(path) ? new Error('HTTP 404') : green(path)));
+    const { g, calls } = hub(path => (read.test(path) ? limit : green(path)));
     await assert.rejects(g.merge(7, { method: 'squash' }), e => e === limit);
     assert.ok(!calls.some(c => c.startsWith('pr merge')), calls.join('\n'));
   });
 }
 
-test('with every read answered that pull request merges; a changed-file list that cannot be read sends the merge with the login, before main is read', async () => {
+test('with every read answered that pull request merges; a changed-file list that cannot be read sends the merge with the login, and main is not read', async () => {
   const seen = [];
   const run = async (cmd, args) => (args[1] === '--verify' ? `${SHA}\n` : args[0] === 'ls-tree' ? '' : '');
   const kernel = { gh: async (args, o) => {
@@ -54,7 +53,7 @@ test('with every read answered that pull request merges; a changed-file list tha
   } };
   const g = github({ repo: 'o/r', run, kernel, base: 'main', mergeToken: async () => null });
   assert.equal(await g.merge(7, { method: 'squash' }), 'merged');
-  assert.deepEqual(seen, [['files'], ['main'], ['merge', true]]);
+  assert.deepEqual(seen, [['files'], ['merge', true]]);
 });
 
 test('pr() looks again while GitHub has not worked out mergeability, and says unknown after the third look', async () => {

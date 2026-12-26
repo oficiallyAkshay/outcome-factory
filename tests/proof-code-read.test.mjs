@@ -247,6 +247,12 @@ test('on a Mac the GNU tar options are dropped from the command text, so an abso
   assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
 });
 
+test('on a Mac a script with nested indexes and a loop body keeps its indent', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4]]\nfor j in range(1):\n    if late(j, k[j + 1][1]): break\nPY";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+});
+
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const ctx = defaultContext({ machine: 'engine Mac' });
@@ -313,4 +319,51 @@ test('a command that says only some of its things are measured yet is unread wit
   const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x count' } }, { machine: 'm', shell: async () => { throw err; } });
   assert.equal(r.unread, true);
   assert.equal(r.code, 'source-pending');
+});
+
+test('the node shim finds a relative script of an engine folder when the command runs from the home folder', async () => {
+  const { NODE_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'nodeshim-'));
+  const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
+  writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
+  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
+  const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
+  assert.equal(run('node tools/n.mjs'), '42');
+  assert.equal(run('node --no-warnings tools/n.mjs'), '42');
+  assert.equal(run('node -e "console.log(7)"'), '7');
+  writeFileSync(join(home, 'own.mjs'), 'console.log(1)');
+  assert.equal(run('node own.mjs'), '1');
+  writeFileSync(join(repo, 'tools', 'a.test.mjs'), "import t from 'node:test'; t('a', () => {});");
+  writeFileSync(join(repo, 'tools', 'b.test.mjs'), "import t from 'node:test'; t('b', () => {});");
+  assert.match(run('node --test --test-name-pattern a tools/a.test.mjs tools/b.test.mjs 2>&1'), /checkout\/tools\/b\.test\.mjs/);
+  assert.match(run('node --test tools/a.test.mjs tools/b.test.mjs 2>&1'), /pass 2\b/);
+});
+
+test('an unread reason names the module node could not find, which the cut error text loses', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const err = "Error: Cannot find module '/x/none.mjs'\n" + 'at y\n'.repeat(5);
+  const ctx = defaultContext({ machine: 'm', shell: async () => { throw Object.assign(new Error('/bin/sh exited 1: es/cjs/loader'), { err }); } });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'node none.mjs', select: 'number' } }, ctx);
+  assert.match(r.reason, /Cannot find module '\/x\/none\.mjs'/);
+});
+
+test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {
+  const { readByCode, defaultContext, unescapeMarkdown } = await import('../src/proof-code-read.mjs');
+  assert.equal(unescapeMarkdown('k\\[j+1\\]\\[1\\]'), 'k[j+1][1]');
+  const command = "python3 -c 'k=[[1,2],[3,4]]; print(k\\[1\\]\\[1\\])'";
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 4);
+});
+
+test('a command source that pipes an indented python script into the interpreter is read through the real shell', async t => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nn = 0\nfor j in range(len(k)):\n    if k[j][1] > 4: break\n    n += 1\nprint(n)\nPY";
+  const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: script, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
 });

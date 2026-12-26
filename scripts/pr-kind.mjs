@@ -15,6 +15,7 @@
 // feels gives no note: one line "No note: <why>" in place of all of them (its only record is its changelog entry, a file in docs/changes/). A fix needs nothing.
 // Usage (the gate check): PR_BODY="<body>" [NOTES_FEED=<the latest notes.json>] node scripts/pr-kind.mjs
 import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { noteFaults, titleFaults } from './plain-note.mjs';
 
@@ -82,8 +83,15 @@ export function noteGap(body, { taken = [], checkSteps = false } = {}) {
 // True when a step's text asks the user to do something: one of the asks anywhere in it, as a whole word or phrase in any
 // case ("Hover a card and pick S", "then Tap Send", "Turn on"), or a key combination (Cmd+Z, Cmd-drag, ⌘Z).
 // The list of actions is a file of the engine's own install (package.json "files"): one that is missing is an engine fault with its own cause code.
+// On the gate, HEAD_DIR holds the pull request's files: the list of actions and the app's controls are read from there when it
+// holds them, so a pull request that lists its own new control and marks it in a step is judged by the list it brings (the
+// checks themselves stay the base's). Elsewhere the engine's own copy is read.
+export const designFile = name => {
+  const own = process.env.HEAD_DIR && join(process.env.HEAD_DIR, 'docs/design', name);
+  return readFileSync(own && existsSync(own) ? own : new URL(`../docs/design/${name}`, import.meta.url), 'utf8');
+};
 const actionsList = () => {
-  try { return JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')); } catch (e) {
+  try { return JSON.parse(designFile('app-actions.json')); } catch (e) {
     throw e?.code === 'ENOENT' ? Object.assign(e, { faultCause: 'engine-file-missing' }) : e;
   }
 };
@@ -98,7 +106,7 @@ export const asks = (text, { asks: words, keys } = actionsList()) => {
 const SIMPLE = /^[.#][\w-]+$/;
 function known(target) {
   let html;
-  try { html = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8'); } catch { return true; }
+  try { html = designFile('app-controls.html'); } catch { return true; }
   if (!SIMPLE.test(target)) return true;
   const name = target.slice(1);
   return new RegExp(target[0] === '.' ? `class="[^"]*(?<![\\w-])${name}(?![\\w-])[^"]*"` : `id="${name}"`).test(html);
@@ -116,7 +124,7 @@ export function stepFaults(steps) {
 // "click" when its target is a control the app reports a click on, else goes. [] when no step is left.
 export function mendSteps(steps) {
   let controls = [];
-  try { controls = JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')).actions.map(a => a.control); } catch { /* none */ }
+  try { controls = JSON.parse(designFile('app-actions.json')).actions.map(a => a.control); } catch { /* none */ }
   return steps.filter(s => known(s.target)).flatMap(s => !s.until && asks(s.text) ? (controls.includes(s.target) ? [{ ...s, until: 'click' }] : []) : [s]);
 }
 
@@ -124,7 +132,7 @@ export function mendSteps(steps) {
 // would fail it on the gate, so it goes back to the build with the note. Null when every wait is listed (or the list cannot be read).
 function unreported(steps) {
   let acts;
-  try { acts = JSON.parse(readFileSync(new URL('../docs/design/app-actions.json', import.meta.url), 'utf8')).actions; } catch { return null; }
+  try { acts = JSON.parse(designFile('app-actions.json')).actions; } catch { return null; }
   const controls = acts.map(a => a.control), shows = acts.map(a => a.shows).filter(Boolean);
   const bad = steps.find(s => s.until && !(s.until === 'click' ? controls.includes(s.target) : shows.includes(s.until)));
   if (!bad) return null;

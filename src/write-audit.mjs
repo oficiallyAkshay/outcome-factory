@@ -4,7 +4,7 @@
 //  - A write with no mark is a person's, from a browser: it is counted (the record's `people`) and never held, never an alarm.
 // A leaf: it imports only the alarm text rules through the database it is given. The read is `hub.recentWrites(since)`, a few
 // listings of the repository (adapters/github.mjs), on the existing read budget.
-const MINUTE = 60_000, HOUR = 60 * MINUTE;
+import { MINUTE, HOUR } from './time.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;

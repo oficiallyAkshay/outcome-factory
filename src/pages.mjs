@@ -41,7 +41,6 @@ export function refLines(text, name) {
   }
   return out.filter(o => o.ref);
 }
-export const refsOf = (text, name) => refLines(text, name).map(o => o.ref);
 
 // The page `path` of the folder `dir`, with `title`, kept. Returns { page } (the record for the question, files already in the blob
 // store) or { faults: { missing, outside, big, entry } } naming each file that stops it. `limit` is the size limit in bytes.

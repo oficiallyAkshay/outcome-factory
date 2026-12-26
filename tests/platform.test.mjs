@@ -200,6 +200,12 @@ test('a load guard that hangs or throws does not stall the tick: it counts as no
   }
 });
 
+test('a macOS memory read that fails holds no start', async () => {
+  const run = async () => { throw new Error('vm_stat timed out'); };
+  const sys = { loadavg: () => [0.5, 0, 0], cpus: () => new Array(8), freemem: () => 1, totalmem: () => 1000 };
+  assert.equal((await createPlatform({ os: 'darwin', home: tempHome(), run, env: {}, sys }).busy()).busy, false);
+});
+
 test('the macOS memory read passes vm_stat a short timeout', async () => {
   const seen = [];
   const run = async (cmd, args, o) => { seen.push({ cmd, o }); return 'page size of 4096 bytes\nPages free: 10.\n'; };

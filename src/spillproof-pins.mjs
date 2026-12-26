@@ -3,6 +3,7 @@
 // gets an alarm line instead, since the step goes into its existing required check by hand. The alarm, keyed
 // spillproof-pin:<org/name>, clears when the pin is current. A leaf: it imports only the clonometer list reader.
 import { listOwned } from './clonometer-check.mjs';
+import { write, writeKind } from './github-write.mjs';
 
 const ORG = ['oficially', 'Ak', 'shay'].join('');
 export const SPILLPROOF = `${ORG}/spillproof`;
@@ -29,8 +30,10 @@ export const hasStep = text => new RegExp(STEP.source, 'i').test(String(text));
 
 // One repository: opens the pin pull request when a workflow is behind. Returns 'current', 'opened', 'open' (one is already
 // there), 'missing' (no step) or 'failed'.
-export async function pinOne(slug, rel, kernel) {
+export async function pinOne(slug, rel, kernel, limiter) {
   const gh = (args, o) => kernel.gh(args, { timeout: 60_000, own: true, ...o });
+  // A write takes its turn from the limiter; the kernel refuses one that does not (src/github-write.mjs).
+  const send = (args, key) => write(limiter, writeKind('gh', args), `spillproof-pin:${slug}:${key}`, () => gh(args), { paced: false });
   const api = async (p, ...more) => JSON.parse(await gh(['api', p, ...more]));
   const info = await api(`repos/${slug}`), base = info.default_branch ?? 'main';
   const files = await api(`repos/${slug}/contents/.github/workflows?ref=${encodeURIComponent(base)}`).catch(e => { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return []; throw e; });
@@ -48,29 +51,39 @@ export async function pinOne(slug, rel, kernel) {
   const had = JSON.parse(await gh(['api', `repos/${slug}/pulls?state=open&head=${slug.split('/')[0]}:${branch}`]));
   if (had.length) return 'open';
   const tip = (await api(`repos/${slug}/git/ref/heads/${encodeURIComponent(base)}`)).object.sha;
-  await gh(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`]).catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
-  for (const e of edits) await gh(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`]);
-  await gh(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`]);
+  await send(['api', `repos/${slug}/git/refs`, '-f', `ref=refs/heads/${branch}`, '-f', `sha=${tip}`], 'ref').catch(e => { if (!/already exists|422/i.test(String(e?.message ?? e))) throw e; });
+  for (const e of edits) await send(['api', '-X', 'PUT', `repos/${slug}/contents/${e.path}`, '-f', `message=Move the Spillproof step to ${rel.tag}`, '-f', `content=${Buffer.from(e.next).toString('base64')}`, '-f', `sha=${e.sha}`, '-f', `branch=${branch}`], `put:${e.path}`);
+  await send(['api', `repos/${slug}/pulls`, '-f', `title=Move the Spillproof step to ${rel.tag}`, '-f', `head=${branch}`, '-f', `base=${base}`, '-f', `body=Pins the Spillproof step to the commit of its ${rel.tag} release.\n\nKind: fix`], 'pull');
   return 'opened';
 }
 
 // The hourly step: reads the latest release once, then each public repository, opening pin pull requests for those behind and
-// raising or clearing one alarm line each. A read that fails leaves that repository's alarm as it was. Returns { opened, behind }.
-export async function watchPins(db, { kernel, pin = pinOne } = {}) {
+// raising or clearing one alarm line each. A repository that fails raises an alarm with its reason (an alarm it has stays); the next good pass clears it. Returns { opened, behind }.
+const why = e => String(e?.message ?? e ?? 'unknown').split('\n')[0].replace(/\s+/g, ' ').slice(0, 160);
+
+export async function watchPins(db, { kernel, pin = pinOne, limiter, log = m => console.error(m) } = {}) {
   const out = { opened: [], behind: [] };
   let rel, slugs, whole;
   try {
     rel = await latestRelease(kernel);
-    const list = rel && await listOwned(kernel);
-    if (!list) return out;
+    if (!rel) { log('spillproof pins: no release could be read'); return out; }
+    const list = await listOwned(kernel);
+    if (!list) { log('spillproof pins: the repository list has no owner login'); return out; }
     ({ slugs, whole } = list);
-  } catch { return out; }
+  } catch (e) { log(`spillproof pins: the release or the list could not be read: ${why(e)}`); return out; }
   const seen = new Set();
   for (const slug of slugs) {
     if (seen.has(slug.toLowerCase()) || slug.toLowerCase() === SPILLPROOF.toLowerCase()) continue;
     seen.add(slug.toLowerCase());
     let state;
-    try { state = await pin(slug, rel, kernel); } catch { continue; }
+    try { state = await pin(slug, rel, kernel, limiter); }
+    catch (e) {
+      // A repository that fails keeps the alarm it has (it may be behind); with none, it gets one that names the reason.
+      const reason = why(e);
+      log(`spillproof pins: ${slug} could not be moved: ${reason}`);
+      if (!db.alarms().some(a => a.key === pinAlarmKey(slug))) db.alarm({ key: pinAlarmKey(slug), text: `${slug}: its Spillproof step could not be moved: ${reason}` });
+      continue;
+    }
     if (state === 'current') { db.clearAlarm(pinAlarmKey(slug)); continue; }
     out.behind.push(slug);
     if (state === 'opened') out.opened.push(slug);
