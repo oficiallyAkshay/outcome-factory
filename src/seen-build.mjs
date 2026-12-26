@@ -11,7 +11,7 @@ import { inRunFolder } from './documents.mjs';
 // of a comparison of two data readers, 2026-12-22).
 const MARKUP = /\.(html?|css|scss|jsx|tsx|vue|svelte|xib|storyboard)$/i;
 const APP = /(^|\/)(site|web|mac|app|ui|pages|components|views|screens)\/|\.swift$/i;
-const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
+const DRAWS_NOTHING = /(^|\/)(tests?|docs|model|models)\/|\.test\.[cm]?[jt]s$|\.md$|\.(rs|go|py|rb|java|kt|c|cc|cpp|h|hpp)$|(^|\/)(core|logic|runtime|monitor|update|updater|permissions|metrics|usage|telemetry)\.(swift|[cm]?[jt]s)$/i;
 const VIEWS = /(^|\/)(ui|pages|components|views?|screens|windows?)\//i;
 const DRAWS = /:\s*(?:[\w.]+\s*,\s*)*(?:some\s+)?View\b|\bsome\s+(?:View|Scene)\b|\b(?:NS|UI)(?:View|Window|Panel|ViewController|WindowController|HostingView|HostingController|StatusItem|Menu)\b|\b(?:MenuBarExtra|WindowGroup)\b/;
 export const SCREEN = { test: path => MARKUP.test(path) || (APP.test(path) && !DRAWS_NOTHING.test(path)) };

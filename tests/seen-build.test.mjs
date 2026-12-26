@@ -343,3 +343,10 @@ test('a build whose branch adds a review picture is sent back to take it off, an
   assert.equal((await ok.go()).state, 'done', 'a release note picture and a product asset stay');
   assert.equal(ok.calls(), 1);
 });
+
+test('a Rust, Go or Python source file draws nothing, even in a folder named like a view or the app', () => {
+  const files = ['rust/src/app/runner.rs', 'rust/src/views/model.rs', 'rust/src/components/queue.rs', 'tools/ui/check.py', 'cmd/web/main.go'];
+  assert.deepEqual(seenFiles(files), { draws: [], maybe: [] });
+  assert.equal(seenAsk({ status: 'done' }, files).ask, false);
+  assert.equal(seenChange({ status: 'done' }, [...files, 'site/index.html']), true, 'a page still asks');
+});
