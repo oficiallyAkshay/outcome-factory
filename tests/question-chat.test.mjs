@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
-import { ask, answer, takeNote } from '../src/questions.mjs';
+import { ask, answer, takeNote, answerInstruction } from '../src/questions.mjs';
 import { readChat, sendChat, sessionRead, chatPrompt } from '../src/question-chat.mjs';
 
 const Q = text => ({ text, choices: ['Blue', { label: 'Green', description: 'darker' }], need: { kind: 'ticket' }, suggestion: 'Blue', evidence: ['a test'] });
@@ -174,4 +174,13 @@ test('a reply that arrives after the answer is in the chat and not in the instru
   await sendChat(db, slow, 'A-1', { text: 'Which one?' });
   assert.ok(readChat(db, 'A-1').some(m => m.from === 'agent' && m.text === 'Too late advice.'));
   assert.doesNotMatch(db.entries('A-1', 'instruction').at(-1).body.text, /Too late advice/);
+});
+
+test('the answer instruction carries the chat of the ticket asked about, and says the answer wins', async () => {
+  const db = board();
+  await sendChat(db, agentSays(), 'A-1', { text: 'Why blue?' });
+  const text = answerInstruction('Which colour?', 'Green', '', db, 'A-1');
+  assert.match(text, /Owner: Why blue\?/);
+  assert.match(text, /his answer wins/);
+  assert.doesNotMatch(answerInstruction('Which colour?', 'Green', ''), /chat/);
 });
