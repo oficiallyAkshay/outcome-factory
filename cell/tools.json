@@ -28,6 +28,9 @@
 	},
 	"minFreeDiskMb": 2048,
 	"spillproof": {
+		"major": 0
+	},
+	"macSpillproof": {
 		"repo": "spillproof",
 		"commit": "e9ce5c05350c7df8a448379735a9321af8be0bac"
 	},

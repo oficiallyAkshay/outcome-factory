@@ -1084,8 +1084,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // one whose shared file cannot be told here: then once for each new tip of its base), or
     // because the host has not yet worked out whether it merges. Not open any more: 'closed'. failed: a run or check of the head
     // ended in failure. One that could not be read is left out. Conflict and shared file are worked out once for each tip and head, from the checkout where there is one.
-    // others: the numbers a message told of another check for, whose own reads are then made now.
-    async prStates(numbers = [], { others: toldOthers = [] } = {}) {
+    // others: the numbers a message told of another check for, whose own reads are then made now. runs: the same for the runs of a head.
+    async prStates(numbers = [], { others: toldOthers = [], runs: toldRuns = [] } = {}) {
       if (!numbers.length) return [];
       const open = await openPulls();
       const recent = (await get(`${api}/actions/runs?per_page=100`))?.workflow_runs ?? [];
@@ -1099,7 +1099,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) { known.delete(number); continue; }
         const head = p.head?.sha, base = p.base?.ref, tip = tips.get(base);
         let k = known.get(number);
-        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, told: null, misses: 0, others: [], otherFailed: false, otherAt: -Infinity });
+        if (k?.head !== head) known.set(number, k = { head, runs: new Map(), conflict: false, clash: null, blind: false, at: null, told: null, misses: 0, others: [], otherFailed: false, otherAt: -Infinity, runsAt: -Infinity });
         if (tip && k.at !== tip) moved.push({ number, base, tip, head });
       }
       const here = moved.length > 0 && await checkout();
@@ -1110,9 +1110,13 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (!p) return { number, signature: 'closed', main: at, closed: true, conflict: false, failed: false, clash: null };
         const k = known.get(number), head = k.head, want = changed.get(number);
         let runs = recent.filter(r => r.head_sha === head);
-        // The newest 100 runs of the repository can have left this head behind: then its own runs are asked (free while unchanged).
-        if (!runs.length || [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id)))
+        // The newest 100 runs of the repository can have left this head behind: then its own runs are asked. When all of them had ended, only
+        // a run started again can change them: they are asked again at most every 5 minutes, or when a message names the pull request.
+        const open = [...k.runs.values()].some(v => v.status !== 'completed' && !runs.some(r => r.id === v.id));
+        if (open || (!runs.length && (!k.runs.size || Date.now() - k.runsAt >= OTHER_CHECKS_MS || toldRuns.includes(number)))) {
           runs = (await get(`${api}/actions/runs?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
+          k.runsAt = Date.now() + (k.runsAt === -Infinity ? (number % 10) * OTHER_SPREAD_MS : 0);
+        }
         for (const r of runs) k.runs.set(r.id, { id: r.id, flow: flowOf(r), status: r.status, conclusion: r.conclusion ?? null, attempt: r.run_attempt ?? 1, started: Date.parse(r.run_started_at ?? '') || 0 });
         if (want) {
           const got = await againstMain(want, here, k.told === want.tip);
@@ -1798,11 +1802,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // The commits the worktree at `dir` holds above `from`: the step's own, whatever else the base got.
     async ownCommits(dir, from) {
       // A step that rebased or fast-forwarded onto a moved base holds the other writers' commits above `from` too: those are no
-      // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge.
+      // push of the step. The commits the worktree made itself are the ones its reflog records as a commit, a pick or a merge (a fast-forward onto the moved base is no merge of its own).
       try {
         const above = String(await run('git', ['rev-list', '--first-parent', `${from}..HEAD`], { cwd: dir })).split('\n').filter(Boolean);
         const made = new Set(String(await run('git', ['reflog', '--format=%H %gs', 'HEAD'], { cwd: dir })).split('\n')
-          .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l)).map(l => l.split(' ')[0]));
+          .filter(l => /^\w+ (commit|rebase \(pick\)|cherry-pick|merge )/.test(l) && !/: Fast-forward$/.test(l)).map(l => l.split(' ')[0]));
         return above.filter(sha => made.has(sha));
       } catch { return []; }
     },

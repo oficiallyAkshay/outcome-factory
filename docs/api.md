@@ -823,7 +823,7 @@ because its last job was not taken or 3 jobs in a row failed there with the same
 (or the words of those failures). A hold that comes once the other machine has taken no job for longer than `downSec` (no
 finished step there since the first hold) raises one engine alarm (`engine:remote-down`) with that reason; a shorter outage raises
 none, however many runs it held. A finished step there closes it, and the stream sends the cleared alarm (`recovered`).
-`keptHere` counts the open tickets kept on the engine machine, by the kind of the reason: `runner` (the job runner refused the repository), `data` (the step needs the engine's data), `tool` (a tool or skill the cells lack), `signin` (a sign-in the cells lack), `mac` (a step needs a real Mac), `limit` (its job there hit the time limit) and `other`. `pinned` lists the same tickets by kind, each as `{ ticket, lacks, step, since }`: the thing it lacks by name, the step, and when it was marked, so an empty cell has a visible reason. Each start decides the place again: a mark is tried once more after a new version of the engine or the job runner, a repository added to the runner's map (`remoteSlots.repos`), a tool, skill or sign-in added to the cells (`remoteSlots.has`: `tools`, `skills`, `signins`), a new step, a changed ticket text, an owner's answer, or a day. The same cause marked twice at the same versions is not tried a third time. A `mac` mark goes only with its step.
+`keptHere` counts the open tickets with a need that a step gave, by its name, and the holds an earlier version wrote, as `old:<kind>`. `pinned` lists the same tickets by the same names, each as `{ ticket, lacks, step, since }`: the name it needs (for an old hold its whole reason), the step, and when it was written. A run goes only where the settings give every name it needs ([where a run may go](reference/lanes.md#where-a-run-may-go)). A need goes when the ticket is over, its text changes or a person answers on it; an old hold goes when the next step of its ticket starts.
 `remoteHeldFor` is `"load"` while no new run is placed there because its last meter is past
 `adapters.agent.remoteSlots.guard`; runs already there go on. With `adapters.agent.burst`, `burst` is the open burst (`id`, `openedAt`, `cells` asked, `running`,
 `state`), or `null` when none is open, `burstCells` is the third row (each Railway cell that is `up` or `starting`, with its `commit`, `latest` (false when main has a newer change to the files the cell runs) and its `run` or
@@ -896,7 +896,7 @@ such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mj
 
 `POST /api/filing` is the one ticket door: it files a whole outcome from one filing plan and answers with a receipt.
 `outcome-factory file <plan file>` sends it (see [file](reference/file.md)). The plan is `{ key?, outcome: { title, goal, lines,
-stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
+stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers?, priority? }], fates: [{ outcome, fate, why? }] }`. A line is a
 string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
 open ticket. Each other open outcome of the work stream has a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
 `waits` (it waits on the new outcome). One the plan names no fate for is kept, and its receipt row has `defaulted: true`. A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
@@ -910,6 +910,7 @@ outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes
 - A plan that passes is filed through `fileChild`: the outcome, then each ticket after the plan tickets it waits on, then the
   fates. The labels are read for the team the plan files in (its parent's or its `into` outcome's team), so a `repo-label` fault
   comes in the first answer with every other one. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
+- A ticket's `priority` is `urgent`, `high`, `medium` or `low`. The door gives it to the tracker in the write that makes the ticket, so the ticket holds it from its first moment on the board. Any other value is a `plan` fault that names the four, and nothing is filed. With none, the ticket is filed as before. A tracker with no priority of its own files the ticket anyway, and its receipt row has `priority` with `prioritySet: false`; a row whose priority was set has `prioritySet: true`. A plan sent again never resets a priority changed since, because the ticket is not written again.
 - Each write has a key made from the plan's key (with no `key`, a hash of the plan). The same plan sent twice files once.
 - The answer is `{ ok, status, faults, notes, receipt }`, `status` one of `filed`, `refused` and `partial`. The receipt has each
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the
