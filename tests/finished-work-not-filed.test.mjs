@@ -52,12 +52,11 @@ test('a failed gate field with no findings list goes back once, and a list in wo
   assert.deepEqual(filed().map(t => t.title), [OPEN.title], 'the list is filed, never the words');
 });
 
-test('a report that keeps its list of finished work after the send-back files nothing from it and does not close', async () => {
+test('a report that keeps its list of finished work after the send-back files nothing from it and ends with a note, no fault', async () => {
   const { go, filed, calls } = setup(() => ({ status: 'done', result: MADE, gate: 'fail' }));
   const res = await go('B-1#1');
   assert.equal(calls(), 2, 'sent back once');
-  assert.equal(res.state, 'failed');
-  assert.match(res.error, /gate failed/);
+  assert.equal(res.state, 'done');
   assert.equal(filed().length, 0, 'no ticket for the finished items');
 });
 

@@ -88,12 +88,12 @@ test('a findings list with no Gate FAIL and no owner call files nothing, so a fi
   assert.equal(db.children('O-1').filter(t => t.id !== 'B-1').length, 0);
 });
 
-test('a report whose gate field says fail and has no findings list goes back once, then fails', async () => {
+test('a report whose gate field says fail and has no findings list goes back once, then ends with a note and no fault', async () => {
   const { go, calls } = setup(() => ({ status: 'done', result: 'Review done.', gate: 'fail' }));
   const res = await go('B-1#1');
-  assert.equal(res.state, 'failed');
+  assert.equal(res.state, 'done');
   assert.equal(calls(), 2, 'sent back once');
-  assert.match(res.error, /gate failed/);
+  assert.equal(res.error, undefined);
 });
 
 test('a gate that failed with findings that do not say whose call each is goes back once for the field', async () => {

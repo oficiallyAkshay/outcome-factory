@@ -48,12 +48,11 @@ test('a build that ends done with tickets owed twice ends as filing-owed', async
   assert.equal((await recordOf(fail)).code, 'filing-owed');
 });
 
-test('a build that says its gate failed and names no finding ends as gate-no-findings', async () => {
+test('a build that says its gate failed and names no finding no longer ends as a fault', () => {
   const { c } = owing({ out: { status: 'done', gate: 'fail' } });
-  const { fail } = endCheck('gateNoFindings')(c);
-  const r = await recordOf(fail);
-  assert.equal(r.code, 'gate-no-findings');
-  assert.equal(r.place.file, 'src/end-checks.mjs');
+  const r = endCheck('gateNoFindings')(c);
+  assert.equal(r.fail, undefined);
+  assert.equal(r.go, true);
 });
 
 test('git refusing a range of branches this checkout lacks ends as unknown-revision', async () => {

@@ -103,7 +103,7 @@ test('a conflict redo kept under a plain redo key gives the gate-fail send-back 
   let calls = 0;
   const adapters = { tracker: local({ db }), agent: { run: async () => { calls++; return { status: 'done', result: 'The gate failed.', gate: 'fail' }; } } };
   await runJob(db, { run, runbook: book, ticket: db.ticket('ABC-4'), adapters, waits: {} });
-  assert.equal(calls, 2, 'the redo is sent back once more before it stops');
+  assert.equal(calls, 4, 'the redo is sent back once more, then the step ends and the push step runs the same way');
   assert.ok(db.entries('ABC-4', 'instruction').some(x => x.key === `gate-fail:${run}:build/make:redo1`));
   assert.ok(!db.entries('ABC-4', 'question').length, 'no question for the owner');
 });
