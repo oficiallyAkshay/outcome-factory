@@ -339,6 +339,21 @@ test('filingOwed: an alarm-fix ticket whose text says the engine files no other 
   assert.deepEqual(await entry('filingOwed')(c), GO);
 });
 
+test('filingOwed: a goal with no line left without a ticket owes nothing, whatever the ticket says', async () => {
+  const { c, db } = owing({});
+  db.upsertTicket({ id: 'T-2', source: 'test', title: 'Line two', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 2 });
+  db.upsertTicket({ id: 'T-3', source: 'test', title: 'Line three', body: 'x', job: 'build', intent: 'open', parent: 'G-1', line: 3 });
+  assert.deepEqual(await entry('filingOwed')(c), GO);
+});
+
+test('filingOwed: a line that asks for a test of the filing code is no promise to file (the lines of OSS-5714 and OSS-5862)', async () => {
+  const { owesFiling } = await import('../src/filing-check.mjs');
+  for (const line of ['An answer the engine decides still files the ticket after its ruling, with a test', 'A test shows that the ruling still files the build tickets']) {
+    assert.equal(owesFiling({ body: `Goal\n\n## Done when\n- ${line}` }), false, line);
+  }
+  assert.equal(owesFiling({ body: 'Goal\n\n## Done when\n- After his ruling it files the build tickets for the next lines' }), true);
+});
+
 test('unservedGoals: an open goal with a line no ticket serves is named once with its line; a line no ticket builds is left out', async () => {
   const { unservedGoals, unservedPass } = await import('../src/filing-check.mjs');
   const { db } = owing({});
