@@ -13,7 +13,7 @@ import { picturesCommit, UNFINISHED_MARK } from './agent/remote.mjs';
 import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, isMergeRefusal, mainUnread, NO_REBASE_TEXT } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
-import { gateOf } from '../scripts/release-scope.mjs';
+import { gateOf } from '../src/gate-of.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
