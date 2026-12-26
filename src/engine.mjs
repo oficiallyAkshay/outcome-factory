@@ -25,8 +25,8 @@ import { keptFacts } from './kept-facts.mjs';
 import { nameKernel } from './github-process.mjs'; // loading it also gives the adapter its kernel maker
 import { createKernelClient, socketPathFor, SOCKET_ENV } from './github-kernel-socket.mjs';
 import { PRESETS } from '../adapters/agent/presets.mjs';
-import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines } from './screen.mjs';
-import { BOARD_NAME, BOARD_EMAIL } from '../adapters/agent/worktree.mjs';
+import { privateWords, screenText, screenDiff, refusal, generalize, identityHits, pictureFolders, refusalLines, protectedOnly, approvalKey } from './screen.mjs';
+import { BOARD_NAME, BOARD_EMAIL, branchFor } from '../adapters/agent/worktree.mjs';
 import { recordFolded } from '../adapters/agent/fold-saved.mjs';
 import { mask, scrub, opReader, grantOf, onLimit } from './secrets.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -35,7 +35,7 @@ import { restoreLookClocks } from './watch.mjs';
 import { mergeCauses } from './cause.mjs';
 import { markSince, markStatusSince } from './stops-count.mjs';
 import { closeFailureAsks } from './retry-close.mjs';
-import { cleared, takenOut, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
+import { cleared, protectedYes, letOut, takenOut, settleRepicks, settleUnneeded, settleScreenAsks } from './questions.mjs';
 import { backfillPickLabels, mendCutPicks, reaskForPairs, backfillBodies } from './picks.mjs';
 import { rescanOnce } from './intake.mjs';
 import { remoteDoor } from './remote-door.mjs';
@@ -93,7 +93,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   // What an agent run's own push is screened with (adapters/agent/push-guard.mjs).
   // adapters.repos is live (setRepos below): every reader holds these same objects, which a reload changes in place.
   const repoMap = a.repos ? { ...a.repos } : null, names = Object.keys(repoMap ?? {});
-  const guard = { screen: cfg.screen ?? {}, repo: a.github?.repo, ownRootBranches: a.github?.ownRootBranches, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
+  // approved: his stored yes for the protected paths of a ticket, read at each start of an agent.
+  const guard = { screen: cfg.screen ?? {}, ...(db?.raw && { approved: ticket => protectedYes(db, ticket) }), repo: a.github?.repo, ownRootBranches: a.github?.ownRootBranches, repos: Object.values(a.repos ?? {}).map(r => r.github).filter(Boolean) };
   // The public repository names, read in one GraphQL call and kept an hour in the database for every process (publicWords below).
   const openNames = { batch: slugs => visibilities(slugs, { kernel }), ...(db?.kv && { store: { get: () => db.kv('github:public-names'), set: v => db.kv('github:public-names', v) } }) };
   // Whether a repository (by its repos name; none: the one repository) allows only rebase merges: its worktrees then take in fresh
@@ -206,7 +207,8 @@ export function agentWords(screen, ghs, shared) {
 // The outbound screen (src/screen.mjs), applied once, here: every adapter method that sends text or code out of the engine runs it
 // first. A stop with a ticket asks the owner (a typed question tied to the exact lines); with no ticket or no database it refuses.
 // A push or pull request names its ticket in its arguments. The screen reads the push's diff and changed paths itself.
-export function screened(adapters, { screen = {}, db, names } = {}) {
+// approved: the hashes of protected lines the owner let out, for a caller with no database (the push guard of an agent's session).
+export function screened(adapters, { screen = {}, db, names, approved = [] } = {}) {
   const gate = (ticket, stops) => {
     if (!stops.length) return;
     // A stop quotes its lines to the owner: a secret value in one is masked first.
@@ -217,6 +219,7 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     // A new picture or video outside the repository's allowed folders is refused, never asked about.
     const pics = stops.find(s => s.rule === 'pictures');
     if (pics) throw Object.assign(refusal(`a new picture or video outside the allowed folders; put it in one of them or take it out:\n${refusalLines([pics]).join('\n')}`), { stops });
+    if (!db && protectedOnly(stops) && approved.includes(approvalKey(stops))) return;
     if (!db || !ticket) throw Object.assign(refusal(`${stops.map(s => s.rule).join(', ')}; there is no ticket to ask`), { stops });
     cleared(db, ticket, stops);
   };
@@ -280,7 +283,7 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
         try {
           await g.fetchPr?.(pr.number);
           const { stops } = await stopsOf(g, pr, () => pr.commit);
-          const clean = !stops.length;
+          const clean = !stops.length || (!!db && letOut(db, stops, id => branchFor(id, adapters.agent?.branchPrefix) === pr.branch)); // his yes to exactly these protected lines counts here too
           await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
           done.push({ repo: g.slug, number: pr.number, clean });
         } catch (e) { failedStatus.set(fk, Date.now()); console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
@@ -289,7 +292,34 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
     return done;
   };
   const made = new WeakMap(); // one screened wrapper for each adapter, so a hub stays one object
-  const code = g => g && (made.get(g) ?? made.set(g, wrapCode(g)).get(g));
+  const code = g => g && (made.get(g) ?? made.set(g, { ...wrapCode(g), ...(db && g.diff && { askProtected: a => askProtected(g, a) }) }).get(g));
+  // The owner took the stopped lines out, and only the protected-path rule still stops, in commits the branch holds although its last
+  // state no longer has the lines: the unpushed commits are written again without them. A commit already on GitHub is not rewritten;
+  // the question then says so. A key or a private word is never cleared this way.
+  const dropTaken = async (g, a, stops) => {
+    if (!(db && a.ticket && g.dropPaths && protectedOnly(stops) && takenOut(db, a.ticket))) return { a, stops };
+    const paths = [...new Set(stops.flatMap(s => s.lines.map(l => l.path)))];
+    let r = null;
+    try { r = await g.dropPaths({ ...a, paths }); } catch { /* the branch is as it was */ }
+    if (r && r.tip !== a.commit) {
+      const from = a.commit;
+      ({ a, stops } = await stopsOf(g, a, async () => r.tip));
+      db.addEntry({ ticket: a.ticket, kind: 'note', key: `dropped:${a.ticket}:${r.tip}`, body: { text: `The engine wrote the unpushed commits of ${a.branch} again without the lines the owner had taken out of ${paths.length} ${paths.length === 1 ? 'path' : 'paths'}: ${from} became ${r.tip}.` } });
+    } else if (r?.pushed?.length) {
+      const on = new Set(r.pushed);
+      stops = stops.map(s => ({ ...s, lines: s.lines.map(l => (on.has(l.commit) ? { ...l, pushed: true } : l)) }));
+    }
+    return { a, stops };
+  };
+  // An agent's push that its guard refused for a protected path (src/runner.mjs): the branch is screened with its ticket, so the stop is a
+  // question to the owner, asked once for the exact lines. Any other rule beside it asks nothing: the agent clears that first.
+  const askProtected = async (g, a) => {
+    let stops;
+    ({ a, stops } = await stopsOf(g, a, () => g.tip?.(a)));
+    if (!protectedOnly(stops)) return;
+    ({ a, stops } = await dropTaken(g, a, stops));
+    gate(a.ticket, stops);
+  };
   const wrapCode = g => wrap(g, {
     // A private repository is no public place: its text and diff are not read for private words (the other rules still run).
     // A public one is: its pull request and release text is written again with a generic phrase before the screen reads it.
@@ -314,22 +344,7 @@ export function screened(adapters, { screen = {}, db, names } = {}) {
           db.addEntry({ ticket: a.ticket, kind: 'note', key: `reauthored:${a.ticket}:${to}`, body: { text: `The engine set the private author or committer of ${Object.keys(who).length} commit(s) of ${a.branch} to its own identity, with every file unchanged: ${from} became ${to}.` } });
         }
       }
-      // The owner took the stopped lines out, and only the protected-path rule still stops, in commits the branch holds although its last
-      // state no longer has the lines: the unpushed commits are written again without them. A commit already on GitHub is not rewritten;
-      // the question then says so. A key or a private word is never cleared this way.
-      if (db && a.ticket && g.dropPaths && stops.length && stops.every(s => s.rule === 'protected') && takenOut(db, a.ticket)) {
-        const paths = [...new Set(stops.flatMap(s => s.lines.map(l => l.path)))];
-        let r = null;
-        try { r = await g.dropPaths({ ...a, paths }); } catch { /* the branch is as it was */ }
-        if (r && r.tip !== a.commit) {
-          const from = a.commit;
-          ({ a, stops } = await stopsOf(g, a, async () => r.tip));
-          db.addEntry({ ticket: a.ticket, kind: 'note', key: `dropped:${a.ticket}:${r.tip}`, body: { text: `The engine wrote the unpushed commits of ${a.branch} again without the lines the owner had taken out of ${paths.length} ${paths.length === 1 ? 'path' : 'paths'}: ${from} became ${r.tip}.` } });
-        } else if (r?.pushed?.length) {
-          const on = new Set(r.pushed);
-          stops = stops.map(s => ({ ...s, lines: s.lines.map(l => (on.has(l.commit) ? { ...l, pushed: true } : l)) }));
-        }
-      }
+      ({ a, stops } = await dropTaken(g, a, stops));
       gate(a.ticket, stops);
       const pushed = await go(a);
       // screen.status: a commit status posted on the pushed head once the screen passed it (a repository rule may require it, such as
@@ -420,6 +435,7 @@ export function routedAgent(repos, cfg) {
     forget: names => { for (const n of names) delete made[n]; }, // a repository whose entry changed gets a new agent at its next run
     run: async ctx => forRepo(nameOf(ctx)).run(ctx),
     dir: ctx => forRepo(ctx.ticket?.repo).dir?.(ctx),
+    heldPush: ctx => forRepo(ctx.ticket?.repo).heldPush?.(ctx) ?? false,
     // The ticket's repository when it is known (a controller that never ran the job made no agent for it).
     finish: async ctx => {
       if (ctx.ticket?.repo) await forRepo('').finishLocal?.({ ...ctx, ticket: { id: ctx.ticket.id }, done: true }); // the plain folder of a run that used one

@@ -540,7 +540,7 @@ A question from the outbound screen also holds `screen`: the hash of the exact l
 `Send them` (the lines go out as they are), `Take them out` (the agent deletes them from the change and sends it again)
 and `Stop` (nothing goes out; the run ends). When the stopped lines are the whole change, or lie only in protected paths its
 ticket names, the question says so and never suggests `Take them out`: it suggests `Send them` when the ticket names the paths,
-else `Stop`. A branch left with no change after `Take them out` fails its push step, so the ticket is not done. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
+else `Stop`. A branch left with no change after `Take them out` has nothing to land. After `Take them out`, a stop that only the protected-path rule raises, in commits the branch holds although its last state no longer has the lines, is cleared by the engine: it writes the unpushed commits again without them. A commit already on GitHub is not rewritten, and the question says the lines are only in an earlier commit. A key or a private word is never cleared this way. An open question stored before 2026-12-13 with the labels `Approve`, `Remove the lines`
 and `Refuse` is shown with the current labels from the next engine start; one stopped only by removed lines is closed
 and its ticket runs again. An answer stored with an old label keeps its meaning. A stop whose only rule is an added
 credential first goes back to the builder once, with no question: the line has the shape of a credential, so a made-up sample is
@@ -548,11 +548,15 @@ built at run time and a real key is removed. The owner is asked only when the sa
 file and the count of lines, says the builder already tried, and for a test or fixture adds `Rewrite the sample` (the builder gets
 the same words again), which it suggests. The engine pushes no build branch: the agent pushes it, and a pre-push hook of its session runs the screen on the
 branch's diff (protected paths, an added credential, a private word; removed lines never stop it). A stop refuses the push
-and says why, the agent fixes it and pushes again, and no question opens. Before the engine writes a comment or a ticket's
+and says why, the agent fixes it and pushes again, and no question opens. Only a stop for a protected path alone is the owner's to
+allow: the agent leaves its commits as they are and ends its turn, the engine screens the branch and asks this question, and the
+step waits for the answer. `Send them` starts the agent again, and its hook then passes exactly those lines; after any other answer
+the agent starts again with the answer as its reason, and the push stays refused. A step on another machine has no such hook, so
+its branch is screened when the step ends. Before the engine writes a comment or a ticket's
 text it screens that text for private words. A private word is never asked about: a comment and a new ticket for a public
 place get the generic phrase in its place. An open question that only private words raised is closed at engine start, and
 its ticket runs again. The question names the rule. `Send them` lets those exact lines through, on this run and later
-ones; a changed line asks again. `Stop` ends the step as `refused` with the reason. Settings, in the config's
+ones; a changed line asks again. After `Stop`, lines that the branch still holds end the step as `refused` with the reason. Settings, in the config's
 `screen`: `protected` (path globs, none by default), `maxDeletions` (still read, and ignored), `hosts` (hosts that are never new) and
 `wordsFile` (a private word list, one regular expression a line, kept outside every repository; a file set but
 missing, unreadable or empty refuses) and `wordsSources` (the files or folders the list is made from; a list older than

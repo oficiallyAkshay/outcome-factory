@@ -6,6 +6,7 @@ import { chmodSync, existsSync, mkdirSync, realpathSync, rmSync, writeFileSync }
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec, gitEnv } from '../exec.mjs';
+import { heldFile } from '../../src/landing-step.mjs';
 
 const HOOK = fileURLToPath(new URL('../../src/agent-push.mjs', import.meta.url));
 const COMMIT = fileURLToPath(new URL('../../src/agent-commit.mjs', import.meta.url));
@@ -14,13 +15,17 @@ const quoted = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
 // The hook of the repository git runs in, as its own config names it (the session's variable is taken away to read it).
 const theirs = name => `d=$(env -u GIT_CONFIG_COUNT git config --path core.hooksPath) || d="$(git rev-parse --git-common-dir)/hooks"\nh="$d/${name}"`;
 
+const hooksOf = async dir => join(resolve(dir, String(await exec('git', ['-C', dir, 'rev-parse', '--absolute-git-dir'])).trim()), 'of-hooks');
+// Did the guard refuse the last push of this worktree only for a protected path? Each start of an agent makes the folder new.
+export const heldPush = async dir => existsSync(join(dir, '.git')) && existsSync(heldFile(join(await hooksOf(dir), 'settings.json')));
+
 // dir: the run's worktree; settings: what the hooks read (settings.words: the private words for this repository, none when it is
 // private; not set: the hooks read screen.wordsFile). Returns the environment that points the session's git at the guard.
 export async function pushGuard(dir, settings) {
   if (!existsSync(join(dir, '.git'))) return null; // no checkout: nothing to push
   const git = async (...a) => String(await exec('git', ['-C', dir, ...a])).trim();
   // The folder lives in the worktree's own git folder, which goes with the worktree.
-  const hooks = join(resolve(dir, await git('rev-parse', '--absolute-git-dir')), 'of-hooks');
+  const hooks = await hooksOf(dir);
   const common = realpathSync(resolve(dir, await git('rev-parse', '--git-common-dir')));
   const url = await git('remote', 'get-url', '--push', settings.remote).catch(() => null);
   rmSync(hooks, { recursive: true, force: true });

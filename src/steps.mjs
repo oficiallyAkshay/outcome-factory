@@ -28,7 +28,7 @@ import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, p
 import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
-import { isFaultFix, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
+import { isFaultFix, testAnswer, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
@@ -134,7 +134,12 @@ export function builtins(adapters, rules = {}) {
       return shipped ? await pageLive(await servedPage(rules.web), shipped, h) : null;
     } catch (e) { return { live: false, why: `The served page could not be checked: ${String(e?.message ?? e).slice(0, 200)}` }; }
   };
-  const look = async ({ db, run, ticket, outputs }) => { if (!noPr(outputs) && !mayLand(db, run)) await ownerYes(db, run, ticket, outputs, adapters); return null; };
+  // A build that changed nothing skips the look only when nothing of the ticket is off main: an earlier pull request may still be open.
+  const look = async ctx => {
+    const { db, run, ticket, outputs } = ctx;
+    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters);
+    return null;
+  };
   const code = {
     'shell': async ({ step, ticket }) => (await exec('sh', ['-c', step.command ?? 'true'], { env: { OF_TICKET: ticket.id }, timeout: timeoutOf(step) }).catch(content)).trim(),
     'question.ask': ({ db, ticket, step }) => raise(db, ticket.id, { need: { kind: 'ticket' }, text: step.text ?? `Is ${ticket.id} ready to go on?`, body: step.body, choices: step.choices, class: step.class, suggestion: step.suggestion, evidence: step.evidence }, adapters, rules),
@@ -280,11 +285,12 @@ export function builtins(adapters, rules = {}) {
     // A watch finding fixed by this ticket is fixed now, in the state that holds the merge (src/watch.mjs).
     await fixMerged(db, ticket.id, own, n);
   };
-  // A fault fix names the test that reproduces the cause, in a file its change holds (src/fault-watch.mjs).
+  // A fault fix names the test that reproduces the cause, in a file its change holds (src/fault-watch.mjs). The end of the agent's step asks
+  // for it first (src/end-checks.mjs faultTest); this reads the files the merge holds.
   const faultTested = async ({ db, ticket, outputs }, own, s, back) => {
     if (!isFaultFix(db, ticket.id)) return;
-    const files = await Promise.resolve(own.files?.(s.pr)).catch(() => null), bad = files && faultTestFault(Object.values(outputs).findLast(v => v?.faultTest || v?.status === 'done') ?? {}, files);
-    if (bad) throw Object.assign(back(s), { landing: 'test', message: `invalid result: ${bad}`, sendBack: `The change is merged, and your result is not taken: invalid result: ${bad} When the merged change holds that test, only send the whole RESULT line again with "faultTest". When it does not, add the test on this branch.\n${LAND({ branch: s.branch, fault: true })}` });
+    const files = await Promise.resolve(own.files?.(s.pr)).catch(() => null), bad = files && faultTestFault(testAnswer(Object.values(outputs)), files);
+    if (bad) throw Object.assign(back(s), { landing: 'test', message: `invalid result: ${bad}`, sendBack: `The change is merged, and your result is not taken: invalid result: ${bad} When the merged change holds that test, only send the whole RESULT line again with "faultTest". When it does not, add the test on this branch.\n${LAND({ branch: s.branch, fault: true, guarded: rules.screen?.protected })}` });
   };
   const waits = {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
@@ -297,7 +303,7 @@ export function builtins(adapters, rules = {}) {
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
       const back = (state, failure) => {
         landNow(db, run);
-        return landingFault(state, { failure, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), minutes: waitMinutes(adapters.agent) }) });
+        return landingFault(state, { failure, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected, minutes: waitMinutes(adapters.agent) }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {

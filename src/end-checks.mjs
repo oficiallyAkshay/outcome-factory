@@ -23,6 +23,8 @@ import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ER
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding } from './build-findings.mjs';
 import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { landsLater, onlyLands } from './landing.mjs';
+import { isFaultFix, testAnswer } from './fault-watch.mjs';
+import { faultTestFault } from '../adapters/agent/result.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -79,7 +81,7 @@ export function noteProof(db, ticket, at, proof) {
 const doneAgent = c => c.step.kind === 'agent' && c.out?.status === 'done';
 const laterSteps = c => c.runbook.steps.slice(c.runbook.steps.indexOf(c.step) + 1);
 // The step after which this step's work is on main, or null: what a build must bring is asked of it here. A step that only lands was asked before.
-const pushAfter = c => onlyLands(c.step) ? null : landsLater(c.runbook, c.step);
+const pushAfter = c => onlyLands(c.step, c.outputs) ? null : landsLater(c.runbook, c.step);
 const nowTicket = c => c.db.ticket(c.ticket.id) ?? c.ticket;
 const hubOf = c => { try { return c.adapters.githubFor?.(c.ticket) ?? c.adapters.github; } catch { return null; } };
 const note = (c, key, text, more = {}) => c.db.addEntry({ ticket: c.ticket.id, kind: 'note', key, body: { text, ...more } });
@@ -229,6 +231,17 @@ async function cutFinding(c) {
   if (!c.cut.length) return GO;
   const held = await hold(c, c.found.filter(f => !c.cut.includes(f)));
   return back(`cut-findings:${c.at}`, `${CUT_BACK(c.cut.map(f => f.title || f.key))}${held?.word ?? ''}`, { extra: held?.extra });
+}
+
+// A fault fix names the test that reproduces the cause. It is asked for when the step that lands ends, in its own session: a merge
+// ends the landing, so a later send-back has less to go on. Asked once here; the check of the landing reads it again (src/steps.mjs).
+async function faultTest(c) {
+  if (!c.landing || !doneAgent(c) || c.out.noChange === true || Array.isArray(c.out.findings) || !isFaultFix(c.db, c.ticket.id)) return GO;
+  const later = landsLater(c.runbook, c.step), given = testAnswer([...Object.values(c.outputs ?? {}), c.out]);
+  const branch = later?.branch ?? c.out.branch ?? branchFor(c.ticket.id, c.adapters.agent?.branchPrefix);
+  const files = await (async () => hubOf(c)?.changedFiles?.({ branch, base: later?.base, cwd: later?.cwd }))().catch(() => null);
+  const bad = faultTestFault({ ...given, status: 'done' }, files?.length ? files : [given.faultTest?.file]); // files that cannot be read refuse nothing
+  return bad ? back(`fault-test:${c.at}${redoTag(c)}`, `invalid result: ${bad} When the change does not hold that test, add it on this branch and land it too. Then send the whole RESULT line again.`) : GO;
 }
 
 // An agent whose ticket says no repository change says `noChange`: nothing is pushed and no pull request opens. A branch
@@ -562,7 +575,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 

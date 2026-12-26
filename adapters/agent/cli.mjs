@@ -18,7 +18,7 @@ import { keptNotes } from './notes.mjs';
 import { needsOf, needRow, lacking, placeKind, recordNeed } from '../../src/needs.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, HERE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYS, STAYWHY, REWRITE_WHY } from './remote.mjs';
-import { pushGuard } from './push-guard.mjs';
+import { pushGuard, heldPush } from './push-guard.mjs';
 import { landsLater, onlyLands, LAND_MARK, LAND_END, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
@@ -133,6 +133,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
   let jobLimit = null;
+  const unguarded = new Set(); // runs whose last step ran on another machine
   const shimFolder = join(scratch ? dirname(scratch) : tmpdir(), 'gh-shim');
   const limiterVars = () => (jobLimit ? ghEnv({ folder: shimFolder, limiter: jobLimit, spillproof: cfg.spillproof }) : {});
   // On the other machine the job service installs the shim itself (adapters/agent/gh-shim.mjs); the address and token go with the job.
@@ -463,7 +464,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const words = repo && cfg.words ? await cfg.words(pushRules?.repo) : [];
       // The agent may push; the guard screens what it sends and keeps it to its ticket's branches, and reads each commit for the same
       // words as it is made. Only this session's git sees it.
-      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
+      const guard = dir ? await pushGuard(dir, { ...pushRules, ...(pushRules?.approved && ticket?.id && { approved: pushRules.approved(ticket.id) }), ...(cfg.words && { words }), remote: remote ?? 'origin', base, branches: allowedBranches(ticket, wt.branch(runId, ticket?.id)) }) : null;
       const own = folderOf(runId);
       if (own) mkdirSync(own, { recursive: true });
       // A run with no repository gets its kept files as its folder.
@@ -567,13 +568,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const kept = `remote-answer:${runId}:${step.id ?? ''}`;
       // A step writes code when its runbook pushes the branch after it; one with no runbook counts as a build. A RESULT with a
       // findings list is an audit's, whatever its runbook: it changes nothing.
-      const writes = !runbook?.steps || (!onlyLands(step) && !!landsLater(runbook, step));
+      const writes = !runbook?.steps || (!onlyLands(step, outputs) && !!landsLater(runbook, step));
       const builds = r => writes && !Array.isArray(r.findings);
       // A build with a runbook that pushes its branch always gives `leftOut` when it ends done (adapters/agent/result.mjs leftOutFault).
       const isBuild = !!runbook?.steps && writes;
       // An answer of a build that ends done, names no commit and does not say `noChange`.
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
+      if (away && !away.bare) unguarded.add(runId); else unguarded.delete(runId);
       return env(async (vars, account) => {
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...(runId && !away && runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } })), ...guard, ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
@@ -831,6 +833,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         return proof ? { ...r, proof } : r; // the proof entry: the runner writes it, here and on a failed step (error.proof)
       });
     },
+    // May the branch hold a protected path that the owner has not seen: a push the guard refused for one, or a step that ran on another
+    // machine, where no guard of the engine reads the push. The engine then screens the branch (src/engine.mjs askProtected).
+    heldPush: async ({ run: runId }) => unguarded.has(runId) || !!(wt && runId && await heldPush(wt.path(runId)).catch(() => false)),
     dir: ({ run: runId }) => (wt && runId ? wt.path(runId) : folderOf(runId) ?? cwd ?? repo ?? null),
     // A push was refused for old history: the run's worktree goes, and every branch of the old history leaves refs/heads and refs/remotes,
     // so the next try of the run starts from the remote main (worktree.mjs open). Returns the names moved.

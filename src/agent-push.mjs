@@ -1,11 +1,14 @@
 // The pre-push hook of an agent run (adapters/agent/push-guard.mjs): git gives the remote on the command line and one line for each
 // ref on stdin. Only the run's branches go to the run's remote, each read by the same outbound screen as the engine's own push
-// (src/engine.mjs, screened). With no ticket to ask, a stop refuses the push and says why, so the agent can fix it.
-import { readFileSync, realpathSync } from 'node:fs';
+// (src/engine.mjs, screened). A stop refuses the push and says why, so the agent can fix it. A stop only for a protected path is the
+// owner's to allow: the guard leaves a mark (heldFile), and the engine asks him once the agent ends. His stored yes comes with the
+// settings (`approved`) as the hash of the exact lines, and lets out only those.
+import { readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { screened } from './engine.mjs';
 import { github } from '../adapters/github.mjs';
-import { refusalLines } from './screen.mjs';
+import { refusalLines, protectedOnly } from './screen.mjs';
+import { heldFile } from './landing-step.mjs';
 import { checkRoots, ownRoot } from './roots.mjs';
 
 const [file, remote, url] = process.argv.slice(2);
@@ -27,7 +30,7 @@ try {
   const { github: screen } = screened({
     github: { ...hub, tip: async a => a.sha, push: async () => {}, status: undefined },
     githubs: [hub, ...others],
-  }, { screen: s.screen });
+  }, { screen: s.screen, approved: s.approved });
   for (const [, sha, ref] of refs) {
     tip = sha;
     const branch = ref.replace(/^refs\/heads\//, '');
@@ -41,6 +44,12 @@ try {
     await checkRoots(git, { branch, commit: sha, main: `refs/remotes/${s.remote}/${at}`, own: s.ownRootBranches });
     await screen.push({ branch, sha });
   }
+  rmSync(heldFile(file), { force: true });
 } catch (e) {
+  if (protectedOnly(e.stops)) {
+    writeFileSync(heldFile(file), JSON.stringify({ tip }));
+    say([e.message.replace(/; there is no ticket to ask$/, ''), ...refusalLines(e.stops, { tip }).filter(l => l.startsWith('  ')),
+      'Only the owner can let a change to a protected path go out. Leave these commits as they are, change nothing else, and end your turn with your RESULT line: the engine asks him, and starts you again with his answer.'].join('\n'));
+  }
   say([e.message, ...refusalLines(e.stops, { tip, upstream })].join('\n'));
 }
