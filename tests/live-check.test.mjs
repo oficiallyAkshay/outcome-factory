@@ -88,6 +88,9 @@ test('three checks that did not pass stop the build for a person, and a new roun
   assert.notEqual(w.db.ticket('T').stage, 'done');
   const [run] = w.runs('build');
   assert.match(JSON.stringify(w.db.runSteps(run.id)), /the live check did not pass 3 times/);
+  const [rec] = w.db.keyed('fault:').filter(e => e.kind === 'fault');
+  assert.equal(rec?.body.code, 'live-check-failed', 'its own cause code, never unknown');
+  assert.equal(w.db.keyed('unknown:').length, 0, 'no timed retry as an unknown fault');
 });
 
 test('a cancelled ticket needs no check', async () => {
