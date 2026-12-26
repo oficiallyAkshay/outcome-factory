@@ -726,6 +726,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(), full());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
+    if (o.live) return `waits for its live check on the engine machine: ${o.live.parts.join('; ').slice(0, 200)}`;
     if (u?.kind === 'question') return u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer';
     if (u?.kind === 'ticket') return `waits for ${u.ticket} to finish`;
     if (u?.kind === 'event') {
@@ -840,7 +841,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null } = {
     const sp = seat?.();
     const need = sp?.why?.(t); // what it needs is on no machine, or only on a full one (src/needs.mjs)
     if (need) return `waits: it ${need}${note}`;
-    if (SIDE_JOBS.has(t.job)) return `${sideFull(db, L)}${note}`; // it is in no line for a slot
+    if (SIDE_JOBS.has(t.job)) return `${st.cap[at] > 0 ? sideFull(db, L) : `${at} has 0 slots: it starts nothing`}${note}`; // it is in no line for a slot
     if (sp && !sp.far(t) && sp.localSlots <= 0) {
       const own = sp.own, { off: offOf, railway: railOf } = sp, off = offOf?.(t), holds = own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : '';
       const { kind, why, until } = off ?? {}, stamp = until ? new Date(until).toISOString().slice(0, 16).replace('T', ' ') : '';
