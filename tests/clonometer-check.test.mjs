@@ -89,6 +89,14 @@ test('no signed-in user leaves the alarms as they were', async () => {
   assert.equal(db.alarms().length, 1);
 });
 
+test('a read that gives no signed-in user is unread, so the caller reads again soon', async () => {
+  const db = open(':memory:');
+  db.alarm({ key: alarmKey('o/R'), text: 'o/R: old' });
+  const r = await watchClonometer(db, [], { kernel: kernelOf(async () => '\n') });
+  assert.equal(r.unread.length, 1);
+  assert.equal(db.alarms().length, 1);
+});
+
 // The adapter read, on a replayed GitHub: the shape the contents, runs and readme endpoints answer.
 test('counterFacts reads the workflows that run the counter, their last run and the README', async () => {
   const b64 = s => Buffer.from(s).toString('base64');
