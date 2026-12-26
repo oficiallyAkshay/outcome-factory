@@ -101,6 +101,7 @@ function edits(work) {
     paused: () => true,
     minFreeGb: () => 1,
     slots: () => 5,
+    sideJobs: () => 4,
     port: () => 7421,
     db: () => 'state/other.db',
     snapshots: () => ({ copyTo: 'snaps' }),

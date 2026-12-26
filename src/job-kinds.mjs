@@ -3,8 +3,10 @@
 //   side      it runs on this machine beside the slots: it holds no slot, and the limit `sideJobs` counts it (src/place.mjs, src/router.mjs)
 //   ownClock  it starts by its own clock, not by the plan: the restart rule never judges it (src/restart-gate.mjs)
 import { readFileSync } from 'node:fs';
+import { SCHEMAS } from './schema.mjs';
 
 export const KINDS = JSON.parse(readFileSync(new URL('./job-kinds.json', import.meta.url), 'utf8'));
 const having = field => new Set(Object.keys(KINDS).filter(k => KINDS[k][field]));
 export const SIDE_JOBS = having('side'), OWN_CLOCK = having('ownClock');
 export const kindNeeds = id => (Object.hasOwn(KINDS, id) ? KINDS[id].needs ?? [] : []);
+export const SIDE_LIMIT = SCHEMAS.config.properties.sideJobs.default; // the setting `sideJobs` when none is given

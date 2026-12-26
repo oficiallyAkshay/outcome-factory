@@ -749,8 +749,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // The step says what it needs and this place lacks: the need is kept for the ticket (src/needs.mjs), the run leaves the place, and the
         // engine places it where the need is met, or the card says that no machine has it. Each such answer adds a name this place lacks, so
         // the ticket never comes back to it. Nobody is asked; an answer that names only what this place has is a question like any other.
-        // A side job runs here alone, so its answer is a question too.
-        const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && !SIDE_JOBS.has(db.run(runId)?.job) ? lacking(far, placeKind(away ? at : null), [r.needs].flat()) : [];
+        // A side job runs here alone, so its answer here is a question too.
+        const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && (away || !SIDE_JOBS.has(db.run(runId)?.job)) ? lacking(far, placeKind(away ? at : null), [r.needs].flat()) : [];
         if (lacked.length) {
           const why = String(r.result ?? '').trim() || `it needs ${lacked.join(', ')}`;
           recordNeed(db, ticket.id, lacked, { why, step: step.id ?? null });

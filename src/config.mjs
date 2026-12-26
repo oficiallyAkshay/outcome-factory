@@ -36,7 +36,7 @@ export function dropStreamLists(file) {
   return true;
 }
 
-export const DEFAULTS = Object.fromEntries(['port', 'slots'].map(k => [k, SCHEMAS.config.properties[k].default]));
+export const DEFAULTS = Object.fromEntries(['port', 'slots', 'sideJobs'].map(k => [k, SCHEMAS.config.properties[k].default]));
 
 // OF_PORT (set by `serve --port` too, so job processes see it) wins over the file.
 const portOf = cfg => Number(process.env.OF_PORT || cfg.port || DEFAULTS.port);
@@ -114,6 +114,7 @@ export function loadConfig(file, { job = false } = {}) {
     db: join(base, cfg.db ?? 'state/work.db'),
     snapshotCopyTo: cfg.snapshots?.copyTo ? resolve(base, cfg.snapshots.copyTo) : null,
     slots: layout.total, machineSlots: layout.cap, lanes: layout.lanes, pools: layout.pools, laneKey: layout.key,
+    sideJobs: cfg.sideJobs ?? DEFAULTS.sideJobs,
     port: portOf(cfg),
     web: cfg.web ? resolve(base, cfg.web) : installedWeb(),
     paused: cfg.paused === true,
