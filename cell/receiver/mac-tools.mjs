@@ -85,7 +85,7 @@ async function build(t, dir, { root, list, run, env, node, arch, toolRepos }) {
 		await must(run, 'git', ['-C', dir, 'fetch', '-q', '--depth', '1', `https://github.com/${repo}.git`, t.version], { env: own });
 		await must(run, 'git', ['-C', dir, 'checkout', '-q', '--detach', 'FETCH_HEAD'], { env: own });
 		if ((await must(run, 'git', ['-C', dir, 'rev-parse', 'HEAD'], { env: own })).trim() !== t.version) throw new Error('the checkout is not the listed commit');
-		await must(run, node, [binOf(dir, t.key), '--version'], { env: own, timeoutMs: MINUTES });
+		await must(run, node, [binOf(dir, t.key), t.key === 'spillproof' ? '--help' : '--version'], { env: own, timeoutMs: MINUTES }); // spillproof has no --version
 	}
 }
 
