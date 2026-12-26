@@ -65,7 +65,7 @@ The receiver asks the key source for the keys named in `CELL_KEYS` at the start 
 - A job is sent once. After a lost answer or a dropped connection the client asks for it by its id.
 - It remembers the address of each job under `~/.outcome-factory/cell-jobs/`, so `cancel` needs the id alone.
 - The cell holds the private hash list from its start. `CELL_SPILLPROOF_LIST` names a list file to send with each job instead.
-- `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a `.ts.net` name. `repos` lists what the machine takes.
+- `--at <address> [--keychain <service>:<account>]` before the verb names a fixed machine, such as a Mac on the tailnet. Only there may the address be plain http, on Tailscale's own range or a tailnet machine name. `repos` lists what the machine takes.
 - It takes no `--secret-env`: a step that carries repository secrets is not sent to a cell and runs on the engine machine.
 
 ## On a Mac
