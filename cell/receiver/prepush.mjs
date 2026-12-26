@@ -1,7 +1,7 @@
 // A job's pre-push hook. A push goes through only when every ref is a fast-forward (or a creation) of the job's own branch on the
 // repository's own origin, then the screen of a public push passes (screen.mjs), then the repository's own check (worker/prepush.mjs,
 // when it holds one) passes. It fails closed. It stops a job's accident, not a job that skips hooks: branch protection is the boundary.
-// argv: <branch> <origin url> <screen module> <hash list file> <remote name> <remote url>; stdin: git's pre-push lines.
+// argv: <branch> <origin url> <screen module> <hash list file> <screen settings file> <remote name> <remote url>; stdin: git's pre-push lines.
 import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -30,7 +30,7 @@ export function checkPush(lines, { branch, url, originUrl, isAncestor }) {
 // git sets these for a hook; a program that works in another repository must not inherit them.
 const outsideHook = env => Object.fromEntries(Object.entries(env).filter(([k]) => !/^GIT_(DIR|WORK_TREE|INDEX_FILE|PREFIX|COMMON_DIR|OBJECT_DIRECTORY|QUARANTINE_PATH)$/.test(k)));
 
-async function main([branch, originUrl, screenModule, listFile, , url]) {
+async function main([branch, originUrl, screenModule, listFile, settingsFile, , url]) {
 	const refuse = why => { process.stderr.write(`[cell] ${why}\n`); return 1; };
 	const input = fs.readFileSync(0, 'utf8');
 	const git = args => spawnSync('git', ['-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8' });
@@ -38,7 +38,10 @@ async function main([branch, originUrl, screenModule, listFile, , url]) {
 	if (why) return refuse(`push refused: ${why}`);
 	const { screen } = await import(pathToFileURL(screenModule).href);
 	const env = { ...process.env, ...(listFile ? { SPILLPROOF_LIST: listFile } : {}) };
-	const seen = await screen({ url, lines: input, env });
+	// What the start of the cell settled. It comes from this file alone, never from a variable, which a job could set.
+	let use = {};
+	if (settingsFile) try { use = JSON.parse(fs.readFileSync(settingsFile, 'utf8')); } catch { return refuse('push refused: the settings of the screen could not be read'); }
+	const seen = await screen({ url, lines: input, env, use: { ...use, list: listFile } });
 	if (seen?.code !== 0) return refuse(`push refused: ${seen?.why ?? 'the screen gave no answer'}`);
 	const top = git(['rev-parse', '--show-toplevel']);
 	if (top.status !== 0) return refuse('push refused: the work tree could not be read');

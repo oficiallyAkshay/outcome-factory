@@ -6,6 +6,7 @@ import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, withLanes, byLabel, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
+import { takesAddress } from './burst.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
@@ -151,11 +152,12 @@ export function prunePins(file, keep) {
   } catch {}
 }
 
-// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs).
+// A remoteSlots.repos key that names no repository of adapters.repos cannot be written (src/sheets.mjs). With a command that takes an
+// address the list is not read, so what it holds is never a fault.
 // A key the file already held is left to the alarm (src/sheets.mjs repoKeysAlarm): a save that changes nothing there is not refused for it.
 export function refuseRepoKeys(raw, was = {}) {
   const far = raw.adapters?.agent?.remoteSlots, had = new Set(was.adapters?.agent?.remoteSlots?.repos ?? []);
-  const bad = (far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
+  const bad = (takesAddress(far?.cmd) ? [] : far?.repos ?? []).filter(k => !had.has(k) && !(k in (raw.adapters?.repos ?? {})));
   if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
   const only = (far?.railwayOnly ?? []).filter(k => !(k in (raw.adapters?.repos ?? {})));
   if (only.length) throw httpError(400, `remoteSlots.railwayOnly names no repository of adapters.repos: ${only.join(', ')}`);

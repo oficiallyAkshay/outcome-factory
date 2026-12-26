@@ -242,6 +242,9 @@ test('on a Mac the GNU tar options are dropped from the command text, so an abso
   assert.equal(dropGnuTarOptions("/usr/bin/tar -tf t.tar --wildcards '*.txt' | wc -l", 'darwin'), "/usr/bin/tar -tf t.tar '*.txt' | wc -l");
   assert.equal(dropGnuTarOptions('tar --no-wildcards -tf t.tar', 'darwin'), 'tar -tf t.tar');
   assert.equal(dropGnuTarOptions('tar -tf t.tar --wildcards x', 'linux'), 'tar -tf t.tar --wildcards x');
+  const script = "python3 - <<'EOF'\nfor f in fs:\n    if ok(f):\n        n += 1\nEOF";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+  assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
 });
 
 test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {

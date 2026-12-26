@@ -169,3 +169,25 @@ test('held-rows: off, a change still sends a board signal and no moved row of an
     assert.ok(!w.seen.some(e => e.event === 'ticket' && e.id === 'A-1'), 'the blocked ticket is not sent');
   } finally { w.close(); await new Promise(r => s.srv.close(r)); }
 });
+
+test('a busy database during a stream read does not switch the changes change off; another fault still does', async () => {
+  for (const [message, faults] of [['database is locked', false], ['table is corrupt', true]]) {
+    const db = open(':memory:', { now: () => 1_000_000, log: () => {} });
+    db.upsertTicket(T('Z-1'));
+    const seen = [];
+    const srv = createApi(db, { lanes: LANES, slots: 2, stream: { catchupMs: 50 }, log: () => {}, changes: { on: () => true, fault: e => seen.push(e.message) } }).listen(0, '127.0.0.1');
+    await new Promise(r => srv.once('listening', r));
+    const ac = new AbortController();
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/stream`, { signal: ac.signal });
+    const reader = r.body.getReader();
+    await reader.read();
+    const top = db.topChange;
+    db.topChange = () => { throw new Error(message); };
+    db.upsertTicket(T('Z-2'));
+    await new Promise(r => setTimeout(r, 200));
+    db.topChange = top;
+    ac.abort();
+    srv.close();
+    assert.equal(seen.length > 0, faults, message);
+  }
+});
