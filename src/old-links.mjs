@@ -8,8 +8,9 @@
 import { crossingOf, crossingText, crossingAdvice, homeLink, ringOf, ringText } from './ring.mjs';
 import { httpError } from './http-error.mjs';
 import { planWait, applyMove } from './wait-link.mjs';
+import { CLOSED_STAGE } from './stage.mjs';
 
-const settled = t => !t || ['done', 'stopped'].includes(t.stage);
+const settled = t => !t || CLOSED_STAGE.includes(t.stage);
 
 // { conversions: [{ waiter, blocker, links: [{ waiter, blocker }], newlyWait }], skipped: [{ waiter, blocker, links, why }] }.
 // Each conversion is one outcome link (`waiter` waits on `blocker`) and the ticket links it replaces. A link to or from finished or

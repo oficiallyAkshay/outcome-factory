@@ -101,6 +101,7 @@ import * as phone from '../src/phone.mjs';
 import { createAlerts } from '../src/push.mjs';
 import { messagesCount } from '../src/owner-alerts.mjs';
 import { sleep } from '../src/time.mjs';
+import { CLOSED_STAGE } from '../src/stage.mjs';
 
 const platform = createPlatform();
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -834,7 +835,7 @@ const commands = {
     try {
       const t = db.ticket(id);
       if (!t) { console.error(`no ticket ${id}`); process.exit(1); }
-      if (!o.preview && !['done', 'stopped'].includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
+      if (!o.preview && !CLOSED_STAGE.includes(t.stage)) { console.error(`${id} is ${t.stage}: only a closed outcome gets a report (--preview makes a preview of an open one)`); process.exit(1); }
       db.addEvent({ key: `report:${id}:${db.now()}`, source: 'cli', type: 'report', ticket: id, ...(o.preview && { payload: { preview: true } }) });
     } finally { db.close(); }
     console.log(`the report of ${id} is queued`);

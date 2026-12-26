@@ -14,6 +14,8 @@
 //   state:    locked, waiting, met or not met                          (STATES)
 //   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
+import { ticketOver } from './stage.mjs';
+
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
 export const NO_SELECT = new Set(['judged-text']);
@@ -242,11 +244,10 @@ export const valueOf = (target, v) => (target === 'yes' && typeof v === 'number'
 // under it is unlocked; one filed under it later locks it again until it is done.
 export const NOT_BUILD = ['review', 'posthog-watch', 'report', 'filing'];
 export function lockOf(children, line, except = new Set()) {
-  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !shut(t));
+  const open = (children ?? []).filter(t => t && !except.has(t.id) && isBuild(t) && [t.line].flat().includes(line) && !ticketOver(t));
   return { locked: open.length > 0, waitsFor: open.length };
 }
 const isBuild = t => typeof t.job === 'string' && t.job !== '' && !NOT_BUILD.includes(t.job) && t.kind !== 'gate';
-const shut = t => ['done', 'stopped'].includes(t.stage) || ['closed', 'cancelled'].includes(t.intent);
 // The build tickets under line `line` that are done (merged), never stopped or cancelled ones: the fixes that landed under it.
 export const fixesDone = (children, line) => (children ?? []).filter(t => t && isBuild(t) && [t.line].flat().includes(line)
   && (t.stage === 'done' || t.intent === 'closed') && t.intent !== 'cancelled' && t.stage !== 'stopped');
