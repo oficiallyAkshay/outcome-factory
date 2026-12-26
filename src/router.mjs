@@ -17,7 +17,7 @@ import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { turnHolder } from './merge-turn.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
 import { needRow } from './needs.mjs';
-import { missingOf } from './build-findings.mjs';
+import { missingOf } from './missing.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 
 export { signOf };
@@ -206,7 +206,7 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
-// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
+// question, and a finished one reported a missing part or a finding (src/missing.mjs missingOf), or the proof is red (not met).
 // The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
 // note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
 // Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'] }].

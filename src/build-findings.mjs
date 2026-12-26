@@ -10,6 +10,9 @@ import { isRef } from './pictures.mjs';
 import { doneWhenDetail } from './stage.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { ownerAnswers } from './watch.mjs';
+import { MISSING, missingOf, recordsOf } from './missing.mjs';
+
+export { missingOf };
 
 export const FIX_IT = 'Fix it', KEEP = 'Keep it as it is';
 const ASKED = 'build-finding:', MADE = 'finding-of:'; // the owner's question record; the gate ticket's (entry keys are unique)
@@ -204,11 +207,9 @@ export const reviewed = (db, ticket, parentJob = 'review') => !!ticket?.parent &
 // What a build did not finish, stored on its ticket for the review of its outcome: a note whose body holds
 // { missing: [{ part, state, repo }], findings: [{ key, title, text, repo }] }. Each agent step of a run has its own record, and the newest
 // one of a step counts. A step that leaves nothing writes an empty record only over an earlier one, so a finished part is not reported again.
-const MISSING = 'missing:', NOTHING = Object.freeze({ missing: [], findings: [] });
 const cutText = (s, n) => String(s ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 export const missingPart = ({ part, state, repo }, { repos, repoInfo, own = null } = {}) => ({ part: cutText(part, 1000), state, repo: knownRepo(repo, repos, repoInfo, own) });
 export const missingFinding = (f, own = null) => ({ key: f.key, title: cutText(labelOf(f), 200), text: cutText(f.text, 2000), repo: f.repo ?? own });
-const recordsOf = (db, id) => db.entries(id, 'note').filter(e => e.key?.startsWith(MISSING) && e.body?.run);
 export function recordMissing(db, id, { run, step }, { missing = [], findings = [] }) {
   const all = recordsOf(db, id), last = all.filter(e => e.body.run === run && e.body.step === step).at(-1)?.body, had = missingOf(db, id);
   const empty = !missing.length && !findings.length;
@@ -217,11 +218,4 @@ export function recordMissing(db, id, { run, step }, { missing = [], findings = 
   const said = [...missing.map(m => m.part), ...findings.map(f => f.title)];
   return !!db.addEntry({ ticket: id, kind: 'note', key: `${MISSING}${id}:${run}:${all.length + 1}`,
     body: { text: empty ? 'Nothing is left open now.' : `Left open, for the review of the outcome: ${said.join('; ')}`.slice(0, 1500), run, step, missing, findings } });
-}
-// The record of the ticket's last run that wrote one: { missing, findings }, each step's newest, with the key of the newest entry (`at`).
-export function missingOf(db, id) {
-  const all = recordsOf(db, id), last = all.at(-1);
-  if (!last) return { ...NOTHING, at: null };
-  const steps = new Map(all.filter(e => e.body.run === last.body.run).map(e => [e.body.step, e.body]));
-  return { missing: [...steps.values()].flatMap(b => b.missing ?? []), findings: [...steps.values()].flatMap(b => b.findings ?? []), at: last.key };
 }
