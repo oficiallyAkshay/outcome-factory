@@ -1,7 +1,7 @@
 // The work database, SQLite in WAL mode. Every write takes a unique key, so a retried write changes nothing.
 import { release } from './limiter.mjs';
 import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
-import { DatabaseSync } from 'node:sqlite';
+import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { setPriority } from 'node:os';
@@ -762,10 +762,10 @@ export function plainRows(p) {
     if (r.length !== width) { make = makerOf(p.columns().map(c => c.name)); width = r.length; } // the first row, or a table that got a column
     return make(r);
   };
-  const [get, all, iterate] = ['get', 'all', 'iterate'].map(k => p[k].bind(p));
-  p.get = (...a) => row(get(...a));
-  p.all = (...a) => { const rows = all(...a); for (let i = 0; i < rows.length; i++) rows[i] = row(rows[i]); return rows; };
-  p.iterate = function* (...a) { for (const r of iterate(...a)) yield row(r); };
+  const { prototype: own } = StatementSync; // looked up at each call, so a test that counts reads there still sees every one
+  p.get = (...a) => row(own.get.apply(p, a));
+  p.all = (...a) => { const rows = own.all.apply(p, a); for (let i = 0; i < rows.length; i++) rows[i] = row(rows[i]); return rows; };
+  p.iterate = function* (...a) { for (const r of own.iterate.apply(p, a)) yield row(r); };
   return p;
 }
 
