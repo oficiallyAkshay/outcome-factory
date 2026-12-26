@@ -48,13 +48,13 @@ An outcome's review, a proof check, a done report, a filing run and a watcher's 
 
 A job says what it needs, a place says what it has, and there is one rule: a run may go where `has` covers `needs`. A name is only text: the engine knows none.
 
-There are three places, each with a list in the settings: this machine (`here`), the other machine (`other`) and the Railway cells (`cells`). These are the defaults, so a file with no `has` gives exactly this:
+There are three places: this machine (`here`), the other machine (`other`) and the Railway cells (`cells`). What each has by name is data in the engine (`src/places.json`). The settings give no list, and one that is still there is not read:
 
 ```json
-"agent": { "remoteSlots": { "has": { "here": ["signed-in-browser", "board-data"], "other": [], "cells": [] } } }
+{ "here": ["signed-in-browser", "board-data", "engine", "mac", "desktop-app", "long-run"], "other": [], "cells": [] }
 ```
 
-A list left out keeps its default. To add the signed-in browser to the other machine, write `"has": { "other": ["signed-in-browser"] }`. The next placement reads it, with no restart. A list you give for `here` replaces its default, so keep `board-data` in it: with none, no outcome review starts, and its card says `no machine has board-data`.
+`engine` is the live engine, `desktop-app` an app to build or open, and `long-run` more time than a job on another machine gets.
 
 Most jobs need nothing and run anywhere. A need comes only from a declared field, never from the words of a ticket or a message:
 
