@@ -313,9 +313,9 @@ async function sweep(db, api, say, all = false) {
       out.set(c.id, true);
       continue;
     }
-    const tries = (c.tries ?? 0) + 1;
-    save(db, { ...c, state: 'leaked', tries, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
-    if (ids && tries >= 3 && now - (c.stopAt ?? 0) >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
+    const tries = (c.tries ?? 0) + 1, stopAt = c.stopAt ?? now; // a cell marked dead elsewhere (adapters/agent/cells.mjs) has no stopAt: its stop starts here
+    save(db, { ...c, state: 'leaked', tries, stopAt, nextAt: now + Math.min(HOUR, MIN * 2 ** (tries - 1)) });
+    if (ids && tries >= 3 && now - stopAt >= LEAK_GRACE && !db.alarms().some(a => a.key === `${LEAK}${c.id}`)) db.alarm({ key: `${LEAK}${c.id}`, text: `Railway did not confirm that the burst cell ${c.id} is gone after its stop (${c.why}). It may still cost money: the engine asks again after a growing wait, at most one hour; check the Railway project.` });
     out.set(c.id, false);
   }
   if (look && ids) {
@@ -372,7 +372,7 @@ function starved(db, burst) {
   const since = Number(db.kv(WAITED) ?? 0) || (db.kv(WAITED, now), now);
   if (now - since < 2 * MIN || db.alarms().some(a => a.key === STARVED || a.key === FAILING)) return; // the failing alarm says why
   const stops = cells.filter(c => STOPS.has(c.state)).length;
-  if (stops && !railwayHeld(db) && !db.kv(FAIL) && cells.every(c => !STOPS.has(c.state) || now - (c.stopAt ?? 0) < LEAK_GRACE)) return; // cells still listed after a recent stop are lag: the wait clears itself
+  if (stops && !railwayHeld(db) && !db.kv(FAIL) && cells.every(c => !STOPS.has(c.state) || now - (c.stopAt ?? now) < LEAK_GRACE)) return; // cells still listed after a recent stop are lag: the wait clears itself
   const why = railwayHeld(db)?.why ?? db.kv(FAIL) ?? (stops ? `${stops} cell${stops === 1 ? ' is' : 's are'} not confirmed gone and count against maxCells (${burst.maxCells})` : 'no start was asked for on the last ticks');
   db.alarm({ key: STARVED, text: `A ticket has waited ${Math.round((now - since) / MIN)} minutes for a Railway cell and none started: ${why}` });
 }
