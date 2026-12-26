@@ -26,10 +26,10 @@ function world({ turns, resumes = true, slots = 1 }) {
     prState: async k => w.prs[k]?.state ?? null, checks: async () => ({}), changed: async at => at.ticket === 'A-1' && w.prs[7]?.state !== 'merged', localHead: async () => null, branchFacts: async () => ({ tip: null, prs: [] }),
     failedTests: async () => [], failedLog: async () => 'expected 4, got 5', deleteBranch: async () => {} };
   const agent = { limitMs: () => 7_200_000, run: async call => {
-    if (call.ticket.id !== 'A-1') { w.others.push(call.ticket.id); return { status: 'done', noChange: true, result: 'x', leftOut: [], proof: { sessionId: 'o' } }; }
+    if (call.ticket.id !== 'A-1') { w.others.push(call.ticket.id); return { status: 'done', noChange: true, result: 'x', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 'o' } }; }
     w.calls.push(call);
     const end = await turns[Math.min(w.calls.length, turns.length) - 1](w);
-    if (end === 'done') return { status: 'done', result: 'added the sum', leftOut: [], proof: { sessionId: 's1' } };
+    if (end === 'done') return { status: 'done', result: 'added the sum', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's1' } };
     throw Object.assign(new Error('agent waiting'), { kind: 'fatal', proof: { sessionId: 's1' }, waiting: { on: [], reason: 'pushed', condition: 'merge', ...(resumes && { resumes: true }) } });
   } };
   const adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (id, text) => { w.said = text; } } }, steps = builtins(adapters);

@@ -220,7 +220,7 @@ test('noFindingsNote: a plain "no findings" is noted', () => {
 
 const underOutcome = db => { db.upsertTicket({ id: 'O-1', source: 'test', title: 'Outcome', body: '## Done when\n- It works', job: 'review', intent: 'open' }); db.upsertTicket({ id: 'T-1', source: 'test', parent: 'O-1' }); };
 test('undoneBack: a new part of the Done when goes back once to finish it', async () => {
-  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] } });
+  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] } });
   underOutcome(db);
   const a = await entry('undoneBack')(c);
   assert.equal(a.back.key, 'undone:r1:build/make');
@@ -228,7 +228,7 @@ test('undoneBack: a new part of the Done when goes back once to finish it', asyn
 });
 
 test('undoneBack: a redo of the run opens the send-back again, so the redo\'s own undone part is sent back, not stopped', async () => {
-  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] };
+  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] };
   const { c, db } = mk({ out });
   const walk = x => walkEndChecks(x, [entry('undoneBack')]);
   assert.deepEqual(await walk(c), { again: true });
@@ -436,7 +436,7 @@ test('noPickFindings: a ruled ticket with the role audit-pick asks as before', a
 });
 
 test('undoneKeep: an entry that names a filed ticket files nothing', async () => {
-  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app', ticket: 'T-9' }] } });
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', line: 1, state: 'new', repo: 'app', ticket: 'T-9' }] } });
   await entry('undoneBack')(c);
   assert.deepEqual(c.undone.parts, []);
   assert.deepEqual(await entry('undoneKeep')(c), GO);

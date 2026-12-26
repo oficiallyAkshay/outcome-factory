@@ -44,7 +44,7 @@ function world({ turns = [() => {}], prs = {}, differs = true, ticket = {} } = {
     w.calls.push(call);
     const out = await turns[Math.min(w.calls.length, turns.length) - 1](call, w);
     if (out instanceof Error) throw out;
-    return { status: 'done', result: 'built it', leftOut: [], proof: { sessionId: `s${w.calls.length}` }, ...out };
+    return { status: 'done', result: 'built it', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: `s${w.calls.length}` }, ...out };
   } };
   const adapters = w.adapters = { github: hub, agent, tracker: { name: 'linear', comment: async (...a) => { w.comments.push(a); } } };
   const { code, waits } = w.steps = builtins(adapters);

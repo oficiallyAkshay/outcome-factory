@@ -39,7 +39,7 @@ export function world(turns, { runbook = SHIPPED, protect = ['deploy/**'], far =
       const push = (to = BRANCH, ...more) => { let said = null; try { git('push', ...more, 'origin', `HEAD:refs/heads/${to}`); } catch (e) { said = String(e.stderr); } w.pushes.push(said); return said; };
       const merge = () => { w.head = git('rev-parse', 'HEAD'); w.merged = true; };
       const out = await turns[Math.min(w.prompts.length, turns.length) - 1]({ git, put, push, merge });
-      return `RESULT: ${JSON.stringify({ status: 'done', result: 'built it', leftOut: [], ...out })}`;
+      return `RESULT: ${JSON.stringify({ status: 'done', result: 'built it', met: [{ line: 1, evidence: 'read back' }], leftOut: [], ...out })}`;
     } }, secrets ? { secretReader: secrets.reader } : {});
   if (far) agent.heldPush = async () => true; // a step on another machine: no guard read its push
   const real = github({ cwd: repo, run: exec });
