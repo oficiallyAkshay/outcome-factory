@@ -4,7 +4,7 @@
 //   - No culprit workflow on the repository: 1.
 //   - Judged: each failed gate run of a push to main, and each culprit run, that started after the workflow's first commit, in the last
 //     7 days, and more than 90 minutes ago (the answer is due by then); at most 30 failed commits.
-//   - None judged: 1. Each judged commit counts 1 when it has no successful culprit run, no job named culprit, no annotation titled
+//   - None judged (the workflow exists and no failed gate run is due): 0, because no red main is left unanswered. Each judged commit counts 1 when it has no successful culprit run, no job named culprit, no annotation titled
 //     broken-by, an answer for another commit, or a culprit that is not among the commits between the last gate pass before the failure and
 //     the failed commit; 0 when the answer says "did not repeat" or "repaired" (a newer commit of main passed the gate) or names such a commit; 0 also when the commit's own gate run was run again and is no longer failed. The count is the sum.
 export const READ_GAP_MS = 30 * 60_000, DUE_MS = 90 * 60_000, WEEK_MS = 7 * 86_400_000, MAX_JUDGED = 30;
@@ -21,7 +21,7 @@ export async function countCulprits(read, now = Date.now()) {
   const from = Math.max(born, now - WEEK_MS), due = r => Date.parse(r.created_at) > from && Date.parse(r.created_at) < now - DUE_MS;
   const [red, ok, ko] = (await Promise.all([read(`${GATE}status=failure&per_page=30`), read(`${CULPRIT}success`), read(`${CULPRIT}failure`)])).map(p => p.workflow_runs);
   const judged = [...new Set([...red.filter(due).map(r => r.head_sha), ...[...ok, ...ko].filter(due).map(failedOf)])].slice(0, MAX_JUDGED);
-  if (!judged.length) return 1;
+  if (!judged.length) return 0;
   const misses = await Promise.all(judged.map(f => missed(read, ok, f)));
   return misses.reduce((s, m) => s + m, 0);
 }

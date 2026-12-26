@@ -30,12 +30,12 @@ function stored(over = {}) {
 const count = over => countCulprits(stored(over).read, NOW);
 const note = m => ({ 11: [{ title: 'broken-by', message: JSON.stringify(m) }] });
 
-test('a repository with no culprit workflow, and a week with no failed gate run to judge, count 1', async () => {
+test('a repository with no culprit workflow counts 1; a week with no failed gate run to judge counts 0', async () => {
   assert.equal(await count({ files: ['gate.yml'] }), 1);
-  assert.equal(await count({ red: [], ok: [] }), 1, 'nothing judged');
-  assert.equal(await count({ red: [{ head_sha: A, created_at: at(1 * H) }], ok: [] }), 1, 'a failure not yet due (within 90 minutes) is not judged');
-  assert.equal(await count({ red: [{ head_sha: A, created_at: at(10 * 24 * H) }], ok: [] }), 1, 'older than 7 days is not judged');
-  assert.equal(await count({ born: at(1 * H), red: [{ head_sha: A, created_at: at(5 * H) }], ok: [] }), 1, 'before the workflow existed is not judged');
+  assert.equal(await count({ red: [], ok: [] }), 0, 'nothing judged');
+  assert.equal(await count({ red: [{ head_sha: A, created_at: at(1 * H) }], ok: [] }), 0, 'a failure not yet due (within 90 minutes) is not judged');
+  assert.equal(await count({ red: [{ head_sha: A, created_at: at(10 * 24 * H) }], ok: [] }), 0, 'older than 7 days is not judged');
+  assert.equal(await count({ born: at(1 * H), red: [{ head_sha: A, created_at: at(5 * H) }], ok: [] }), 0, 'before the workflow existed is not judged');
 });
 
 test('an answer naming a commit of the range counts 0; one naming another commit, or answering another failure, counts 1', async () => {
