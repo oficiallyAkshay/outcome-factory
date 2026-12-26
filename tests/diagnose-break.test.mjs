@@ -3,6 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
+import { diagnose } from '../src/diagnose.mjs';
 import { holdReason, inNoStream, explainer } from '../src/router.mjs';
 import { layoutOf } from '../src/lanes.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -350,4 +351,23 @@ test('a step that fails three times in a row with the same shape fault stops its
   const res = await executeRun(db, run, engine);
   assert.notEqual(res.state, 'failed');
   assert.equal(fixesUnder(db, 'O-1').length, 1, 'the third failure files one engine fix');
+});
+
+// A redo that got its own send-back of the same kind did not find it used up: an answer with no RESULT line is a result-shape fault, not once-only.
+test('a redo given its own undone send-back that ends with no RESULT line is not blamed on the once-only rule', () => {
+  const db = board();
+  const run = start(db, 'S-9');
+  const add = (t, key) => db.addEntry({ ticket: t, kind: 'instruction', key, body: { text: 'x' } });
+  add('S-9', `undone:${run}:build/make`);
+  add('S-9', `redo:${run}:build/merged:1`);
+  add('S-9', `undone:${run}:build/make:redo1`);
+  const fault = { sid: 'build/make', error: 'agent gave no RESULT line', kind: 'fatal', shape: true };
+  assert.equal(diagnose(db, { ticket: 'S-9', run, ...fault }).kind, 'result-shape');
+  // Replay of the stopped run: the send-back was used, a redo ran the build again, and the redo's answer had no RESULT line.
+  const used = start(db, 'S-10');
+  add('S-10', `undone:${used}:build/make`);
+  add('S-10', `redo:${used}:build/merged:1`);
+  assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault }).kind, 'result-shape');
+  // A shape fault that is not a bare answer fault still names the used-up send-back.
+  assert.equal(diagnose(db, { ticket: 'S-10', run: used, ...fault, error: 'the agent waits and names no ticket to wait for' }).kind, 'once-only:undone');
 });
