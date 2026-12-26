@@ -268,7 +268,7 @@ async function stuck({ fails = [], checks = { failing: ['gate'], pending: [] }, 
   const agent = { limitMs: () => 7_200_000, run: async call => {
     w.calls.push(call.instructions.join('\n'));
     if (w.green) p.state = 'merged';
-    return { status: 'done', result: 'x', leftOut: [], proof: { sessionId: 's' } };
+    return { status: 'done', result: 'x', met: [{ line: 1, evidence: 'read back' }], leftOut: [], proof: { sessionId: 's' } };
   } };
   const adapters = { tracker, agent, github: h, githubs: [h], githubFor: () => h };
   db.upsertTicket({ id: 'A-1', source: 'local', job: 'build', intent: 'open', repo: 'r', title: 'Add a sum', body: 'Done when:\n- it adds', roles });
