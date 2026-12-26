@@ -61,6 +61,7 @@ To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory b
 - The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
 - A cell takes jobs from the engine at its own version and the one after it (`GET /version` answers `cell` and `protocol`). A cell two behind gets no new job and is replaced once idle, also while its runs only wait.
+- When every cell is on an older version and there is no room for another, one of them gets no new job. It is replaced when its job ends, so the first cell on the new version starts also while work always waits.
 - Going back is naming the old number in the setting.
 
 ## Pool Shark at start
