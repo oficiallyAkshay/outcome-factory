@@ -344,3 +344,16 @@ test('a branch whose tip is the head of a merged pull request an earlier run lan
   w.tip = 'h2';
   assert.equal((await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on, 'none', 'later work still needs a pull request');
 });
+
+test('a run whose own pull request is merged is not sent back when its branch tip is the head of another merged pull request the engine counted', async () => {
+  const w = world({ prs: { 7: PR({ state: 'merged', head: 'h1' }), 8: PR({ state: 'merged', head: 'h0' }) } });
+  w.db.startRun({ id: 'r0', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.addEvent({ key: 'engine:merged:r0:7', source: 'engine', type: 'pr.merged', ticket: 'A-1', payload: { number: 7 } }, { handled: true });
+  w.tip = 'h1'; w.differs = true;
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 8);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.notEqual(s.on, 'none');
+  w.tip = 'h2';
+  assert.equal((await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on, 'none');
+});

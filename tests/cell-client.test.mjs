@@ -372,9 +372,11 @@ test('across a change of the settings a cell keeps the command its jobs were sen
   const image = run({ railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF, image: { name: 'img', version: 2 } } }), back = run({ railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF } });
   for (const r of [image, back]) {
     assert.deepEqual([(await r(far, 'a1b2c3d4')).cmd, (await r(far, 'before')).cmd], [['far'], ['far']]);
-    const mine = await r(far, '2');
-    assert.match(mine.cmd[1], /cell\/client\.mjs$/);
-    assert.equal(mine.env.CELL_TOKEN, TOKEN);
+    for (const version of ['2', '5.2.0']) {
+      const mine = await r(far, version);
+      assert.match(mine.cmd[1], /cell\/client\.mjs$/, version);
+      assert.equal(mine.env.CELL_TOKEN, TOKEN, version);
+    }
   }
   assert.deepEqual((await run({ cmd: ['x'], railway: { ...RAILWAY, cellToken: CELL_TOKEN_REF } })(far, 'a1b2c3d4')).cmd, ['x'], 'a command of the owner serves every cell');
 });
