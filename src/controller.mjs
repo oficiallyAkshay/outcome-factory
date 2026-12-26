@@ -499,9 +499,9 @@ export function createController(db0, cfg) {
   let stopsSavedAt = -Infinity, savingStops = null;
   async function savesBeside() {
     savingStops ??= saveAfterStops().catch(e => log(`saves after a stop failed: ${e.message ?? e}`)).finally(() => { savingStops = null; });
-    let timer;
-    await Promise.race([savingStops, new Promise(ok => { timer = setTimeout(ok, SAVE_WAIT); })]);
-    clearTimeout(timer);
+    const wait = sleep(SAVE_WAIT);
+    await Promise.race([savingStops, wait]);
+    wait.stop();
   }
   async function saveAfterStops(max = 8) {
     if (!adapters.agent?.save || db.now() < stopsSavedAt + 60_000) return;
