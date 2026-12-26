@@ -19,7 +19,7 @@ import { needsOf, needRow, lacking, placeKind, recordNeed } from '../../src/need
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, HERE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYS, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, heldPush } from './push-guard.mjs';
-import { landsLater, onlyLands, landHere, LAND_MARK, LAND_END, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
+import { landsLater, onlyLands, landHere, landTo, LAND_MARK, LAND_END, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
 import { browserVars } from './browser-turn.mjs';
 import { tmpdir } from 'node:os';
@@ -390,6 +390,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
       return { text, raw: text };
     }
+    prompt = landTo(prompt, { base, remote });
     if (spec.resume) prompt = landHere(prompt); // its session goes on here later, so it never waits for its checks (src/landing.mjs)
     const deny = !denyOn || denyOn();
     // Pictures go only to a preset that reads them (spec.images), as image blocks beside the prompt in one user message; any other preset gets the text alone.

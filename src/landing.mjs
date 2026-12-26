@@ -13,9 +13,9 @@ import { pageTicket } from './design-gate.mjs';
 import { rootOf } from './filing.mjs';
 import { OUTCOME } from '../scripts/pr-kind.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
-import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere } from './landing-step.mjs';
+import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand } from './landing-step.mjs';
 
-export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere };
+export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landHere, landNow, mayLand };
 
 // What an agent ends with ("waitsFor") while its checks run: at once on a machine where its session can go on, else after about 90
 // minutes of its own waiting. The run goes on to the check, which starts it again.
@@ -76,11 +76,6 @@ End with "done" only when the pull request says MERGED, when it is closed becaus
 export const HOLD = why => `${HOLD_MARK}: ${why}. Commit on this branch and end with your RESULT line. Do not open a pull request and do not merge. Do not push, unless you run on another machine and are told to push your commits there. The engine starts an agent again to land the work.`;
 const LOOK_WHY = 'the owner must say yes to the look first', PAGE_WHY = 'a fresh agent reviews the page change first';
 
-
-const LANDS = 'land:';
-// Set once the work passed every look before the landing: from then on each start of the agent lands.
-export const landNow = (db, run) => db.meta(`${LANDS}${run}`, '1');
-export const mayLand = (db, run) => !!db.meta(`${LANDS}${run}`);
 
 // The text a step's agent gets, or null for a step that lands nothing. rules.filing.alarms.under: the standing fix outcome, which never closes.
 export function landingText(db, { runbook, step, ticket, run, rules = {}, branch, minutes }) {

@@ -14,6 +14,7 @@ import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands } from '../src/landing.mjs';
+import { landTo } from '../src/landing-step.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
 // The end of the build runbook as boards stored it while the engine pushed and merged.
@@ -321,4 +322,11 @@ test('a build that changed nothing still waits for his look while an earlier pul
   const none = world({ differs: false, ticket: { roles: ['owner-review'] }, turns: [turn] });
   assert.equal((await none.job(SHIPPED)).state, 'done');
   assert.equal(none.db.openQuestion('A-1'), null);
+});
+
+test('a repository with its own base branch and remote gets both in the landing text, and no other repository does', () => {
+  const text = LAND({ branch: 'of/a' });
+  assert.match(landTo(text, { base: 'develop', remote: 'upstream' }), /branch develop of the remote upstream[\s\S]*--base develop/);
+  assert.equal(landTo(text, { base: 'main', remote: 'origin' }), text);
+  assert.equal(landTo('Review this.', { base: 'develop' }), 'Review this.');
 });
