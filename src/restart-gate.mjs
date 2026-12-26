@@ -13,8 +13,8 @@
 // Proof checks, watcher looks, reports and filing runs run on their own clocks and are never judged.
 import { inputsOf, partsOf, ownerInputAfter } from './inputs.mjs';
 
-export const OPEN_RUN = ['running', 'waiting', 'interrupted', 'cancelling'];
-const ENDED_RUN = ['done', 'failed', 'cancelled', 'superseded'];
+import { OPEN_RUN, ENDED_RUN } from './stage.mjs';
+export { OPEN_RUN };
 export const THIS_MACHINE = 'this machine'; // the name a heat stop gives the machine the engine runs on (src/controller.mjs)
 export const RUNBOOK = 'runbook-hash:'; // db.kv key: the hash of a job's runbook as the engine runs it now (src/controller.mjs writes it)
 
