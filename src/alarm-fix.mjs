@@ -30,7 +30,9 @@ const recovered = r => { try { return JSON.parse(r.recovered_at ?? '[]'); } catc
 function tally(rows, now, e) {
   const from = e?.from ?? 0, t = { raises: 0, recoveries: 0, stood: false, first: Infinity, last: 0, fix: false };
   for (const r of rows) {
-    t.recoveries += recovered(r).filter(x => x >= from && now - x <= RECUR_SPAN).length;
+    // After a finished fix, a recovery counts only for an episode raised since the restart: an alarm the old code raised and the new code
+    // clears (one pass, one instant) says nothing about the fix.
+    if (!e?.from || r.first >= from) t.recoveries += recovered(r).filter(x => x >= from && now - x <= RECUR_SPAN).length;
     if (standing(r, now) && r.class === 'fix' && r.last >= from) {
       t.fix = true;
       t.raises += r.first >= from ? r.count : Math.max(1, r.count - (e?.seen?.[r.key] ?? r.count));
