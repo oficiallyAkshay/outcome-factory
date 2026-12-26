@@ -382,6 +382,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   async function call(prompt, { dir, step = {}, vars, account, signal, purpose = 'build', images, onAct, onText, onInit, resume, away, db } = {}) {
     const set = k => step[k] ?? cfg[k];
     const timeout = limitMs(step), silent = (set('silent') ?? 20 * 60) * 1000;
+    prompt = landTo(prompt, { base, remote });
     if (away) {
       // The other machine's own login and model defaults serve the step; a model the step names goes with it.
       const model = step.model ?? cfg.models?.[purpose] ?? cfg.model;
@@ -390,7 +391,6 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const text = await remoteCall({ cmd: to.cmd, env: to.env, guarded: !!to.env.CELL_TOKEN && !!away.host, cwd: away.cwd ?? dir, repo: away.repo, address, branch: away.branch, prompt, model: model && model !== FOLLOW_MODEL ? model : undefined, timeoutMs: timeout, timeoutMin: far.timeoutMin, stopWaitMs: far.stopWaitMs, permissionMode: set('permissionMode'), caller: away.caller, host: away.host, steps: to.own ? cfg.remoteSlots?.steps !== false : far.steps, signal, onNote: onAct, secrets: away.secrets }).catch(e => { throw address && e ? Object.assign(e, { addressed: true }) : e; });
       return { text, raw: text };
     }
-    prompt = landTo(prompt, { base, remote });
     if (spec.resume) prompt = landHere(prompt); // its session goes on here later, so it never waits for its checks (src/landing.mjs)
     const deny = !denyOn || denyOn();
     // Pictures go only to a preset that reads them (spec.images), as image blocks beside the prompt in one user message; any other preset gets the text alone.
