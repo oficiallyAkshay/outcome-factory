@@ -52,7 +52,7 @@ async function start(t, over = {}) {
 	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
 	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
 	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
-	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: 7, poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
+	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
 	t.after(async () => { service.stopAll(); await service.drain(); await service.close(); fs.rmSync(dir, { recursive: true, force: true }); });
@@ -67,9 +67,9 @@ async function start(t, over = {}) {
 
 test('health and version need no token; every other route does', async t => {
 	const s = await start(t);
-	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true });
+	assert.deepEqual((await s.call('/version', undefined, { authorization: '' })).json, { cell: 7, version: '7.2.1', protocol: 1, callOptions: ['maxTokens', 'textOnly'], waits: true });
 	const health = await s.call('/health', undefined, { authorization: '' });
-	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, poolshark: '0.10.6', spillproof: '0.3.0', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
+	assert.deepEqual([health.status, health.json], [200, { ok: true, draining: false, cell: 7, version: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', slots: { limit: 2, inUse: 0 }, callSlots: null }]);
 	const no = await s.call('/repos', undefined, { authorization: 'Bearer wrong' });
 	assert.deepEqual([no.status, no.json.ok], [401, false]);
 	assert.deepEqual((await s.call('/repos')).json, { repos: ['app'] });
