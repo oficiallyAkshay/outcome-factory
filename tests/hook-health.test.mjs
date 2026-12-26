@@ -6,7 +6,7 @@ import { open } from '../src/db.mjs';
 import { hookHealth, LATE_MS } from '../src/hook-health.mjs';
 import { hookDoor } from '../src/hook-door.mjs';
 import { createHooks } from '../src/intake.mjs';
-import { hookTold } from '../adapters/github.mjs';
+import { hookTold, githubHook } from '../adapters/github.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
@@ -105,8 +105,40 @@ test('with messages the merge look waits for one, and never comes closer than 30
   assert.equal(s.looks.length, 1);
   s.later(30_000); await s.turn();
   assert.equal(s.looks.length, 2);
+  s.later(30_000); await s.turn();
+  assert.equal(s.looks.length, 3, 'one more look, as the list may be older than the message');
+  s.later(MIN); await s.turn();
+  assert.equal(s.looks.length, 3);
   s.later(5 * MIN); await s.turn();
-  assert.equal(s.looks.length, 3, 'the slow backup');
+  assert.equal(s.looks.length, 4, 'the slow backup');
+});
+
+test('a change the second look finds after a message is no lost message, and a run with no answer yet is looked at soon', async () => {
+  const s = await waiting();
+  s.heard.heard({ repo: 'o/r' });
+  s.later(6 * MIN); await s.turn();
+  s.heard.heard({ repo: 'o/r', look: true, prs: [101] }); await s.turn();
+  s.later(1_000); await s.turn();
+  s.sigs.set(101, 'changed');
+  s.later(31_000); await s.turn();
+  s.later(2 * LATE_MS); await s.turn();
+  assert.equal(lost(s.db), false);
+  s.looks.length = 0;
+  for (const k of s.db.kvKeys('mlook:sig:')) s.db.kvDelete(k);
+  s.later(31_000); await s.turn();
+  assert.equal(s.looks.length, 1);
+});
+
+test('a finished run is stored for a ticket, the default branch or a proof that waits, under the name of the settings', () => {
+  const { event } = githubHook(), headers = { 'x-github-event': 'workflow_run' };
+  const run = (r, o = {}) => event({ action: 'completed', repository: { full_name: 'O/R', default_branch: 'main' }, workflow_run: { id: 1, name: 'ci', updated_at: '2026-12-25T00:00:00Z', head_branch: 'x', head_repository: { full_name: 'o/r' }, ...r } }, { headers, names: () => ['o/r'], keeps: () => false, ...o });
+  assert.equal(run({}), null);
+  assert.equal(run({}, { keeps: () => true }).key, 'github:o/r:run:1:1');
+  assert.equal(run({ head_branch: 'main' }).payload.repo, 'o/r');
+  assert.equal(run({ head_branch: 'of/A-1' }).ticket, 'A-1');
+  assert.equal(run({ head_branch: 'of/A-1', head_repository: { full_name: 'stranger/r' } }), null, "a fork's branch name names no ticket");
+  assert.equal(run({ head_branch: 'main', head_repository: { full_name: 'stranger/r' } }), null);
+  assert.equal(run({ head_branch: 'main' }, { names: () => ['o/other'] }), null);
 });
 
 test('a merge look that finds a change no message told of goes back to the timer', async () => {

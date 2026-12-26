@@ -959,6 +959,7 @@ A hook with no secret set answers `503`; a bad signature, or a Linear `webhookTi
 | GitHub release published | `release.published` | `github:<repo>:release:<id>` |
 
 GitHub also sends pushes, commit statuses, check runs and the other pull request changes. They become no event; they tell the engine which waiting pull requests to look at ([webhooks](reference/webhooks.md)).
+A finished workflow run is kept only when it is a ticket's, is of the default branch, or a proof waits for the repository's runs. A message of a repository the settings do not name becomes no event.
 Anything else answers `202 { ignored: true }`. A taken event answers `200 { added, key }`; the same change sent twice adds it once.
 The keys match the Linear pull, which reads only what changed since its cursor, so a missed webhook is caught on the next pull. A Linear comment is never read: the webhook asks Linear for issue changes only, and a comment delivery answers `202`. A note the tracker sent before this rule is kept on its ticket and drives nothing.
 A new event wakes the controller at once instead of at the next interval.

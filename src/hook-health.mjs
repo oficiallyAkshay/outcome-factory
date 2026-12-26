@@ -56,6 +56,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     // The look takes what was told; one that failed gives it back.
     take(repo) { const r = of(repo), out = [...r.others]; r.look = false; r.others.clear(); return out; },
     takeMain(repo) { of(repo).main = false; },
+    giveBackMain(repo) { of(repo).main = true; },
     giveBack(repo, others = []) { const r = of(repo); r.look = true; for (const n of others) r.others.add(n); },
     // A backup read found a change. since: the time from which a message would have told of it.
     suspect(repo, what, since) {

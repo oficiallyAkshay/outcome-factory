@@ -1904,7 +1904,9 @@ export const ticketOf = (prefix = 'of/', known = null) => (branch, ...rest) => {
 const stored = (at, more) => ({ ...more, source: 'github', payload: { ...more.payload, ...(at ? { at: Date.parse(at) } : {}) } });
 export const prEvent = (repo, p, ticketFor) => stored(p.merged_at, { key: `github:${repo}#${p.number}:merged`, type: 'pr.merged', ticket: ticketFor(p.head?.ref, p.title, { repo, number: p.number }),
   payload: { repo, number: p.number, sha: p.merge_commit_sha, branch: p.head?.ref, url: p.html_url } });
-export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
+// A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
+const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
+export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
@@ -1931,10 +1933,18 @@ export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}
   return {
     name: 'github', signature: h => h['x-hub-signature-256'],
     told: (body, { headers }) => hookTold(headers['x-github-event'], body),
-    event(body, { headers }) {
-      const kind = headers['x-github-event'], repo = body?.repository?.full_name;
+    // names: the repositories of the settings (null: any). A message of another one is no event, and one spelled in other letters takes
+    // the settings' spelling, so its event has the key the poll gives it. keeps: whether a finished run that is no ticket's and not of
+    // the default branch is stored (a proof waits for it); every other one only tells of the merge waits (told).
+    event(body, { headers, names = null, keeps = null }) {
+      const kind = headers['x-github-event'], said = body?.repository?.full_name;
+      const repo = names ? names().find(n => n.toLowerCase() === String(said).toLowerCase()) : said;
+      if (!repo) return null;
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request?.merged) return prEvent(repo, body.pull_request, ticketFor);
-      if (kind === 'workflow_run' && body.action === 'completed') return runEvent(repo, body.workflow_run, ticketFor);
+      if (kind === 'workflow_run' && body.action === 'completed') {
+        const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
+        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;
+      }
       if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;
     },

@@ -34,8 +34,9 @@ export const readBytes = (req, limit = LIMIT) => new Promise((ok, no) => {
   req.on('error', no); req.on('aborted', () => no(Object.assign(new Error('aborted'), { status: 400 })));
 });
 
+// names, keeps: which repositories' messages become events, and which finished runs are stored (adapters/github.mjs githubHook).
 // onTold: hears what each signed message says of its repository (src/hook-health.mjs), also of one that becomes no event.
-export function createHooks(db, { tracker, prefix, now = () => Date.now(), onTold = null, ...secrets } = {}) {
+export function createHooks(db, { tracker, prefix, now = () => Date.now(), onTold = null, names = null, keeps = null, ...secrets } = {}) {
   const reply = (res, code, body, headers = {}) => { res.writeHead(code, { 'content-type': 'application/json', ...headers }); res.end(JSON.stringify(body)); };
   const sources = Object.fromEntries(hookSources({ tracker, prefix, ticketFor: ticketOfPull(db, prefix) }).map(h => [h.name, { ...h, secret: secrets[h.name] ?? process.env[`OF_${h.name.toUpperCase()}_WEBHOOK_SECRET`] }]));
   return Object.assign(async (req, res, name) => {
@@ -48,7 +49,7 @@ export function createHooks(db, { tracker, prefix, now = () => Date.now(), onTol
     let body;
     try { body = JSON.parse(raw); } catch { return reply(res, 400, { error: 'json', code: 'bad_request' }); }
     let ev;
-    try { ev = s.event(body, { db, headers: req.headers, now }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
+    try { ev = s.event(body, { db, headers: req.headers, now, names, keeps }); } catch { return reply(res, 400, { error: 'bad hook body', code: 'bad_request' }); }
     if (ev?.refuse) return reply(res, 401, { error: ev.refuse, code: 'unauthorized' });
     const added = ev ? db.addEvent(ev) : false;
     if (onTold && s.told) try { onTold(s.told(body, { headers: req.headers })); } catch (e) { console.error(`${name} message: ${e.message}`); }
