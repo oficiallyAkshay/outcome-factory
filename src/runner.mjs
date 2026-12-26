@@ -1234,7 +1234,7 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, 
   if (n >= max) {
     return failed
       ? { found: { where: 'engine', kind: 'unfinished', cause: `The agent ended the step as failed ${n + 1} times. It ran again ${n} times with what it tried, and could not finish. Reason: ${String(failed.reason ?? error ?? '').slice(0, 300)}` } }
-      : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. It ran again ${n} times, each after a longer wait, and broke the same way` } };
+      : { found: { where: 'engine', kind: 'unknown', cause: `The step broke ${n + 1} times and its run record shows no cause. Last error: ${String(error ?? '').replace(/\s+/g, ' ').trim().slice(0, 150) || 'none'}. It ran again ${n} times, each after a longer wait, and broke the same way` } };
   }
   const retryAt = Math.max(db.now() + backoff(n + 1, policy.stepBackoff, policy.stepBackoffMax), Number.isFinite(named) ? named : 0); // never before the time the fault names
   db.tx(() => {
