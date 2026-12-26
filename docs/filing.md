@@ -231,6 +231,13 @@ under the same parent and Done-when line, its text naming its branch, pull reque
 the board copy with a note that names the new ticket. Closed ones stay as history. Until then the ticket starts no run;
 one the tracker refuses raises one alarm that names it and the reason, and is tried again after 15 minutes.
 
+## A ticket's priority
+
+A plan ticket may carry `"priority"`: `urgent`, `high`, `medium` or `low`. The door sets it in the write that makes the ticket, so an
+urgent fix is ordered as urgent from its first moment on the board, with no second write. Leave it out for no priority. Any other
+value is refused with the four allowed ones, and nothing is filed. A tracker with no priority of its own files the ticket, and the
+receipt says the priority was not set. Sending the same plan again never resets a priority changed since.
+
 ## A repair of a red main you file by hand
 
 The engine files the repair of a red main by itself, but it files nothing for a main that was already red before it looked. At start

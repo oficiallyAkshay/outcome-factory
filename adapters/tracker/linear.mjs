@@ -85,7 +85,7 @@ export function linear({
       return { team: key, labels: names };
     },
     makeLabel: async (name, key = teams[0]) => labelId(await teamIdOf(key), name), // the label made when the team lacks it (opening a work stream)
-    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
+    limit: () => call.state(), probe: () => call.probe(), setStates: s => map.set(s), name: 'linear', setsPriority: true, stage: 'stable', maintainer: 'Outcome Factory maintainers', pollSeconds: 10, parentJob, defaultJob,
     repoFallback: id => teamRepos[teamOfId(id)] ?? null, closedAmong: db => closedAmong({ db, teams, gql, toTicket: api.toTicket }), // once at start (src/intake.mjs)
     toTicket(i) {
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)

@@ -11,11 +11,13 @@ const repos = { alpha: { path: '/nowhere', github: 'o/alpha' }, beta: { path: '/
 // Set by the engine itself after the routed agent is made (src/engine.mjs: Object.assign), so they are not routedAgent's own.
 const ASSIGNED = new Set(['burst', 'cells']);
 
-test('a board with two repositories reads the repository list of the job service', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'of-routed-')), cmd = join(dir, 'runner.sh');
+test('a board with two repositories reads the list of the job service', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-routed-'));
+  const cmd = join(dir, 'runner.sh');
   writeFileSync(cmd, '#!/bin/sh\n[ "$1" = repos ] && echo "alpha web-app"\n');
   chmodSync(cmd, 0o755);
   const agent = routedAgent(repos, { remoteSlots: { cmd: [cmd], slots: 2, repos: ['alpha'] } });
+  assert.equal(typeof agent.repoList, 'function');
   assert.deepEqual([...await agent.repoList()], ['alpha', 'web-app']);
 });
 

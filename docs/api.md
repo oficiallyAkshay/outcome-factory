@@ -897,7 +897,7 @@ such ticket, 502 when the tracker does not answer. `node scripts/check-filing.mj
 
 `POST /api/filing` is the one ticket door: it files a whole outcome from one filing plan and answers with a receipt.
 `outcome-factory file <plan file>` sends it (see [file](reference/file.md)). The plan is `{ key?, outcome: { title, goal, lines,
-stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers? }], fates: [{ outcome, fate, why? }] }`. A line is a
+stream?, parent? }, tickets: [{ key?, title, body, done, repo, line, blockers?, priority? }], fates: [{ outcome, fate, why? }] }`. A line is a
 string (the short title, a line break, its sentence) or `{ title, detail }`. A blocker is the key of a plan ticket or the id of an
 open ticket. Each other open outcome of the work stream has a fate: `keep` (no link), `blocks` (the new outcome waits on it) or
 `waits` (it waits on the new outcome). One the plan names no fate for is kept, and its receipt row has `defaulted: true`. A plan with `into` (an open outcome's id) in place of `outcome` adds its tickets to that
@@ -911,6 +911,7 @@ outcome (`POST /api/outcomes/:id/chat`) files through this door: a refusal comes
 - A plan that passes is filed through `fileChild`: the outcome, then each ticket after the plan tickets it waits on, then the
   fates. The labels are read for the team the plan files in (its parent's or its `into` outcome's team), so a `repo-label` fault
   comes in the first answer with every other one. `fileChild` itself refuses a ticket that names a line its outcome lacks or a repository with no key in `adapters.repos`.
+- A ticket's `priority` is `urgent`, `high`, `medium` or `low`. The door gives it to the tracker in the write that makes the ticket, so the ticket holds it from its first moment on the board. Any other value is a `plan` fault that names the four, and nothing is filed. With none, the ticket is filed as before. A tracker with no priority of its own files the ticket anyway, and its receipt row has `priority` with `prioritySet: false`; a row whose priority was set has `prioritySet: true`. A plan sent again never resets a priority changed since, because the ticket is not written again.
 - Each write has a key made from the plan's key (with no `key`, a hash of the plan). The same plan sent twice files once.
 - The answer is `{ ok, status, faults, notes, receipt }`, `status` one of `filed`, `refused` and `partial`. The receipt has each
   row of the plan (`outcome`, each `ticket` with its `id`, line and `waitsOn`, each `fate`) as done or not done, and `first`: the

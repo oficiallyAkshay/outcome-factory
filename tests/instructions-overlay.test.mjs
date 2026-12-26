@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
-import { composeIndex, scanIndex, shippedLines, checkInstructions, SHIPPED, LOCAL_HEADING } from '../src/instructions.mjs';
+import { composeIndex, scanIndex, shippedLines, checkInstructions, sentCounts, SHIPPED, LOCAL_HEADING } from '../src/instructions.mjs';
 import { build } from '../scripts/shipped-lines.mjs';
 
 const shipped = file => readFileSync(join(SHIPPED, file), 'utf8');
@@ -140,4 +140,35 @@ test('a clean board scans clean; init writes no copy of the shipped index files'
   execFileSync(process.execPath, [join(import.meta.dirname, '..', 'bin', 'of.mjs'), 'init', dir], { encoding: 'utf8', env: { ...process.env, LINEAR_API_KEY: '' } });
   assert.deepEqual(readdirSync(dir).includes('index') ? readdirSync(join(dir, 'index')) : [], []);
   assert.ok(readdirSync(dir).includes('runbooks'));
+});
+
+const record = (db, run, id) => JSON.parse(String(db.blob(db.instructionSteps(0).find(s => s.run === run && s.step === id).record).data));
+
+test('a step records the four counts of the text it was sent, also when rows are emptied, and the check reads them back', async () => {
+  const name = 'build.md', cur = real(shipped(name)).find(l => !l.startsWith('#') && l.split(' ').length > 10);
+  const clean = await step(board(name, 'My local rule line.\n'));
+  assert.deepEqual(record(clean.db, 'r1', 'make'), { shippedMissing: 0, localMissing: 0, older: 0, editedNoAlarm: 0 });
+  assert.equal(checkInstructions(clean.db), 0);
+  const edited = await step(board(name, `${cur} Also on weekends.\n`));
+  assert.deepEqual(record(edited.db, 'r1', 'make'), { shippedMissing: 0, localMissing: 0, older: 0, editedNoAlarm: 0 }, 'an edit with its alarm up is not a fault');
+  // Rows emptied (the files hold the bytes): the record still reads back.
+  const emptied = open(join(mkdtempSync(join(tmpdir(), 'of-ovl-')), 'e.db'));
+  emptied.emptyRows({});
+  await step({ ...board(name, 'My local rule line.\n'), db: emptied });
+  assert.equal(record(emptied, 'r1', 'make').shippedMissing, 0);
+  assert.equal(checkInstructions(emptied), 0);
+  // Counts above 0: a text with a missing line, an old line and an edit nobody was told of.
+  const bad = open();
+  bad.upsertTicket({ id: 'T-4', source: 't', job: 'build' });
+  bad.startRun({ id: 'r4', ticket: 'T-4', job: 'build' });
+  const c = composeIndex({ file: board(name, `${cur} Also on weekends.\n`).file }), list = { [name]: [...c.base, 'a retired shipped line here'] };
+  bad.recordInputs('r4', 'make', { rules: 'x', instructions: JSON.stringify(sentCounts(`${c.base.slice(1).join('\n')}\na retired shipped line here\n${c.ownLines.join('\n')}`, c, { name, list })) });
+  assert.deepEqual(record(bad, 'r4', 'make'), { shippedMissing: 1, localMissing: 0, older: 1, editedNoAlarm: 1 });
+  assert.equal(checkInstructions(bad), 3);
+});
+
+test('a step whose index file the engine does not ship still records its counts', async () => {
+  const { db } = await step({ ...board('mine.md', 'my own file\n'), name: 'mine.md' });
+  assert.deepEqual(record(db, 'r1', 'make'), { shippedMissing: 0, localMissing: 0, older: 0, editedNoAlarm: 0 });
+  assert.equal(checkInstructions(db), 0);
 });
