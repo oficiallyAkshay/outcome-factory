@@ -314,3 +314,11 @@ test('a command that says only some of its things are measured yet is unread wit
   assert.equal(r.unread, true);
   assert.equal(r.code, 'source-pending');
 });
+
+test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {
+  const { readByCode, defaultContext, unescapeMarkdown } = await import('../src/proof-code-read.mjs');
+  assert.equal(unescapeMarkdown('k\\[j+1\\]\\[1\\]'), 'k[j+1][1]');
+  const command = "python3 -c 'k=[[1,2],[3,4]]; print(k\\[1\\]\\[1\\])'";
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 4);
+});
