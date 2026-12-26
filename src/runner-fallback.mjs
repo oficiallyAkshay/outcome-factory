@@ -100,7 +100,12 @@ export function runnerFallback(db, { repos = () => ({}), kernel = processKernel(
     const { jobs = [] } = await json(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`);
     const queued = jobs.filter(j => j.status === 'queued' && (j.labels ?? []).includes(LABEL));
     // A job seen waiting is read again at its limit, also when no message told of it.
-    for (const j of queued) health?.ci(repo).set(`job:${j.id}`, { at: Date.parse(j.created_at), labels: j.labels });
+    for (const j of queued) {
+      health?.ci(repo).set(`job:${j.id}`, { at: Date.parse(j.created_at), labels: j.labels });
+      // Neither the job nor its run was told of: a message is lost, and the repository is read at each pass until one comes. The
+      // record keeps the grace of a message on its way, and passes over a job queued before this start or the first message.
+      if (health?.tellsJobs(repo) && !health.named(repo, `job:${j.id}`, `run:${run.id}`)) health.missed(repo, 'a CI job waiting for a runner', Date.parse(j.created_at));
+    }
     return queued.filter(j => now() - Date.parse(j.created_at) > waitMs);
   }
 

@@ -16,7 +16,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     let r = repos.get(key);
     if (!r) {
       const kept = Number(db.kv(HEARD_KEY + key) ?? NaN), lost = db.alarmed(ALARM_KEY + key).count > 0;
-      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, suspect: null, look: false, main: false, others: new Set(), wants: new Set(), ci: new Map(), jobs: db.kv(JOBS_KEY + key) != null });
+      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, suspect: null, look: false, main: false, others: new Set(), wants: new Set(), ci: new Map(), named: new Set(), jobs: db.kv(JOBS_KEY + key) != null });
     }
     return r;
   }
@@ -38,6 +38,8 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
       if (told.ci) {
         const { key: id, done, labels } = told.ci;
         if (labels && !r.jobs) { r.jobs = true; db.kv(JOBS_KEY + key, String(at)); }
+        r.named.add(id);
+        if (r.named.size > 1000) r.named.delete(r.named.values().next().value); // the newest are enough
         if (done) r.ci.delete(id);
         else if (!r.ci.has(id)) r.ci.set(id, { at: told.ci.at ?? at, labels });
       }
@@ -52,6 +54,8 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     },
     // The CI jobs and runs that may wait for a runner, as `job:<id>` or `run:<id>` -> { at, labels } (src/runner-fallback.mjs).
     ci: repo => of(repo).ci,
+    // Whether a message of this process named one of these jobs or runs.
+    named: (repo, ...ids) => ids.some(id => of(repo).named.has(id)),
     // A job message has come from the repository: its webhook sends them.
     tellsJobs: repo => of(repo).jobs,
     // The pull requests of the repository that wait for a merge now.

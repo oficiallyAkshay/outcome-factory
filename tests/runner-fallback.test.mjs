@@ -255,7 +255,8 @@ test('a repository GitHub cannot resolve holds the count at 0 once its one alarm
 const HOUR = 60 * MIN, repository = { full_name: 'o/a', default_branch: 'main' };
 function live({ jobs = [] } = {}) {
   const t = { now: 100 * MIN }, calls = [], kv = new Map(), queue = { jobs };
-  const d = { alarm() {}, clearAlarm() {}, alarmed: () => ({ count: 0 }), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), now: () => t.now };
+  const raised = [];
+  const d = { alarm: a => raised.push(a.key), clearAlarm() {}, alarmed: () => ({ count: 0 }), kv: (k, v) => v === undefined ? kv.get(k) ?? null : kv.set(k, v), now: () => t.now };
   const fetch = async (url, { method }) => {
     const path = url.replace('https://api.github.com/', '');
     calls.push({ method, path, at: t.now });
@@ -266,7 +267,7 @@ function live({ jobs = [] } = {}) {
     if (method === 'POST' && path.endsWith('/rerun')) queue.jobs = [];
     return ok({ status: 'completed' });
   };
-  const e = { t, queue, kv, calls };
+  const e = { t, queue, kv, calls, lost: () => raised.filter(k => k === 'hook-lost:o/a').length };
   e.start = () => {
     e.health = hookHealth(d);
     e.fb = fallback(d, { repos: () => ({ a: { github: 'o/a' } }), fetch, now: () => t.now, health: e.health, backupMs: 10 * MIN });
@@ -274,6 +275,7 @@ function live({ jobs = [] } = {}) {
   e.run = async ms => { for (const end = t.now + ms; t.now < end; t.now += 30_000) await e.fb.pass(); };
   e.send = (kind, action, more = {}) => e.health.heard(hookTold(kind, { repository, action, [kind]: { id: kind === 'workflow_job' ? 1 : 7, ...more } }));
   e.job = (action, labels = [LABEL]) => e.send('workflow_job', action, { labels, created_at: new Date(t.now).toISOString() });
+  e.prime = () => e.send('workflow_job', 'completed', { id: 99, labels: [LABEL] }); // the webhook sends job messages; names another job
   e.queued = () => ({ id: 1, status: 'queued', labels: [LABEL], created_at: new Date(t.now).toISOString() });
   e.lists = () => calls.filter(c => c.path.includes('/actions/runs?')).length;
   e.movedAt = () => calls.find(c => c.path.endsWith('/rerun'))?.at;
@@ -283,7 +285,7 @@ function live({ jobs = [] } = {}) {
 
 test('a live, idle repository is read once per backup time, and its variable every 5 minutes', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(HOUR);
   assert.equal(e.lists(), 6);
   assert.equal(e.calls.filter(c => c.path.includes('/variables')).length, 12);
@@ -292,7 +294,7 @@ test('a live, idle repository is read once per backup time, and its variable eve
 
 test('a queued job a message told of is read at its limit and moved', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(2 * MIN);
   const at = e.t.now;
   e.queue.jobs = [e.queued()];
@@ -306,7 +308,7 @@ test('a queued job a message told of is read at its limit and moved', async () =
 
 test('a job that starts in time, and a job for another runner, cost no read', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(MIN);
   e.job('queued');
   await e.run(MIN);
@@ -318,28 +320,35 @@ test('a job that starts in time, and a job for another runner, cost no read', as
 
 test('a lost job message: the run message gets the job moved in time', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(2 * MIN);
   const at = e.t.now;
   e.queue.jobs = [e.queued()];
   e.send('workflow_run', 'requested');
   await e.run(5 * MIN);
   assert.ok(e.movedAt() - at <= 4 * MIN);
+  assert.equal(e.lost(), 0, 'the run message told of it');
 });
 
-test('every message of a job lost: the backup read moves it', async () => {
+test('every message of a job lost: the backup read moves it, and the next job is moved in time', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(2 * MIN);
   const at = e.t.now;
   e.queue.jobs = [e.queued()];
   await e.run(14 * MIN);
   assert.ok(e.movedAt() - at <= 13 * MIN);
+  assert.equal(e.lost(), 1);
+  assert.equal(e.health.live('o/a'), false);
+  const next = e.t.now, before = e.calls.length;
+  e.queue.jobs = [{ ...e.queued(), id: 2 }]; // a second job, none of whose messages arrive either
+  await e.run(5 * MIN);
+  assert.ok(e.calls.slice(before).find(c => c.path.endsWith('/rerun')).at - next <= 4 * MIN);
 });
 
 test('after a restart the first pass reads, and a job seen waiting is moved at its limit', async () => {
   const e = live();
-  e.job('completed');
+  e.prime();
   await e.run(MIN);
   const at = e.t.now;
   e.queue.jobs = [e.queued()];
@@ -348,6 +357,29 @@ test('after a restart the first pass reads, and a job seen waiting is moved at i
   e.start(); // what the messages told is gone with the process
   await e.run(4 * MIN);
   assert.ok(e.movedAt() - at > 3 * MIN && e.movedAt() - at <= 4 * MIN);
+  assert.equal(e.lost(), 0, 'queued before this start: its message is not expected again');
+});
+
+test('a job whose message is still on the way raises no alarm', async () => {
+  const e = live();
+  e.prime();
+  await e.run(10 * MIN); // the next pass is the backup read
+  e.queue.jobs = [e.queued()];
+  await e.run(30_000);
+  assert.equal(e.lists(), 2, 'the backup read found it');
+  e.job('queued');
+  await e.run(5 * MIN);
+  assert.equal(e.lost(), 0);
+});
+
+test('a job queued before the first message raises no alarm', async () => {
+  const e = live();
+  e.queue.jobs = [e.queued()];
+  e.t.now += 2 * MIN;
+  e.prime();
+  await e.run(5 * MIN);
+  assert.ok(e.movedAt());
+  assert.equal(e.lost(), 0);
 });
 
 test('a repository that is not live, or whose webhook sends no job message, is read at each pass', async () => {
