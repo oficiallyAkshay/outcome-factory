@@ -872,6 +872,14 @@ or a value that is no model name answers 400 and writes nothing. The change appl
 restart; a step that runs keeps its model. The same change in the config file (`adapters.agent.models`, `adapters.agent.model`)
 is live too.
 
+`POST /api/lanes/:id` with `{ "name": "The public app" }` sets the name people read for a work stream, in the config as the optional `name` of its
+`lanes` entry. It writes that field alone: the id, the `stream:<id>` labels, layouts, slots, mode and place in the order stay. The engine
+trims the name; an empty name clears it and the name made from the id comes back (`app-public` reads "App Public"). The catch-all stream can
+be renamed too; a pool has no name. A name over 40 characters, with a line break, or one another work stream already reads as (case ignored,
+names made from an id included) answers 400 with the reason and writes nothing. `GET /api/lanes`, `GET /api/filing` (`streams`),
+`GET /api/stats` and `GET /api/throughput` (`streams`) give the `name` beside the `id`; `PUT /api/lanes` and `PUT /api/lanes/order` keep it.
+A rename applies with no restart and sends the `config` message.
+
 `PUT /api/lanes/order` with `{ "ids": ["web", "ops", "rest"] }` saves the order the app lists the work streams in, as the config
 key `laneOrder`. It names every lane id once: an unknown id, a missing one or one named twice answers 400 with the reason. It
 writes `laneOrder` alone, so every field of every lane stays, lanes by label too. `GET /api/lanes`, `GET /api/filing` and
