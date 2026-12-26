@@ -532,6 +532,7 @@ export function createController(db0, cfg) {
         // An ended run with no earlier whole save: its finished:<run> result, else an empty whole save (recordSaved).
         if (live.has(id)) continue; // it went on while its work was saved: its next stop saves it
         recordSaved(r, ended && !prior ? null : fresh, c.body.reason);
+        db.clearAlarm(`saved:${id}`); // a save that raised the alarm (the sweep, an interrupted run's) is mended by this one
         saveLater.delete(id);
       } catch (e) {
         const n = (saveLater.get(id)?.n ?? 0) + 1;
