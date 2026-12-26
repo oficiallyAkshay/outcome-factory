@@ -5,7 +5,8 @@
 // window or found a write that took no turn (the limiter's record is then short), or something could not be read.
 import { LOG, GRACE, EVERY } from './write-audit.mjs';
 export const NO_NUMBER = 999;
-const HOUR = 3_600_000, KIND = 'pr.new', SERVICE = 'github';
+import { HOUR } from './time.mjs';
+const KIND = 'pr.new', SERVICE = 'github';
 
 export function githubRefused(db, { hours = 6, least = 180, now = db.now() } = {}) {
   const none = count => ({ count: NO_NUMBER, opened: count });

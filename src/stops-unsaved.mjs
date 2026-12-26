@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const HOUR = 3_600_000, DAY = 24 * HOUR, KEY = 'stops:selftest', RETRY = HOUR;
+import { HOUR, DAY } from './time.mjs';
+const KEY = 'stops:selftest', RETRY = HOUR;
 
 // The stopped entries of the last `hours` with no whole save of the same run written at or after the stop.
 export function unsavedCuts(db, hours = 24) {
