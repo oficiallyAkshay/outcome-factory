@@ -568,7 +568,7 @@ const commands = {
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     const clonometerOne = serial(e => console.error(`clonometer check: ${e.message}`))(() => watchClonometer(b.db, b.adapters.githubs ?? [b.adapters.github], { kernel: b.kernel, make: repo => github({ repo, kernel: b.kernel }), guard: (slug, settings, call) => guarded(b.db, { name: 'clonometer', target: slug, settings, named: true }, call) }));
     // The same hourly job: a public repository whose Spillproof step pins an older release gets a pin pull request (src/spillproof-pins.mjs).
-    const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
+    const clonometerJob = async () => { const r = await clonometerOne(); await watchPins(b.db, { kernel: b.kernel, limiter: writeLimiter(b.db) }).catch(e => console.error(`spillproof pins: ${e.message}`)); return r; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
