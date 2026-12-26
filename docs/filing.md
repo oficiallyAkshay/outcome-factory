@@ -293,6 +293,8 @@ sits under it, the ticket under it moves to the other end's outcome: its parent,
 change, the open tickets beside it that it is linked to move with it, a note on each says so, and the wait is a ticket link there. The blockers route and the filing door's `blocks` and
 `waits` fates refuse an outcome link with that outcome at either end.
 
+A build that ends done also accounts for each Done-when item of its ticket by number from 1: `met` holds `{"line", "evidence"}` for each item it met, and a `leftOut` entry carries `"line"` for each item still open. A done result that leaves an item out goes back once with the missing numbers named. A ticket with no Done-when list owes none.
+
 A build that ends done always gives a `leftOut` list; an empty list says nothing is left. Each entry is `{"part", "state", "repo"}`.
 `state` is `running` (something still runs), `own` (the build's own Done when) or `new` (separate work: `repo` is required). The engine
 reads these fields and nothing in the words of `result` (`gate`, `findings`, `leftOut`, with `needsOwner` on each finding): a

@@ -219,14 +219,14 @@ test('noFindingsNote: a plain "no findings" is noted', () => {
 });
 
 test('undoneBack: a new part of the Done when goes back once to carry on', async () => {
-  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] } });
+  const { c } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] } });
   const a = await entry('undoneBack')(c);
   assert.equal(a.back.key, 'undone:r1:build/make');
   assert.deepEqual(c.undone.parts.map(e => e.part), ['the second settings page']);
 });
 
 test('undoneBack: a redo of the run opens the send-back again, so the redo\'s own undone part is sent back, not stopped', async () => {
-  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', state: 'new', repo: 'app' }] };
+  const out = { status: 'done', result: 'r', leftOut: [{ part: 'the second settings page', line: 1, state: 'new', repo: 'app' }] };
   const { c, db } = mk({ out });
   const walk = x => walkEndChecks(x, [entry('undoneBack')]);
   assert.deepEqual(await walk(c), { again: true });
@@ -434,7 +434,7 @@ test('noPickFindings: a ruled ticket with the role audit-pick asks as before', a
 });
 
 test('undoneBack: a second end that gives a new part names each ticket already filed, with its state', async () => {
-  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', state: 'new', repo: 'app' }] } });
+  const { c, db } = mk({ out: { status: 'done', result: 'r', leftOut: [{ part: 'the peak footprint of the tool as root', line: 1, state: 'new', repo: 'app' }] } });
   db.upsertTicket({ id: 'T-9', source: 'test', title: 'filed before', body: '', job: 'build', intent: 'closed', repo: 'app' });
   db.addEntry({ ticket: 'T-1', kind: 'note', key: 'undone-filed:T-1:T-9', body: { text: 'Filed T-9 for the part left undone: the peak footprint of /bin/ps as root' } });
   const a = await entry('undoneBack')(c);
