@@ -93,6 +93,28 @@ test('three checks that did not pass stop the build for a person, and a new roun
   assert.equal(w.db.keyed('unknown:').length, 0, 'no timed retry as an unknown fault');
 });
 
+test('a check about something that has not happened yet is looked at again later, never sent back to the build', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'no such ticket has resolved yet', saw: 'status lists the only candidate as failing' };
+  const w = world({ checks: [notYet, notYet, notYet, notYet, { value: 1, saw: 'a ticket resolved on another machine' }] });
+  await w.pass(12);
+  assert.equal(w.calls.check.length, 1, 'it waits before it looks again');
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  for (let i = 0; i < 3; i++) { w.clock.now += 7 * 3600_000; await w.pass(4); }
+  assert.ok(w.calls.check.length >= 4, 'asked again each time, more than the three tries that fail a check');
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.keyed('fault:').length, 0, 'no fault record');
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
+test('a check that stays not yet for three days goes back like one that did not pass', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'still nothing', saw: 'nothing' };
+  const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(4);
+  w.clock.now += 73 * 3600_000; await w.pass(8);
+  assert.equal(w.calls.make.length, 2, 'sent back with what was seen');
+});
+
 test('a check that could not be made (the release is not installed yet) holds the run and is not sent back', async () => {
   const w = world({ checks: [{ unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { value: 1, saw: 'prints 0' }] });
   for (let i = 0; i < 8; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }

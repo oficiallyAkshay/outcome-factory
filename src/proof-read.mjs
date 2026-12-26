@@ -90,7 +90,7 @@ export function readCheckIns(answer, proofs, now) {
     if (!p) throw new Error(`check-in ${i + 1} names line ${JSON.stringify(x?.line)}, which is not a due proof: give "line", one of ${proofs.map(q => q.line).join(', ')}`);
     if (out.has(p.line)) throw new Error(`line ${p.line} has two check-ins: give one for each proof`);
     const method = typeof x.method === 'string' && x.method.trim() ? x.method.trim().slice(0, 2000) : null;
-    if (x.unread === true) { out.set(p.line, { unread: true, reason: typeof x.reason === 'string' ? x.reason.slice(0, 500) : null, made: now, method }); continue; }
+    if (x.unread === true) { out.set(p.line, { unread: true, reason: typeof x.reason === 'string' ? x.reason.slice(0, 500) : null, made: now, method, ...(x.notYet === true ? { notYet: true } : {}) }); continue; }
     const raw = typeof x.value === 'boolean' ? Number(x.value) : typeof x.value === 'string' && x.value.trim() !== '' ? Number(x.value) : x.value;
     if (typeof raw !== 'number' || !Number.isFinite(raw)) throw new Error(`the check-in of line ${p.line} has no number "value": give the value, or {"unread":true,"reason":"<why>"}`);
     const made = x.made == null ? now : typeof x.made === 'number' ? x.made : Date.parse(x.made);

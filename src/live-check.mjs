@@ -7,7 +7,7 @@ import { time } from './until.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 
 export const LIVE = 'live-check', LIVE_ROUNDS = 3;
-const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
+const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, NOT_YET_MS = 6 * 3600_000, NOT_YET_MAX_MS = 72 * 3600_000, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
 const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 
 // The live checks a done result hands over.
@@ -31,7 +31,7 @@ function askLive(db, ticket, live) {
 
 // What the check read, by the line number of liveDue: { value } or { unread, reason }. The answer ends the wait of the run that asked (liveAnswered).
 export function liveRead(db, ticketId, live, got) {
-  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; return { part, unread: c.unread === true && c.ended !== true, seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
+  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.unread === true && c.notYet === true; return { part, unread: c.unread === true && c.ended !== true && !notYet, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
     db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
     db.kvDelete(PENDING + ticketId);
@@ -66,10 +66,20 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
     db.setStep(run, sid, 'waiting', { live, until: time(db.now() + (askLive(db, ticket, live) ? SAFETY_MS : AGAIN_MS)) });
     return { state: 'waiting', step: sid };
   });
-  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]) });
+  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]), since: db.now() });
+  // A check told that the thing it looks for has not happened yet is looked at again later: the build has nothing to fix.
+  if (was.hold > db.now()) return db.tx(() => { db.setStep(run, sid, 'waiting', { live: was, until: time(was.hold) }); return { state: 'waiting', step: sid }; });
   const rows = answerOf(db, run, was.round);
   if (!rows) return waits(was);
   const bad = rows.filter(r => !r.seen);
+  if (bad.length && bad.every(r => r.notYet) && db.now() - (was.since ?? db.now()) < NOT_YET_MAX_MS) {
+    const hold = db.now() + NOT_YET_MS;
+    return db.tx(() => {
+      db.kvDelete(`${ANSWER}${run}:${was.round}`);
+      db.setStep(run, sid, 'waiting', { live: { ...was, hold }, until: time(hold) });
+      return { state: 'waiting', step: sid };
+    });
+  }
   db.kv(`${ANSWER}${run}`, String(was.round));
   // A check that could not be made (for example, the release it asks about is not installed yet) is no result: the build cannot fix it
   // and was.round of it does not count toward the fail. The run looks again every 30 minutes, for a day at most.
