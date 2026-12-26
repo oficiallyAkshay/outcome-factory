@@ -50,7 +50,7 @@ export function waiting(db, ticket) {
     if (!o?.until?.events?.includes?.('pr.merged') || db.meta(`out:${s.run}`)) continue; // out: it conflicts or fails a check
     const repair = repairTicket(t), urgent = urgentTicket(db, t);
     // Up to date as far as it read: it needs no turn. A repair and an urgent ticket keep their place, so no other one goes first.
-    if (['checks', 'merge', 'files'].includes(o.said?.on) && !repair && !urgent) continue;
+    if (['checks', 'merge'].includes(o.said?.on) && !repair && !urgent) continue;
     const pr = o.said?.pr ?? db.pr(s.run);
     if (pr) out.push({ run: s.run, ticket: s.ticket, pr, since: since(db, s.run, s.at), urgent, repair });
   }

@@ -6,7 +6,6 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pickTests } from '../scripts/prepush.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -53,16 +52,19 @@ test('the push check refuses a pull request body with no Kind line, with the mes
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the push check runs the tests that read the whole tree on any change, and none with no change', () => {
-  const files = ['tests/core.test.mjs', 'tests/doc-facts.test.mjs'];
-  const read = f => (f === 'tests/core.test.mjs' ? "import { open } from '../src/db.mjs';" : '');
-  assert.deepEqual(pickTests(['src/db.mjs'], files, read), files);
-  assert.deepEqual(pickTests(['docs/reference/serve.md'], files, read), ['tests/doc-facts.test.mjs']);
-  assert.deepEqual(pickTests(['src/unnamed.mjs'], files, read), ['tests/doc-facts.test.mjs']); // never the whole suite
-  assert.deepEqual(pickTests([], files, read), []);
-});
-
 // An address no real file holds, built from pieces so this file holds none itself.
+
+test('the push check runs no test and refuses a changed file that does not parse', () => {
+  const dir = clone();
+  try {
+    writeFileSync(join(dir, 'tests/made-up.test.mjs'), "throw new Error('a test ran');\n");
+    assert.equal(prepush(dir, 'Kind: fix').status, 0);
+    writeFileSync(join(dir, 'broken.mjs'), 'const = 1;\n');
+    const r = prepush(dir, 'Kind: fix');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /do not parse: broken\.mjs/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test('the push check test tree holds only the push check and what it imports, so no other file can fail it', () => {
   const dir = clone();
