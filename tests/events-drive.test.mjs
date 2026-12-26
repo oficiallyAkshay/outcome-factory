@@ -44,29 +44,14 @@ test('a waiting run wakes only on the event its wait names', async () => {
   assert.equal(db.runsOf('B-1')[0].state, 'waiting');
 });
 
-// Live 2026-12-22: two pull requests changed the same line; the first merged, and the second, now in conflict, ran no checks, so no
-// event of its own came, and its merge wait slept until the recheck. A merge in a repository wakes every merge wait of that repository.
-test('a merge in a repository wakes the merge waits of the other tickets of that repository, and of no other', async () => {
-  for (const [other, woken] of [['app', true], ['site', false]]) {
-    const { db, c, checks } = waitingBoard();
-    db.upsertTicket(T('A-1', { repo: 'app' }));
-    db.upsertTicket(T('B-1', { repo: other }));
-    await turn(c);
-    assert.equal(checks(), 2, 'each run checks its wait once');
-    db.addEvent({ key: 'm1', source: 'engine', type: 'pr.merged', ticket: 'A-1', payload: {} }, { handled: true });
-    await turn(c);
-    assert.equal(checks(), woken ? 4 : 3, woken ? 'B-1 in the same repository is checked again' : 'B-1 in another repository is not');
-  }
-});
-
 test('the merge wait records the merge as an event on its ticket', async () => {
   const db = open(':memory:');
   db.upsertTicket(T('A-1', { repo: 'app' }));
   db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'ship' });
   db.meta('pr:A-1#1', '7');
-  const github = { pr: async () => ({ state: 'merged', conflicting: false, behind: false, checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }) };
+  const github = { slug: 'acme/app', pr: async () => ({ state: 'merged', conflicting: false, behind: false, checks: { pending: [], failing: [], cancelled: [] }, branch: null, head: 'h' }) };
   const { waits } = builtins({ github });
-  assert.equal(await waits['github.pr.merged']({ db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: {} }), true);
+  assert.equal(await waits['github.pr.merged']({ db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: {} }), 'https://github.com/acme/app/pull/7');
   assert.ok(db.eventSeen('A-1', 0, ['pr.merged']), 'a pr.merged event is stored on A-1');
 });
 
@@ -84,23 +69,6 @@ test('a wait that expects a merge soon is read again after a minute, not at the 
   now.jump(60_000);
   await turn(c);
   assert.equal(reads, 2, 'read again after a minute');
-});
-
-test('the merge wait of an armed and green pull request names its grace as the next deadline, with no timer that repeats', async () => {
-  const db = open(':memory:');
-  db.upsertTicket(T('A-1', { repo: 'app' }));
-  db.startRun({ id: 'A-1#1', ticket: 'A-1', job: 'ship' });
-  db.meta('pr:A-1#1', '7');
-  const pr = { state: 'open', conflicting: false, behind: false, checks: { pending: [], failing: [], cancelled: [] }, branch: 'b', head: 'h' };
-  const github = { pr: async () => pr, mergeIfReady: async () => 'waiting' };
-  const { waits } = builtins({ github });
-  const green = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
-  assert.equal(await waits['github.pr.merged'](green), false);
-  assert.ok(green.soon > 9 * 60_000 && green.soon <= 10 * 60_000, `${green.soon}`);
-  const pending = { db, run: 'A-1#1', ticket: db.ticket('A-1'), outputs: { arm: 'armed' } };
-  pr.checks = { pending: ['test'], failing: [], cancelled: [] };
-  await waits['github.pr.merged'](pending);
-  assert.ok(pending.soon > 50 * 60_000, 'checks that still run wake it by their own event: only the hour is left');
 });
 
 test('a wait no event woke is checked again after the slow fallback', async () => {

@@ -1,6 +1,6 @@
 // A build of something the owner sees ends with screenshots of the built app, and with a mock comparison when the outcome has an
-// approved mock. A done without them goes back once with the reason, then the run ends blocked. The images go on the pull request
-// and the ticket, never into the repository.
+// approved mock. A done without them goes back once with the reason, then the run ends blocked. The images go on the ticket, never into the
+// repository.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -24,7 +24,11 @@ useKernel(createKernel);
 // The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
 const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
-const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'open', kind: 'code', run: 'github.pr.open' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'landed', kind: 'wait', until: 'github.pr.merged', onConflict: 'make' }] };
+const LANDED = { 'github.pr.merged': () => true };
+// The check of the landing fails once, and sends the work back to the build.
+const red = text => Object.assign(new Error(text), { landing: 'red', sendBack: 'The checks failed: fix them.', checksFailed: true, kind: 'checks-failed', pr: 7 });
+const screensOf = db => db.runInputs('ABC-1#1').filter(i => i.role === 'screens').map(i => JSON.parse(String(db.blob(i.hash).data))).at(-1);
 const PNG = Buffer.from('89504e470d0a1a0a0000000d4948445200000280000001e0', 'hex'); // 640 x 480
 
 function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, body = 'Make the board page show the count.', parent, attach, added } = {}) {
@@ -36,19 +40,19 @@ function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, bo
   db.upsertTicket({ id: 'ABC-1', source, title: 'Show the count', body, job: 'build', intent: 'open', repo: 'app', ...(parent ? { parent: 'ABC-0' } : {}) });
   db.startRun({ id: 'ABC-1#1', ticket: 'ABC-1', job: 'build' });
   if (burst) db.kv(`${PLACE}ABC-1#1`, `burst:${burst}`);
-  const asked = [], bodies = [], uploads = [];
-  const hub = { changed: async () => true, changedFiles: async () => files, ...(added ? { addedFiles: async () => added } : {}), ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null, push: async () => 'pushed', openPr: async ({ body: b }) => { bodies.push(b); return 'https://github.com/o/r/pull/7'; } };
+  const asked = [], uploads = [];
+  const hub = { changed: async () => true, changedFiles: async () => files, ...(added ? { addedFiles: async () => added } : {}), ...(lines ? { changedLines: async () => lines } : {}), fileAt: async ({ path }) => texts[path] ?? null };
   const tracker = { ...local({ db }), ...(attach ? { name: 'linear', attach: async (id, f) => { uploads.push([id, f.name, f.data.length]); return `https://uploads.example/${f.name}`; } } : {}) };
   let n = 0;
   const adapters = { agent: { run: async ({ instructions }) => { asked.push(instructions); return outs[Math.min(n++, outs.length - 1)]; }, dir: async () => dir }, tracker, githubFor: () => hub };
-  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code });
-  return { db, go, adapters, asked, bodies, uploads, calls: () => n };
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits: LANDED });
+  return { db, go, adapters, hub, asked, uploads, calls: () => n };
 }
 
 const SHOT = [{ label: 'Board', image: 'board.png', shows: 'screen' }];
 
 test('a seen build with no images is sent back until its tries are used, then the run ends as an engine fault', async () => {
-  const { go, calls, bodies, db } = build([{ status: 'done', result: 'Built.' }]);
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }]);
   const res = await go();
   assert.equal(calls(), 4, 'sent back three times');
   const sent = db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:'));
@@ -58,7 +62,6 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.equal(res.state, 'failed');
   assert.match(res.error, /^blocked: the build changes something the owner sees and ended without its pictures/);
   assert.equal(diagnose(db, { ticket: 'ABC-1', run: 'ABC-1#1', sid: 'build/make', error: res.error, kind: res.kind }).where, 'engine', 'an engine fix ticket, no question');
-  assert.equal(bodies.length, 0, 'no pull request opens');
 });
 
 test('a run placed away that cannot take its pictures hands them over as a live check, and never moves to this machine', async () => {
@@ -73,12 +76,11 @@ test('a run placed away that cannot take its pictures hands them over as a live 
 });
 
 test('a build that forgets its pictures twice and then gives them ends done with no question', async () => {
-  const { go, calls, db, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 3);
   assert.equal(db.openQuestion('ABC-1'), null);
-  assert.equal(bodies.length, 1);
 });
 
 test('a build that says "seen": true needs images even when its diff touches no screen', async () => {
@@ -88,22 +90,25 @@ test('a build that says "seen": true needs images even when its diff touches no 
   assert.equal(res.state, 'failed');
 });
 
-test('a seen build sent back gives its images and passes, and they reach the pull request body', async () => {
-  const { go, calls, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
+test('a seen build sent back gives its images and passes, and they are kept for the ticket', async () => {
+  const { go, calls, db } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', images: SHOT }]);
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 2);
-  assert.match(bodies[0], /Screens:\n- Board \(board\.png\)/);
+  assert.deepEqual(screensOf(db).screens.map(x => x.name), ['board.png']);
 });
 
-test('a seen build with images and a mock comparison passes; the images go on the ticket and in the pull request body', async () => {
-  const { go, calls, bodies, uploads } = build([{ status: 'done', result: 'Built.', images: SHOT, mock: ['The count sits left of the title, the mock has it right'] }], { parent: 'Mock: the approved board mock in the design folder', attach: true });
-  const res = await go();
+test('a seen build with images and a mock comparison passes; both go on the ticket at the merge', async () => {
+  const { go, calls, uploads, adapters, hub, db } = build([{ status: 'done', result: 'Built.', images: SHOT, mock: ['The count sits left of the title, the mock has it right'] }], { parent: 'Mock: the approved board mock in the design folder', attach: true });
+  const said = [];
+  adapters.tracker.comment = async (id, text) => { said.push(text); };
+  Object.assign(hub, { slug: 'o/r', findPr: async () => null, branchFacts: async () => ({ tip: null, prs: [{ number: 7, state: 'MERGED' }] }), pr: async () => ({ state: 'merged', checks: {} }) });
+  const { code, waits } = builtins(adapters);
+  const res = await runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code, waits });
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 1, 'nothing sent back');
   assert.deepEqual(uploads, [['ABC-1', 'board.png', PNG.length]]);
-  assert.match(bodies[0], /Screens:\n!\[Board\]\(https:\/\/uploads\.example\/board\.png\)/);
-  assert.match(bodies[0], /Mock:\n- The count sits left of the title, the mock has it right/);
+  assert.match(said.join('\n'), /pull\/7[\s\S]*uploads\.example\/board\.png[\s\S]*The count sits left of the title, the mock has it right/);
 });
 
 test('an outcome with an approved mock sends back a seen build with images and no mock line', async () => {
@@ -121,11 +126,10 @@ test('an image the engine cannot read is no image', async () => {
 });
 
 test('a build that changes nothing seen needs no images', async () => {
-  const { go, calls, bodies } = build([{ status: 'done', result: 'Built.' }], { files: ['src/count.mjs', 'tests/count.test.mjs', 'site/docs/notes.md'] });
+  const { go, calls } = build([{ status: 'done', result: 'Built.' }], { files: ['src/count.mjs', 'tests/count.test.mjs', 'site/docs/notes.md'] });
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 1);
-  assert.doesNotMatch(bodies[0], /Screens:/);
 });
 
 test('a file list that cannot be read sends nothing back', () => {
@@ -167,18 +171,17 @@ test('the branch\'s changed files are read against the base', async () => {
   assert.deepEqual(await g.changedFiles({ branch: 'of/b-cd4a8a25abc2', base: 'main' }), ['site/index.html']);
 });
 
-test('a redo of a seen build that gave its images earlier in the run goes on to push without giving them again', async () => {
-  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+test('a redo of a seen build that gave its images earlier in the run passes without giving them again', async () => {
   let ci = 0;
-  const waits = { c: () => { if (++ci === 1) throw Object.assign(new Error('checks failed on pull request 7: changeset'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); return true; } };
-  const { db, adapters, calls, bodies } = build([{ status: 'done', result: 'Built.', images: SHOT }, { status: 'done', result: 'Fixed the changeset summary.' }]);
-  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  const waits = { 'github.pr.merged': () => { if (++ci === 1) throw red('checks failed on pull request 7: changeset'); return true; } };
+  const { db, adapters, calls } = build([{ status: 'done', result: 'Built.', images: SHOT }, { status: 'done', result: 'Fixed the changeset summary.' }]);
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
   assert.equal((await go()).redo, 'make', 'CI fails and the build gets a fix round');
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 2, 'the redo is not sent back for images');
   assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
-  assert.match(bodies.at(-1), /Screens:\n- Board \(board\.png\)/);
+  assert.deepEqual(screensOf(db).screens.map(x => x.name), ['board.png']);
 });
 
 const READER = 'struct LedgerReader {\n  func rows(at url: URL) throws -> [Row] { try JSONDecoder().decode([Row].self, from: Data(contentsOf: url)) }\n}\n';
@@ -248,28 +251,25 @@ test('a file\'s text is read on the branch, and a file the branch lacks reads as
 
 // The run record of a stopped build: sent back for pictures, it answered that nothing seen changes; then its checks failed, and the
 // fix round ended done without that answer again. The send-back was used up, so the run stopped blocked.
-test('a redo of a build that said nothing seen changes keeps that answer and goes on to push', async () => {
-  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
+test('a redo of a build that said nothing seen changes keeps that answer and passes', async () => {
   let ci = 0;
-  const waits = { c: () => { if (++ci === 1) throw Object.assign(new Error('checks failed on pull request 7: stored keys'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); return true; } };
-  const { db, adapters, calls, bodies } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed the stored keys test.' }], { files: ['web/load.js'] });
-  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  const waits = { 'github.pr.merged': () => { if (++ci === 1) throw red('checks failed on pull request 7: stored keys'); return true; } };
+  const { db, adapters, calls } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed the stored keys test.' }], { files: ['web/load.js'] });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
   assert.equal((await go()).redo, 'make', 'CI fails and the build gets a fix round');
   const res = await go();
   assert.equal(res.state, 'done', res.error);
   assert.equal(calls(), 3, 'the redo is not sent back again');
   assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 1);
   assert.equal(db.openQuestion('ABC-1'), null, 'no question for the owner');
-  assert.equal(bodies.length, 2);
 });
 
 test('a redo that changes a new app file after the earlier answer is asked about it', async () => {
-  const runbook = { id: 'build', steps: [...BUILD.steps, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'make' }] };
   let ci = 0, files = ['web/load.js'];
-  const waits = { c: () => { if (++ci === 1) { files = ['web/load.js', 'web/count.js']; throw Object.assign(new Error('checks failed on pull request 7: x'), { checksFailed: true, kind: 'checks-failed', pr: 7 }); } return true; } };
+  const waits = { 'github.pr.merged': () => { if (++ci === 1) { files = ['web/load.js', 'web/count.js']; throw red('checks failed on pull request 7: x'); } return true; } };
   const { db, adapters, calls } = build([{ status: 'done', result: 'Built.' }, { status: 'done', result: 'Built.', seen: false, seenWhy: 'The file only loads saved rows.' }, { status: 'done', result: 'Fixed.' }]);
-  adapters.githubFor = () => ({ changed: async () => true, changedFiles: async () => files, push: async () => 'pushed', openPr: async () => 'https://github.com/o/r/pull/7' });
-  const go = () => runJob(db, { run: 'ABC-1#1', runbook, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
+  adapters.githubFor = () => ({ changed: async () => true, changedFiles: async () => files });
+  const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
   assert.equal((await go()).redo, 'make');
   const res = await go();
   assert.equal(res.state, 'failed');
