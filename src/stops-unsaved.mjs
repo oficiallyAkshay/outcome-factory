@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { HOUR, DAY } from './time.mjs';
 const KEY = 'stops:selftest', RETRY = HOUR;
 
-// The stopped entries of the last `hours` with no whole save of the same run written at or after the stop and before the run's next cut.
+// The stopped entries of the last `hours` with no whole save of the same run written at or after the stop.
 export function unsavedCuts(db, hours = 24) {
   const from = db.now() - hours * HOUR;
   const rows = (kind, since) => db.raw.prepare(`SELECT key, body, at, rowid FROM entries WHERE kind=? AND at>=? ORDER BY rowid`).all(kind, since).map(r => ({ ...r, body: JSON.parse(r.body) }));
@@ -17,8 +17,9 @@ export function unsavedCuts(db, hours = 24) {
   for (const c of cuts) {
     if (seen.has(c.key)) continue;
     seen.add(c.key);
-    const next = cuts.find(x => x.body.run === c.body.run && x.rowid > c.rowid && x.at > c.at)?.at ?? Infinity;
-    if (!saves.some(s => s.body.run === c.body.run && s.at >= c.at && s.at < next)) out.push(c);
+    // A whole save after a later stop of the same run also follows this one: the run was cut twice with no save between (a step that
+    // failed, then a fix), and the save after the second cut holds the work of the first.
+    if (!saves.some(s => s.body.run === c.body.run && s.at >= c.at)) out.push(c);
   }
   return out;
 }
