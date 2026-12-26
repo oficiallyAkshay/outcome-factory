@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { local } from '../adapters/tracker/local.mjs';
+import { parseResult } from '../adapters/agent/result.mjs';
 import { unaccountedLines, missingOf } from '../src/build-findings.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'report', kind: 'code', run: 'report' }] };
@@ -65,4 +66,11 @@ test('the step that only lands the work owes no second account of the items', as
   const res = await runJob(db, { run: 'B-1#1', runbook, ticket: db.ticket('B-1'), adapters, code: { 'github.unlanded': async () => true } });
   assert.equal(res.state, 'done', res.error);
   assert.deepEqual(told, ['make', 'land']);
+});
+
+test('the RESULT line keeps the account: met and the line of an open part reach the engine', () => {
+  const met = [{ line: 1, evidence: 'read back' }], leftOut = [{ part: 'The clean-up has not started', line: 2, state: 'own' }];
+  const out = parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'ok', met, leftOut })}`, { build: true });
+  assert.deepEqual([out.met, out.leftOut], [met, leftOut]);
+  assert.deepEqual(unaccountedLines({ body: BODY }, out), []);
 });
