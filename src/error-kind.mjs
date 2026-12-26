@@ -83,6 +83,8 @@ export const PR_PACE_WORDS = 'New pull requests go out one at a time, so GitHub 
 // The same for any other write (a merge, a status, an issue): the caps of the limiter hold it, never the queue of new pull requests.
 export const WRITE_PACE_WORDS = 'GitHub writes go out at the engine pace, so GitHub does not refuse them';
 export const isPrPace = e => msg(e).startsWith(PR_PACE_WORDS) || msg(e).startsWith(WRITE_PACE_WORDS);
+// The cause of a wait for a turn to open a pull request or write: 'queue' (the engine's pace) or 'refusal' (GitHub's limit), else null.
+export const prTurnCause = e => (isPrPace(e) ? 'queue' : msg(e).startsWith(PR_REFUSAL_WORDS) || msg(e).startsWith(WRITE_REFUSAL_WORDS) ? 'refusal' : null);
 // A refusal's shared wait (src/pr-limit.mjs): every run at the step waits for it, and one tries first.
 export const PR_REFUSAL_WORDS = 'GitHub takes no new pull requests for now';
 export const WRITE_REFUSAL_WORDS = 'GitHub takes no more writes for now';
