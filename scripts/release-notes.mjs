@@ -105,6 +105,8 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
     })].filter(Boolean);
   const missing = [];
   for (const m of made) if (m.asset && !exists(m.asset.path)) { m.asset = null; delete m.entry.picture; missing.push(m.number); }
+  // A new note with no picture link is refused by the command, so a blank What's new card never reaches the feed.
+  const unpictured = made.filter(m => !m.entry.picture).map(m => m.number ?? m.entry.title);
   // A held note keeps its picture link (its asset went up with the release that held it) and takes the version that announces it.
   const keep = [], dropped = [], unread = new Set(), now = [];
   for (const m of [...held.map(h => ({ ...h, entry: { ...h.entry, version, date } })), ...made]) {
@@ -118,7 +120,7 @@ export function buildRelease({ repo, version, date, pulls = [], appPulls = [], f
   const shown = e => `- ${e.title ? `**${e.title}.** ` : ''}${e.sentence}${e.picture ? ` [Picture](${e.picture})` : ''}`;
   const text = entries.length ? `## What's new in v${version}\n\n${entries.map(shown).join('\n')}\n` : '';
   return { text, feed: { entries: once([...entries, ...before.entries]) }, assets: [...made.map(m => m.asset).filter(Boolean), ...drawn], skipped,
-    held: keep, dropped, unread: [...unread], missing };
+    held: keep, dropped, unread: [...unread], missing, unpictured };
 }
 // The warnings of the held notes: a cancelled outcome's dropped note (named by its outcome and title), and an outcome whose state
 // could not be read (its notes stay held). Ids and titles only: the release log is public.
@@ -144,6 +146,7 @@ export async function outcomeStates(ids, { key, fetch = globalThis.fetch } = {})
 // The warning for a note whose committed picture the checkout lacks (its pull request numbers): the note is published without it.
 export const missingWarning = missing => missing.map(n => `::warning::pull request ${n} names a committed picture that this checkout lacks: its note is published with no picture`).join('\n');
 // The warning for the app notes left out (their app pull request numbers), a GitHub Actions annotation; '' for none.
+export const unpicturedText = ids => `a note with no picture is refused: ${ids.join(', ')}. Commit a drawn .svg under .github/notes/, or give the change no note.`;
 export const warning = skipped => skipped.map(n => `::warning::app pull request ${n} has a note with no title and no rewrite in scripts/note-rewrites.json: left out of the feed`).join('\n');
 
 // The app's feature notes recorded after a time (ISO), as pull requests. refs: [{ ref, sha }]; message(sha): the tag's message.
@@ -188,6 +191,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const r = buildRelease({ repo, version, date, pulls, appPulls, feed, exists: existsSync, held, states });
   if (r.skipped?.length) console.error(warning(r.skipped));
   if (r.missing.length) console.error(missingWarning(r.missing));
+  if (r.unpictured.length) { console.error(unpicturedText(r.unpictured)); process.exit(1); }
   if (r.dropped.length || r.unread.length) console.error(heldWarning(r));
   const errors = validate('notes', r.feed);
   if (errors.length) { console.error(`the notes feed does not fit schemas/notes.json:\n${errors.map(e => `  ${e.path}: ${e.message}`).join('\n')}`); process.exit(1); }
