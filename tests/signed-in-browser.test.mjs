@@ -319,7 +319,7 @@ test('a real hidden start on a throwaway data folder', { skip: chromePath() ? fa
     assert.equal(isWorker(pid, workerDir(cfgB, home)), true);
     assert.equal(reapBrowser(cfgB, { home, force: true }), true);
     assert.equal(existsSync(workerDir(cfgB, home)), false);
-  } finally { try { if (pid) process.kill(pid, 'SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
+  } finally { try { if (pid) process.kill(pid, 'SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
 });
 
 test('a question that says the browser shows a sign-in page names one cause keyed by the host', async () => {

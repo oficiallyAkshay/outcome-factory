@@ -215,7 +215,7 @@ export async function ensureBrowser(browser0, deps = {}) {
         if (!program) throw down('Chrome for Testing is not installed on this machine');
         const old = readRecord(file); if (old && alive(old.pid) && isWorker(old.pid, browser.profileDir, ps)) { try { process.kill(old.pid, 'SIGKILL'); } catch {} }
         rmSync(file, { force: true });
-        rmSync(browser.profileDir, { recursive: true, force: true }); mkdirSync(browser.profileDir, { recursive: true }); // empty at each start
+        rmSync(browser.profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); mkdirSync(browser.profileDir, { recursive: true }); // empty at each start
         const before = await look(deps);
         let child;
         try { child = start(program, [...browserArgs(browser, home), ...(deps.extraArgs ?? [])], home); } catch (e) { throw down(e.message); }
@@ -230,7 +230,7 @@ export async function ensureBrowser(browser0, deps = {}) {
         if (!up) {
           rmSync(file, { force: true });
           try { if (child?.pid && isWorker(child.pid, browser.profileDir, ps)) process.kill(child.pid, 'SIGKILL'); } catch {}
-          rmSync(browser.profileDir, { recursive: true, force: true });
+          rmSync(browser.profileDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
           throw down(`Chrome for Testing did not answer on port ${browser.port}`);
         }
         const q = await quiet(child?.pid, before, deps);
@@ -264,13 +264,13 @@ export function reapBrowser(browser, { force = false, idle = idleMs, home = home
   if (!browser?.app || !browser.profileDir || !Number.isInteger(browser.port)) return false;
   const file = recordFile(browser, home), r = readRecord(file);
   if (!r) return false;
-  if (!alive(r.pid)) { rmSync(file, { force: true }); rmSync(workerDir(browser, home), { recursive: true, force: true }); return false; }
+  if (!alive(r.pid)) { rmSync(file, { force: true }); rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); return false; }
   if (!force && now() - (r.used ?? r.at) < idle) return false;
   // A pid that no longer shows the worker's folder is not ours: the record goes, nothing is ended.
   if (!isWorker(r.pid, workerDir(browser, home), ps)) { rmSync(file, { force: true }); return false; }
   try { kill(r.pid, 'SIGTERM'); } catch {}
   rmSync(file, { force: true });
-  rmSync(workerDir(browser, home), { recursive: true, force: true });
+  rmSync(workerDir(browser, home), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   return true;
 }
 
