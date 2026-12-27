@@ -282,6 +282,7 @@ async function startFront({ on, db, token, web, port }) {
 }
 
 const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>] | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early | proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink|growth] | update [--check] | version';
+const usageError = (text) => { console.error(text); process.exitCode = 1; };
 const commands = {
   help() { console.log(USAGE); },
   async init([dir = '.']) {
@@ -356,7 +357,7 @@ const commands = {
     if (!answer.ok) process.exitCode = 1;
   },
   async install([src]) {
-    if (!src) return console.log('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
+    if (!src) return usageError('usage: outcome-factory install <git url or folder> [--dir <where to clone>] [--no-service]');
     const r = await install(src, { dir: o.dir && resolve(o.dir), service: !o['no-service'] });
     console.log(`config ${r.config}`);
     for (const t of r.tools) console.log(`${t.missing ? 'SKIP' : t.ok ? 'PASS' : 'FAIL'} tool ${t.name}${t.fix ? ` (fix: ${t.fix})` : ''}`);
@@ -398,7 +399,7 @@ const commands = {
     process.exitCode = (o.check ? s.works === true : s.loggedIn) ? 0 : 1;
   },
   async instructions([sub]) {
-    if (sub !== 'check') return console.log('usage: instructions check');
+    if (sub !== 'check') return usageError('usage: instructions check');
     const db = open(loadConfig(o.config).db);
     console.log(checkInstructions(db));
   },
@@ -752,7 +753,7 @@ const commands = {
       }
       return console.log(r.started ? 'the burst starts again on the next tick' : 'the burst was not stopped');
     }
-    if (sub !== 'stop') return console.log('usage: burst stop | burst start');
+    if (sub !== 'stop') return usageError('usage: burst stop | burst start');
     let r;
     try { r = await toEngine('/api/burst/stop'); } catch (e) { console.error(e.message); process.exit(1); }
     if (!r) {
@@ -830,7 +831,7 @@ const commands = {
     console.log(o.json ? JSON.stringify(p, null, 2) : formatPlan(p));
   },
   async restart([id]) {
-    if (!id) return console.log('usage: restart <id>');
+    if (!id) return usageError('usage: restart <id>');
     try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/restart`)) return console.log(`${id} is ready`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
     try {
@@ -842,7 +843,7 @@ const commands = {
   },
   // The done report of one closed outcome, written again by the report job (the backfill runs it for each outcome id).
   async report([id]) {
-    if (!id) return console.log('usage: report <id> | report missing|backfill [--since YYYY-MM-DD] [--team T,...] [--json]');
+    if (!id) return usageError('usage: report <id> | report missing|backfill [--since YYYY-MM-DD] [--team T,...] [--json]');
     if (id === 'missing' || id === 'backfill') return reportBackfill(id === 'backfill');
     try { if (await toEngine(`/api/tickets/${encodeURIComponent(id)}/report${o.preview ? '?preview=1' : ''}`)) return console.log(`the ${o.preview ? 'preview of the report' : 'report'} of ${id} is queued`); } catch (e) { console.error(e.message); process.exit(1); }
     const db = open(loadConfig(o.config).db);
@@ -879,7 +880,7 @@ const commands = {
   // Before a repository goes public: name each commit whose message, added lines or file names hold a private word
   // (never the word). Exit 1 on a hit; with no word list it refuses.
   async screen([sub, repo]) {
-    if (sub !== 'history' || !repo) return console.log('usage: screen history <repo>');
+    if (sub !== 'history' || !repo) return usageError('usage: screen history <repo>');
     const hits = await screenHistory(resolve(repo), privateWords(loadConfig(o.config).screen), exec);
     for (const h of hits) console.log(`${h.commit}: a private word in the ${h.where.join(', ')}`);
     console.log(hits.length ? `${hits.length} commits hold a private word` : 'history clean');
@@ -895,7 +896,7 @@ const commands = {
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number of an alarm check (docs/reference/alarms.md). Read only.
   async alarms([sub, what]) {
-    if (sub !== 'check' || !['unacted', 'retries', 'messages'].includes(what)) return console.log('usage: alarms check unacted|retries|messages');
+    if (sub !== 'check' || !['unacted', 'retries', 'messages'].includes(what)) return usageError('usage: alarms check unacted|retries|messages');
     let n;
     try {
       const cfg = loadConfig(o.config);
@@ -915,7 +916,7 @@ const commands = {
       } catch (e) { console.error(`releases check failed: ${e?.message ?? e}`); process.exitCode = 1; } finally { db.close(); }
       return;
     }
-    if (sub !== 'check' || !o.culprits) return console.log('usage: releases check --shipped|--culprits [--repo <owner/name>]');
+    if (sub !== 'check' || !o.culprits) return usageError('usage: releases check --shipped|--culprits [--repo <owner/name>]');
     try {
       const cfg = loadConfig(o.config), repos = Object.values(cfg.adapters?.repos ?? {}).filter(r => r?.github);
       const slug = o.repo?.[0] ?? (repos.find(r => r.requiredCheck) ?? repos[0])?.github ?? cfg.adapters?.github?.repo;
@@ -930,7 +931,7 @@ const commands = {
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (sub === undefined) return listQuestions();
     const flags = [o.duplicates, o.retry, o.unneeded].filter(Boolean).length;
-    if (sub !== 'count' || flags !== 1 || !(hours > 0)) return console.log('usage: questions [--json] | questions count --duplicates|--retry|--unneeded [--hours <n>]');
+    if (sub !== 'count' || flags !== 1 || !(hours > 0)) return usageError('usage: questions [--json] | questions count --duplicates|--retry|--unneeded [--hours <n>]');
     // `--retry` and `--unneeded`: a database it cannot read prints no number and exits 1.
     const strict = o.retry || o.unneeded;
     try {
@@ -946,7 +947,7 @@ const commands = {
     // `--hours <n>` alone prints the table of stops (src/stops-cold.mjs).
     const flagged = o.repeats || o.unsaved || o['no-cause'] || o.canceled || o['moot-waits'] || o['old-waits'] || o.cold;
     const table = o.hours !== undefined && !flagged;
-    if (!(flagged || table) || !(hours > 0)) return console.log('usage: stops --repeats|--unsaved|--no-cause|--canceled|--moot-waits|--old-waits|--cold [--hours <n>]  (--hours <n> alone prints the table)');
+    if (!(flagged || table) || !(hours > 0)) return usageError('usage: stops --repeats|--unsaved|--no-cause|--canceled|--moot-waits|--old-waits|--cold [--hours <n>]  (--hours <n> alone prints the table)');
     let db;
     try {
       const cfg = loadConfig(o.config);
@@ -980,7 +981,7 @@ const commands = {
     }
     if (sub === 'agent-reads') {
       const hours = Number(o.hours), flag = [['typed', typedCount], ['unchanged', unchangedCount], ['unread-repeats', unreadRepeatsCount]].find(([k]) => o[k]);
-      if (!flag || !(hours > 0)) return console.log('usage: proof agent-reads --hours <n> --typed | --unchanged | --unread-repeats');
+      if (!flag || !(hours > 0)) return usageError('usage: proof agent-reads --hours <n> --typed | --unchanged | --unread-repeats');
       const db = open(loadConfig(o.config).db);
       try { console.log(flag[1](db, hours)); } finally { db.close(); }
       return;
@@ -998,7 +999,7 @@ const commands = {
       try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }
-    if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
+    if (sub !== 'audit') return usageError('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     if (o.standard) { try { const r = standardRows(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.count ? r.length : standardLines(r).join('\n')); } finally { db.close(); } return; }
     if (o['no-evidence']) { try { const r = noEvidence(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}${x.hold ? '\thold' : ''}`).join('\n') : r.total); } finally { db.close(); } return; }
@@ -1012,12 +1013,12 @@ const commands = {
     if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsLines(db).join('\n')); } finally { db.close(); } return; }
-    if (!(o.untyped || o.unknown) || !(hours > 0)) return console.log('usage: faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early');
+    if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError('usage: faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early');
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
   },
   async 'open-stream'([name]) {
-    if (!name) return console.log('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
+    if (!name) return usageError('usage: open-stream <repository name> [--stream <id>] [--github <owner[/name]>] [--dir <folder>] [--slots <n>] [--public]');
     const cfg = loadConfig(o.config), t = cfg.adapters.tracker, tracker = t?.kind === 'linear' ? linear({ ...t }) : null; // only Linear has labels the engine can make
     const db = open(cfg.db);
     let r;
@@ -1081,14 +1082,14 @@ const commands = {
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
-    if (sub !== 'check' || !o.counts) return console.log('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --unnamed | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>]');
+    if (sub !== 'check' || !o.counts) return usageError('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --unnamed | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>]');
     let used = null;
     try { const engine = await running(); if (engine) { const r = await fetch(`${engine.url}/api/config/slots`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} }); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
     const db = open(loadConfig(o.config).db);
     try { console.log(checkCounts(db, used)); } finally { db.close(); }
   },
   async lane([id, mode]) {
-    if (!id || !mode) return console.log('usage: lane <id> <live|off>');
+    if (!id || !mode) return usageError('usage: lane <id> <live|off>');
     const cfg = loadConfig(o.config), lane = [...cfg.lanes, ...cfg.pools].find(l => l.id === id);
     if (!lane) throw new Error(`no lane or pool ${id}`);
     try { if (await toEngine(`/api/lanes/${encodeURIComponent(id)}`, { mode })) return console.log(`lane ${id} is ${mode}`); }
