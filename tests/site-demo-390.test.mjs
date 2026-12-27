@@ -44,8 +44,18 @@ async function measure(chrome, port, width) {
       const out = text.filter(e => { const r = e.getBoundingClientRect(); return r.right > win.right + 1 || r.left < win.left - 1; }).length;
       const leaves = [...story.querySelectorAll('.win *')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e) && getComputedStyle(e).visibility !== 'hidden');
       const strays = leaves.filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > win.right + 1 || r.left < win.left - 1 || r.bottom > win.bottom + 1); }).map(e => e.textContent.trim().slice(0, 30));
-      window.__strays = () => strays;
-      ok({ strays, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
+      const comp = story.querySelector('.composer'), nw = story.querySelector('.composer .nw');
+      const start = story.querySelector('.composer .btn, .composer button:not([disabled])');
+      let composer = null;
+      if (comp && nw && start && getComputedStyle(comp).opacity !== '0') {
+        const cr = comp.getBoundingClientRect(), nr = nw.getBoundingClientRect(), sr = start.getBoundingClientRect();
+        const inside = r => r.left >= win.left - 1 && r.right <= win.right + 1;
+        const cl = [...comp.querySelectorAll('*')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e));
+        start.scrollIntoView({ block: 'center', behavior: 'instant' }); const sr2 = start.getBoundingClientRect();
+        const hit = document.elementFromPoint(sr2.left + sr2.width / 2, sr2.top + sr2.height / 2);
+        composer = { width: Math.round(cr.width), nwInside: nr.width > 0 && inside(nr), textOutside: cl.filter(e => { const r = e.getBoundingClientRect(); return !inside(r); }).map(e => e.textContent.trim().slice(0, 30)), startIsTop: !!hit && (hit === start || start.contains(hit)) };
+      }
+      ok({ composer, strays, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
     }; go(); })`;
     const run = async e => (await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true }, sessionId)).result.value;
     const picker = await run(expr);
@@ -73,6 +83,12 @@ test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas
     assert.equal(m.panel, false, 'the side list is hidden');
     assert.ok(m.canvasWidth > m.winWidth * 0.9, `the canvas fills the window (${m.canvasWidth} of ${m.winWidth})`);
     assert.equal(m.textOutside, 0, 'no picker text leaves the window');
+    const c = m.board.composer;
+    assert.ok(c, 'the New outcome panel shows after a story is picked');
+    assert.ok(c.width > m.winWidth * 0.8, `the panel has width inside the window (${c.width} of ${m.winWidth})`);
+    assert.ok(c.nwInside, 'the goal grid sits inside the window');
+    assert.deepEqual(c.textOutside, [], 'no panel text leaves the window');
+    assert.ok(c.startIsTop, 'Start takes the tap: it is the element at its own centre');
     assert.deepEqual(m.board.strays, [], 'after a story is picked, nothing leaves the window');
     assert.deepEqual(m.after.strays, [], 'after the demo Start is pressed, nothing leaves the window');
   } finally { server.close(); }
