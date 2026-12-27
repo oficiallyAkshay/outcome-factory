@@ -5,7 +5,7 @@ import { EventEmitter } from 'node:events';
 import { open } from '../src/db.mjs';
 import { jobSheet } from '../adapters/agent/remote.mjs';
 import { CELL } from '../src/burst.mjs';
-import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName } from '../src/sheets.mjs';
+import { askSheets, sheetFor, checkSheets, repoKeysAlarm, ENGINE, OTHER, RAILWAY, NO_FRESH, FRESH_MS, cellName, fromRunner } from '../src/sheets.mjs';
 
 const HOUR = FRESH_MS;
 const clock = { t: 1_800_000_000_000 };
@@ -189,4 +189,11 @@ test('sweeping old sheet-names alarms records no recovery, so the alarm pass fil
   const rows = db.alarmRows().filter(r => r.key.startsWith('sheet-names:'));
   const recovered = rows.reduce((n, r) => n + JSON.parse(r.recovered_at ?? '[]').length, 0);
   assert.equal(recovered, 0);
+});
+
+test('the other Mac keeps the no time limit it sent only when the settings set none', () => {
+  const body = good({ os: 'mac', repos: ['alpha'], minutes: null });
+  assert.equal(fromRunner(body, OTHER, ctx()).minutes, 90, 'a limit in the settings still caps it');
+  assert.equal(fromRunner(body, OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, null);
+  assert.equal(fromRunner(good({ minutes: 200 }), OTHER, ctx({ far: { ...far, noLimit: true } })).minutes, 90, 'a number is still capped');
 });

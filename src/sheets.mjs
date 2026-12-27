@@ -36,13 +36,13 @@ const keyOfName = (name, list, names) => list.find(k => (names?.[k] ?? [k]).incl
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
 export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, engine: true, app: true, build: String(ctx.version || 'unknown') });
 
-// The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin; a cell never holds `none`.
+// The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin (a null minutes it sent stands when the settings set timeoutMin to null); a cell never holds `none`.
 function shape(sheet, machine, far) {
   const repos = sheet.repos.filter(r => r !== 'none');
   if (machine === OTHER) {
     for (const k of far.railwayOnly ?? []) if (repos.includes(k)) repos.splice(repos.indexOf(k), 1);
     if (far.home) repos.push('none');
-    return { ...sheet, repos, minutes: sheet.minutes === null || sheet.minutes > far.timeoutMin ? far.timeoutMin : sheet.minutes };
+    return { ...sheet, repos, minutes: sheet.minutes === null && far.noLimit ? null : sheet.minutes === null || sheet.minutes > far.timeoutMin ? far.timeoutMin : sheet.minutes };
   }
   return { ...sheet, repos };
 }

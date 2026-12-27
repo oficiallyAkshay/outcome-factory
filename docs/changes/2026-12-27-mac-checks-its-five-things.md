@@ -1,0 +1,1 @@
+A Mac's receiver now checks the signed-in browser, the board data, the live engine, the desktop app and the long run itself, sends each result in its sheet with the reason for any it lacks, and the engine keeps a no time limit that the sheet sends when `remoteSlots.timeoutMin` is null.
