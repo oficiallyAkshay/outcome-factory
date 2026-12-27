@@ -129,6 +129,7 @@ export async function visibilities(slugs, { kernel, run = outRun('visibility'), 
 
 const BILLING = /account payments have failed|spending limit|actions budget|budget is preventing/i;
 const TIME_LIMIT = /exceeded the maximum execution time/i;
+const GENERIC_NOTE = /^(Process completed with exit code \d+\.?|The operation was canceled\.?)$/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 // The logs of failed jobs, read once: a job that ended never changes its log, and a rerun gives its job a new id. One read of a log
@@ -1109,8 +1110,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           const id = failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
           if (!id) continue;
           try {
-            const notes = ((await notesOf(id)) ?? []).map(a => String(a?.message ?? '')).filter(m => TIME_LIMIT.test(m));
-            if (notes.length) cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`);
+            const all = ((await notesOf(id)) ?? []).map(a => String(a?.message ?? '').trim()).filter(Boolean);
+            const notes = all.filter(m => TIME_LIMIT.test(m));
+            if (notes.length) { cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`); continue; }
+            // A check with no step log (a gate that prints its refusal as an annotation) is still told its own words: the generic exit line says nothing.
+            const said = [...new Set(all.filter(m => !GENERIC_NOTE.test(m)))];
+            if (said.length) cut.push(`== ${c.name ?? c.context}\n${said.join('\n').slice(0, 1500)}`);
           } catch { /* no annotations: the round goes without them */ }
         }
         text = cut.join('\n');
