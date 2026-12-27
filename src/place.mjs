@@ -160,7 +160,7 @@ export function onCells(db) {
 // seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat); a cut on one machine
 // sends the tickets that may go to the other one there, and leaves that machine's slots as they are.
-export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
+export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0, onNone = null }) {
   if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, needed: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps["local"] ?? Infinity) - used["local"].length };
@@ -172,6 +172,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
     // Railway first: a Mac slot stays free for a ticket that needs a Mac.
     const where = free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : !full && roomIn('local') && hereOk(ticket) && needed(ticket, longestMs) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
+    if (!where && onNone) onNone(ticket, free.remote); // the start pass asks it for a ticket it finds no place for (src/mac-starts.mjs)
     return where;
   };
   // only(ticket): it can run nowhere but here, on no cell of the other machine and on no Railway cell.
