@@ -573,7 +573,8 @@ test('a check with no free file handle says that it could not start, and leaves 
       await new Promise(ok => setTimeout(ok, 50));
       held.forEach(closeSync);
       said.left = process.listenerCount('exit') - before;
-      console.log(JSON.stringify(said));`;
+      console.log(JSON.stringify(said));
+      process.exit(0); // the check leaves a handle open that keeps this process alive; the result is printed, so end here, not at the 30 s limit`;
     const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
     const said = JSON.parse(r.stdout || '{}');
     assert.match(said.message ?? r.stderr, /the damage check of \/none could not start: .*EMFILE/);

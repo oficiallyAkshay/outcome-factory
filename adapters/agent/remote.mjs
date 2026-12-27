@@ -271,6 +271,15 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   return parent;
 }
 
+// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
+// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
+// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+export async function hiddenPictures(git, dir) {
+  if (!dir) return [];
+  const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
+  return out.split('\0').filter(p => p && PICTURE.test(p));
+}
+
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.
 const GUARD = `const [job, client, file, ...cmd] = process.argv.slice(1);
