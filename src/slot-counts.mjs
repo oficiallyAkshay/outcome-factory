@@ -3,9 +3,10 @@
 // (slot_counts), one row for each change: time, name, old value, new value, source. The old value of a row is the new value of the
 // row before it; the newest row of a name is the count in force. The settings file shows the same numbers, but the engine reads
 // the table: a hand edit of the file changes no count and raises one alarm that names the command to run.
-import { readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { assertValid, SCHEMAS } from './schema.mjs';
+import { SCHEMAS } from './schema.mjs';
+import { editConfig } from './config.mjs';
 import { layoutOf, withLanes } from './lanes.mjs';
 import { httpError } from './http-error.mjs';
 import { RUN_VAR } from './run-var.mjs';
@@ -109,10 +110,14 @@ export function setCounts(db, file, changes, source, { log = () => {}, raw: give
   const far = raw.adapters?.agent?.remoteSlots, burst = raw.adapters?.agent?.burst;
   if (far) far.slots = want['other-mac'];
   if (burst && want.railway != null) burst.cells = want.railway;
-  if (file) try { assertValid('config', raw); } catch (e) { throw httpError(400, e.message, { details: e.errors }); }
   seedCounts(db, raw, { log, plan });
   for (const n of Object.keys(want)) if (want[n] !== cur[n]) { db.slotAdd({ name: n, old: cur[n], value: want[n], source }); log(`slot counts: ${n} ${cur[n]} -> ${want[n]} (${source})`); }
-  if (file) { const path = resolve(file), tmp = `${path}.tmp`; writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n'); renameSync(tmp, path); }
+  if (file) editConfig(file, fresh => { // the file as it is now: only the counts change
+    fresh.slots = want.total;
+    const f = fresh.adapters?.agent?.remoteSlots, b = fresh.adapters?.agent?.burst;
+    if (f) f.slots = want['other-mac'];
+    if (b && want.railway != null) b.cells = want.railway;
+  });
   db.clearAlarm?.(EDIT_ALARM);
   return { total: want.total, 'other-mac': far ? want['other-mac'] : 0, railway: want.railway ?? null, layout, remoteSlots: far ?? null };
 }
