@@ -13,6 +13,6 @@ A hold keeps a ticket off a machine. There are two kinds: a need that a step gav
 
 A ticket that is let go is placed by the plain rule at its next start. When it still needs the thing, its next step says so again.
 
-A refusal by the job sender writes no hold: that run goes on here, and the next run of the ticket goes anywhere. When 3 tickets are refused with the same words within 30 minutes, one alarm (`engine:job-refused`) names the reason. It ends once a job is taken and no such row of refusals is left.
+A refusal by the job sender writes no hold: that run goes on here, and the next run of the ticket goes anywhere. When 3 tickets are refused with the same words within 30 minutes, one alarm (`engine:job-refused`) names the reason. It ends once a job is taken and no row of refusals is left in the 30 minutes.
 
 Back to the [README](../../README.md) · [all commands](./)
