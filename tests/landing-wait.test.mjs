@@ -311,3 +311,17 @@ test('a check that is red on main too starts no agent after the fix ticket close
   assert.equal(w.calls.length, sent, 'no agent starts while main fails the same test');
   assert.ok(sent <= 2);
 });
+
+test('a required check that an outside poster sets is waited for once the agent was told, never sent back for again and again', async () => {
+  const w = world({ turns: [push({ checks: checks({ missing: ['replay'] }) }), stay, merge] });
+  await w.go();
+  for (let i = 0; i < 40; i++) await w.go(15 * MIN);
+  assert.equal(w.calls.length, 2, 'the agent is told once, at the same commit');
+  assert.match(w.told(1), /never started: replay/);
+  assert.equal(w.run().state, 'waiting', 'the run waits with no agent while the check is missing');
+  w.prs[7].checks = checks();
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.run().state, 'done');
+});
