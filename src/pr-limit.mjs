@@ -2,7 +2,7 @@
 // the pace and the shared wait are the limiter's (src/limiter.mjs, the github row of its settings). This file only words a hold
 // the way the page reads it ("the next try is at HH:MM UTC") and tells the limiter what GitHub answered. Read, as
 // `writeLimiter`, by every adapter that writes to GitHub (src/github-write.mjs takes the turn).
-import { isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS, PR_REFUSAL_WORDS, WRITE_REFUSAL_WORDS } from './error-kind.mjs';
+import { statusOf, isPrLimit, PR_PACE_WORDS, WRITE_PACE_WORDS, PR_REFUSAL_WORDS, WRITE_REFUSAL_WORDS } from './error-kind.mjs';
 import { hold, settle, release } from './limiter.mjs';
 
 const SERVICE = 'github', KIND = 'pr.new';
@@ -19,7 +19,7 @@ export function namedWait(e) {
   return m ? Number(m[1]) * (/^min/i.test(m[2]) ? 60_000 : 1000) : 0;
 }
 // What a failed write says, for the limiter's fault record: the HTTP status when there is one, then the first line of the words.
-export const causeOf = e => { const m = String(e?.message ?? e ?? ''), h = /HTTP (\d{3})/.exec(m); return `${h ? `http ${h[1]}: ` : ''}${m.split('\n')[0]}`.slice(0, 200); };
+export const causeOf = e => { const m = String(e?.message ?? e ?? ''), h = statusOf(m); return `${h ? `http ${h}: ` : ''}${m.split('\n')[0]}`.slice(0, 200); };
 // Our own push check refused the push and GitHub said nothing, so no write reached GitHub.
 export const keptHere = e => { const m = String(e?.message ?? e ?? ''); return /(?:^|exited \d+: )(?:spillproof pre-push|push guard): refused: /m.test(m) && !/remote: |\[(?:remote )?rejected\]/.test(m); };
 const refused = e => isPrLimit(e) || REFUSED.test(String(e?.message ?? e));
