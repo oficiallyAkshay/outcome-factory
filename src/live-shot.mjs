@@ -2,6 +2,7 @@
 // the signed-in Chrome (src/signed-in-browser.mjs) over its debugging address, at the pair's address and window size, and the tab is
 // closed after. The tab only reads the page: it opens an address, waits, and takes a picture. Any other page keeps the plain headless
 // picture. A picture that shows a sign-in page is never compared: it is `not-compared` with the reason SIGN_IN_SHOWN.
+import { sleep } from './time.mjs';
 export const SIGN_IN_SHOWN = 'sign-in page shown';
 
 const SIGN_IN = /\b(?:sign[- ]?in|log[- ]?in)\b|accounts\.google\.com|\/(?:signin|login|sign-in|log-in)(?:[/?#]|$)/i;
@@ -33,9 +34,9 @@ export async function tabShot(cdpUrl, address, size, { WebSocketImpl = globalThi
     for (;;) {
       if (await run('document.readyState').catch(() => null) === 'complete' && (await run('location.href').catch(() => 'about:blank')) !== 'about:blank') break;
       if (Date.now() > end) throw new Error('the page did not finish loading');
-      await new Promise(r => setTimeout(r, 100));
+      await sleep(100);
     }
-    await new Promise(r => setTimeout(r, settleMs));
+    await sleep(settleMs);
     const [title, url] = [await run('document.title'), await run('location.href')];
     const shot = await send('Page.captureScreenshot', { format: 'png' }, sessionId);
     return { bytes: Buffer.from(shot.data, 'base64'), title: title ?? '', url: url ?? '' };
