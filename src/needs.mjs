@@ -9,6 +9,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { kindNeeds } from './job-kinds.mjs';
 import { kvJson } from './kv-json.mjs';
+import { readBrowser } from './browser-field.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
@@ -79,7 +80,7 @@ export function dropNeeds(db, over) {
 // A `needs:<name>` label that is off the list is dropped, and the ticket gets one note that names the label (the same list as a step's answer).
 export const needsOf = (db, ticket, remote) => [...new Set([
   ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
-  ...labelNeeds(db, ticket, remote),
+  ...labelNeeds(db, ticket, remote), ...blockNeeds(db, ticket),
   ...(ticket?.id ? rowNeeds(db, remote, ticket.id) : [])])];
 function labelNeeds(db, ticket, remote) {
   const names = (ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length));
@@ -87,6 +88,14 @@ function labelNeeds(db, ticket, remote) {
   const odd = names.filter(n => !listedNeeds(remote).has(n));
   if (odd.length && ticket?.id) { try { for (const n of odd) db.addEntry({ ticket: ticket.id, kind: 'note', key: `needs-label:${ticket.id}:${n}`, body: { text: `The label "needs:${n}" is off the list of needs, so it is ignored. Name a need from the list.` } }); } catch {} }
   return names.filter(n => !odd.includes(n));
+}
+// A ticket's `browser` block (src/browser-field.mjs) gives the need the sheet's browser flag stands for: the name is data (places.json). Its
+// words never give or take it. A block that is not valid JSON gives nothing and one note on the ticket that names its line.
+function blockNeeds(db, ticket) {
+  const r = ticket?.body ? readBrowser(ticket.body) : { found: false };
+  if (!r.found) return [];
+  if (r.fault && ticket.id) { try { db.addEntry({ ticket: ticket.id, kind: 'note', key: `browser-block:${ticket.id}:${r.line}:${r.fault.length}`, body: { text: `The browser block is a fault: ${r.fault}` } }); } catch {} }
+  return r.fault ? [] : [HAS.sheet.browser];
 }
 // The one list of needs: every name a place has. A step names a need only from it; any other name is refused with the name.
 export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).flat());

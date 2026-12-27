@@ -1,6 +1,7 @@
 // Questions over many rounds. An answer is a choice, free text, or both. Words are never matched to the offered choices:
 // an answer names a choice only when it is that choice exactly (its label); any other words are a free-text answer.
 // No timers: a question stays open until it is answered. A ticket has at most one open question.
+import { startFollow } from './live-follow.mjs';
 import { approvalKey, protectedOnly, refusal, refusalLines, KEY_SHAPES, inCommit } from './screen.mjs';
 import { LAND_MARK } from './landing-step.mjs';
 import { PUSH_TRIES } from './policy.mjs';
@@ -764,13 +765,14 @@ const TEST_TICKET = /^(?:press-test|planted-pages|planted-chat-.*)$/;
 export const isTestTicket = ticket => TEST_TICKET.test(String(ticket ?? ''));
 const whoOf = (ticket, by, card) => by !== 'owner' || isTestTicket(ticket) ? {} : { by: 'owner', ...(card === 'page' || card === 'file' ? { card } : {}) };
 
-export function answer(db, ticket, { round, choice = null, text = '', note, by, card }) {
+export function answer(db, ticket, { round, choice = null, text = '', note, by, card, kept }) {
   const added = db.tx(() => {
     const q = db.openQuestion(ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
     db.addEntry({ ticket, kind: 'answer', round, body: { choice: named ?? choice, text, ...(note === undefined ? {} : { note }), ...whoOf(ticket, by, card) }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
+    startFollow(db, ticket, round, q.body.changes, kept); // each page change of the question is followed to its live page (src/live-follow.mjs)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text, db, ticket) } });
     db.refreshStage(ticket);

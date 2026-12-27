@@ -13,12 +13,15 @@ export const alarmKey = slug => `clonometer:${String(slug).toLowerCase()}`;
 // facts: { visibility, fork, archived, workflows: [{ path, conclusion }], readme } -> the one sentence of the fault, or null.
 // A workflow in facts runs the counter action; conclusion is the last finished run's result, null when none finished; before is the result of the run ahead of it.
 // The counter runs every six hours and a run now and then fails on a one-off GitHub answer, so one failure after a good run is no fault: it needs two in a row.
-export function judge(f) {
+// A counter that was added within the last schedule period (six hours, and an hour of slack) has had no turn to run yet: `since` is the time of the commit that added its workflow file.
+export const FIRST_RUN_GRACE = 7 * 3600_000;
+const waiting = (w, now) => !w.conclusion && Date.parse(w.since) > now - FIRST_RUN_GRACE;
+export function judge(f, now = Date.now()) {
   if (!f || f.visibility !== 'public' || f.fork || f.archived) return null;
   const flows = f.workflows ?? [];
   const faults = [];
   if (!flows.length) faults.push('no workflow runs the counter on the default branch');
-  else if (!flows.some(w => w.conclusion)) faults.push('the counter has no finished run');
+  else if (!flows.some(w => w.conclusion)) { if (!flows.some(w => waiting(w, now))) faults.push('the counter has no finished run'); }
   else if (flows.every(w => !w.conclusion || (w.conclusion === 'failure' && w.before !== 'success'))) faults.push('the last finished run of the counter failed');
   if (!String(f.readme ?? '').includes(BADGE_FILE)) faults.push(`the README does not read ${BADGE_FILE}`);
   return faults.length ? `${faults.join('; ')}` : null;
