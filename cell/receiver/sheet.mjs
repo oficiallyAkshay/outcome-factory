@@ -1,20 +1,66 @@
 // What this cell can host, in the fields the engine reads (its checkSheet). cell/ is copied alone into the image, so nothing here
 // comes from the engine's source.
+import { accessSync, constants, existsSync } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { REMOTE_MAX_TIMEOUT_MINUTES, repoList } from './lib.mjs';
 
-export function sheet({ config, env = process.env, platform = process.platform } = {}) {
-	// CELL_SHEET: what this machine has beside that, set by its owner (a Mac with a signed-in browser or the vault).
+const APP = '/Applications/Outcome Factory.app/Contents/Info.plist';
+const WAIT_MS = 3000;
+const NAMES = { browser: 'signed-in-browser', board: 'board-data', engine: 'engine', app: 'desktop-app', long: 'long-run' }; // the names `lacks` uses (src/places.json, sheet)
+
+const fetchOk = async (url, headers, text) => {
+	const r = await fetch(url, { headers, signal: AbortSignal.timeout(WAIT_MS) });
+	if (!r.ok) throw new Error(`answered ${r.status}`);
+	return text ? (await r.text()).includes(text) : true;
+};
+const pmset = () => new Promise(res => execFile('pmset', ['-g'], { timeout: WAIT_MS }, (e, out) => res(e ? '' : String(out))));
+
+// The checks of the cell guide's "Set up a Mac with the five things", each one a question: true, or the reason it is false.
+// The same commands the guide names: the browser's debugging address, the board database file, the engine's /api/cells, the app's
+// Info.plist, and sleep disabled. `deps` stands for the machine in a test.
+export async function macChecks({ env = process.env, deps = {} } = {}) {
+	const d = { fetchOk, pmset, readable: p => { accessSync(p, constants.R_OK); return true; }, exists: existsSync, ...deps };
+	const board = join(env.CELL_BOARD_DIR || join(env.HOME || homedir(), '.outcome-factory', 'board'), 'state', 'work.db');
+	const run = {
+		browser: async () => { if (!env.OF_BROWSER_CDP) throw new Error(env.OF_BROWSER_ERROR || 'no browser address is set'); await d.fetchOk(`${env.OF_BROWSER_CDP}/json/version`); },
+		board: async () => { d.readable(board); },
+		engine: async () => {
+			if (!env.CELL_ENGINE_ADDRESS) throw new Error('no engine address is set');
+			if (!await d.fetchOk(`${env.CELL_ENGINE_ADDRESS}/api/cells`, env.CELL_ENGINE_TOKEN ? { Authorization: `Bearer ${env.CELL_ENGINE_TOKEN}` } : {}, 'keptHere')) throw new Error('the answer has no keptHere');
+		},
+		app: async () => { if (!d.exists(APP)) throw new Error('Outcome Factory.app is not in /Applications'); },
+		long: async () => { if (!/SleepDisabled\s+1/.test(await d.pmset())) throw new Error('sleep is not disabled'); },
+	};
+	const out = {};
+	await Promise.all(Object.entries(run).map(async ([k, f]) => { try { await f(); out[k] = null; } catch (e) { out[k] = String(e?.message || e).slice(0, 200).replace(/\s+/g, ' '); } }));
+	return out;
+}
+
+export async function sheet({ config, env = process.env, platform = process.platform, deps } = {}) {
+	// CELL_SHEET: what this machine has beside that, set by its owner (the vault; on a cell a signed-in browser or the board).
 	const own = JSON.parse(env.CELL_SHEET || '{}');
 	const repos = Object.keys(config?.service?.repos ?? repoList(env)).sort();
+	const mac = platform === 'darwin';
+	const flags = Object.fromEntries(['browser', 'board', 'vault'].filter(k => typeof own[k] === 'boolean').map(k => [k, own[k]]));
+	let checked = {};
+	if (mac) {
+		const c = await macChecks({ env, deps });
+		const lacks = Object.fromEntries(Object.entries(c).filter(([, why]) => why).map(([k, why]) => [NAMES[k], why]));
+		checked = { browser: !c.browser, board: !c.board, engine: !c.engine, app: !c.app, minutes: c.long ? REMOTE_MAX_TIMEOUT_MINUTES : Number.isInteger(own.minutes) && own.minutes > 0 ? own.minutes : null, lacks };
+		delete flags.browser; delete flags.board; // checks, never flags
+	}
 	return {
-		os: platform === 'darwin' ? 'mac' : 'linux',
+		os: mac ? 'mac' : 'linux',
 		...(repos.length ? { repos } : {}), // no list: it takes any address its GitHub token can read
 		minutes: REMOTE_MAX_TIMEOUT_MINUTES,
 		browser: Boolean(env.CHROME), // a signed-in browser, not the headless one of the image
 		board: false,
 		rewrite: false, // the pre-push hook refuses every force push
 		vault: false,
-		...Object.fromEntries(['browser', 'board', 'vault'].filter(k => typeof own[k] === 'boolean').map(k => [k, own[k]])),
+		...flags,
+		...checked,
 		build: String(env.RAILWAY_GIT_COMMIT_SHA || (env.CELL_VERSION ? `cell-${env.CELL_VERSION}` : 'dev')),
 	};
 }

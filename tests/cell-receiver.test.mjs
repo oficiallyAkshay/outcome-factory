@@ -180,12 +180,12 @@ test('a refused checkout is the answer of the job, with its code', async t => {
 	assert.deepEqual([got.status, got.json], [422, { jobId, error: 'cannot read acme/app', code: 'repo-not-readable', address: 'acme/app' }]);
 });
 
-test('the list is optional, and a sheet without one names no repositories', () => {
+test('the list is optional, and a sheet without one names no repositories', async () => {
 	for (const CELL_REPOS of [undefined, '', ' ', '{}', 'null']) {
 		assert.deepEqual(repoList({ CELL_REPOS }), {});
-		assert.equal('repos' in sheet({ env: { CELL_REPOS } }), false);
+		assert.equal('repos' in await sheet({ env: { CELL_REPOS } }), false);
 	}
-	assert.deepEqual(sheet({ env: { CELL_REPOS: '{"b":"acme/b","a":"acme/a"}' } }).repos, ['a', 'b']);
+	assert.deepEqual((await sheet({ env: { CELL_REPOS: '{"b":"acme/b","a":"acme/a"}' } })).repos, ['a', 'b']);
 });
 
 test('steps arrive on a held poll, redacted and short; a message reaches the running agent', async t => {

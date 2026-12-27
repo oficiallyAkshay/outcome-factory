@@ -197,6 +197,8 @@ function world() {
 test('remote slots are off without a command or a count, 0 slots are not off, and the settings get their defaults', () => {
   assert.equal(remoteOf(undefined), null);
   assert.equal(remoteOf({ cmd: ['x'] }), null);
+  assert.equal(remoteOf({ cmd: ['x'], slots: 1, timeoutMin: null }).noLimit, true, 'timeoutMin null says no time limit');
+  assert.equal(remoteOf({ cmd: ['x'], slots: 1 }).noLimit, undefined);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
   assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] }, repoNeeds: {} });
