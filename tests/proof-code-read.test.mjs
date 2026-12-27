@@ -381,3 +381,20 @@ test('a heredoc script whose loop body lost its indent is read again with the bo
   if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
   assert.equal(got.value, 2);
 });
+
+test('a process that reads a proof leaves no new of-own folder, a killed one included', async () => {
+  const { mkdtempSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'own-count-'));
+  const src = new URL('../src/proof-code-read.mjs', import.meta.url).href;
+  const code = `import(${JSON.stringify(src)}).then(m => { console.log(m.ownCommandDir()); if (process.env.KILL_ME) process.kill(process.pid, 'SIGKILL'); })`;
+  const run = env => spawnSync(process.execPath, ['-e', code], { env: { ...process.env, TMPDIR: root, ...env }, encoding: 'utf8' });
+  const first = run({}).stdout.trim();
+  const killed = run({ KILL_ME: '1' }).stdout.trim();
+  const last = run({}).stdout.trim();
+  assert.equal(first, killed);
+  assert.equal(first, last);
+  assert.equal(readdirSync(root).filter(n => n.startsWith('of-own-')).length, 1);
+});
