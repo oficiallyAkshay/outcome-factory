@@ -409,6 +409,13 @@ export const INTAKE_FAMILIES = [
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
   F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
 ];
+// One check of an entry's body against the shape of its kind: addEntry, rewriteEntry and patchEntry all run it.
+function assertBody(kind, body) {
+  const shape = SCHEMAS.entry.$defs[kind];
+  if (!shape) throw new Error(`an entry kind is not known: ${kind}`);
+  const bad = validate(shape, body);
+  if (bad.length) throw Object.assign(new Error(`invalid ${kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
+}
 const covers = (f, name) => (/[:-]$/.test(f.prefix) ? name.startsWith(f.prefix) : name === f.prefix);
 // The family that owns a name, or null.
 export const ownerOfKey = name => INTAKE_FAMILIES.find(f => covers(f, String(name))) ?? null;
@@ -1710,16 +1717,15 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // The body of a `resumed` or `saved` entry is written again in place: how the start went, or the new ids of its commits. No other
     // kind changes once written. A job's handle has it, behind the fence (forRun). False: there is no such entry.
     rewriteEntry(key, body) {
+      const row = st(`SELECT kind FROM entries WHERE key=? AND kind IN ('resumed','saved')`).get(key);
+      if (row) assertBody(row.kind, body);
       const r = st(`UPDATE entries SET body=? WHERE key=? AND kind IN ('resumed','saved')`).run(JSON.stringify(body), key);
       if (r.changes) changed('entry');
       return r.changes === 1;
     },
     addEntry(e) {
       assertValid('entry', e);
-      const shape = SCHEMAS.entry.$defs[e.kind];
-      if (!shape) throw new Error(`an entry kind is not known: ${e.kind}`);
-      const bad = validate(shape, e.body);
-      if (bad.length) throw Object.assign(new Error(`invalid ${e.kind} entry body: ${bad.map(x => `${x.path}: ${x.message}`).join('; ')}`), { errors: bad });
+      assertBody(e.kind, e.body);
       const key = e.key ?? `${e.ticket}:${e.kind}:${e.round ?? 0}:${JSON.stringify(e.body)}`;
       // The one writer of an owner question (src/questions.mjs, ask, writes through here). A question that repeats the ticket's last one,
       // which he answered with one of its choices and no words, on the same state is not written: the state is the words, the ticket's
@@ -1807,9 +1813,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
     // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).
     patchEntry(key, patch) {
-      const row = st('SELECT body FROM entries WHERE key=?').get(key);
+      const row = st('SELECT kind, body FROM entries WHERE key=?').get(key);
       if (!row) return false;
-      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+      const body = JSON.parse(JSON.stringify({ ...JSON.parse(row.body), ...patch })); // as stored: an undefined field is gone
+      assertBody(row.kind, body);
+      st('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), key);
       changed('entry');
       return true;
     },
