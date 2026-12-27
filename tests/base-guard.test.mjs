@@ -258,3 +258,30 @@ test('base-guard: a directPaths commit that the step\'s worktree fast-forwarded 
   const own = await g.ownCommits(engine, start);
   assert.ok(!own.includes(noteSha), 'the other job\'s commit is not the step\'s own');
 });
+
+// Replay of the base-moved fault of a build/make step (the run record of the board's inbox job): a timed job's commit changed no file
+// (a merge that added nothing). It holds nothing outside a directPaths path, so it is no stray push, and the run ends with no fault
+// and no question to the owner. A commit that holds a file outside the paths is still stray.
+test('base-guard: a timed job\'s commit with no changed file is no stray push, and the build/make run ends with no fault', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  assert.deepEqual(await direct(cwd, []).strayOnBase('a', 'b'), []);
+  assert.deepEqual(await direct(cwd, []).strayOnBase('a', 'b', { own: ['j1'] }), ['j1']);
+  assert.deepEqual(await direct(cwd, ['src/x.mjs']).strayOnBase('a', 'b'), ['j1']);
+  let tip = 'aaa';
+  const g = github({ repo: 'o/r', base: 'main', directPaths: ['notes'], run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (cmd === 'git') return `${tip}\trefs/heads/main\n`;
+    if (line.includes('api rate_limit')) return JSON.stringify(plenty);
+    if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }] });
+    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: [] });
+    return '[]';
+  } });
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 'test', title: 'Do it', job: 'build' });
+  db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build' });
+  const agent = { run: async () => { tip = 'bbb'; return { status: 'done' }; } };
+  const runbook = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'build.md' }] };
+  const res = await runJob(db, { run: 'T-1#1', runbook, ticket: db.ticket('T-1'), adapters: { agent, github: g } });
+  assert.equal(res.state, 'done');
+  assert.equal(db.entries('T-1', 'question').length, 0, 'no question to the owner');
+});
