@@ -488,7 +488,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
     const names = await requiredChecks(base);
-    const checks = newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : (rollup ?? [])), { failing } = summarizeChecks(checks);
+    const live = newest(rollup ?? []), checks = names.length ? live.filter(c => names.includes(c.name ?? c.context)) : live, { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
@@ -868,7 +868,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
       // Only the statuses are read for each head (free while unchanged): the screen posts its context as a status.
-      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref,
+      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref, ...(p.title && { title: p.title }),
         contexts: (await paged(`${api}/commits/${p.head?.sha}/status?per_page=100`, 'statuses')).map(c => c.context) }));
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
@@ -891,7 +891,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
-      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
+      const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
       const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
@@ -1103,13 +1104,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // main as its only parent, the pull request's title and the author of that head. When main moved, it is merged in first. A branch that
     // moved since the read is never overwritten, and a conflict with main is the build's. Returns { head } (the new head), or false when
     // nothing was to be done or it could not be done.
-    async oneCommit(number) {
+    // opts.force: the branch holds no merge commit but the engine's screen refused an earlier commit (src/engine.mjs squashRefused): the same
+    // commit is made, as the engine's own author and with opts.message. opts.head: the head the screen read; a branch that moved is left alone.
+    async oneCommit(number, opts = {}) {
       const m = await allowed();
       if (!(m.length === 1 && m[0] === 'rebase')) return false;
       const p = await get(`${api}/pulls/${number}`);
       if (p?.state !== 'open' || !p.head?.sha || !p.head.ref || !p.base?.ref) return false;
       const branch = p.head.ref, ref = `${api}/git/refs/heads/${branch}`;
-      if (!(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
+      if (opts.head && p.head.sha !== opts.head) return false;
+      if (!opts.force && !(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
       const there = async () => (await get(`${api}/git/ref/heads/${branch}`))?.object?.sha;
       if (await there() !== p.head.sha) return false;
       const main = (await get(`${api}/git/ref/heads/${p.base.ref}`))?.object?.sha;
@@ -1119,11 +1123,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { tip = (await put('api.post', `merge:${number}:${tip}`, () => json('api', `${api}/merges`, '-f', `base=${branch}`, '-f', `head=${main}`)))?.sha ?? tip; } catch { return false; }
         tree = (await get(`${api}/git/commits/${tip}`))?.tree?.sha;
       }
-      const who = (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
-      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
+      const who = opts.author ?? (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
+      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${opts.message ?? p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
       if (!made?.sha || await there() !== tip) return false;
       await put('api.patch', `one:${branch}:${made.sha}`, () => gh('api', '-X', 'PATCH', ref, '-f', `sha=${made.sha}`, '-F', 'force=true'));
       return { head: made.sha };
+    },
+    // The diff text the outbound screen reads for the one commit oneCommit would make: the tree of `commit` on the merge base, with the
+    // given message and author, in the format of diff(). Nothing leaves this machine; the commit object stays in the local object store.
+    async oneDiff({ commit, base = baseName ?? 'HEAD', message, author, cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const at = dir ? { cwd: dir } : undefined, git = a => run('git', a, at), up = `refs/remotes/${remote}/${base}`;
+      const parent = String(await git(['merge-base', up, commit])).trim();
+      const made = String(await git(['-c', `user.name=${author.name}`, '-c', `user.email=${author.email}`, 'commit-tree', `${commit}^{tree}`, '-p', parent, '-m', message])).trim();
+      return String(await run('git', [...logArgs(), '-M', '-1', made], { ...(dir && { cwd: dir }), whole: true }));
     },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
     directPaths: directPaths?.length ? directPaths : null,
