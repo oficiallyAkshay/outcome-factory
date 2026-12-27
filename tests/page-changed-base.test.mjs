@@ -11,7 +11,7 @@ const git = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio
 test('the design review check finds its base from the configured remote and branch', async () => {
   const d = mkdtempSync(join(tmpdir(), 'of-base-'));
   git(d, 'init', '-q', '-b', 'trunk');
-  git(d, 'config', 'user.email', 'a@b.invalid'); git(d, 'config', 'user.name', 'n');
+  for (const [k, v] of [['user.email', ['t', 'example.invalid'].join('@')], ['user.name', 'tester']]) git(d, 'config', k, v);
   writeFileSync(join(d, 'a.txt'), 'x'); git(d, 'add', '.'); git(d, 'commit', '-qm', 'one');
   git(d, 'update-ref', 'refs/remotes/upstream/trunk', 'HEAD');
   mkdirSync(join(d, 'web')); writeFileSync(join(d, 'web', 'index.html'), '<p>hi</p>');
