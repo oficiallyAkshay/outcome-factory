@@ -61,7 +61,7 @@ export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
       try { ws?.close(); } catch { /* closed */ }
       child.kill('SIGKILL');
       await new Promise(r => { if (child.exitCode !== null || child.signalCode) r(); else child.once('exit', r); });
-      rmSync(dir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   };
 }
