@@ -51,12 +51,23 @@ export function dropNeeds(db, over) {
 }
 
 // What the runs of this ticket need. remote: the remote slots as the engine reads them (adapters/agent/remote.mjs remoteOf, reachOf).
+// A `needs:<name>` label that is off the list is dropped, and the ticket gets one note that names the label (the same list as a step's answer).
 export const needsOf = (db, ticket, remote) => [...new Set([
   ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
-  ...(ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length)),
+  ...labelNeeds(db, ticket, remote),
   ...(ticket?.id ? rowNeeds(db, remote, ticket.id) : [])])];
+function labelNeeds(db, ticket, remote) {
+  const names = (ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length));
+  if (!remote?.has) return names;
+  const odd = names.filter(n => !listedNeeds(remote).has(n));
+  if (odd.length && ticket?.id) { try { for (const n of odd) db.addEntry({ ticket: ticket.id, kind: 'note', key: `needs-label:${ticket.id}:${n}`, body: { text: `The label "needs:${n}" is off the list of needs, so it is ignored. Name a need from the list.` } }); } catch {} }
+  return names.filter(n => !odd.includes(n));
+}
 // The one list of needs: every name a place has. A step names a need only from it; any other name is refused with the name.
 export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).flat());
+// The same list without a machine at hand: every name a place has by name, and any `repo:<name>` (a name only a cell has, by railwayOnly).
+const KNOWN = new Set(Object.values(HAS).flat());
+export const knownNeed = n => KNOWN.has(n) || String(n).startsWith('repo:');
 export const unlisted = (remote, needs) => [needs].flat().filter(n => !listedNeeds(remote).has(n));
 export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
 // The ticket has a pull request that is not merged (a run recorded it, and the engine has not recorded it as merged).

@@ -40,7 +40,7 @@ test('no code of the engine compares a need with a name', () => {
 test('a job with no need runs anywhere; each declared field gives a need', () => {
   const db = board(), far = o => remoteOf(slots(o));
   assert.deepEqual(needsOf(db, ticket(db, { body: 'Open the page signed in on the Mac.' }), far()), []);
-  assert.deepEqual(needsOf(db, ticket(db, { labels: ['needs:gpu', 'bug'] }), far()), ['gpu']);
+  assert.deepEqual(needsOf(db, ticket(db, { labels: ['needs:mac', 'bug'] }), far()), ['mac']);
   assert.deepEqual(needsOf(db, ticket(db), reachOf(far(), { r: { github: 'o/r', needs: ['lab'] } })), ['lab']);
   assert.deepEqual(needsOf(db, ticket(db), { ...far(), jobNeeds: { build: ['camera'] } }), ['camera']);
   recordNeed(db, 'T-1', ['tape'], { why: 'it reads a tape', step: 'build' });
@@ -75,7 +75,7 @@ test('a need no place has, or only a full place, is a reason on the card of a re
   const L = layoutOf([{ id: 'main', catchAll: true, slots: 4 }], total, []);
   const card = (db, remote, n = total) => explainer(db, L, { seat: () => seats(db, { remote, total: n }) })(db.ticket('T-1'));
   const db = board();
-  ticket(db, { labels: ['needs:gpu'] });
+  ticket(db); recordNeed(db, 'T-1', ['gpu']);
   assert.match(card(db, remoteOf(slots())), /^waits: it needs gpu: no machine has gpu\. It starts when a machine that has/);
   // A run whose step named the need: its place is gone, and it waits with the same reason.
   const w = board();
@@ -138,7 +138,7 @@ test('the runbook check takes a step with needs and refuses an item in an unlist
   const code = { code: { shell: 1 } };
   assert.deepEqual(checkConfig(step({}), code), []);
   assert.deepEqual(checkConfig(step({ secrets: [{ vault: 'ok', item: 'i', field: 'f', env: 'X' }] }), code), []);
-  assert.deepEqual(checkConfig(step({ needs: ['gpu'] }), code), []);
+  assert.deepEqual(checkConfig(step({ needs: ['mac'] }), code), []);
   assert.match(checkConfig(step({ secrets: [{ vault: 'other', item: 'i', field: 'f', env: 'X' }] }), code)[0], /a\/x: .*vault "other".*secretVaults/);
 });
 
