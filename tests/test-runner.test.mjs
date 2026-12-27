@@ -78,6 +78,22 @@ test('with OF_SHARED_PROCS the shared files run in several processes at once, an
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('processes that run at once have a root of their own for run folders, so an engine in one never sweeps a run of the other', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'tests'), { recursive: true });
+    for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`),
+      `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'roots'))}, process.pid + ' ' + process.env.OF_RUN_TMP_ROOT + '\\n');\n`);
+    execFileSync('git', ['init', '-q', repo]);
+    const r = spawnSync(process.execPath, [runner], { cwd: repo, encoding: 'utf8', env: { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '2' } });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const rows = readFileSync(join(dir, 'roots'), 'utf8').trim().split('\n').map(l => l.split(' '));
+    assert.ok(new Set(rows.map(x => x[0])).size > 1, 'more than one process ran');
+    assert.equal(new Set(rows.map(x => x[1])).size, new Set(rows.map(x => x[0])).size, 'one root for each process');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a file on the timed list runs after every other file, one at a time, each in its own process', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
   try {
