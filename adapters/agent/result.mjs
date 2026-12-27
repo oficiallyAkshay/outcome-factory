@@ -115,7 +115,7 @@ export function parseResult(text, opts = {}) {
 function parseLines(text, { build = false } = {}) {
   // A line the agent decorated (a code fence's backticks, bold, a bullet, a quote mark, or words before it) still holds the line:
   // OSS-4352 (step review/review) gave "no RESULT line" after every resend while its answer carried the line in such a form.
-  const lines = String(text).split('\n').map(l => l.replace(/^\s*(?:[>*\-`#]+\s*)*\**RESULT:?\**:?\s*(?=\{|\S)/i, m => /RESULT/i.test(m) ? 'RESULT: ' : m).replace(/^(.*\S)\s+(RESULT:\s*\{.*)$/, '$2').replace(/`+\s*$/, m => /\{/.test(l) ? '' : m));
+  const lines = String(text).split('\n').map(l => l.replace(/^[\s>*\-`#]*RESULT:?\**:?\s*(?=\{|\S)/i, m => /RESULT/i.test(m) ? 'RESULT: ' : m).replace(/^(.*\S)\s+(RESULT:\s*\{.*)$/, '$2').replace(/`+\s*$/, m => /\{/.test(l) ? '' : m));
   const ats = lines.flatMap((l, i) => /^\s*RESULT:/.test(l) ? [i] : []);
   if (!ats.length) {
     // The last message is the bare result object (no RESULT: before it, perhaps in a code fence): AST-3469 (step build/make) gave "no RESULT line" after every resend.
