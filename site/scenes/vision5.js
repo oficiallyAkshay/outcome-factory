@@ -6,7 +6,7 @@
   const clamp = (x, a = 0, b = 1) => Math.max(a, Math.min(b, x));
   const eio = p => p < .5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2;
   const eo = p => 1 - Math.pow(1 - p, 3);
-  const CREAM = '#e9e4da', BLUE = '#c9d8ff', GREEN = '#8fd08e', AMBER = '#E0A458';
+  const CREAM = '#e9e4da', BLUE = '#c9d8ff', GREEN = '#8fd08e', AMBER = getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim();
 
   const stage = document.createElement('div'); stage.className = 'v5stage';
   const cap = document.createElement('div'); cap.className = 'v5cap';
