@@ -17,7 +17,7 @@ import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, m
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { liveParts } from './live-check.mjs';
+import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
@@ -185,6 +185,11 @@ async function seenRead(c) {
   c.seen = { ask, lacks, gave };
   return GO;
 }
+// A live part that asks for a step to do is no live check: it goes back once to do the step in this run, then the run ends blocked.
+const liveDoing = c => {
+  const parts = doneAgent(c) ? liveDoes(c.out) : [];
+  return parts.length ? back(`live-does:${c.at}`, DOES_BACK(parts), { otherwise: fatal(`blocked: the result hands over a step to do as a live check: ${parts.join('; ').slice(0, 300)}`) }) : GO;
+};
 // Pictures handed over as a live check are taken on the engine machine after the merge (src/live-check.mjs).
 const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !liveParts(c.out).length;
 
@@ -604,7 +609,7 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
   filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
