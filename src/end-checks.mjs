@@ -25,6 +25,7 @@ import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { landsLater, onlyLands } from './landing.mjs';
 import { isFaultFix, testAnswer } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
+import { isAudit, auditFaults } from './audit-shape.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -516,6 +517,19 @@ function pickedOnce(c) {
   return GO;
 }
 
+// A done audit lists each part its text names with what was run or what this machine lacks, and names the copy of its skill it read
+// (src/audit-shape.mjs, auditFaults). One without goes back once, a second fails the step. A part only another machine can run ends
+// the step blocked with that need, so a machine that has it runs the audit.
+const AUDIT_WHOLE_BACK = faults => `An audit does not end done on part of its work. Your result lacks: ${faults.join('; ')}. Run each part, or give why this machine cannot, and send the whole RESULT line again.`;
+const AUDIT_NEEDS_BACK = needs => `These parts need a machine this one lacks: ${needs.join('; ')}. Send the RESULT line again with "status": "blocked" and "needs" naming what is lacking, so a machine that has it runs the audit.`;
+async function auditWhole(c) {
+  if (!doneAgent(c) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
+  const { faults, needs } = auditFaults(c.out);
+  if (faults.length) return back(`audit-whole:${c.at}`, AUDIT_WHOLE_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
+  if (needs.length) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });
+  return GO;
+}
+
 // An audit result carries ranked findings and each dropped finding with its reason (src/build-findings.mjs, rankFaults). One that
 // lacks them goes back once, a second one fails the step; the ranks and the dropped list are stored on the ticket.
 async function auditRanked(c) {
@@ -592,7 +606,7 @@ async function buildFindings(c) {
 
 export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
-  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
+  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.
