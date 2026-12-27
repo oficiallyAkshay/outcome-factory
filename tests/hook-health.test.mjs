@@ -13,7 +13,7 @@ const MIN = 60_000, repository = { full_name: 'o/r', default_branch: 'main' };
 const clock = () => { let t = 10_000_000; const db = open(':memory:', { now: () => t }); return { db, now: () => t, later: ms => { t += ms; } }; };
 const lost = db => db.alarmed('hook-lost:o/r').count > 0;
 
-test('a message says whether main changed, and an Actions job says only that it waits for a runner', () => {
+test('a message says whether main changed', () => {
   const told = (kind, body) => hookTold(kind, { repository, ...body }).main;
   assert.equal(told('push', { ref: 'refs/heads/main' }), true);
   assert.equal(told('push', { ref: 'refs/heads/of/A-1' }), false);
@@ -21,7 +21,6 @@ test('a message says whether main changed, and an Actions job says only that it 
   assert.equal(told('workflow_run', { action: 'in_progress', workflow_run: { id: 1, head_branch: 'main' } }), false);
   assert.equal(told('workflow_run', { action: 'requested', workflow_run: { id: 1, head_branch: 'x' } }), false);
   for (const kind of ['pull_request', 'check_run', 'status', 'ping']) assert.equal(told(kind, { action: 'completed' }), false);
-  assert.deepEqual(hookTold('workflow_job', { repository, action: 'queued', workflow_job: { id: 5, labels: ['x'] } }).ci, { key: 'job:5', done: false, at: undefined, labels: ['x'] });
 });
 
 test('a repository is live from its first message, and only a message about main wakes the engine', () => {

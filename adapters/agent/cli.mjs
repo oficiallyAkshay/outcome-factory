@@ -15,7 +15,8 @@ import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { needsOf, needRow, lacking, placeKind, recordNeed } from '../../src/needs.mjs';
+import { needsOf, needRow, lacking, placeKind, recordNeed, hasOpenPull } from '../../src/needs.mjs';
+import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
@@ -820,6 +821,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && (away || !SIDE_JOBS.has(db.run(runId)?.job)) ? lacking(seen, away ? kindAt : 'here', [r.needs].flat()) : [];
         if (lacked.length) {
           const why = String(r.result ?? '').trim() || `it needs ${lacked.join(', ')}`;
+          // A name no machine has, on a ticket with an open pull request: no silent wait (src/no-ability.mjs).
+          const gone = unknownOf(seen, lacked);
+          if (gone.length === lacked.length && hasOpenPull(db, ticket.id)) {
+            const got = meetUnknown(db, ticket.id, seen, gone, why);
+            throw Object.assign(new Error(`the step needs ${gone.join(', ')}, which no machine has`), { kind: 'fatal', proof, ...(got.send ? { sendBack: got.send } : { waiting: { on: [], reason: why, condition: HOLD_ON } }) });
+          }
           recordNeed(db, ticket.id, lacked, { why, step: step.id ?? null });
           leaveFar(db, runId);
           if (!away) db.kv(`${STAYWHY}${runId}`, why.slice(0, 500)); // its work is in this worktree: the move saves it on the branch first (handOff)
