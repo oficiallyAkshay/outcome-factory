@@ -1,1 +1,1 @@
-{"name":"repo-checks-tools","private":true,"description":"The npm tools of the repo-checks workflow, each at an exact version so Dependabot can raise it.","devDependencies":{"jscpd":"5.4.4","knip":"6.58.0","publint":"0.3.25"}}
+{"name":"repo-checks-tools","private":true,"description":"The npm tools of the repo-checks workflow, each at an exact version so Dependabot can raise it.","devDependencies":{"@avifen/agnix":"0.68.0","jscpd":"5.4.4","knip":"6.58.0","publint":"0.3.25"}}
