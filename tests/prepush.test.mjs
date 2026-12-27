@@ -66,6 +66,23 @@ test('the push check runs no test and refuses a changed file that does not parse
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('the push check refuses a branch that changes the cell image files without raising the cell number', () => {
+  const real = f => readFileSync(join(root, f), 'utf8');
+  const dir = clone({ 'scripts/cell-version.mjs': real('scripts/cell-version.mjs'), 'cell/VERSION': '7\n', 'cell/Dockerfile': 'FROM made-up\n' });
+  const git = (...a) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', ...a], { stdio: 'ignore' });
+  try {
+    git('update-ref', 'refs/remotes/origin/main', 'HEAD');
+    writeFileSync(join(dir, 'cell/Dockerfile'), 'FROM made-up-two\n');
+    git('commit', '-qam', 'change the image');
+    const r = prepush(dir, 'Kind: fix');
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /cell\/VERSION is still 7/);
+    writeFileSync(join(dir, 'cell/VERSION'), '8\n');
+    git('commit', '-qam', 'raise the number');
+    assert.equal(prepush(dir, 'Kind: fix').status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('the push check test tree holds only the push check and what it imports, so no other file can fail it', () => {
   const dir = clone();
   try {

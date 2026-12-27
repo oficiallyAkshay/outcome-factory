@@ -22,7 +22,7 @@
     ['OF-23', 'Launch day', ['The build passes Apple’s checks', 'The launch note reaches your list'], [2, 2]]];
   function pickStory() { var v = document.documentElement.dataset.story; if (CARD && STORY[v]) FIRST = STORY[v]; else if (CARD) FIRST = STORY.game; }
   pickStory();
-  var COLORS = ['#8fd08e', '#9bb8e8', '#E0A458', '#f2efe9'];
+  var COLORS = ['#8fd08e', '#9bb8e8', getComputedStyle(document.documentElement).getPropertyValue('--of-amber').trim(), '#f2efe9'];
   var GREEN = '#8fd08e', GREEN2 = '#6fb06e';
 
   var stage, cap, cv, cvs, ctx, conf, cctx, S;
