@@ -33,9 +33,9 @@ export function macChanged(files, read) {
 // fails there is seen before main (the gate failed 33 times in a week on macOS alone, 2026-12-23). The leg has a limit of 5 minutes.
 export const FILES_LEG_LIMIT = 5;
 export const HELPER_TESTS = 20;
-// The limit of main's two whole macOS legs, in minutes. They took 14 to 15 minutes, and the job's own limit of 15 cancelled both
-// on 2026-12-24, which made main red with no test failed.
-export const MAIN_MAC_LIMIT = 25;
+// The limit of each of main's macOS legs, in minutes. Main's one whole leg took 20 minutes in one test process (2026-12-26); with the shared
+// files in 3 processes at once a third of the suite takes about 2.5, so main runs three legs, as a pull request does.
+export const MAIN_MAC_LIMIT = 15;
 const TEST_FILE = /^tests\/[^/]+\.test\.mjs$/;
 const HELPER = /^tests\/.+\.(?:mjs|js)$/;
 
@@ -55,14 +55,14 @@ export function changedTests(files, { exists, read, allTests }) {
   return [...out].sort();
 }
 
-// The legs as matrix rows. On a push to main macOS takes no shards: nothing waits for it, and each shard holds one of the five runners.
+// The legs as matrix rows. A push to main runs macOS in the same three shards as a pull request, on Node 22.
 export function legs(event, mac, tests = []) {
   const out = [];
   for (const node of [22, 24]) for (let part = 1; part <= SHARDS; part++) out.push({ os: 'ubuntu-latest', node, shard: `${part}/${SHARDS}` });
   // The macOS legs are the slowest, so each event runs one Node version there: a pull request 24, a push to main 22, the oldest one the
   // package supports. Main ran both, 30 runner minutes for each merge: on 2026-12-24 its legs held four of the account's five runners with
   // ten more queued, and every pull request with a macOS leg waited behind them. Linux runs both versions on every event.
-  if (event !== 'pull_request') out.push({ os: 'macos-latest', node: 22, shard: '1/1', limit: MAIN_MAC_LIMIT });
+  if (event !== 'pull_request') for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 22, shard: `${part}/${MAC_SHARDS}`, limit: MAIN_MAC_LIMIT });
   else if (mac) for (let part = 1; part <= MAC_SHARDS; part++) out.push({ os: 'macos-latest', node: 24, shard: `${part}/${MAC_SHARDS}` });
   else if (tests.length) out.push({ os: 'macos-latest', node: 24, shard: '1/1', files: tests.join(' '), limit: FILES_LEG_LIMIT });
   return out;

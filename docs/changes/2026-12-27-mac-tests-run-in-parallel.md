@@ -1,0 +1,1 @@
+The test run can now run its shared test files in several processes at once (`OF_SHARED_PROCS`), and the gate's macOS legs use six. Two tests that waited 30 seconds for nothing now end in seconds. The macOS test on main no longer takes 20 minutes.

@@ -16,7 +16,7 @@ test('a local run deletes its temp folder and is not repeated on the same code',
     writeFileSync(join(dir, 'repo', 'tests', 'a.test.mjs'),
       `import { writeFileSync, mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nwriteFileSync(${JSON.stringify(seen)}, mkdtempSync(tmpdir() + '/left-'));\n`);
     execFileSync('git', ['init', '-q', join(dir, 'repo')]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     delete env.OF_TEST_AGAIN;
     const run = () => spawnSync(process.execPath, [runner], { cwd: join(dir, 'repo'), encoding: 'utf8', env });
     assert.equal(run().status, 0);
@@ -46,12 +46,35 @@ test('the files not on the isolated list share one process; a listed file runs i
     for (const n of ['a', 'b', 'c']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), pidOf(n));
     writeFileSync(join(repo, 'tests', 'isolated.txt'), 'tests/c.test.mjs # made-up reason\n');
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, 'tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs'], { cwd: repo, encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const pid = Object.fromEntries(readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' ')));
     assert.equal(pid.a, pid.b);
     assert.notEqual(pid.a, pid.c);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('with OF_SHARED_PROCS the shared files run in several processes at once, and the chunks hold every file once', async () => {
+  const { chunksOf, sharedProcs } = await import('../scripts/test.mjs');
+  const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  assert.deepEqual(chunksOf(files, 3), [['a', 'd', 'g'], ['b', 'e'], ['c', 'f']]);
+  assert.deepEqual(chunksOf(['a'], 8), [['a']]);
+  assert.equal(sharedProcs({}), 1);
+  assert.equal(sharedProcs({ OF_SHARED_PROCS: '6' }), 6);
+  assert.equal(sharedProcs({ OF_SHARED_PROCS: 'x' }), 1);
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'tests'), { recursive: true });
+    for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + '\\n');\n`);
+    execFileSync('git', ['init', '-q', repo]);
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '2' };
+    const r = spawnSync(process.execPath, [runner, ...['a', 'b', 'c', 'd'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const rows = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' '));
+    assert.deepEqual(rows.map(r => r[0]).sort(), ['a', 'b', 'c', 'd']);
+    assert.ok(new Set(rows.map(r => r[1])).size > 1, 'more than one process ran the files');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -65,7 +88,7 @@ test('a file on the timed list runs after every other file, one at a time, each 
     for (const n of ['t1', 'a', 't2', 'b']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), timed(n));
     writeFileSync(join(repo, 'tests', 'timed.txt'), '# made-up list\ntests/t1.test.mjs # a time limit\ntests/t2.test.mjs\n');
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, ...['t1', 'a', 't2', 'b'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const rows = readFileSync(log, 'utf8').trim().split('\n').map(l => l.split(' '));
@@ -85,7 +108,7 @@ const sandbox = (files, env = {}) => {
   mkdirSync(join(repo, 'tests'), { recursive: true });
   for (const [n, body] of Object.entries(files)) writeFileSync(join(repo, 'tests', n), body);
   execFileSync('git', ['init', '-q', repo]);
-  return { dir, repo, env: { ...process.env, HOME: dir, USERPROFILE: dir, ...env } };
+  return { dir, repo, env: { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1', ...env } };
 };
 
 test('a test that never ends fails at the time limit and the run ends', () => {
@@ -155,7 +178,7 @@ function planted(body, { name = 'p' } = {}) {
     mkdirSync(join(repo, 'tests'), { recursive: true });
     writeFileSync(join(repo, 'tests', `${name}.test.mjs`), `import test, { before, after, describe } from 'node:test';\n${body}\n`);
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, `tests/${name}.test.mjs`], { cwd: repo, encoding: 'utf8', env });
     return { status: r.status, out: r.stdout + r.stderr };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -229,7 +252,7 @@ test('a run that leaves an entry in the real temp folder fails when the leak che
     writeFileSync(join(dir, 'repo', 'tests', 'a.test.mjs'),
       `import { mkdirSync } from 'node:fs';\nmkdirSync(${JSON.stringify(join(dir, 'tmp', 'leak-one'))});\n`);
     execFileSync('git', ['init', '-q', join(dir, 'repo')]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: join(dir, 'tmp'), OF_TEST_LEAK_CHECK: '1', OF_TEST_AGAIN: '1' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1', TMPDIR: join(dir, 'tmp'), OF_TEST_LEAK_CHECK: '1', OF_TEST_AGAIN: '1' };
     const r = spawnSync(process.execPath, [runner], { cwd: join(dir, 'repo'), encoding: 'utf8', env });
     assert.equal(r.status, 1);
     assert.match(r.stderr, /left 1 entry.*leak-one/);
