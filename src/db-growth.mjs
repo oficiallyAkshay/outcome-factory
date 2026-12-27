@@ -1,8 +1,9 @@
 // A read-only report of the work database: each table's bytes, its rows per day over the last days, the bytes per day that
 // makes, and how many rows are older than a keep time. It reads, never deletes: what to keep shorter is the owner's call.
 import { DatabaseSync } from 'node:sqlite';
+import { DAY } from './time.mjs';
 
-const DAY = 864e5, TIME = ['at', 'created', 'sent', 'asked', 'started', 'ts', 'time'];
+const TIME = ['at', 'created', 'sent', 'asked', 'started', 'ts', 'time'];
 const q = n => `"${n.replaceAll('"', '""')}"`;
 
 export function tableGrowth(path, { now = Date.now, days = 7, keep = 30 } = {}) {
