@@ -96,7 +96,7 @@ import { trialGuard, trialFile } from '../src/trial.mjs';
 import { runJobsTrial } from '../src/trial-jobs.mjs';
 import { runChangesTrial } from '../src/trial-changes.mjs';
 import { runLightWindowTrial, runSleepTrial, liveReading } from '../src/trial-window.mjs';
-import { runWatcherTrial } from '../src/trial-watcher.mjs';
+import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { receiptText } from '../src/filing-door.mjs';
 import { linear } from '../adapters/tracker/linear.mjs';
@@ -544,9 +544,9 @@ const commands = {
     // An update that changed the jobs files leaves the switch on with a stale record: the old start runs while the trial runs again here, by itself.
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       work.track('jobs-trial', () => g.decide('jobs', async () => (await jobsTrial(b.cfg, g, false)).record).then(r => console.log(new Date().toISOString(), `jobs trial after update: ${r} way`), e => console.error(`jobs trial: ${e.message}`)))(); }
-    // The same for the watcher: new jobs use it only while its record is valid for the files that run.
+    // The watcher ships off and nothing else switches it on: a start with no record for the files that run runs its trial, and a pass turns it on for new jobs.
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
-      work.track('watcher-trial', () => g.decide('watcher', async () => (await runWatcherTrial({ guard: g, switchOn: false })).record).then(r => console.log(new Date().toISOString(), `watcher trial after update: ${r} way`), e => console.error(`watcher trial: ${e.message}`)))(); }
+      work.track('watcher-trial', () => watcherTrialAtStart({ guard: g, root }).then(r => console.log(new Date().toISOString(), `watcher trial at start: ${r} way`), e => console.error(`watcher trial: ${e.message}`)))(); }
     { const g = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
       work.track('changes-trial', () => g.decide('changes', () => changesTrialApart(resolve(o.config))).then(r => console.log(new Date().toISOString(), `changes trial after update: ${r} way`), e => console.error(`changes trial: ${e.message}`)))(); }
     const sched = scheduler(); // owns every timer, the config watch and the event listener; stop and restart close it first

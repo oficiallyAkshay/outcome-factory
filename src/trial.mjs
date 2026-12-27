@@ -53,6 +53,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
     valid,
     // Every change has its entry in the file, off, from the first start: a proof that reads one finds it even before its trial runs.
     register() { const s = load(); const missing = CHANGES.filter(c => !s[c]); if (missing.length) { CHANGES.forEach(c => entry(s, c)); save(s); } return missing; },
+    // The stored entry of a change: its record, switch and override.
+    entry: c => get(known(c)),
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.
     record(c, { checks, mismatches, ...detail }) {
       const record = { ...detail, version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
