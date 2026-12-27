@@ -1012,7 +1012,7 @@ const commands = {
       if (!slug) throw new Error('no repository: name one with --repo <owner/name>');
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const hub = github({ repo: slug, readToken: cfg.adapters?.github?.readToken }), db = open(cfg.db);
-      try { console.log(await culpritCount(db, path => hub.rest(path))); } finally { db.close(); }
+      try { console.log(await culpritCount(db, path => hub.rest(path), Date.now(), t => console.error(t))); } finally { db.close(); }
     } catch (e) { console.error(`releases check: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
   },
   // `questions`: one row for each open question, then the count; `questions count --duplicates|--retry|--unneeded`: one number (docs/reference/questions.md). Read only.

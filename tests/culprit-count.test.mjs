@@ -84,3 +84,13 @@ test('a failed commit whose own gate run was run again and no longer failed coun
   const read = async p => (p.includes('head_sha=') ? { workflow_runs: [{ head_sha: A, created_at: at(5 * H), conclusion: 'success' }] } : st.read(p));
   assert.equal(await countCulprits(read, NOW), 0);
 });
+
+test('failed commits from before the workflow first answered are not counted, and the reason is recorded', async () => {
+  const notes = [], old = { head_sha: B, created_at: at(30 * H) };
+  const st = stored({ red: [{ head_sha: A, created_at: at(5 * H) }, old] });
+  assert.equal(await countCulprits(st.read, NOW, t => notes.push(t)), 0, 'B has no answer and is from before the first answer');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /not counted: 1 failed main gate run/);
+  const after = stored({ red: [{ head_sha: A, created_at: at(5 * H) }, { head_sha: B, created_at: at(4.5 * H) }] });
+  assert.equal(await countCulprits(after.read, NOW), 1, 'a failed commit after the first answer with no answer still counts');
+});
