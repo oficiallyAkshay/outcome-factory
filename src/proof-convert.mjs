@@ -7,10 +7,12 @@
 //   - code cannot read the source, or a command's number differs: the line's reason is recorded on its outcome, naming the source
 //     type or the selector it lacks, so the audit lists the line as an exception.
 // A judged-text proof that stays and has no `measure` gets one, in the words of its line.
+// A judged yes proof that names no evidence (src/proof-check.mjs noEvidence) gets the evidence its words name, when code can read and
+// fingerprint it (a pull request of a named repository, a web page); else its reason on the outcome says what the proof lacks.
 // Without `apply` nothing is written: the pass only reports what it would do.
-import { judgedNumbers } from './proof-check.mjs';
+import { judgedNumbers, noEvidence } from './proof-check.mjs';
 import { codeRead } from './proof-read.mjs';
-import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
+import { sourceText, ENGINE_MACHINE, proofFaults } from './proof-typed.mjs';
 import { selectValue } from './proof-select.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
@@ -54,6 +56,16 @@ export function judgedMeasure(title) {
 
 const agentRead = (db, o, n) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && c.saw).at(-1);
 const codeReading = (db, o, n, p) => db.checkIns(o, n).filter(c => c.unread !== true && typeof c.skipped !== 'string' && c.value != null && !c.saw && c.source === sourceText(p)).at(-1);
+
+// The typed sources a judged proof's words name that code can fingerprint, at most EVIDENCE_MAX: a pull request written as
+// `owner/name#12` or `owner/name pull request 12`, and each web address. Pure.
+export function evidenceNamed(...words) {
+  const t = words.map(w => String(w ?? '')).join('\n'), out = [], seen = new Set();
+  const add = (key, e) => { if (!seen.has(key)) { seen.add(key); out.push(e); } };
+  for (const m of t.matchAll(/\b([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)(?:#|\s+(?:pull request|PR)\s+#?)(\d+)\b/gi)) add(`pr:${m[1]}#${m[2]}`, { type: 'pull-request', repo: m[1], number: Number(m[2]), select: 'field:merged' });
+  for (const m of t.matchAll(/https?:\/\/[^\s)>\]"'`]+/g)) { const url = m[0].replace(/[.,;:]+$/, ''); add(`url:${url}`, { type: 'web-page', url, read: 'the page text', select: 'match:.' }); }
+  return out.slice(0, 5);
+}
 
 // Records the line's reason on its outcome, keyed by the line's title: it replaces an older reason of the same line.
 function reasonFor(db, outcome, title, reason) {
@@ -104,6 +116,20 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
     out.stored++;
     if (!out.lines.some(x => x.outcome === r.outcome && x.line === r.line)) note(r, `code reads ${c.value}`);
   }
+  // Judged yes proofs with no evidence: write what code can read, else record what the proof lacks.
+  out.noEvidenceBefore = noEvidence(db, { parentJob }).total; out.evidenced = 0; out.lacking = 0;
+  for (const r of noEvidence(db, { parentJob }).rows) {
+    const l = db.lines(r.outcome).find(x => x.line === r.line), p = l.proof, title = String(l.text ?? '').split('\n')[0];
+    const items = evidenceNamed(title, p.source.text, p.source.question);
+    const proof = { ...p, source: { ...p.source, evidence: items } };
+    const fine = items.length && !proofFaults(proof, { select: true }).length;
+    const readable = fine && (await Promise.all(items.map(async e => { try { selectValue(e.select, await READERS[e.type](e, ctxOf({ run, ctx }))); return true; } catch { return false; } }))).every(Boolean);
+    if (readable) { if (apply) db.setTypedProof(r.outcome, r.line, proof, 'engine'); out.evidenced++; note(r, `evidence ${items.map(e => e.type).join(', ')}`); continue; }
+    const why = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+    if (apply) reasonFor(db, r.outcome, title, why);
+    out.lacking++; note(r, `reason: ${why}`);
+  }
+  out.noEvidenceAfter = apply ? noEvidence(db, { parentJob }).total : null;
   out.after = apply ? judgedNumbers(db, { parentJob }).total : null;
   return out;
 }
