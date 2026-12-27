@@ -34,6 +34,7 @@ import { record as recordWindowTimes } from './window-times.mjs';
 import { VERSION, notesSince } from './update.mjs';
 import { settings, saveSettings, saveLanes, saveLaneOrder, setLaneMode, setLaneSlots, setLaneName, setModelChoices, modelsOf, saveStates } from './config.mjs';
 import { assertValid } from './schema.mjs';
+import { bodySpec, bodyFaults } from './request-bodies.mjs';
 import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
@@ -295,13 +296,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return { tracker: tracker.name, ...await tracker.statuses() }; }
     catch (e) { throw httpError(502, `the tracker did not answer: ${String(e.message ?? e).slice(0, 160)}`); }
   };
-  const body = async req => {
-    const raw = await readRaw(req);
-    if (!raw) return {};
-    let v;
-    try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
-    if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
-    return v;
+  // A request's body is read once, so the router's check against the spec and the handler's own read see the same one.
+  const bodies = new WeakMap(), noBody = new WeakSet();
+  const body = req => {
+    if (!bodies.has(req)) bodies.set(req, (async () => {
+      const raw = await readRaw(req);
+      if (!raw) { noBody.add(req); return {}; }
+      let v;
+      try { v = JSON.parse(raw); } catch { throw httpError(400, 'body is not JSON'); }
+      if (v === null || typeof v !== 'object' || Array.isArray(v)) throw httpError(400, 'body must be a JSON object');
+      return v;
+    })());
+    return bodies.get(req);
   };
   // A preview of a site at a question's commit (src/preview.mjs): its command comes from the repository settings only.
   const previews = createPreviews({ repos, ticketRepo: id => db.ticket(id)?.repo ?? null, answered: (t, r) => db.entries(t, 'answer').some(e => e.round === r), hot: async () => (await machine.read().catch(() => ({}))).thermal?.state === 'hot', log });
@@ -1455,7 +1461,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     try { return await Promise.race([work, stop]); }
     finally { clearTimeout(timer); ctx.res.off('close', left); busyBy[cls]--; if (!ac.signal.aborted) ac.abort(); }
   };
-  const compiled = routes.map(r => ({ ...r, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) }));
+  // A JSON body is checked against its operation's requestBody schema in docs/openapi.json before the handler runs: a body the spec
+  // refuses never reaches a handler, and a body the spec allows is the handler's to run. No route checks a field the spec states.
+  const compiled = routes.map(r => {
+    const spec = bodySpec(r.method, r.path);
+    const handler = !spec ? r.handler : async ctx => {
+      const b = await body(ctx.req);
+      if (spec.required || !noBody.has(ctx.req)) {
+        const faults = bodyFaults(spec.schema, b);
+        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { code: 'invalid_body', details: faults });
+      }
+      return r.handler(ctx);
+    };
+    return { ...r, handler, re: new RegExp(`^${r.path.replace(/:(\w+)/g, '(?<$1>[^/]+)')}$`) };
+  });
 
   // Railway's total is its limit while a burst is open, and never fewer than the cells that exist (src/place.mjs cellView).
   function slotsView() {
