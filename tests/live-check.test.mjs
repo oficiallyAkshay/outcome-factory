@@ -125,6 +125,16 @@ test('a check that could not be made (the release is not installed yet) holds th
   assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0);
 });
 
+test('replay: a load reading that cannot be taken on a young engine process three times holds the run, never a fault', async () => {
+  const young = { unread: true, reason: 'The engine serve process has run only 1 min 25 s and has used 22.6 percent CPU so far, so a 5-minute reading started well after a restart is not possible now. I also could not confirm that 5 or more runs were waiting for a slot.' };
+  const w = world({ checks: [young, young, young, { value: 1, saw: 'CPU stayed under 30 percent over 5 minutes' }] });
+  for (let i = 0; i < 6; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }
+  await w.pass(3);
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0, 'no live-check-failed fault');
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
 test('a cancelled ticket needs no check', async () => {
   const w = world();
   await w.pass();
@@ -143,4 +153,17 @@ test('the shape and the words: live is a state of leftOut, no other machine is a
   const brief = readFileSync(new URL('../template/index/build.md', import.meta.url), 'utf8');
   assert.match(brief, /you never wait for the engine machine to make a last check there/);
   assert.match(brief, /end blocked and name that thing in `needs`/);
+});
+
+test('a check that read 0 because a needed event on another machine has not happened is looked at again, never sent back', async () => {
+  const zero = { value: 0, notYet: true, saw: 'works.seen holds 3 builds items; merge other mac, merge railway and fork pull request are not seen' };
+  const w = world({ checks: [zero, zero, zero, zero, { value: 1, saw: 'all builds items seen' }] });
+  await w.pass(12);
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  for (let i = 0; i < 3; i++) { w.clock.now += 7 * 3600_000; await w.pass(4); }
+  assert.ok(w.calls.check.length >= 4);
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.keyed('fault:').length, 0);
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
 });

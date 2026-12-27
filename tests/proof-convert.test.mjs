@@ -74,3 +74,38 @@ test('selector candidates', () => {
   assert.ok(candidates('[1,2]').some(c => c.select === 'count:' && c.value === 2));
   assert.equal(judgedMeasure('The clock canary is read [x-y]'), 'the clock canary is read');
 });
+
+import { noEvidence } from '../src/proof-check.mjs';
+import { evidenceNamed } from '../src/proof-convert.mjs';
+
+const bare = (text, question = 'Is it fine?') => ({ ...judged, source: { type: 'judged-text', text, question } });
+
+test('a judged yes proof that names a pull request gets it as evidence; one that names nothing gets a reason', async () => {
+  const db = board([bare('acme/widgets#12 is merged'), bare('the page looks right')]);
+  assert.equal(noEvidence(db).total, 2);
+  const r = await convertOldProofs(db, { apply: true, ctx: { ...ctx('{"merged":true}') } });
+  assert.equal(r.evidenced, 1);
+  assert.equal(r.lacking, 1);
+  assert.deepEqual(db.lines('G')[0].proof.source.evidence, [{ type: 'pull-request', repo: 'acme/widgets', number: 12, select: 'field:merged' }]);
+  assert.equal(noEvidence(db).total, 0);
+  assert.equal(r.noEvidenceAfter, 0);
+});
+
+test('a dry run leaves the judged proofs without evidence as they are; evidence code cannot read gets a reason', async () => {
+  const db = board([bare('acme/widgets#12 is merged')]);
+  const dry = await convertOldProofs(db, { ctx: ctx('{"merged":true}') });
+  assert.equal(dry.evidenced, 1);
+  assert.equal(noEvidence(db).total, 1);
+  const bad = { ...ctx(''), gh: async () => { throw new Error('gh exited 1'); } };
+  const r = await convertOldProofs(db, { apply: true, ctx: bad });
+  assert.equal(r.evidenced, 0);
+  assert.equal(r.lacking, 1);
+  assert.equal(noEvidence(db).total, 0);
+});
+
+test('evidenceNamed reads pull requests and web addresses, and nothing else', () => {
+  assert.deepEqual(evidenceNamed('see acme/widgets pull request 7 and https://example.com/a.'), [
+    { type: 'pull-request', repo: 'acme/widgets', number: 7, select: 'field:merged' },
+    { type: 'web-page', url: 'https://example.com/a', read: 'the page text', select: 'match:.' }]);
+  assert.deepEqual(evidenceNamed('the page is fine'), []);
+});
