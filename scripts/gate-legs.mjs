@@ -68,11 +68,12 @@ export function legs(event, mac, tests = []) {
   return out;
 }
 
-// The legs in two stages. `first` is every Linux leg. `after` is the macOS legs: they start only when every Linux leg passed, so a pull
+// The legs in two stages. `first` is every Linux leg, and the one short macOS leg of changed test files: it takes one runner for a minute or two,
+// and started after Linux it made a pull request wait for a runner a second time (17 minutes in all on 2026-12-27). `after` is the other macOS legs: they start only when every Linux leg passed, so a pull
 // request that fails on Linux takes no macOS runner (2026-12-24: 13 jobs waited for 5). On a push to main they also start only when the
 // commit is still the newest on main, or a fourth one (gate.yml, step newest): twelve main runs waited for a runner that day.
 export function stages(event, mac, tests = []) {
-  const rows = legs(event, mac, tests), after = (r) => r.os === 'macos-latest';
+  const rows = legs(event, mac, tests), after = (r) => r.os === 'macos-latest' && !r.files;
   return { first: rows.filter((r) => !after(r)), after: rows.filter(after) };
 }
 
