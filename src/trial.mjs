@@ -11,13 +11,13 @@ import { createHash } from 'node:crypto';
 import { join, resolve, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 
-export const CHANGES = ['jobs', 'watcher', 'changes', 'reader'];
+export const CHANGES = ['jobs', 'watcher', 'changes', 'reader', 'light-window', 'sleep'];
 import { DAY } from './time.mjs';
 export const DAY_MS = DAY;
 const BURST_MS = 10_000;
 
 // The files each change owns, relative to the engine folder. The tickets that build a change list its files here.
-export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'] };
+export const OWN_FILES = { jobs: ['adapters/agent/deny.mjs', 'src/trial-jobs.mjs'], watcher: ['src/job-watcher.mjs'], changes: ['src/held-rows.mjs'], reader: ['src/front.mjs', 'src/front-helper.mjs'], 'light-window': ['src/trial-window.mjs'], sleep: ['src/trial-window.mjs'] };
 
 export function known(change) {
   if (!CHANGES.includes(change)) throw new Error(`unknown change "${change}"; the changes are ${CHANGES.join(', ')}`);
@@ -37,6 +37,8 @@ export const READERS = {
   watcher: m => ({ ok: m.watchers === 1 && m.bytes < 50 * 1024 * 1024 && m.orphans === 0, detail: `${m.watchers} watcher(s), ${m.bytes} bytes, ${m.orphans} process(es) of ended jobs alive` }),
   changes: m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the held board and a full read` }),
   reader: m => ({ ok: m.front === 1 && m.slowReads === 0 && m.bytes < 200 * 1024 * 1024, detail: `${m.front} front process(es), ${m.slowReads} read(s) over 500 ms, ${m.bytes} bytes` }),
+  'light-window': m => ({ ok: m.differences === 0, detail: `${m.differences} difference(s) between the short list and a full read` }),
+  sleep: m => ({ ok: m.differences === 0 && m.reads === 0, detail: `${m.reads} read(s) while hidden, ${m.differences} difference(s) after waking` }),
 };
 
 export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, alarm = () => {} }) {
@@ -49,6 +51,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
   const valid = c => { const r = get(c).record; return !!r && r.result === 'passed' && r.version === versionOf(c, root, own); };
   const guard = {
     valid,
+    // Every change has its entry in the file, off, from the first start: a proof that reads one finds it even before its trial runs.
+    register() { const s = load(); const missing = CHANGES.filter(c => !s[c]); if (missing.length) { CHANGES.forEach(c => entry(s, c)); save(s); } return missing; },
     // The stored entry of a change: its record, switch and override.
     entry: c => get(known(c)),
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.

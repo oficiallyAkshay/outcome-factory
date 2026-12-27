@@ -416,11 +416,15 @@ export function builtins(adapters, rules = {}) {
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
         // A first refusal at a commit is often GitHub's own lag (the base moved, a status not yet settled): the engine looks again once before it sends the agent back for it.
-        const refused = `merge-refused:${run}:${s.p.head}`;
-        if (!db.entrySeq(refused)) {
-          db.addEntry({ ticket: ticket.id, kind: 'finding', key: refused, body: { run, error: mergeError } });
+        const seen = `merge-seen:${run}:${s.p.head}`;
+        if (!db.entrySeq(seen)) {
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: seen, body: { run, error: mergeError } });
           return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
         }
+        // The same refusal at the same commit, after the agent was told it: no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
+        if (told?.error === mergeError) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
       throw back(s);
