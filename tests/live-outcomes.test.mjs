@@ -12,7 +12,7 @@ test('a listed outcome the engine does not hold is read after a start too, once'
   db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:roles-read', 1);
   const filters = [];
   const fetchImpl = async (url, init) => {
-    const b = JSON.parse(init.body); filters.push(b.variables?.filter?.updatedAt?.gte ?? null);
+    const b = JSON.parse(init.body); filters.push((b.variables?.filter?.or?.[0] ?? b.variables?.filter)?.updatedAt?.gte ?? null);
     return new Response(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue('T-9')] } } }), { status: 200 });
   };
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, outcomes: ['T-9', 'T-gone'] });

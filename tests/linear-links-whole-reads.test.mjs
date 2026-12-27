@@ -18,7 +18,7 @@ function fakeLinear(issues) {
       const nodes = issues.flatMap(i => i.attachments.nodes.filter(a => a.updatedAt >= since).map(a => ({ updatedAt: a.updatedAt, issue: { id: i.id } })));
       data = { attachments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } };
     } else if (/issues\(/.test(query)) {
-      const since = v.filter.updatedAt?.gte, ids = v.filter.id?.in;
+      const since = (v.filter.or?.[0] ?? v.filter).updatedAt?.gte, ids = v.filter.id?.in;
       const nodes = issues.filter(i => (ids ? ids.includes(i.id) : !since || i.updatedAt >= since));
       data = { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: structuredClone(nodes) } };
     }
