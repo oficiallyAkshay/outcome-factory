@@ -161,7 +161,6 @@ function openRepair(db, s, repoKey) {
 
 // The tip of a repository's main the engine saw last; null when it never looked (or there is no database).
 const tipKey = slug => `mainred:tip:${String(slug).toLowerCase()}`;
-const mainTip = (db, slug) => db?.kv?.(tipKey(slug)) ?? null;
 // Keeps the tip of a repository's main the engine's look saw. True when it moved since the last one.
 export function noteMain(db, slug, tip) {
   const key = tipKey(slug), was = db.kv(key);
