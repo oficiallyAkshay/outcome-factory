@@ -784,6 +784,18 @@ test('a required aggregate with no entry while the other checks of the head stil
   assert.deepEqual(none.pending, []);
 });
 
+// A push that cuts off a run starts a newer run of the same workflow. The cut run's aggregate still sits in the rollup with its failure; the
+// newer run's own aggregate has not reported yet. The stale entry must not count as "the required check is there": the pull request is open,
+// nothing runs, nothing failed, and it looked green and unmergeable, so its agent was sent back to merge it again and again.
+test('a required check that only an older cut-off run reported is missing at the head (replay of a landing sent back again and again)', async () => {
+  const at = (name, run, conclusion, started) => ({ __typename: 'CheckRun', name, workflowName: 'ci', status: 'COMPLETED', conclusion, startedAt: started, detailsUrl: `https://x/actions/runs/${run}/job/${name.length}` });
+  const rollup = [at('test (20)', 100, 'SUCCESS', '2026-12-26T23:45:59Z'), at('test (26)', 100, 'CANCELLED', '2026-12-26T23:46:00Z'), at('ci', 100, 'FAILURE', '2026-12-27T00:01:29Z'),
+    at('test (20)', 200, 'SUCCESS', '2026-12-27T00:18:16Z'), at('test (26)', 200, 'SUCCESS', '2026-12-27T00:18:09Z')];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.deepEqual(checks.missing, ['ci']);
+  assert.deepEqual(checks.failing, []);
+});
+
 // A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
 test('a not-ok test marked TODO is no failing test in a CI log', async () => {
   const { failedTestsIn } = await import('../adapters/github.mjs');
