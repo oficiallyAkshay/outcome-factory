@@ -22,6 +22,7 @@ const far = (ar, g, live) => ar.idx.reduce((n, i) => n + (Math.abs(g.gray[i] - l
 
 // One pair against the live page: { state, why }.
 function judgePair(p, kind, bytesOf, live) {
+  if (live?.reason) return { state: 'not-compared', why: live.reason }; // a reason given word for word (no signed-in browser, a sign-in page)
   if (!live || live.error || !live.bytes) return { state: 'not-compared', why: `the live page could not be read${live?.error ? `: ${live.error}` : ''}` };
   const [b, a] = [bytesOf(p.before), bytesOf(p.after)], l = grayOf(live.bytes);
   if (!l) return { state: 'not-compared', why: 'the live picture could not be read as a PNG' };
