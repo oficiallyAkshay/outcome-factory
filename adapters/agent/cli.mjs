@@ -44,6 +44,7 @@ import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
+import { isDesign } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
 import { inputsHash, openTry, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
@@ -569,7 +570,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const lackedSend = (reach, why) => { if (db && runId && meant) lackedTry(db, { ...tryFacts(), machine: meant, reach, why }); };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
-      const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
+      const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], design: isDesign(runbook), ...(packRun && { run: packRun }) }) : null;
       // A filler that failed is asked again in 5 minutes, the run placed anew: one failed fill kept three runs in line for this machine for
       // 20 hours while the same fill passed (live, 2026-12-27). After PACK_TRIES the step runs here.
       const packKey = db && runId ? `${PACKTRY}${runId}` : null, packTries = pack?.again && packKey ? Number(db.kv(packKey) ?? 0) + 1 : 0;
