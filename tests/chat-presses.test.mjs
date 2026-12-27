@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { pressStart, pressEnd, readPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
-import { plantedPress, turnOf, plantUrl } from '../src/chat-plant.mjs';
+import { plantedPress, turnOf, plantUrl, browserDrive } from '../src/chat-plant.mjs';
 
 const board = () => { const db = open(':memory:'); db.upsertTicket({ id: 'A-1', source: 't' }); return db; };
 // One whole press: start at t, end after `ms` with the outcome.
@@ -141,4 +141,14 @@ test('the planted press opens the engine page server when chatPlant.url is not s
   assert.equal(plantUrl({ port: 7420, chatPlant: {} }), 'http://127.0.0.1:7420');
   assert.equal(plantUrl({ port: 7420 }), 'http://127.0.0.1:7420');
   assert.equal(plantUrl({ port: 7420, chatPlant: { url: 'http://app.example:9' } }), 'http://app.example:9');
+});
+
+test('the hourly planted press is on with the default config, and a missing browser is a failed press that says why', async () => {
+  const { plantHours } = await import('../src/chat-plant.mjs');
+  assert.equal(plantHours({}), 1);
+  const db = board(); cases(db);
+  const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
+  assert.match(out.error, /puppeteer-core/);
+  const line = chatOpens(db, NOW + 60_000).why.find(l => /planted/.test(l) && /failed/.test(l));
+  assert.match(line, /the press failed: Cannot find package 'puppeteer-core'/);
 });
