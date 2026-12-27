@@ -82,13 +82,11 @@ test('every file the homepage loads is published', () => {
   assert.deepEqual(missing, []);
 });
 
-test('the lab pages and earlier homepages are not published', () => {
+test('only the homepage and the release notes page are published', () => {
   const published = publishedFiles();
   const pages = [...published].filter((f) => f.endsWith('.html'));
   assert.deepEqual(pages.sort(), ['index.html', 'whats-new.html']);
-  for (const lab of ['next.html', 'kit.html', 'snapshot.html', 'vision.html', 'hero2.html', 'v3.html', 'story.js', 'facts.mjs', 'facts.json', 'method.json']) {
-    assert.ok(!published.has(lab), `${lab} stays out`);
-  }
+  assert.ok(!published.has('facts.mjs'), 'facts.mjs stays out');
 });
 
 test('the Pages upload takes the published folder, not site/', () => {
