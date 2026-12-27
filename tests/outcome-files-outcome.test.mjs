@@ -141,7 +141,7 @@ test('findings listed in the words of a result open no pick question, with no ro
   db.upsertTicket({ id: 'C-2', source: 'test', labels: [] });
   assert.deepEqual(db.ticket('C-2').labels, []);
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
-  const res = await run(db, { status: 'done', result: 'Audit. Two findings for the owner to pick: (1) a-leak: a key leaked. (2) b-port: a port is open.' });
+  const res = await run(db, { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'Audit. Two findings for the owner to pick: (1) a-leak: a key leaked. (2) b-port: a port is open.' });
   assert.equal(res.state, 'done');
   assert.equal(db.openQuestion('C-2'), null);
 });
@@ -150,7 +150,7 @@ test('a fresh audit that returns a findings list on the audit runbook opens the 
   const { db } = world();
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
   const rb = { ...RB, id: 'audit' };
-  const res = await runJob(db, { run: 'C-2#1', runbook: rb, ticket: db.ticket('C-2'), adapters: { agent: { run: async () => ({ status: 'done', result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.' }] }) }, tracker: local({ db }) }, code: { report: () => 'ok' }, rules: {} });
+  const res = await runJob(db, { run: 'C-2#1', runbook: rb, ticket: db.ticket('C-2'), adapters: { agent: { run: async () => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.' }] }) }, tracker: local({ db }) }, code: { report: () => 'ok' }, rules: {} });
   assert.equal(res.state, 'waiting');
   assert.ok(db.openQuestion('C-2'));
 });
@@ -158,7 +158,7 @@ test('a fresh audit that returns a findings list on the audit runbook opens the 
 test('the owner\'s pick is filed as tickets under the audit conductor, on its fix line, and its answer is kept', async () => {
   const { db } = world();
   db.startRun({ id: 'C-2#1', ticket: 'C-2', job: 'build' });
-  const out = { status: 'done', result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.', done: ['The key is rotated'] }, { key: 'b-port', title: 'A port is open', problem: 'Port 22.' }] };
+  const out = { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings: [{ key: 'a-leak', title: 'A key leaked', problem: 'It sits in history.', done: ['The key is rotated'] }, { key: 'b-port', title: 'A port is open', problem: 'Port 22.' }] };
   await run(db, out);
   answer(db, 'C-2', { round: db.openQuestion('C-2').round, text: 'a-leak; b-port' });
   assert.equal((await run(db, out)).state, 'done');
