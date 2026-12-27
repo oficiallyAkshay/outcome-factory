@@ -33,6 +33,8 @@ import { schedule, noLineStatus } from '../src/router.mjs';
 import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
+import { chatOpens } from '../src/chat-presses.mjs';
+import { plantedPress, browserDrive } from '../src/chat-plant.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -120,7 +122,7 @@ const VALUE_FLAGS = new Set(['--config', '--hours', '--repo', '--team', '--since
 const argv = process.argv.slice(2).filter((a, i, all) => !(VALUE_FLAGS.has(a) && (all[i + 1] === undefined || all[i + 1].startsWith('-'))));
 let { values: o, positionals: [cmd = 'help', ...rest] } = parseArgs({ args: argv, allowPositionals: true, options: {
   config: { type: 'string', default: process.env.OF_CONFIG || 'outcome-factory.json' }, every: { type: 'string' }, json: { type: 'boolean' }, window: { type: 'boolean' }, release: { type: 'string' }, overhead: { type: 'boolean' }, mark: { type: 'string' }, param: { type: 'string', multiple: true }, schema: { type: 'string' },
-  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
+  untyped: { type: 'boolean' }, reports: { type: 'boolean' }, unknown: { type: 'boolean' }, unneeded: { type: 'boolean' }, dir: { type: 'string' }, repo: { type: 'string', multiple: true }, team: { type: 'string' }, since: { type: 'string' }, 'no-service': { type: 'boolean' }, check: { type: 'boolean' }, counts: { type: 'boolean' }, sheets: { type: 'boolean' }, unnamed: { type: 'boolean' }, 'old-marks': { type: 'boolean' }, unexplained: { type: 'boolean' }, preview: { type: 'boolean' }, unproved: { type: 'boolean' }, console: { type: 'boolean' }, live: { type: 'boolean' }, stream: { type: 'string' }, use: { type: 'string' }, github: { type: 'string' }, public: { type: 'boolean' }, slots: { type: 'string' }, port: { type: 'string' }, https: { type: 'string' }, fix: { type: 'boolean' }, 'judged-numbers': { type: 'boolean' }, 'no-evidence': { type: 'boolean' }, apply: { type: 'boolean' }, list: { type: 'boolean' }, culprits: { type: 'boolean' }, hours: { type: 'string' }, days: { type: 'string' }, keep: { type: 'string' }, shipped: { type: 'boolean' }, 'github-limit': { type: 'string' }, least: { type: 'string' }, canceled: { type: 'boolean' }, cold: { type: 'boolean' }, unsaved: { type: 'boolean' }, repeats: { type: 'boolean' }, typed: { type: 'boolean' }, 'allow-off': { type: 'boolean' }, unchanged: { type: 'boolean' }, 'unread-repeats': { type: 'boolean' }, duplicates: { type: 'boolean' }, terms: { type: 'boolean' }, retry: { type: 'boolean' }, 'no-cause': { type: 'boolean' }, 'moot-waits': { type: 'boolean' }, 'old-waits': { type: 'boolean' }, 'closed-early': { type: 'boolean' }, why: { type: 'boolean' }, help: { type: 'boolean', short: 'h' } } });
 if (o.help) rest.unshift(cmd), cmd = 'help';
 // Every command that finds a config exports it, so a proof command run from the home folder (src/proof-code-read.mjs) reads this engine's config whichever command started the read.
 if (existsSync(resolve(o.config))) process.env.OF_CONFIG ??= resolve(o.config);
@@ -623,6 +625,8 @@ const commands = {
       gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
+      // The planted chat press (src/chat-plant.mjs): off until chatPlant.url names the app.
+      chatPlant: { hours: () => (b.cfg.chatPlant?.url ? 1 : 0), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { await plantedPress(b.db, browserDrive(b.cfg.chatPlant)); return true; })) },
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
@@ -951,9 +955,22 @@ const commands = {
     } catch (e) { console.error(`releases check: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
   },
   // `questions`: one row for each open question, then the count; `questions count --duplicates|--retry|--unneeded`: one number (docs/reference/questions.md). Read only.
-  async questions([sub]) {
+  async questions([sub, what]) {
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (sub === undefined) return listQuestions();
+    if (sub === 'check') {
+      // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
+      if (what !== 'chat-opens') return usageError('usage: questions check chat-opens [--why]');
+      let db;
+      try {
+        const cfg = loadConfig(o.config);
+        if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
+        db = open(cfg.db);
+        const r = chatOpens(db);
+        console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
+      } catch (e) { console.error(`questions check: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
+      return;
+    }
     const flags = [o.duplicates, o.retry, o.unneeded].filter(Boolean).length;
     if (sub !== 'count' || flags !== 1 || !(hours > 0)) return usageError('usage: questions [--json] | questions count --duplicates|--retry|--unneeded [--hours <n>]');
     // `--retry` and `--unneeded`: a database it cannot read prints no number and exits 1.

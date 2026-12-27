@@ -1,0 +1,138 @@
+// The records of a chat press, the count of them and the planted press (src/chat-presses.mjs, src/chat-plant.mjs).
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { open } from '../src/db.mjs';
+import { createApi } from '../src/api.mjs';
+import { pressStart, pressEnd, readPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
+import { plantedPress, turnOf } from '../src/chat-plant.mjs';
+
+const board = () => { const db = open(':memory:'); db.upsertTicket({ id: 'A-1', source: 't' }); return db; };
+// One whole press: start at t, end after `ms` with the outcome.
+const press = (db, t, ms, o = {}, outcome = 'ready') => { const { id } = pressStart(db, { ticket: o.ticket ?? 'A-1', place: o.place ?? 'needs', held: o.held }, t); if (ms !== null) pressEnd(db, id, { outcome }, t + ms); return id; };
+const NOW = 1_000_000_000_000;
+const cases = db => { press(db, NOW - 69000, 100, { ticket: PLANTED_OPEN, place: 'needs' }); press(db, NOW - 68000, 100, { ticket: PLANTED_OPEN, place: 'graph' }); press(db, NOW - 67000, 100, { ticket: PLANTED_OPEN, place: 'graph', held: true }); press(db, NOW - 66000, 100, { place: 'mac' }); };
+
+test('each press stores one start record and one end record', () => {
+  const db = board();
+  const id = press(db, NOW - 5000, 300);
+  const [p] = readPresses(db);
+  assert.equal(p.id, id);
+  assert.equal(p.ticket, 'A-1'); assert.equal(p.place, 'needs'); assert.equal(p.end.outcome, 'ready'); assert.equal(p.end.at - p.at, 300);
+  assert.equal(db.kvKeys('chat-press:').length, 2);
+  assert.throws(() => pressEnd(db, id, { outcome: 'ready' }), { status: 409 });
+  assert.throws(() => pressStart(db, { ticket: 'A-1', place: 'moon' }), { status: 400 });
+  assert.throws(() => pressStart(db, { ticket: 'NOPE', place: 'mac' }), { status: 404 });
+});
+
+test('20 good presses print 20, once each missing case has a good press', () => {
+  const db = board();
+  cases(db);
+  for (let i = 0; i < 16; i++) press(db, NOW - 5000 + i * 100, 500);
+  assert.equal(chatOpens(db, NOW).count, 20);
+});
+
+test('a press with no field resets to 0', () => {
+  const db = board(); cases(db);
+  press(db, NOW - 5000, 100, {}, 'failed');
+  assert.equal(chatOpens(db, NOW).count, 0);
+  press(db, NOW - 4000, 100);
+  assert.equal(chatOpens(db, NOW).count, 1);
+});
+
+test('the closed note on an open question resets, on a closed question it adds nothing', () => {
+  const db = board(); db.upsertTicket({ id: 'B-1', source: 't' }); cases(db);
+  assert.equal(chatOpens(db, NOW).count, 4);
+  press(db, NOW - 5000, 100, { ticket: PLANTED_OPEN }, 'closed');
+  const r = chatOpens(db, NOW);
+  assert.equal(r.count, 0);
+  assert.ok(r.why.some(l => /closed note showed on an open question/.test(l)));
+  const db2 = board(); cases(db2);
+  press(db2, NOW - 5000, 100, { ticket: 'A-1' }, 'ready');
+  const id = pressStart(db2, { ticket: 'A-1', place: 'needs' }, NOW - 4000).id; // a ticket with no open question
+  pressEnd(db2, id, { outcome: 'closed' }, NOW - 3900);
+  assert.equal(chatOpens(db2, NOW).count, 5);
+});
+
+test('a start with no end after 10 seconds resets; one under 10 seconds waits', () => {
+  const db = board(); cases(db);
+  press(db, NOW - 20_000, null);
+  assert.equal(chatOpens(db, NOW).count, 0);
+  const db2 = board(); cases(db2);
+  press(db2, NOW - 3000, null);
+  assert.equal(chatOpens(db2, NOW).count, 4);
+});
+
+test('a press of 3 seconds adds nothing', () => {
+  const db = board(); cases(db);
+  press(db, NOW - 5000, 3000);
+  assert.equal(chatOpens(db, NOW).count, 4);
+});
+
+test('each missing case prints 0 and --why names it', () => {
+  const names = [/Needs page/, /graph/, /held back 5 seconds/, /Mac app/];
+  for (let skip = 0; skip < 4; skip++) {
+    const db = board();
+    const rows = [() => press(db, NOW - 9000, 100, { ticket: PLANTED_OPEN, place: 'needs' }), () => press(db, NOW - 8000, 100, { ticket: PLANTED_OPEN, place: 'graph' }), () => press(db, NOW - 7000, 100, { ticket: PLANTED_OPEN, place: skip === 0 ? 'graph' : 'needs', held: true }), () => press(db, NOW - 6000, 100, { place: 'mac' })];
+    rows.forEach((f, i) => i !== skip && f());
+    const r = chatOpens(db, NOW);
+    assert.equal(r.count, 0, `case ${skip}`);
+    const missing = r.why.filter(l => l.startsWith('missing:'));
+    assert.equal(missing.length, 1);
+    assert.match(missing[0], names[skip]);
+  }
+});
+
+test('the planted press sends no message and ends every press it starts', async () => {
+  const db = board();
+  const seen = [];
+  await plantedPress(db, async ctx => { seen.push([ctx.place, ctx.held]); ctx.start(); ctx.end('ready'); }, () => NOW);
+  await plantedPress(db, async () => { throw new Error('no browser'); }, () => NOW + 10);
+  const ps = readPresses(db);
+  assert.equal(ps.length, 2);
+  assert.ok(ps.every(p => p.planted && p.ticket === PLANTED_OPEN && p.end));
+  assert.deepEqual(ps.map(p => p.end.outcome), ['ready', 'failed']);
+  assert.equal(db.kvKeys('chat-').filter(k => /message/.test(k)).length, 0);
+  assert.deepEqual(db.entries('A-1', 'note'), []);
+  const turns = Array.from({ length: 8 }, (_, n) => turnOf(n));
+  assert.equal(turns.filter(t => t.held).length, 2);
+  assert.ok(turns.filter(t => t.held).some(t => t.place === 'needs') && turns.filter(t => t.held).some(t => t.place === 'graph'));
+  assert.equal(turns.filter(t => t.place === 'graph').length, 4);
+});
+
+test('the API records a press and answers for a planted question without a model', async () => {
+  const db = board();
+  const srv = createApi(db, { token: 't0k', agent: { complete() { throw new Error('a model was called'); } } }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const base = `http://127.0.0.1:${srv.address().port}`, h = { 'content-type': 'application/json', authorization: 'Bearer t0k' };
+  try {
+    const s = await fetch(`${base}/api/chat-presses`, { method: 'POST', headers: h, body: JSON.stringify({ ticket: 'A-1', place: 'mac' }) });
+    assert.equal(s.status, 201);
+    const { id } = await s.json();
+    assert.equal((await fetch(`${base}/api/chat-presses/${id}/end`, { method: 'POST', headers: h, body: JSON.stringify({ outcome: 'ready' }) })).status, 200);
+    assert.equal((await fetch(`${base}/api/chat-presses/${id}/end`, { method: 'POST', headers: h, body: JSON.stringify({ outcome: 'ready' }) })).status, 409);
+    assert.equal((await fetch(`${base}/api/chat-presses`, { method: 'POST', headers: h, body: JSON.stringify({ ticket: 'A-1', place: 'x' }) })).status, 400);
+    assert.equal((await (await fetch(`${base}/api/questions/${PLANTED_OPEN}/chat`, { headers: h })).json()).open, true);
+    assert.equal((await fetch(`${base}/api/questions/${PLANTED_OPEN}/chat`, { method: 'POST', headers: h, body: JSON.stringify({ text: 'hi' }) })).status, 409);
+  } finally { srv.close(); }
+});
+
+test('an unreadable store exits with an error and prints no number; a readable one prints one number', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'chatp-'));
+  const cfg = join(dir, 'of.json');
+  writeFileSync(cfg, JSON.stringify({ db: 'missing.db' }));
+  const run = (...a) => spawnSync(process.execPath, ['bin/of.mjs', 'questions', 'check', 'chat-opens', '--config', cfg, ...a], { encoding: 'utf8' });
+  const bad = run();
+  assert.notEqual(bad.status, 0);
+  assert.equal(bad.stdout, '');
+  assert.match(bad.stderr, /cannot read the store/);
+  const db = open(join(dir, 'missing.db')); db.close();
+  const good = run();
+  assert.equal(good.status, 0);
+  assert.equal(good.stdout, '0\n');
+  const why = run('--why');
+  assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 4);
+});

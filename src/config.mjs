@@ -135,6 +135,7 @@ export function loadConfig(file, { job = false } = {}) {
     companions: cfg.companions ?? {},
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
+    chatPlant: cfg.chatPlant ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
