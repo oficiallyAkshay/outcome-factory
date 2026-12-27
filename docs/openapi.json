@@ -1533,6 +1533,18 @@
                   "key": {
                     "type": "string",
                     "description": "Optional key; the same key twice adds one event."
+                  },
+                  "spot": {
+                    "type": "object",
+                    "description": "A spot on a picture of the open question: the picture's hash and a box as parts of its width and height. The engine cuts that part out, keeps it on the ticket and gives the build the note, the cut and the name of the change. 400 for a spot outside the picture, on a picture that is not in the question, or with no open question. The note answers nothing.",
+                    "required": ["picture", "x", "y", "w", "h"],
+                    "properties": {
+                      "picture": { "type": "string" },
+                      "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                      "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                      "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                      "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+                    }
                   }
                 }
               }
@@ -2584,7 +2596,9 @@
         "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round"], "properties": {
           "round": { "type": "integer", "minimum": 1 },
           "choice": { "type": ["string", "null"], "description": "The label of one of the question's choices." },
-          "text": { "type": "string", "description": "Free text; needed when there is no choice." } } } } } },
+          "text": { "type": "string", "description": "Free text; needed when there is no choice." },
+          "by": { "type": "string", "enum": ["owner"], "description": "Sent by the app when the owner himself pressed the answer; kept on the answer entry, never for a planted test question." },
+          "card": { "type": "string", "enum": ["page", "file"], "description": "With by: the new page card or file card that was pressed; kept on the answer entry. The old card sends none." } } } } } },
         "responses": {
           "201": { "description": "Answer recorded.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" } } } } } },
           "200": { "description": "That round already has this same answer; nothing added. The stored answer is returned.", "content": { "application/json": { "schema": { "type": "object", "properties": { "round": { "type": "integer" }, "added": { "type": "boolean" }, "answer": { "type": "object", "properties": { "choice": { "type": ["string", "null"] }, "text": { "type": "string" }, "at": { "type": "integer" } } } } } } } },
