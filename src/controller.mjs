@@ -1008,6 +1008,8 @@ export function createController(db0, cfg) {
       movedNote(r, said);
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
+    // A pick-wait mark ends with its ticket: a cancelled or finished ticket keeps none, or it would hide its missed-look question.
+    for (const k of db.kvKeys(PICK_WAIT)) { const t = db.ticket(k.slice(PICK_WAIT.length)); if (!t || t.intent === 'cancelled' || t.stage === 'done') db.kvDelete(k); }
     endCancels();
     await gap('repost');
     await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));

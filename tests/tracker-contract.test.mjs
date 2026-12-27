@@ -110,7 +110,7 @@ const ADAPTERS = [
       const adapter = githubIssues({ apiKey: 'test-key', repo: 'o/r', team: 'GH', fetchImpl: api.fetchImpl, now: now ?? (() => clock.t), pushFrom: 'start', ...(states ? { states } : {}) });
       return { adapter, db, api, clock, statusOf: id => api.statusOf(id),
         parent: async () => api.add({ title: 'Parent: a goal', labels: ['for-of'] }) && `GH-${api.issues.length}`,
-        bodyOf: id => api.find(id).body, titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
+        bodyOf: id => api.find(id).body.replace(/\n<!-- outcome-factory:create:[^>]*-->$/, ''), titleOf: id => api.find(id).title, commentsOf: id => api.find(id).comments.map(c => c.body),
         parentOf: id => { const p = api.find(id).parent; return p ? `GH-${p}` : null; },
         blockersOf: async id => (await adapter.pull()).find(e => e.ticket === id).payload.blockers };
     },
