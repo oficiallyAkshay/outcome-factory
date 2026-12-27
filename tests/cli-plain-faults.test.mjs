@@ -122,3 +122,26 @@ test('an unknown command prints the help once', () => {
   const r = cli('stauts');
   assert.equal(r.stderr.split('\n').filter(l => l.startsWith('outcome-factory init ')).length, 1);
 });
+
+test('bad input to six commands ends in one plain line, exit 1, no stack trace', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-bad-'));
+  try {
+    const env = { ...process.env, OF_HOME: join(dir, 'home'), NODE_OPTIONS: '' };
+    assert.equal(spawnSync(process.execPath, [bin, 'init', '.'], { cwd: dir, encoding: 'utf8', env }).status, 0);
+    const cases = [
+      [['lane', 'nope', 'live'], /no lane or pool nope/],
+      [['workflow', 'plan', 'nope'], /no workflow: nope/],
+      [['trial', 'check', 'nope'], /unknown change "nope"/],
+      [['restart'], /usage/],
+      [['slots', 'set', 'bogus', '3'], /usage/],
+      [['lane', 'nope'], /usage/]
+    ];
+    for (const [args, re] of cases) {
+      const r = spawnSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', env });
+      assert.equal(r.status, 1, args.join(' '));
+      assert.equal(r.stderr.trim().split('\n').length, 1, `${args.join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, re);
+      assert.doesNotMatch(r.stderr, /\n\s+at |node:internal|\^/);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
