@@ -152,7 +152,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
   // The text of a board's index file is the shipped file of the running engine with the board's own lines after it (src/instructions.mjs).
-  const indexOf = (index, outputs) => composeIndex({ file: resolve(home, index), mode: basename(index) === 'review.md' ? reviewMode(outputs) : null, proof: PROOF_ASK });
+  // browser: the run has the need when the ticket or its steps name the signed-in browser (src/needs.mjs); the known apps are the names of adapters.agent.browser.apps.
+  const indexOf = (index, outputs, need = false) => composeIndex({ file: resolve(home, index), mode: basename(index) === 'review.md' ? reviewMode(outputs) : null, proof: PROOF_ASK, browser: { need, apps: Object.keys(cfg.browser?.apps ?? {}) } });
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
@@ -504,7 +505,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const folder = dir ?? own ?? cwd ?? repo;
       // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
       if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
-      const composed = index ? indexOf(index, outputs) : null, text = composed?.text ?? null;
+      const needsBrowser = [...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])].includes('signed-in-browser');
+      const composed = index ? indexOf(index, outputs, needsBrowser) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
