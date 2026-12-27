@@ -1,6 +1,8 @@
 // The one shape of every audit round and audit ticket, written once. The audit and review templates, the runbook and the tickets of a
 // schedule carry AUDIT_SHAPE word for word (tests/audit-shape.test.mjs). `proof shape` reads the open tickets under a parent
 // "<name> is audited on a schedule" and flags the exact words of OLD_SHAPE below, so two reads of one board give one count.
+import { reviewYes } from './roles.mjs';
+
 export const AUDIT_SHAPE = 'Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.';
 export const SCHEDULE_PARENT = /\bis audited on a schedule\b/i;
 
@@ -36,12 +38,13 @@ export function reshape(text) {
 }
 
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
-// The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. Pure.
+// The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
+// set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
 export function scheduledAudits(tickets) {
   const byId = new Map(tickets.map(t => [t.id, t])), under = new Map();
-  const root = t => { for (let p = t.parent && byId.get(t.parent), n = 0; p && n < 20; p = p.parent && byId.get(p.parent), n++) if (SCHEDULE_PARENT.test(p.title ?? '')) return p; return null; };
+  const root = t => { for (let p = t.parent && byId.get(t.parent), n = 0; p && n < 20; p = p.parent && byId.get(p.parent), n++) { if (reviewYes(p)) return null; if (SCHEDULE_PARENT.test(p.title ?? '')) return p; } return null; };
   for (const t of tickets) { const p = root(t); if (p) under.set(t.id, p.id); }
-  return tickets.filter(t => under.has(t.id) && open(t) && !SCHEDULE_PARENT.test(t.title ?? '') && /\b(?:audit|round)\b/i.test(t.title ?? '') && !/\bfix(?:es)?\b/i.test(t.title ?? ''));
+  return tickets.filter(t => under.has(t.id) && !reviewYes(t) && open(t) && !SCHEDULE_PARENT.test(t.title ?? '') && /\b(?:audit|round)\b/i.test(t.title ?? '') && !/\bfix(?:es)?\b/i.test(t.title ?? ''));
 }
 
 // One line for each ticket with a fault: id, TAB, the keys. The last line is the count alone, so a proof can read it.
