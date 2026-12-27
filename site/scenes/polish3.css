@@ -251,3 +251,6 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .v3copy .btns, :root .closer .cta { flex-direction: column; align-items: stretch; }
   :root .v3copy .btns .btn, :root .closer .cta .btn { width: 100%; }
 }
+
+/* At phone width the demo window shows one pane: the canvas. The side list would squeeze it to a sliver and overlap it. */
+@media (max-width: 480px) { :root .v3demo .story .lpanel { display: none; } }
