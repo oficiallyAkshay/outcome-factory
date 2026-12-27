@@ -27,6 +27,7 @@ import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, runnerVersion, ASK_NO
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
+import { lookJobOf } from './design-gate.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
@@ -264,6 +265,10 @@ export function createController(db0, cfg) {
       // A build under an outcome that gained a sub-ticket stays a build, and its sub-outcome moves to the round (src/hung-build.mjs).
       const parentJob = adapters.tracker?.parentJob ?? 'review', stays = buildJobOf(db, t, prior, { parentJob, runbooks });
       if (stays) { t.job = stays; if (t.signed) t.signed = false; }
+      // A look ticket the tracker read as a plain build (a local board, or a feed made before the design job) takes the design job while no
+      // run has started on it and no `job:` label names another (src/design-gate.mjs lookJobOf), so the method runs as its steps.
+      const look = !stays && lookJobOf({ ...prior, ...t }, { tracker: adapters.tracker, runbooks, runs: db.runsOf(p.id) });
+      if (look) t.job = look;
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       markHandPark(db, p.id, prior); // a started ticket a person moved to Backlog: asked about after a day only (src/hand-park.mjs)
