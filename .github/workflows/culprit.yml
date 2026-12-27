@@ -25,6 +25,7 @@ jobs:
       order: ${{ steps.plan.outputs.order }}
       again: ${{ steps.plan.outputs.again }}
       green: ${{ steps.plan.outputs.green }}
+      unrunnable: ${{ steps.plan.outputs.unrunnable }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -34,6 +35,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
   # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then only the culprit job runs, and it answers "repaired".
   again:
     needs: plan
@@ -160,3 +162,4 @@ jobs:
           ORDER: ${{ needs.plan.outputs.order }}
           REPEATED: ${{ needs.decide.outputs.repeated }}
           REPAIRED_BY: ${{ needs.plan.outputs.green }}
+          UNRUNNABLE: ${{ needs.plan.outputs.unrunnable }}

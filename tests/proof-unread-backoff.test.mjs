@@ -135,3 +135,22 @@ test('an old unread read with no code and a pending reason is the cause source-p
   assert.equal(unreadRun(db.checkIns('G', 1)).cause, 'source-pending');
   assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
 });
+
+// A pending measurement ("only N of M yet") that rises keeps waiting; one that stops rising files the one fix.
+test('a pending measurement whose share stops rising files one fix; one that rises files none', async () => {
+  const pending = n => ({ reason: `the source could not be read: only ${n} of 90 things have a size yet` });
+  const run = async counts => {
+    const { db, clock, l, unread } = world();
+    const filed = [], adapters = { tracker: { defaultJob: 'build', create: async t => { filed.push(t); return { id: `F-${filed.length}` }; } } };
+    let id = null;
+    counts.forEach((n, i) => unread(T0 + i * 10 * MIN, pending(n)));
+    clock.now = T0 + counts.length * 10 * MIN;
+    id = await fileUnreadFix(db, adapters, 'G', l(), 'r1', 'engine Mac');
+    return { id, filed };
+  };
+  assert.equal((await run([10, 20, 30, 40, 50])).id, null, 'a share that rises each read files nothing');
+  assert.equal((await run([10, 20, 30])).id, null, 'too few reads to call it stopped');
+  const stalled = await run([10, 20, 20, 20, 20]);
+  assert.ok(stalled.id, 'a share that did not rise over four reads in a row files a fix');
+  assert.equal(stalled.filed.length, 1);
+});

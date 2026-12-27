@@ -182,7 +182,7 @@ test('the v0.32.0 release from the v0.31.0 feed and app notes 144 and 147 fits t
 test('every rewrite matches an entry of a published feed or a recorded app note, so none is a dead key', () => {
   const lines = [...published.entries.map(e => `${e.version} ${e.line}`), ...[published31, published374, published696].flatMap(f => f.entries.map(e => `${e.version} ${e.sentence}`)),
     ...[[144, frames], [147, whatsNew], [151, undo]].map(([n, a]) => `app ${n} ${a.message.split('\n')[0].slice('Note: '.length)}`)];
-  for (const r of REWRITES) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
+  for (const r of REWRITES.filter(w => w.line)) assert.ok(lines.includes(`${r.app === undefined ? r.version : `app ${r.app}`} ${r.line}`), `${r.version ?? r.app} "${r.line}"`);
   const again = buildRelease({ repo: 'o/r', version: '0.29.6', date: '2026-12-13', feed: next }).feed;
   assert.deepEqual(JSON.parse(JSON.stringify(again).replaceAll('/download/v0.29.6/', '/download/v0.29.5/')), next,
     'a feed already rewritten is carried as it is, each rewrite picture linked again as an asset of the new release');
@@ -385,4 +385,22 @@ test('a note that says "Steps: none, in the menu bar" reaches the feed with no s
   assert.equal(e.sentence, 'Try again from the menu bar when a run stops');
   assert.equal('steps' in e, false);
   assert.deepEqual(validate('notes', r.feed), []);
+});
+
+test('a note whose committed picture the checkout lacks warns with its pull request, and still publishes', async () => {
+  const { missingWarning } = await import('../scripts/release-notes.mjs');
+  const r = buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false });
+  assert.deepEqual(r.missing, [190]);
+  assert.equal(r.feed.entries.length, 1);
+  assert.equal(r.feed.entries[0].picture, undefined);
+  assert.match(missingWarning(r.missing), /^::warning::pull request 190 /);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) }).missing, []);
+});
+
+test('the 0.140.0 note "Run tickets in Docker containers" gets its drawing in the built feed', () => {
+  const feed = { entries: [{ version: '0.140.0', date: '2026-12-26', title: 'Run tickets in Docker containers', sentence: 'Run each ticket in its own Docker container.' }] };
+  const r = buildRelease({ repo: 'o/r', version: '0.141.0', date: '2026-12-27', feed, rewrites: REWRITES });
+  const e = r.feed.entries.find(x => x.version === '0.140.0');
+  assert.equal(e.picture, 'https://github.com/o/r/releases/download/v0.141.0/note-0.140.0-docker-cells.svg');
+  assert.deepEqual(r.assets, [{ path: 'docs/design/illustrations/docker-cells.svg', name: 'note-0.140.0-docker-cells.svg' }]);
 });

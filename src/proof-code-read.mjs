@@ -43,6 +43,8 @@ export const READERS = {
 };
 
 export const CODE_TIMEOUT = 60_000;
+// A command source may walk many pull requests or branches with one call each, and passed 60 s on the engine Mac: it reads for five minutes.
+export const COMMAND_TIMEOUT = 5 * 60_000;
 // A command source that names `outcome-factory` (or `of`) runs this engine's own copy, not the first one on the shell's PATH: an older
 // copy there does not know a newer option and ends with a parse error. The shims sit first on the PATH of the command.
 const OWN_BIN = fileURLToPath(new URL('../bin/of.mjs', import.meta.url));
@@ -144,7 +146,7 @@ export const defaultContext = (extra = {}) => ({
   read: path => readFile(path.startsWith('~/') ? homedir() + path.slice(1) : path, 'utf8'),
   // `grep -c` and `test` print their answer and exit 1 for "none": exit 1 with output and no error text is that answer, not a fault.
   shell: command => {
-    const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: CODE_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
+    const run = c => runTree('/bin/sh', ['-c', dropGnuTarOptions(c)], { cwd: homedir(), timeout: extra.commandTimeout ?? COMMAND_TIMEOUT, env: { PATH: `${ownCommandDir(extra.checkouts)}${delimiter}${process.env.PATH ?? ''}` } });
     // A script that fails with a syntax error is run again after each repair that applies, up to five times: the brackets first, then one lost indent.
     const again = (c, e, n = 0) => {
       const next = SCRIPT_SYNTAX.test(String(e?.err ?? '')) && n < 5 ? (unescapeMarkdown(c) !== c ? unescapeMarkdown(c) : indentLostBody(c, e.err)) : null;

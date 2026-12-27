@@ -853,7 +853,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     const free = seat?.()?.free;
     if (!remote || !free || SIDE_JOBS.has(t.job)) return false;
     const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) };
-    return [[ENGINE, free["local"]], [OTHER, free.remote], [RAILWAY, free.burst]].some(([m, n]) => n > 0 && mayHost(db, m, run, { remote }).ok);
+    return [[ENGINE, free["local"]], [OTHER, free.remote], [RAILWAY, free.burst]].some(([m, n]) => n > 0 && (m !== ENGINE || (seat().needed?.(t) ?? true)) && mayHost(db, m, run, { remote }).ok);
   };
   const slotsFull = (t, text, note = '') => (hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it${note}`) : say('slots-full', `${text}${note}`));
   // The start plan it explains by: what schedule() picks when starts are not paused.
@@ -906,6 +906,7 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
       if (railOf?.(t)) return slotsFull(t, `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}`, note);
     }
     if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = sp.own; return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`); }
+    if (st.passed.has(t.id) && sp?.needed?.(t) === false) return slotsFull(t, `waits for a free slot on the other machine or on Railway: this machine is kept for tickets that only it can run${noCell(t)}`, note);
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return slotsFull(t, `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}`, note);
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.

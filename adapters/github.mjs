@@ -488,7 +488,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
     const names = await requiredChecks(base);
-    const checks = newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : (rollup ?? [])), { failing } = summarizeChecks(checks);
+    const live = newest(rollup ?? []), checks = names.length ? live.filter(c => names.includes(c.name ?? c.context)) : live, { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
@@ -891,7 +891,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
-      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
+      const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
       const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
