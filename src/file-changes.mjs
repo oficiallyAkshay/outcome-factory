@@ -12,12 +12,15 @@
 // the new file lost come apart as `removed`. With no version read, or when more than half of the parts changed, the whole file is given
 // and `whole` says which of the two it is.
 
+import { kvJson } from './kv-json.mjs';
+
 const READ = 'file-read:';
 const keyOf = (ticket, name) => `${READ}${ticket}:${name}`;
 
 // The versions of a file the owner read, oldest first: [{ version, hash }].
 export function readsOf(db, ticket, name) {
-  try { const v = JSON.parse(db.kv(keyOf(ticket, name)) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  const v = kvJson(db, keyOf(ticket, name), []);
+  return Array.isArray(v) ? v : [];
 }
 
 // Mark the version of a document attachment read. A file with no version (a plain attachment) is no plan series and is left out.
