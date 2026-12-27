@@ -55,6 +55,9 @@ export const needsOf = (db, ticket, remote) => [...new Set([
   ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
   ...(ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length)),
   ...(ticket?.id ? rowNeeds(db, remote, ticket.id) : [])])];
+// The one list of needs: every name a place has. A step names a need only from it; any other name is refused with the name.
+export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).flat());
+export const unlisted = (remote, needs) => [needs].flat().filter(n => !listedNeeds(remote).has(n));
 export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
 // The ticket has a pull request that is not merged (a run recorded it, and the engine has not recorded it as merged).
 export function hasOpenPull(db, id) {

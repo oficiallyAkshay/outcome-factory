@@ -116,6 +116,10 @@ const NET_TIMEOUT_TEXT = /^(?:\S*\/)?(?:git|gh) timed out after \d+ ms\b/;
 export const isMachineFault = e => !!e && !GITHUB_CUT_TEXT.test(msg(e)) && !isMergeRefusal(e) && !isRepoFault(e)
   && (!!e.claudeAuth || !!e.claudeCredit || CLAUDE_AUTH_TEXT.test(msg(e)) || CLAUDE_CREDIT_TEXT.test(msg(e)) || isLocalFault(e) || isServerFault(e) || isRateFault(e) || NET_TIMEOUT_TEXT.test(msg(e)));
 
+// A blocked answer whose reason is a passing fault (the push screen did not answer, a rate limit, a network fault or a lost sign-in) is no
+// need of a machine and no question: the step waits and runs again. The reason is read as the words of an error.
+const PUSH_SCREEN_TEXT = /push (screen|guard)[^.\n]{0,80}(did not answer|no answer|not answer|unanswered|could not (fetch|read|reach)|cannot (fetch|read|reach)|timed out|unreachable)|(word list)[^.\n]{0,60}(could not|cannot|unable|not fetch)/i;
+export const isPassingFault = text => { const e = { message: String(text ?? '') }; return PUSH_SCREEN_TEXT.test(e.message) || isRateFault(e) || isServerFault(e); };
 export const isRateFault = e => RATE_TEXT.test(msg(e)) || LIMIT_TEXT.test(msg(e)) || Number(e?.status ?? e?.statusCode) === 429;
 export const isServerFault = e => SERVER_TEXT.test(msg(e)) || isNetworkFault(e);
 
