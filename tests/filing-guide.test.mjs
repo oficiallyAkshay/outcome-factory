@@ -156,3 +156,12 @@ test('the guide names the four traps of a proof, each once, with a rare-event ro
   assert.match(guide, /1,000 on GitHub/);
   assert.match(guide, /4 planted harmless emergencies in a row answered within 10 minutes/);
 });
+
+test('the guide\'s schedule example files with no ticket and passes the plan check', () => {
+  const p = JSON.parse(example('schedule', 'json'));
+  assert.deepEqual(p.tickets, []);
+  const db = open();
+  db.upsertTicket({ id: 'O-41', source: 't', title: 'Parent: first', body: '## Done when\n\n- Done\n      It is done.\n', job: 'review', intent: 'open', repo: 'r' });
+  const c = checkPlan(db, p, { repos: ['r'], streamsFor: () => () => ({ id: 'l', mode: 'live' }) });
+  assert.deepEqual(c.faults.map(f => f.text), []);
+});
