@@ -1,0 +1,1 @@
+An alarm cause that returns after two finished fixes now files one redesign ticket, also when its record holds only the last fix. The engine counts the finished fix tickets of the cause on the board, in either title form, and names them in the ticket. An open redesign ticket counts as an open fix ticket in the unacted and owner-alert counts.

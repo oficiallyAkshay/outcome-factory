@@ -73,7 +73,7 @@ export function labelOf(f) {
 }
 // A sentence cut short with "…" or "..." (owner, 2026-12-18: "why is text getting ellipsified ... mid stence"). A finding is handed
 // over whole: a cut one is mended from the run's report, which holds the full text, and else sent back to the run (src/runner.mjs).
-const CUT = /(?:…|\.{3})(?=["')\]*]*(?:\s|$))/;
+const CUT = /(?:…|\.{3})(?=\s|$)/;
 const FIELDS = ['title', 'text', 'plain', 'detail'];
 export const cutFindings = list => (list ?? []).filter(f => FIELDS.some(k => CUT.test(String(f?.[k] ?? ''))));
 const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, ' ');
@@ -81,7 +81,7 @@ const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, '
 export function mendCut(s, reports = []) {
   const lines = reports.flatMap(r => flat(r).split('\n')).map(l => l.trim()).filter(Boolean);
   if (!lines.length) return s;
-  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=["')\]*]*(?:\s|$))/g, (all, head) => {
+  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=\s|$)/g, (all, head) => {
     const frag = head.split(/(?<=[.!?:|])\s+/).at(-1).trim();
     if (frag.length < 12) return all;
     for (const l of lines) {

@@ -114,7 +114,13 @@ const toldSet = db => { const l = kvJson(db, TOLD, null); return Array.isArray(l
  * factory has no work (nothing running and nothing to start) and is false while paused.
  */
 export function createAlerts(db, { fetch, subject, idle = () => false, now = Date.now, settleMs = SETTLE_MS, idleMs = IDLE_MS, log = () => {} } = {}) {
-  const go = a => send(db, a, { fetch, subject, now }).catch(e => { log(`alert not sent: ${e.message}`); });
+  // True when a phone took the alert, or none is saved; a failed send is logged and left unmarked, so the next pass tries again.
+  const go = async a => {
+    const r = await send(db, a, { fetch, subject, now }).catch(e => { log(`alert not sent: ${e.message}`); return null; });
+    if (!r) return false;
+    if (r.failed && !r.sent) { log(`alert not sent: ${a.kind}, ${r.failed} failed`); return false; }
+    return true;
+  };
   let pending = null, idleSince = null;
   const alarmState = { pending: null };
   return {
@@ -129,13 +135,13 @@ export function createAlerts(db, { fetch, subject, idle = () => false, now = Dat
         const fresh = [...open].filter(x => !told.has(x));
         if (!fresh.length) { pending = null; if (kept.length !== told.size) db.kv(TOLD, JSON.stringify(kept)); }
         else if (pending == null) pending = now();
-        else if (now() - pending >= settleMs) { pending = null; db.kv(TOLD, JSON.stringify([...open])); await go(alertOf('questions', open.size)); }
+        else if (now() - pending >= settleMs && await go(alertOf('questions', open.size))) { pending = null; db.kv(TOLD, JSON.stringify([...open])); }
       }
       // No work: told once, and again only after work came back.
       if (!idle()) { idleSince = null; db.kvDelete(IDLE); }
       else {
         idleSince ??= now();
-        if (now() - idleSince >= idleMs && db.kv(IDLE) !== '1') { db.kv(IDLE, '1'); await go(alertOf('idle')); }
+        if (now() - idleSince >= idleMs && db.kv(IDLE) !== '1' && await go(alertOf('idle'))) db.kv(IDLE, '1');
       }
     },
     stopping: () => go(alertOf('stopped')),
