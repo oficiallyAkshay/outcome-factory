@@ -1,0 +1,1 @@
+On a cell that lends, `gh` no longer asks again with `GH_TOKEN` when the lent token was told that a branch has no pull request, so each such question costs one call and none of the limit of `GH_TOKEN`. When a read does go to `GH_TOKEN`, the job's step says which one and why. The cell version is 5.3.1.

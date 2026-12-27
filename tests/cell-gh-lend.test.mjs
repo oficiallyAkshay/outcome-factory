@@ -18,7 +18,7 @@ function machine(t, more = {}) {
 	const bin = path.join(dir, 'real');
 	fs.mkdirSync(bin);
 	// The fake gh says which token it got; a route with "refused" is refused to a lent token.
-	fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *refused*) case "$GH_TOKEN" in lent-*) echo "HTTP 403" >&2; exit 1;; esac;; esac\necho "$GH_TOKEN"\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *refused*) case "$GH_TOKEN" in lent-*) echo "HTTP 403" >&2; exit 1;; esac;; *no-pull-request*) echo "no pull requests found for branch b" >&2; echo "$GH_TOKEN" >> "$HOME/asked"; exit 1;; esac\necho "$GH_TOKEN"\n', { mode: 0o755 });
 	const env = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-own-value', OP_CONNECT_HOST: 'http://127.0.0.1:1', OP_CONNECT_TOKEN: 'connect-value', OP_VAULT: 'Cells', CELL_GH_READ_APPS: '{"reader":"Reader App"}', ...more };
 	const pool = { token: FIRST, fail: null, calls: [] };
 	const fake = async (cmd, args, options) => {
@@ -85,7 +85,7 @@ test('a job reads with the lent token, writes with GH_TOKEN, and its output show
 	const answer = JSON.parse(text);
 	assert.equal(answer.githubRead, 'lent token');
 	assert.equal(answer.result, '[redacted] [redacted] [redacted]');
-	assert.deepEqual(answer.steps, ['github read: lent token', 'github read: 1 of 2 reads were not answered for the lent token and used GH_TOKEN']);
+	assert.deepEqual(answer.steps, ['github read: lent token', 'github read: 1 of 2 reads were not answered for the lent token and used GH_TOKEN; the last: api repos/a/refused: HTTP 403']);
 	assert.ok(!text.includes(FIRST) && !text.includes('gh-own-value'));
 });
 
@@ -99,6 +99,17 @@ test('the gh of a job sends the lent token for a read only, and the own one when
 	assert.equal(await gh('api repos/a/refused'), 'gh-own-value');
 	fs.writeFileSync(file, SECOND);
 	assert.equal(await gh('api repos/a/b'), SECOND);
+});
+
+test('a branch with no pull request is an answer: the own token is not asked again', async t => {
+	const m = machine(t);
+	const { file } = await m.lender.lend();
+	const reads = path.join(m.dir, 'reads');
+	const r = await exec(path.join(m.lender.bin, 'gh'), ['pr', 'view', 'no-pull-request'], { env: { ...m.env, CELL_GH_TOKEN_FILE: file, CELL_GH_READS: reads } });
+	assert.equal(r.code, 1);
+	assert.match(r.stderr, /no pull requests found/);
+	assert.equal(fs.readFileSync(path.join(m.dir, 'asked'), 'utf8'), `${FIRST}\n`);
+	assert.equal(fs.readFileSync(reads, 'utf8'), 'lent\n');
 });
 
 test('a token that ends while a job runs is replaced, and the new one is hidden too', async t => {
