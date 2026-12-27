@@ -225,7 +225,7 @@ export const NO_CHANGE = 'no-change';
 // The host's answer to a rerun of a check run that is still running ("This workflow is already running", "cannot be rerun: it is in progress").
 const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|running)\b/i;
 
-const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
+export const PASSED = new Set(['success', 'neutral', 'skipped']);
 // A commit of main with no result of a check, once it is this old, is not asked for that check again for as long (newestResult).
 const NO_RESULT_MS = 60 * 60_000;
 // How long the time GitHub made the repository is kept: one replaced under its name is seen within it.
@@ -476,9 +476,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A red check of a workflow run that was cancelled as a whole (its jobs never got a runner, then the gate step ran and failed on
       // the cancelled needs) is no result: the run is passed over like a cancelled one, and the next finished run decides.
       let run = null;
-      for (let rest = runs; (run = finishedOf(rest)) && !PASSED_RUN.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
+      for (let rest = runs; (run = finishedOf(rest)) && !PASSED.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
       out.push({ name, run, empty: !runs.length });
-      if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
+      if (run && PASSED.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
       else if (!run && old && runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { none: Date.now() + NO_RESULT_MS, ...(!runs.length && { empty: true }) });
     }
     return out;
@@ -511,12 +511,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const got = await finishedAt(c.sha, names, { kept: now[c.sha], keep: (name, what) => { now[c.sha] = { ...now[c.sha], [name]: what }; }, old });
       empty &&= got.every(g => g.empty);
       const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
-      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
+      const bad = got.find(g => g.run && !PASSED.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
-      const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
+      const passedByClear = !bad && done && !PASSED.has(String(done.conclusion).toLowerCase());
       if (done) keepAll();
       // A gate that passed with its tests skipped (a commit that is not the newest) is no pass and no fail: the commit is passed over, as a cancelled one is.
-      if (done && !bad && names.includes('gate') && PASSED_RUN.has(String(done.conclusion).toLowerCase()) && gateOf(await checkRunsAt(c.sha)) === 'skipped') continue;
+      if (done && !bad && names.includes('gate') && PASSED.has(String(done.conclusion).toLowerCase()) && gateOf(await checkRunsAt(c.sha)) === 'skipped') continue;
       if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     keepAll();
@@ -532,7 +532,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
-    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
+    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !PASSED.has(String(r.conclusion).toLowerCase()); }));
     return red.size ? Object.assign(checks.filter(c => !red.has(c.name ?? c.context)), { onMain: [...red] }) : checks;
   };
   let merges = null; // the last list of merged pull requests: { since, at, list }
@@ -911,7 +911,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async editPr(number, { title, body }) { await put('pr.edit', `edit:${number}:${title.length}:${body.length}`, () => gh('pr', 'edit', String(number), '--title', title, '--body', body)); },
     // The same list with the time each pull request was opened (ms), for src/stale-prs.mjs.
     async openPrsAged(prefix) {
-      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
+      // Only a pull request from this repository's own branch is the engine's: a fork's branch of the same name is an outsider's, never merged here.
+      const own = p => !!p.head?.repo?.full_name && p.head.repo.full_name === p.base?.repo?.full_name;
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix) && own(p)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
     },
     // Merge a green, clean pull request now, only if its head is still `head` (src/stale-prs.mjs).
     async mergePr(number, head) { await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), '--squash', '--match-head-commit', head)); },
