@@ -270,3 +270,9 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .v3demo .story .stage .composer .nw { width: 100%; height: auto; }
   :root .v3demo .story .stage .composer .nw-col { padding: 16px 12px; max-width: 100%; }
 }
+
+/* At phone width the story list sits above the board's floating title card, workstream menu and minimap, so nothing covers its heading. */
+@media (max-width: 480px) {
+  :root .v3demo .story .ptrack { z-index: 20; }
+  :root .v3demo .story .stage.idle .gmini { display: none; }
+}

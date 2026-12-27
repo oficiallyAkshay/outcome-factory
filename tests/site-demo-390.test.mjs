@@ -31,7 +31,7 @@ async function measure(chrome, port, width) {
     });
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false }, sessionId);
     // A tab that Chrome takes for a background one stops its animation frames, so the demo never plays: bring it to the front.
     await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
     await send('Page.bringToFront', {}, sessionId);
@@ -49,6 +49,10 @@ async function measure(chrome, port, width) {
       const out = text.filter(e => { const r = e.getBoundingClientRect(); return r.right > win.right + 1 || r.left < win.left - 1; }).length;
       const leaves = [...story.querySelectorAll('.win *')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e) && getComputedStyle(e).visibility !== 'hidden');
       const strays = leaves.filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > win.right + 1 || r.left < win.left - 1 || r.bottom > win.bottom + 1); }).map(e => e.textContent.trim().slice(0, 30));
+      const top = (e, x, y) => { const hit = document.elementFromPoint(x, y); return !!hit && (hit === e || e.contains(hit)); };
+      // A leaf with pointer-events none (the board's read-only cards) is never the answer of elementFromPoint, so it cannot be probed this way.
+      const shown = [...story.querySelectorAll('.win *, .pick *')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e) && getComputedStyle(e).visibility !== 'hidden' && getComputedStyle(e).pointerEvents !== 'none');
+      const covered = shown.filter(e => { const r = e.getBoundingClientRect(); if (!r.width || !r.height) return false; const y = r.top + r.height / 2; if (y < 0 || y > innerHeight || r.right < 0 || r.left > innerWidth) return false; const xs = [Math.max(r.left, 0) + Math.min(20, r.width / 2), r.left + r.width / 2].filter(x => x >= 0 && x <= innerWidth); return xs.some(x => !top(e, x, y)); }).map(e => e.textContent.trim().slice(0, 30));
       const comp = story.querySelector('.composer'), nw = story.querySelector('.composer .nw');
       const start = story.querySelector('.composer .btn, .composer button:not([disabled])');
       let composer = null;
@@ -60,7 +64,7 @@ async function measure(chrome, port, width) {
         const hit = document.elementFromPoint(sr2.left + sr2.width / 2, sr2.top + sr2.height / 2);
         composer = { width: Math.round(cr.width), nwInside: nr.width > 0 && inside(nr), textOutside: cl.filter(e => { const r = e.getBoundingClientRect(); return !inside(r); }).map(e => e.textContent.trim().slice(0, 30)), startIsTop: !!hit && (hit === start || start.contains(hit)) };
       }
-      ok({ composer, strays, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
+      ok({ composer, strays, covered, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
     }; go(); })`;
     const run = async e => (await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true }, sessionId)).result.value;
     const picker = await run(expr);
@@ -103,5 +107,9 @@ test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas
     assert.ok(c.startIsTop, 'Start takes the tap: it is the element at its own centre');
     assert.deepEqual(m.board.strays, [], 'after a story is picked, nothing leaves the window');
     assert.deepEqual(m.after.strays, [], 'after the demo Start is pressed, nothing leaves the window');
+    // One general check for all three states: no visible text of the window or the picker sits under another element.
+    assert.deepEqual(m.covered, [], 'story list: no text is covered by another element');
+    assert.deepEqual(m.board.covered, [], 'panel: no text is covered by another element');
+    assert.deepEqual(m.after.covered, [], 'after Start: no text is covered by another element');
   } finally { server.close(); }
 });
