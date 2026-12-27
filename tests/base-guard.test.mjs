@@ -121,13 +121,13 @@ test('base-guard: a force-push or a deleted base is stray as a whole', async () 
 });
 
 // A timed job pushes notes straight to the base. `directPaths` names where; the guard stays for every other path and for the step's own push.
-const direct = (cwd, files) => {
+const direct = (cwd, files, answer) => {
   const g = github({ repo: 'o/r', cwd, base: 'main', directPaths: ['notes'], run: async (cmd, args, o) => {
     if (cmd === 'git') return execFileSync('git', [...ID, ...args], { ...o, encoding: 'utf8' });
     const line = [cmd, ...args].join(' ');
     if (line.includes('api rate_limit')) return JSON.stringify(plenty);
     if (line.includes('/compare/')) return JSON.stringify({ status: 'ahead', commits: [{ sha: 'j1' }] });
-    if (/\/commits\/j1$/.test(line)) return JSON.stringify({ files: files.map(filename => ({ filename })) });
+    if (/\/commits\/j1$/.test(line)) { if (answer) return answer(); return JSON.stringify({ files: files.map(filename => ({ filename })) }); }
     if (line.includes('/pulls')) return '[]';
     return '';
   } });
@@ -139,6 +139,15 @@ test('base-guard: a commit only under a directPaths path is no fault; another pa
   assert.deepEqual(await direct(cwd, ['notes/a.md', 'src/x.mjs']).strayOnBase('a', 'b'), ['j1']);
   assert.deepEqual(await direct(cwd, ['notes-x/a.md']).strayOnBase('a', 'b'), ['j1']);
   assert.deepEqual(await direct(cwd, ['notes/a.md']).strayOnBase('a', 'b', { own: ['j1'] }), ['j1']);
+});
+
+test('base-guard: a commit whose files GitHub does not answer is no stray push, a read that answers still decides', async () => {
+  const cwd = mkdtempSync(join(tmpdir(), 'of-base-guard-'));
+  const refused = () => JSON.stringify({ message: 'API rate limit exceeded' });
+  const thrown = () => { throw new Error('gh exited 1'); };
+  assert.deepEqual(await direct(cwd, [], refused).strayOnBase('a', 'b'), []);
+  assert.deepEqual(await direct(cwd, [], thrown).strayOnBase('a', 'b'), []);
+  assert.deepEqual(await direct(cwd, ['src/x.mjs']).strayOnBase('a', 'b'), ['j1']);
 });
 
 test('base-guard: with no directPaths the same commit is a fault that names the setting; with it the step goes on', async () => {
