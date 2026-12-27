@@ -1,0 +1,1 @@
+The cell's number now rises in the same pull request: the gate refuses a change to `cell/` that keeps `cell/VERSION` as on the base branch and names the file to change, and a merge whose number another change took first publishes `<number>-<commit>` instead of leaving main without an image. `cell/VERSION` is 5.3.2, so the changes of the last three merges are published.
