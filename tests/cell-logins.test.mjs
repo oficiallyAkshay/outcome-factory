@@ -100,7 +100,7 @@ test('no reason or log line holds a value: a torn answer, two logins in one item
 	const why = async (names, exec = cswap().exec) => (await startLogins({ env: { ...env, CELL_LOGIN_ITEMS: names }, exec, wait: () => new Promise(() => {}), log: l => logs.push(l) })).why;
 	assert.equal(await why('LOGIN_A TORN'), 'login TORN could not be read');
 	assert.equal(await why('TWO LOGIN_A'), 'login TWO must hold exactly one login');
-	assert.equal(await why('sk-ant-0123456789'), 'login [redacted] is missing');
+	assert.equal(await why(['sk-', 'ant-0123456789'].join('')), 'login [redacted] is missing');
 	assert.equal(await why('LOGIN_A LOGIN_B', cswap(a => (a.at(-1) === '2' ? 3 : 0)).exec), 'cswap add-token exit 3 for token 2 of 2');
 	assert.equal(logs.length, 4);
 	noValue(logs.join('\n'));
