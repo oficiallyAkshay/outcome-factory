@@ -40,7 +40,8 @@ import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
-import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines } from '../../src/instructions.mjs';
+import { PROOF_ASK } from '../../src/proof-typed.mjs';
+import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
@@ -149,7 +150,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   // The index file lives in the install folder (home), outside the worktree the agent works in, so its text goes into
   // the prompt: the agent never needs leave to read it.
   // The text of a board's index file is the shipped file of the running engine with the board's own lines after it (src/instructions.mjs).
-  const indexOf = index => composeIndex({ file: resolve(home, index) });
+  const indexOf = (index, outputs) => composeIndex({ file: resolve(home, index), mode: basename(index) === 'review.md' ? reviewMode(outputs) : null, proof: PROOF_ASK });
   const p = PRESETS[preset];
   if (!p && !cfg.cmd) throw new Error(`unknown agent preset: ${preset}`);
   const spec = { ...p, ...Object.fromEntries(['cmd', 'args', 'output'].filter(k => cfg[k] !== undefined).map(k => [k, cfg[k]])) };
@@ -499,7 +500,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const folder = dir ?? own ?? cwd ?? repo;
       // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
       if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
-      const composed = index ? indexOf(index) : null, text = composed?.text ?? null;
+      const composed = index ? indexOf(index, outputs) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)
       const merged = merges.map(m => `#${m.number} ${m.title}`).join('\n');
@@ -785,7 +786,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const cutAt = db && runId && ticket?.id ? cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) : null;
         // The count (src/stops-cold.mjs) sees a cut session of the stopped run on its machine at any step: a start that cannot go on in it says why.
         if (!cutAt && !said && db && runId && ticket?.id && was?.run) {
-          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run] }).at(-1)?.body;
+          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run], before: was.at }).at(-1)?.body;
           if (left) {
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
@@ -849,8 +850,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
-              if (!r) throw e;
+              // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
+              let earlier;
+              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              if (!r) throw earlier ?? e;
             }
             break;
           }
@@ -931,7 +934,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const held = new Set((saved?.files ?? []).filter(f => f.why === 'screen').map(f => f.path));
       if (left.length && left.every(p => held.has(p))) throw Object.assign(new Error(`${left.length} edited file(s) hold text the outbound screen stops, so they stay on this machine`), { stays: true });
       if (left.length) throw new Error('the edits of the worktree could not be committed');
-      await farSync(dir, branch, { push: true, db, ticket });
+      // A branch of old history cannot be pushed, now or later: its worktree goes and its branches move out of the way, so the run
+      // starts again from the remote main (restartFromMain). It stays here for that, which is no fault to raise.
+      try { await farSync(dir, branch, { push: true, db, ticket }); }
+      catch (e) {
+        if (!e?.oldHistory) throw e;
+        const moved = await this.restartFromMain({ run: runId, ticket }).catch(() => null);
+        if (moved === null) throw e;
+        throw Object.assign(new Error(`its branch holds old history of the repository, so it starts again from the remote main on this machine${moved.length ? ` (${moved.length} old branch${moved.length > 1 ? 'es' : ''} moved aside)` : ''}`), { stays: true });
+      }
       return true;
     },
     // A run placed on the other machine that goes on here or on a Railway cell (src/controller.mjs placedBack): what it pushed comes

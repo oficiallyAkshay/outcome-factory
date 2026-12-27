@@ -1,0 +1,79 @@
+// At 390 pixels the homepage demo shows one pane (the canvas) and the picker text sits inside it, with no overlap.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
+import { join, extname } from 'node:path';
+import { chromePath } from '../scripts/chrome.mjs';
+
+const SITE = fileURLToPath(new URL('../site/', import.meta.url));
+const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml' };
+
+async function measure(chrome, port, width) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-demo-390-'));
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  try {
+    const url = await new Promise((ok, no) => {
+      let seen = ''; const t = setTimeout(() => no(new Error('Chrome did not start')), 20000);
+      child.stderr.on('data', d => { seen += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(seen); if (m) { clearTimeout(t); ok(m[1]); } });
+    });
+    const ws = new WebSocket(url);
+    await new Promise(ok => { ws.onopen = ok; });
+    let n = 0; const waits = new Map();
+    ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); } };
+    const send = (method, params = {}, sessionId) => new Promise((ok, no) => {
+      const id = ++n; waits.set(id, m => (m.error ? no(new Error(m.error.message)) : ok(m.result)));
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
+    });
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+    await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+    await send('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
+    const expr = `new Promise(ok => { const t0 = Date.now(); const go = () => { if (!document.querySelector('#story .appui-canvas') || !document.querySelector('#story .lpanel') || !document.querySelector('#story .pick h2')) { if (Date.now() - t0 < 30000) return setTimeout(go, 200); } setTimeout(look, 1000); };
+    const look = () => {
+      const vis = e => e && getComputedStyle(e).display !== 'none';
+      const story = document.querySelector('#story');
+      const canvas = story.querySelector('.appui-canvas'), panel = story.querySelector('.lpanel');
+      const win = story.querySelector('.win').getBoundingClientRect();
+      const c = canvas.getBoundingClientRect();
+      const text = [...story.querySelectorAll('.pick h2, .pick .ph, .pick .psub, .pick *')].filter(e => e.children.length === 0 && e.textContent.trim());
+      const out = text.filter(e => { const r = e.getBoundingClientRect(); return r.right > win.right + 1 || r.left < win.left - 1; }).length;
+      const leaves = [...story.querySelectorAll('.win *')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e) && getComputedStyle(e).visibility !== 'hidden');
+      const strays = leaves.filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > win.right + 1 || r.left < win.left - 1 || r.bottom > win.bottom + 1); }).map(e => e.textContent.trim().slice(0, 30));
+      window.__strays = () => strays;
+      ok({ strays, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
+    }; go(); })`;
+    const run = async e => (await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true }, sessionId)).result.value;
+    const picker = await run(expr);
+    // The visitor picks the first story, then presses the demo's own Start.
+    await run(`document.querySelector('#story .pcard').click()`);
+    await run(`new Promise(ok => setTimeout(ok, 2500))`);
+    const board = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
+    await run(`document.querySelector('#story .composer .btn, #story .composer button:not([disabled])')?.click(); 0`);
+    await run(`new Promise(ok => setTimeout(ok, 4000))`);
+    const after = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
+    return { ...picker, board, after };
+  } finally { child.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+}
+
+test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas fills the window, no text leaves it', async t => {
+  const chrome = chromePath(process.env);
+  if (!chrome) return t.skip('no Chrome on this machine');
+  const server = createServer(async (req, res) => {
+    try { const p = join(SITE, decodeURIComponent(req.url.split('?')[0])); res.setHeader('content-type', TYPES[extname(p)] || 'application/octet-stream'); res.end(await readFile(p)); }
+    catch { res.statusCode = 404; res.end(); }
+  });
+  await new Promise(ok => server.listen(0, '127.0.0.1', ok));
+  try {
+    const m = await measure(chrome, server.address().port, 390);
+    assert.equal(m.panel, false, 'the side list is hidden');
+    assert.ok(m.canvasWidth > m.winWidth * 0.9, `the canvas fills the window (${m.canvasWidth} of ${m.winWidth})`);
+    assert.equal(m.textOutside, 0, 'no picker text leaves the window');
+    assert.deepEqual(m.board.strays, [], 'after a story is picked, nothing leaves the window');
+    assert.deepEqual(m.after.strays, [], 'after the demo Start is pressed, nothing leaves the window');
+  } finally { server.close(); }
+});

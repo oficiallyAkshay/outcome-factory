@@ -768,7 +768,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(), full());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
-    if (o.live) return said('waits', `waits for its live check on the engine machine: ${o.live.parts.join('; ').slice(0, 200)}`);
+    if (o.live) return said('waits', `waits for its live check on the engine machine${o.live.needs?.length ? `, which has what it needs (${o.live.needs.join(', ')})` : ''}: ${o.live.parts.join('; ').slice(0, 200)}`);
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
     if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
     if (u?.kind === 'event') {

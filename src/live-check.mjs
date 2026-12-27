@@ -5,6 +5,7 @@
 // check was seen. One seen wrong, or one that could not be made, goes back to the build with what was seen.
 import { time } from './until.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
+import { fromOwner } from './inputs.mjs';
 
 export const LIVE = 'live-check', LIVE_ROUNDS = 3;
 const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, NOT_YET_MS = 6 * 3600_000, NOT_YET_MAX_MS = 72 * 3600_000, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
@@ -12,6 +13,18 @@ const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 
 // The live checks a done result hands over.
 export const liveParts = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).map(e => String(e.part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean))] : []);
+
+// A live part is one yes or no question about what is already true, so its text is a question. A part that is not one asks someone to
+// DO a step (set a flag, run a probe): the proof check only looks, so it would answer "not yet" at every look and nothing would ever do
+// the step (live, 2026-12-27: two tickets waited 6 hours at a time for a step on the engine machine that nobody ran). The shape of
+// the answer decides, never a word of the ticket.
+export const liveDoes = out => liveParts(out).filter(p => !/\?$/.test(p));
+export const DOES_BACK = parts => `Your result hands over a step to do as a live check: ${parts.map(p => `"${p.slice(0, 300)}"`).join('; ')}. A live check is one yes or no question about what is already true, and its text ends with a question mark: the check on the engine machine only looks, it never does a step, so nothing would ever do this one. Do the step in this run. When it must run on the engine machine, end blocked with "needs": ["engine"] (a name of the list of machine abilities you were given), and the engine runs this step there. Then name in "leftOut" with the state "live" only a question about the result of the step. Send the whole RESULT line again.`;
+
+// What the live checks declare they need of a machine, by the names of src/places.json (a field of the leftOut entry, never its words):
+// "needs": ["engine"] for a check that reads the live engine, ["desktop-app"] for an app installed there. A check that declares none is
+// made on any machine whose sheet reports what a proof check needs.
+export const liveNeeds = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).flatMap(e => (Array.isArray(e.needs) ? e.needs : [])).filter(n => typeof n === 'string' && n.trim()).map(n => n.trim()))] : []);
 
 const pendingOf = (db, id) => { try { return JSON.parse(db.kv(PENDING + id) ?? 'null'); } catch { return null; } };
 const answerOf = (db, run, round) => { try { return JSON.parse(db.kv(`${ANSWER}${run}:${round}`) ?? 'null'); } catch { return null; } };
@@ -31,7 +44,7 @@ function askLive(db, ticket, live) {
 
 // What the check read, by the line number of liveDue: { value } or { unread, reason }. The answer ends the wait of the run that asked (liveAnswered).
 export function liveRead(db, ticketId, live, got) {
-  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.notYet === true && (c.unread === true || Number(c.value) !== 1); return { part, unread: c.unread === true && c.ended !== true && !notYet, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
+  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.notYet === true && c.noEvent !== true && (c.unread === true || Number(c.value) !== 1); return { part, unread: c.unread === true && c.ended !== true && !notYet && c.noEvent !== true, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
     db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
     db.kvDelete(PENDING + ticketId);
@@ -66,17 +79,27 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
     db.setStep(run, sid, 'waiting', { live, until: time(db.now() + (askLive(db, ticket, live) ? SAFETY_MS : AGAIN_MS)) });
     return { state: 'waiting', step: sid };
   });
-  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]), since: db.now() });
+  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]), needs: liveNeeds(outputs[step.id]), since: db.now() });
   // A check told that the thing it looks for has not happened yet is looked at again later: the build has nothing to fix.
+  // An instruction of the owner ends the hold at once: the build runs again and reads it (src/inputs.mjs fromOwner).
+  const heard = was.hold > db.now() && db.entries(ticket.id).some(e => fromOwner(e) && e.at >= (was.heldAt ?? was.hold - NOT_YET_MS));
+  if (heard) {
+    db.tx(() => {
+      db.kvDelete(`${ANSWER}${run}:${was.round}`);
+      db.setStep(run, sid, 'redo');
+      for (const s of runbook.steps.slice(runbook.steps.indexOf(step))) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
+    });
+    return { state: 'waiting', step: `${scope}${runbook.id}/${step.id}`, redo: step.id };
+  }
   if (was.hold > db.now()) return db.tx(() => { db.setStep(run, sid, 'waiting', { live: was, until: time(was.hold) }); return { state: 'waiting', step: sid }; });
   const rows = answerOf(db, run, was.round);
   if (!rows) return waits(was);
   const bad = rows.filter(r => !r.seen);
   if (bad.length && bad.every(r => r.notYet) && db.now() - (was.since ?? db.now()) < NOT_YET_MAX_MS) {
-    const hold = db.now() + NOT_YET_MS;
+    const hold = db.now() + NOT_YET_MS, heldAt = db.now();
     return db.tx(() => {
       db.kvDelete(`${ANSWER}${run}:${was.round}`);
-      db.setStep(run, sid, 'waiting', { live: { ...was, hold }, until: time(hold) });
+      db.setStep(run, sid, 'waiting', { live: { ...was, hold, heldAt }, until: time(hold) });
       return { state: 'waiting', step: sid };
     });
   }

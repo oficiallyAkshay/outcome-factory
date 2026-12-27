@@ -116,6 +116,37 @@ test('a cell takes runs by the first part of its version; any other version is r
   } finally { await s.close(); }
 });
 
+test('an audit on an older cell runs to its end and the cell is then replaced; a build on it starts again', async () => {
+  const s = await standIn();
+  try {
+    const image = { name: IMAGE.name, version: '5.1.1' };
+    const { db, burst, tick } = world({ cells: 4, maxCells: 4, railway: { ...RAILWAY, image } });
+    const p = railwayCells({ settings: { ...RAILWAY, api: s.url, upMinutes: 10, image }, vaults: ['Builds'], reader: async () => TOKEN, wait: 1 });
+    for (const id of ['T-audit', 'T-build']) db.upsertTicket({ id, source: 'test', job: id === 'T-audit' ? 'audit' : 'build', intent: 'open', repo: 'web' });
+    const run = db.run.bind(db);
+    db.run = id => id?.startsWith('r-') ? { id, state: 'running', job: id === 'r-a' ? 'audit' : 'build', ticket: id === 'r-a' ? 'T-audit' : 'T-build' } : run(id);
+    db.kv('burst:image', JSON.stringify({ good: '5.1.1', bad: null }));
+    for (const id of ['a', 'b']) {
+      s.services.set(id, { status: 'SUCCESS', url: `${id}.example.invalid`, n: 90 });
+      db.kv(`burst:cell:${id}`, JSON.stringify({ id, state: 'up', url: `https://${id}.example.invalid`, startedAt: db.now(), upAt: db.now(), idleSince: null, run: `r-${id}`, ref: '5.1.0' }));
+      db.kv(`place:r-${id}`, `burst:${id}`);
+    }
+    let busy = ['a', 'b'];
+    const was = db.runsIn.bind(db);
+    db.runsIn = state => state === 'running' ? busy.map(id => ({ id: `r-${id}` })) : was(state);
+    const cuts = () => db.raw.prepare("SELECT payload FROM events WHERE type = 'cancel'").all().map(e => JSON.parse(e.payload).run);
+    for (let i = 0; i < 3; i++) { tick(30_000); await p.tick(db, burst); }
+    assert.deepEqual(cuts(), ['r-b'], 'the build starts again; the audit is never withdrawn');
+    const a = () => burstCells(db).find(c => c.id === 'a');
+    assert.equal(a().state, 'up');
+    assert.equal(a().older, true, 'its cell takes no other new run');
+    busy = [];
+    db.kvDelete('place:r-a');
+    for (let i = 0; i < 3; i++) { tick(30_000); await p.tick(db, burst); }
+    assert.notEqual(a()?.state, 'up', 'once the audit is over the cell is replaced');
+  } finally { await s.close(); }
+});
+
 test('with no work asking for a cell, one cell still starts on a new version, and the others follow it', async () => {
   const s = await standIn();
   try {

@@ -18,9 +18,12 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
+import { GOES, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
+import { markMacWait, recordMacStart } from './mac-starts.mjs';
+import { mayHost, OTHER } from './may-host.mjs';
+import { kindNeeds } from './job-kinds.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, BOUND } from '../adapters/agent/remote.mjs';
 import { cellGone, leaveFar, isAway, staysHere, burstCells } from '../adapters/agent/cells.mjs';
@@ -37,6 +40,7 @@ import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
+import { fromOwner } from './inputs.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -1293,7 +1297,7 @@ export function createController(db0, cfg) {
     // The plan asks each ticket for a place before it gives it a slot (src/place.mjs seats): one with no free cell of its kind is
     // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
-    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor, onNone: (t, freeOther) => { try { markMacWait(db, t, far, freeOther > 0); } catch (e) { log(`mac wait not marked: ${e.message ?? e}`); } } });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     await gap('clears');
     try {
@@ -1350,6 +1354,7 @@ export function createController(db0, cfg) {
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
+        try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
       if (!began) continue;
@@ -1444,6 +1449,12 @@ export function createController(db0, cfg) {
   // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
   // holds a check back (live, 2026-12-20: an every-6-hours look waited hours while the cap held the factory at 1 and a build held it).
+  // May the live check go to the other machine now: its sheet reports each need of a proof check and of the check itself, and a remote slot is free.
+  function liveFar(d) {
+    const far = adapters.agent?.remoteSlots ?? null;
+    if (!far || !mayHost(db, OTHER, { id: d.live.run, ticket: d.outcome, needs: [...kindNeeds(PROOF_JOB), ...(d.live.needs ?? [])] }, { remote: far }).ok) return false;
+    return seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps() }).hold('remote') === 'remote';
+  }
   function startProofChecks(busy) {
     if (!runbooks[PROOF_JOB]) return 0;
     const most = Math.max(1, sideJobs - 1);
@@ -1463,7 +1474,9 @@ export function createController(db0, cfg) {
       if (lane != null && cap === 0 && d.live) { db.kv(`${HELD_ON}${d.outcome}`, 'its work stream has no slot'); continue; }
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
-      if (!d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
+      // A live check with no free place here goes to the other machine when its sheet reports what the check declares it needs.
+      const away = !d.manual && !!d.live && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0) && liveFar(d);
+      if (!away && !d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
         db.kv(`${HELD_ON}${d.outcome}`, beside >= most ? `${beside} proof checks run now, the most at once (the setting sideJobs is ${sideJobs})` : `${sideJobs} of ${sideJobs} side jobs run now (the setting sideJobs)`);
         continue;
       }
@@ -1472,12 +1485,13 @@ export function createController(db0, cfg) {
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
+        if (away) { db.kv(`${PLACE}${runId}`, 'remote'); db.kv(`${GOES}${runId}`, db.now()); }
         checkStarted(db, d.outcome, runId, { quiet });
         proofWaited(db, d, runId, heldOn);
         return true;
       });
       if (!began) continue;
-      beside++;
+      if (!away) beside++;
       log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }
@@ -1613,6 +1627,8 @@ export function createController(db0, cfg) {
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     if (liveAnswered(db, held)) return true;
     const u = held.output?.until;
+    // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
+    if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }

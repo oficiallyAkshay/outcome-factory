@@ -3,7 +3,9 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
+outcome-factory questions check presses [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
+outcome-factory questions check pages [--why] [--config <file>]
 ```
 
 ## The open questions
@@ -97,6 +99,29 @@ outcome-factory questions count --unneeded [--config <file>]
 
 The owner's classes are money, client data, brand, security, accounts, deletion, release and owner. With no open question and a working pass the number is 0.
 
+## Presses of Open page
+
+```bash
+outcome-factory questions check presses [--config <file>]
+```
+
+Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
+
+| Press | Effect |
+| --- | --- |
+| Loaded | Adds 1. |
+| Loaded, slower than 3 seconds | Adds nothing. One made while the page server was stopped counts when it took 10 seconds or less. |
+| Reason, true (the page was removed, the server did not start, the engine is stopping) | Adds nothing and resets nothing. |
+| Reason, false (the app showed a reason while the page is kept and the engine runs) | Resets to 0. |
+| Failed | Resets to 0. |
+| Start record with no end record after 15 seconds | Resets to 0. |
+
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+
+## The planted press
+
+Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
+
 ## Chat opens
 
 `questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1.
@@ -114,3 +139,27 @@ It prints 0 until the good presses hold all four: a planted press from the Needs
 ### The planted press
 
 Each hour the engine drives a headless browser on the app (it needs `chatPlant.url` in the config; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` must be installed beside the engine). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When the browser or `puppeteer-core` is missing, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+
+## Kept pages open
+
+`questions check pages` prints one number and nothing else: how many of the newest records of kept pages, in a row, loaded in a real Chrome. It reads the records and changes nothing. A store it cannot read, or a machine with no Chrome (the `CHROME` variable, else Chrome for Testing, else a Chrome or Chromium on the path), prints no number and exits 1.
+
+Each kept page has one record: the page, its address, the time, loaded or not, and why not. The engine makes it when it starts for each kept page with no record, and then each minute, so a page kept since gets its record within a minute. It loads the address in a headless Chrome of its own, one at a time, closed after each load, and gives a load 20 seconds. The record is made once and never changed.
+
+A page loaded when all of these hold:
+
+- Every host part of the address is at most 63 characters of lower case letters, digits and inner hyphens.
+- Chrome shows the page's own `<title>`.
+- A page with a `<video>` reaches the playing state.
+- A page with a link to a second local page opens that page and shows its title.
+
+| A record | Effect |
+| --- | --- |
+| Loaded | Adds 1. |
+| Not loaded | Resets to 0. |
+
+It prints 0 while any kept page has no record, and until the loaded records hold two pages on one ticket and each of five cases: a page kept before the address change (a page kept when the engine first ran this rule), a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link to a second local page. `--why` prints the number, then one line for each page with no record (`missing: no record ...`), one for each missing case (`missing: no ...`) and one for each failed record.
+
+### The planted pages
+
+The engine keeps five test pages on a planted ticket (`planted-pages`) for the cases real questions do not hold yet: an old page, a title of 120 characters, a title with no Latin letter, a page with a video and a page with a link. Their records count. The planted ticket is no ticket and shows nowhere in the app.

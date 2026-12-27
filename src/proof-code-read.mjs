@@ -141,6 +141,8 @@ export const dropGnuTarOptions = (command, platform = process.platform) => platf
 // A command kept in a tracker body can come back with markdown escapes on its brackets (`k\[1\]`). Only a script that then fails with a
 // Python syntax error is run again without them, so a command that really holds `\[` (a grep pattern) is read as written.
 export const unescapeMarkdown = command => command.replace(/\\([[\]])/g, '$1');
+// A number command that runs a search or a test (grep, test, [ ]) and exits 1 with nothing printed found nothing: that is a zero, not a fault.
+const ENDS_IN_SEARCH = /(?:^|[|;&(]\s*|\s)(?:e?grep|rg|test|\[)\s/;
 const SCRIPT_SYNTAX = /(?:SyntaxError|IndentationError)/;
 // A script piped in by heredoc can come back with its block bodies flush with their header (the tracker drops indents). Python names the header's
 // line (line 1 is the first line after the heredoc opener) and the body line that failed: that one body line gets four spaces, once per failure.
@@ -184,6 +186,6 @@ export async function readByCode(p, ctx) {
   if (why) return { unread: true, code: 'no-selector', reason: `the proof has no selector code can run: ${why}` };
   if (['file', 'command'].includes(s.type) && p.readOn !== ctx.machine) return { unread: true, code: 'other-machine', reason: `the source is read on ${p.readOn}, not on this machine (${ctx.machine})` };
   let text;
-  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && /^(match|count)\b/.test(select)) text = ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }; }
+  try { text = await reader(s, ctx); } catch (e) { if (e?.silentExit1 && (/^(match|count)\b/.test(select) || (select === 'number' && ENDS_IN_SEARCH.test(s.command ?? '')))) text = select === 'number' ? '0' : ''; else return { unread: true, ...(OPTION_REFUSED.test(`${e?.err ?? ''}${e?.message ?? ''}`) ? { code: 'option-unreleased' } : SOURCE_PENDING.test(String(e?.err ?? e?.message ?? '')) ? { code: 'source-pending' } : e?.code === 127 || /: not found|No such file or directory/.test(String(e?.err ?? '')) ? { code: 'script-missing' } : {}), reason: `the source could not be read: ${moduleLine(e)}${String(e?.message ?? e).slice(0, 300)}` }; }
   try { return { value: selectValue(select, text), method: s.type === 'command' ? s.command : `${s.type} ${select}`, ...(p.items ? selectItems(p.items, text) : {}) }; } catch (e) { return { unread: true, reason: e.message }; }
 }

@@ -196,7 +196,7 @@ test('a start that writes its record while a session of the stopped run is cut g
   await assert.rejects(r.go('r1'), /killed/);
   r.saved('r1');
   const wt = { open: async () => '/x', resumed: () => ({ head: null, brought: [], conflicts: [] }), ancestor: async () => true };
-  const out = await resumeStart({ db: r.db, wt, run: 'r2', ticket, saved: { key: 'saved:r1:1', at: 1, run: 'r1', machine: hostname(), head: null, commits: [], files: [] }, copy: () => {} });
+  const out = await resumeStart({ db: r.db, wt, run: 'r2', ticket, saved: { key: 'saved:r1:1', at: r.db.now(), run: 'r1', machine: hostname(), head: null, commits: [], files: [] }, copy: () => {} });
   assert.match(out.entry.body.why, /stopped before the session began/);
   assert.notEqual(savedStarts(r.db)[0].how, 'cold');
   r.db.raw.prepare('DELETE FROM entries WHERE kind=?').run('resumed');

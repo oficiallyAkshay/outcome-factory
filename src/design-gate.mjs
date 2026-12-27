@@ -9,6 +9,7 @@
 // question. A picture changed after the review has another hash, so it needs a new review. Pure, except sealReview (it keeps files).
 import { keep } from './pictures.mjs';
 import { asksLook } from './roles.mjs';
+import { auditTitle } from './audit-shape.mjs';
 
 export { asksLook };
 
@@ -23,7 +24,8 @@ export const designJobFor = (tracker, runbooks) => tracker?.designJob ?? (runboo
 export function lookJobOf(t, { tracker, runbooks, runs = [] } = {}) {
   const design = designJobFor(tracker, runbooks), dflt = tracker?.defaultJob ?? 'build';
   if (!design || t?.job !== dflt || runs.length || (t.labels ?? []).some(l => String(l).startsWith('job:'))) return null;
-  return asksLook(t) ? design : null;
+  // An audit keeps the default job whatever its `Owner review:` line says: its findings are the work, not a drawing.
+  return asksLook(t) && !auditTitle(t) ? design : null;
 }
 export const DROP_AFTER = 3; // failed reviews of one direction: it is dropped and a new idea is drawn
 

@@ -1,0 +1,1 @@
+A last live check starts on the other Mac when the engine's Mac has no free place and the other Mac's sheet reports what the check needs. A check that needs the engine's Mac names it in a declared field, waits for it, and its card says why.

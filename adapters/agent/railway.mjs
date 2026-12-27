@@ -457,7 +457,11 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
   }
   // The rest follow once a cell came up on the wanted version: a quarter of the cells at a time take no new run. A repository whose work
   // must not be cut (adapters.agent.remoteSlots.railwayOnly: long paid attempts) keeps its cell to the end and is outside that quarter.
+  // An audit edits nothing until its end, so a restart would lose all of its work: it keeps its cell to the end too (its own time limit
+  // still stops it). Its cell takes no other new run and is replaced once the audit is over.
+  const auditOn = c => runOn.has(c.id) && db.run(runOn.get(c.id))?.job === 'audit';
   const uncut = c => {
+    if (auditOn(c)) return true;
     const ticket = finish.length && runOn.has(c.id) ? db.run(runOn.get(c.id))?.ticket : null;
     return !!ticket && finish.includes(db.ticket(ticket)?.repo);
   };
@@ -466,6 +470,7 @@ async function cellPass(db, burst, { api, say, finish, upMs }) {
     const next = old.filter(x => !x.older).sort((a, b) => !!b.c.older - !!a.c.older || runOn.has(a.c.id) - runOn.has(b.c.id));
     for (const x of next.slice(0, Math.max(0, Math.max(1, Math.floor(seen.length / 4)) - closed))) x.older = true;
   }
+  for (const x of seen) if (x.behind && auditOn(x.c)) x.older = true;
   for (const { c, older, behind } of seen) if (!!c.older !== older || !!c.behind !== behind) save(db, { ...c, older, behind });
   // A new version does not wait for work to end: the run on a closed cell is withdrawn as a restart, which saves its
   // edits and leaves its ticket ready. Closed first, so the ticket cannot land on the same version again (live, 2026-12-26: 5 of 12 did

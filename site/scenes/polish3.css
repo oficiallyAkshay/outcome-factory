@@ -251,3 +251,15 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .v3copy .btns, :root .closer .cta { flex-direction: column; align-items: stretch; }
   :root .v3copy .btns .btn, :root .closer .cta .btn { width: 100%; }
 }
+
+/* At phone width the demo window shows one pane: the canvas. The side list would squeeze it to a sliver and overlap it. */
+@media (max-width: 480px) { :root .v3demo .story .lpanel { display: none; } }
+
+/* At phone width the tools bar keeps its workstream menu and drops the buttons it cannot fit, so nothing runs past the window.
+   The goal card's overlay no longer keeps room for the hidden side list, and the card fits the window. */
+@media (max-width: 480px) {
+  :root .v3demo .story .gbar > :not(.wsdd) { display: none; }
+  :root .v3demo .story .gbar { max-width: calc(100% - 2 * var(--s3)); top: calc(var(--s3) + var(--gt-h, 56px) + var(--s2)); left: var(--s3); right: auto; }
+  :root .v3demo .story .oover { right: 0; }
+  :root .v3demo .story .onode, :root .v3demo .story .onode .gn.ocn { max-width: calc(100% - 2 * var(--s3)); width: calc(100% - 2 * var(--s3)) !important; margin-inline: auto; box-sizing: border-box; }
+}

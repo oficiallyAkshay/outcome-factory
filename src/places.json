@@ -1,5 +1,6 @@
 {
   "here": ["signed-in-browser", "board-data", "engine", "mac", "desktop-app", "long-run"],
   "other": ["mac"],
-  "cells": []
+  "cells": [],
+  "sheet": { "browser": "signed-in-browser", "board": "board-data", "engine": "engine", "app": "desktop-app", "mac": "mac", "long": "long-run" }
 }
