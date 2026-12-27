@@ -318,7 +318,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
-        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, workflowName: flow(runNumber(r)) })),
+        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, completedAt: r.completed_at, workflowName: flow(runNumber(r)) })),
         ...statuses.map(x => ({ __typename: 'StatusContext', context: x.context, state: up(x.state), ...(x.target_url && { targetUrl: x.target_url }) })),
       ],
     };
