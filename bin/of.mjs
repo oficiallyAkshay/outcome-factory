@@ -1116,8 +1116,8 @@ const commands = {
       return;
     }
     if (sub === 'convert') {
-      const cfg = loadConfig(o.config), db = open(cfg.db);
-      try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
+      const cfg = loadConfig(o.config), db = open(cfg.db), t = cfg.adapters?.tracker, trk = o.apply && t?.kind === 'linear' ? linear({ ...t }) : null;
+      try { const r = await convertOldProofs(db, { apply: !!o.apply, ...(trk && { comment: (id, text, key) => trk.comment(id, text, key) }), parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tcommented ${r.commented}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }
     if (sub !== 'audit') return usageError(usageOf(['proof']));
