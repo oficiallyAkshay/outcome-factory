@@ -114,3 +114,21 @@ test('pinnedOf reads the machine sheets once for all tickets', () => {
   pinnedOf(db, far, { sheet: ctx().sheet });
   assert.ok(reads <= 6, `sheetRows read ${reads} times`);
 });
+
+test('the other Mac is offered what its own sheet reports, and a thing its check fails is named with the reason', () => {
+  const db = mk();
+  const things = [['signed-in-browser', 'browser'], ['board-data', 'board'], ['engine', 'engine'], ['desktop-app', 'app']];
+  const f = { ...far, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] } };
+  const c = ctx({ remote: f });
+  sent(db, OTHER, { os: 'mac', minutes: null, browser: true, board: true, engine: true, app: true });
+  for (const [need] of [...things, ['long-run']]) assert.equal(mayHost(db, OTHER, run([need]), c).ok, true, `${need} offered when the sheet reports it`);
+  assert.equal(noHost(db, run(['engine']), c).held, false);
+  for (const [need, flag] of things) {
+    sent(db, OTHER, { os: 'mac', minutes: null, browser: true, board: true, engine: true, app: true, [flag]: false, lacks: { [need]: 'the check failed' } });
+    const got = mayHost(db, OTHER, run([need]), c);
+    assert.equal(got.ok, false, need);
+    assert.match(got.reason, new RegExp(`${need} \\(the check failed\\)`));
+  }
+  sent(db, OTHER, { os: 'mac', minutes: 90 });
+  assert.match(mayHost(db, OTHER, run(['long-run']), c).reason, /long-run \(its check does not report it\)/);
+});
