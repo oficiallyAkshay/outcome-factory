@@ -99,11 +99,14 @@ export const isGithubLimit = e => !e?.claudeAuth && !e?.claudeCredit && GITHUB_L
 // write limit, and a 404 for a thing that may be made later (a branch, a check, a release not yet out) are not stop faults.
 // The error carries the HTTP status (`status`) and, when the answer held a limit sign, `limited` (x-ratelimit-remaining 0 or retry-after).
 // `named`: the caller reads a thing the settings name, so its 404 or 410 is a stop fault too (the error may also carry `named`).
+// The one reader of an HTTP status from error text: curl ("returned error: 403"), HTTP/1.1, HTTP/2.0 and gh ("HTTP 403"), the engine's "answered 403".
+const STATUS_TEXT = /\b(?:HTTP[ /]*(?:\d(?:\.\d)? )?|returned error: |answered )([1-5]\d\d)\b/i;
+export const statusOf = text => Number(STATUS_TEXT.exec(String(text ?? ''))?.[1]) || undefined;
 const REPO_GONE_TEXT = /\bRepository not found\b|Could not resolve to a Repository/i;
 export function isStopFault(e, { named = false } = {}) {
   if (!e || e.claudeAuth || e.claudeCredit || e.timedOut || e.rateLimited || e.retryAt || e.limited) return false;
   if (e.setting === 'refused' || e.setting === 'missing') return true;
-  const status = Number(e.status ?? e.statusCode ?? /\b(?:answered|HTTP) (\d{3})\b/.exec(msg(e))?.[1]);
+  const status = Number(e.status ?? e.statusCode) || statusOf(msg(e));
   if (status === 403) return !(isGithubLimit(e) || isPrLimit(e) || isRateFault(e));
   if (status === 404 || status === 410) return !!(named || e.named) && !isGithubLimit(e);
   return REPO_GONE_TEXT.test(msg(e)) && !isShortFault(e);
