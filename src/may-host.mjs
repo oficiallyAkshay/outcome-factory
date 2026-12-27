@@ -6,7 +6,7 @@
 //   3. the tries that ended `lacked` for this ticket and step on a sheet with the same hash (src/tries.mjs): reach `ticket` refuses
 //      every run of the ticket, reach `run` refuses that run only. A lack stops counting when the sheet hash changes or the ticket
 //      text or its answers change (the hash a try keeps in `inputs`). Limits, cancels, restarts, heat and network drops never lack.
-import { lacking, needsOf, needRow } from './needs.mjs';
+import { lacking, needsOf, needRow, hasFromSheet, lackedBySheet } from './needs.mjs';
 import { SIDE_JOBS } from './job-kinds.mjs';
 import { inputsHash } from './tries.mjs';
 import { sheetFor, hashOf, ENGINE, OTHER, RAILWAY } from './sheets.mjs';
@@ -20,6 +20,18 @@ export const placeOfMachine = machine => (machine === ENGINE ? 'here' : machine 
 export function sheetHash(db, machine, ctx = {}) {
   if (ctx.hashes?.has(machine)) return ctx.hashes.get(machine);
   try { const got = sheetFor(db, machine, ctx.sheet ?? {}, ctx.now ?? db.now()); return got.ok ? hashOf(got.sheet) : null; } catch { return null; }
+}
+
+// The remote slots with the other Mac's list taken from its own sheet: what the fixed list gives, and each thing its sheet reports.
+// A thing its check does not report is lacking, and the refusal names the thing with the reason the sheet gave.
+export function withSheet(db, remote, ctx = {}, machine = OTHER) {
+  if (!remote?.has) return { remote, why: {} };
+  let got = null;
+  if (ctx.sheets?.has(machine)) got = ctx.sheets.get(machine);
+  else { try { got = sheetFor(db, machine, ctx.sheet ?? {}, ctx.now ?? db.now()); } catch {} ctx.sheets?.set(machine, got); } // ctx.sheets: answers already read for this call
+  if (!got?.ok) return { remote, why: {} };
+  const place = placeOfMachine(machine);
+  return { remote: { ...remote, has: { ...remote.has, [place]: [...new Set([...(remote.has[place] ?? []), ...hasFromSheet(got.sheet)])] } }, why: Object.fromEntries(lackedBySheet(got.sheet).map(l => [l.name, l.why])) };
 }
 
 // A lacked try that still counts against `run` on a sheet of `hash`: of this ticket and step, on that sheet hash, from the same ticket
@@ -36,8 +48,9 @@ export function lackOn(db, run, hash) {
 export function mayHost(db, slot, run, ctx = {}) {
   const held = ctx.holds?.(slot) ?? null;
   if (held) return { ok: false, reason: held };
-  const need = lacking(ctx.remote, placeOfMachine(slot), run.needs ?? []);
-  if (need.length) return { ok: false, reason: `it lacks ${need.join(', ')}`, need };
+  const { remote, why } = slot === OTHER ? withSheet(db, ctx.remote, ctx, slot) : { remote: ctx.remote, why: {} };
+  const need = lacking(remote, placeOfMachine(slot), run.needs ?? []);
+  if (need.length) return { ok: false, reason: `it lacks ${need.map(n => (why[n] ? `${n} (${why[n]})` : n)).join(', ')}`, need };
   const lacked = lackOn(db, run, sheetHash(db, slot, ctx));
   return lacked ? { ok: false, reason: lacked } : { ok: true };
 }
@@ -46,9 +59,9 @@ export function mayHost(db, slot, run, ctx = {}) {
 // try. { held: false } or { held: true, reason, needs } for the card and one alarm.
 export const DAYS_30 = 30 * 86_400_000;
 export function noHost(db, run, ctx = {}) {
-  const needs = run.needs ?? [];
-  if (needs.length && ['here', 'other', 'cells'].every(p => lacking(ctx.remote, p, needs).length)) {
-    const none = needs.filter(n => ['here', 'other', 'cells'].every(p => lacking(ctx.remote, p, [n]).length));
+  const needs = run.needs ?? [], remote = withSheet(db, ctx.remote, ctx).remote;
+  if (needs.length && ['here', 'other', 'cells'].every(p => lacking(remote, p, needs).length)) {
+    const none = needs.filter(n => ['here', 'other', 'cells'].every(p => lacking(remote, p, [n]).length));
     return { held: true, needs: none, reason: none.length ? `no machine has ${none.join(', ')}` : 'no one machine has all the step needs' };
   }
   const since = (ctx.now ?? db.now()) - DAYS_30, hashes = new Set(db.sheetRows().filter(r => r.at >= since).map(r => r.hash));
@@ -67,7 +80,7 @@ export const lackWhy = (db, ticket, machine = OTHER, ctx = {}) => (ticket?.id ? 
 export function pinnedOf(db, remote, ctx = {}) {
   const by = {};
   if (!remote) return by;
-  ctx = { ...ctx, hashes: new Map() };
+  ctx = { ...ctx, hashes: new Map(), sheets: new Map() };
   for (const m of [ENGINE, OTHER, RAILWAY]) ctx.hashes.set(m, sheetHash(db, m, { ...ctx, remote, hashes: null }));
   for (const t of db.tickets()) {
     if (!['new', 'ready', 'waiting', 'running'].includes(t.stage) || !t.job || SIDE_JOBS.has(t.job)) continue;
