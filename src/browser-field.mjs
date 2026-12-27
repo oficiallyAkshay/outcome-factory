@@ -65,3 +65,19 @@ export function withBrowser(text, value) {
   let j = r.line; while (j < rows.length && rows[j].trim() !== open) j++;
   return [...rows.slice(0, r.line - 1), browserBlock(value), ...rows.slice(j + 1)].join('\n');
 }
+
+// A run that ended blocked with `needs: { app }` asks for an app its block lacks. { app } is the name the answer gives (a trimmed string),
+// or null when the answer is no such request.
+export const askedApp = needs => (needs && typeof needs === 'object' && !Array.isArray(needs) && 'app' in needs ? String(needs.app ?? '').trim() : null);
+// The ticket text with `name` added to its block's apps: { body } when the settings hold the name and the block lacks it, else { why }, one
+// sentence for the one question that names the app. At most once for each app: a block that holds the name already is a question.
+export function addApp(body, name, known = []) {
+  if (!name) return { why: 'the step needs an app and names none' };
+  const names = [REPO_APP, ...known.filter(n => n !== REPO_APP)];
+  if (!names.includes(name)) return { why: `the step needs the app "${name}", which the settings lack. Known names: ${names.join(', ')}` };
+  const r = readBrowser(body);
+  if (r.fault) return { why: `the step needs the app "${name}", but ${r.fault}` };
+  const value = r.found ? r.value : { apps: [] };
+  if ((value.apps ?? []).includes(name)) return { why: `the step needs the app "${name}", which the browser block holds already` };
+  return { body: withBrowser(body, { ...value, apps: [...(value.apps ?? []), name] }) };
+}
