@@ -92,7 +92,7 @@ function listed(t) {
 function signIn(t) {
   const [p, s] = t;
   const rights = [];
-  if (p === 'gh' && s === 'auth' && ['login', 'refresh'].includes(t[2])) rights.push({ service: 'gh', right: t.includes('-s') || has(t, '--scopes') ? 'new scope' : 'login' });
+  if (p === 'gh' && s === 'auth' && ['login', 'refresh'].includes(t[2])) rights.push({ service: p, right: t.includes('-s') || has(t, '--scopes') ? 'new scope' : 'login' });
   if ((p === 'npm' || p === 'railway') && s === 'login') rights.push({ service: p, right: 'login' });
   return rights;
 }
