@@ -18,7 +18,7 @@ import { keptNotes } from './notes.mjs';
 import { needsOf, needRow, lacking, unlisted, placeKind, recordNeed, hasOpenPull } from '../../src/needs.mjs';
 import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
@@ -528,7 +528,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // it there. The engine starts the step itself when only it can: the ticket or the step needs a thing by name (the signed-in browser,
       // the board data), it is a side job, it goes on in a session on this machine, its branch must be rewritten, or the receiver failed it.
       const allNeeds = [...repoNeeds, ...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])];
-      const via = at === '' && far?.receiver && db && runId && ticket?.id && dir && !resume && !follows && !allNeeds.length && !SIDE_JOBS.has(db.run(runId)?.job)
+      // Pictures of the run that only this machine holds (.report/, hidden from git): the step reads them here, never on another machine.
+      const hidden = far && dir ? await hiddenPictures(farRun, dir) : [];
+      const via = at === '' && !hidden.length && far?.receiver && db && runId && ticket?.id && dir && !resume && !follows && !allNeeds.length && !SIDE_JOBS.has(db.run(runId)?.job)
         && (!takesAddress(far.receiver) || addressOf(cfgAddress)) && ![`${DIRECT}${runId}`, `${BOUND}${runId}`, `${STAYWHY}${runId}`].some(k => db.kv(k) !== null) && !lackWhy(db, ticket, OTHER)
         && !(Number(db.kv(RECEIVER_DOWN) ?? 0) > db.now()) && !rewriteDue(db, ticket.id)
         && !cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) ? RECEIVER : null;
@@ -546,7 +548,9 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
       if (notes?.reason) { lackedSend('run', notes.reason); const wait = local(notes.reason); why(db, runId, ticket, notes.reason); if (wait) throw wait; }
-      const placed = canGo && !pack?.reason && !notes?.reason;
+      const shots = canGo && !pack?.reason && !notes?.reason && hidden.length ? `its pictures (${hidden.slice(0, 3).join(', ')}${hidden.length > 3 ? ', ...' : ''}) are in this run's folder only and never reach the other machine` : null;
+      if (shots) { lackedSend('run', shots); const wait = local(shots); why(db, runId, ticket, shots); if (wait) throw wait; }
+      const placed = canGo && !pack?.reason && !notes?.reason && !shots;
       // A burst cell (adapters/agent/railway.mjs): the same job runner sends the job to that cell's address (--host).
       const host = placed && at.startsWith('burst:') ? burstCells(db).find(c => c.id === at.slice('burst:'.length))?.url ?? null : null;
       // A step for a burst cell that is gone or held by another run is sent nowhere: with no address the job runner would send it to
