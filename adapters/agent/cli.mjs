@@ -857,7 +857,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
               // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
               let earlier;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              // Only a message that names RESULT can hold the line, so a long run of watcher notes after it never hides it (a cut at 60 messages did).
+              for (const t of earlierTexts.filter(t => t.includes('RESULT'))) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
               if (!r) throw earlier ?? e;
             }
             break;
