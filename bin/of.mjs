@@ -538,8 +538,9 @@ const commands = {
         console.log(`api on http://127.0.0.1:${bound}`);
       } catch (e) { fatal(e); }
     });
-    process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); });
-    process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); });
+    const crashAlarm = e => { try { b.db.alarm({ key: 'engine:uncaught', text: `uncaught error: ${String(e?.message ?? e).slice(0, 300)}` }); } catch {} }; // the board shows the cause, not only the log and the usage report
+    process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
+    process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
     const one = serial(e => { console.error(e.message); tickFailed(b.db, e); }); // one tick at a time; ticks that keep throwing leave their reason as an alarm
     tickFinished(b.db); // the clock of the stalled-tick check starts with the engine
     attachOutbound(b.db); // the timed calls log each refused answer to this database (src/outbound.mjs)
