@@ -38,7 +38,7 @@ const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
 const UNREAD = 'proofwhy:unread:', LOOSE = 'proofwhy:loosen:', FIXED = 'proofwhy:fixed:';
 // A Clock proof that misses this many check-ins in a row and has never met its target is red: it would else wait for ever.
 export const NEVER_MET = 3;
-const BROKE = 'proofwhy:broke:';
+const BROKE = 'proofwhy:broke:', NOTYET = 'proofwhy:notyet:';
 // The characters of ticket text that go to the why step, over all its open tickets, so its output stays under the policy's outputCap (src/policy.mjs).
 export const TEXT_BUDGET = 24000, TEXT_EACH = 2000;
 
@@ -88,6 +88,8 @@ export function redOf(db, outcome, got) {
       if (state !== 'broke' || !freshBreak(db, outcome, l, before)) continue;
     }
     if (!state) continue;
+    // A never-met proof whose value is the one its last not-yet verdict read has nothing new for a paid session.
+    if (state === 'never met' && db.kv(NOTYET + lid(outcome, l)) === JSON.stringify(c.value)) continue;
     out.push({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, state,
       reason: state === 'unread' ? c.reason ?? 'the source could not be read' : state === 'broke' ? `the check-in gave ${values.at(-1).value} after an earlier one met the target`
         : state === 'missed' ? (spent(db, outcome, l) ? `the check-in gave ${c.value}, which misses the target, and its trigger ("proof met" of ${l.proof.trigger.line}) cannot come again`
@@ -209,6 +211,7 @@ export async function explainRed(db, run, ticket, outputs, adapters = {}, rules 
     if (after(r)) w.covered = took.get(w.covered) ?? null;
     if (w.pick !== 'unread') db.kvDelete(UNREAD + lid(id, l));
     const done = { line: l.line, pick: w.pick };
+    if (w.pick === 'not-yet' && r.state === 'never met') db.kv(NOTYET + lid(id, l), JSON.stringify(db.checkIns(id, l.line).at(-1)?.value ?? null));
     if (w.pick === 'not-yet') note(db, id, run, l, `Line ${l.line} is red (${r.reason}), and its proof check found it is not yet met: ${w.reason}. ${r.state === 'missed' ? 'Its trigger cannot come again, so it is checked again once a day until it is met.' : 'It waits for its next trigger.'}`);
     if (w.pick === 'work') { Object.assign(done, await fileWork(db, adapters, id, run, l, r, w.ticket, w.reason, w.covered, w.gap)); took.set(l.line, done.filed ?? done.linked ?? done.open); delete done.open; }
     if (w.pick === 'unread') {
