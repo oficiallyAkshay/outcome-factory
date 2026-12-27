@@ -11,6 +11,16 @@ export const IDLE_MS = REPLY_MS;
 const BOOT = `${process.pid}-${Date.now().toString(36)}`; // a message sent by another process, or before a restart, has no one sending it
 const sending = new Map(); // message id -> true while this process is replying to it
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
+// What a proposal carries for an act that takes it (the act's `takes`): the proposed text of an edit, or the proposed ticket to file.
+// Everything else a reply puts in an ACTION line is dropped.
+const TICKET_FIELDS = ['title', 'repo', 'body'];
+function carried(act, p) {
+  if (act?.takes === 'text') return typeof p.text === 'string' && p.text.trim() ? { text: clip(p.text, 2000) } : {};
+  if (act?.takes !== 'ticket' || !p.ticket || typeof p.ticket !== 'object' || Array.isArray(p.ticket)) return {};
+  const t = Object.fromEntries(TICKET_FIELDS.filter(k => typeof p.ticket[k] === 'string' && p.ticket[k].trim()).map(k => [k, clip(p.ticket[k], k === 'body' ? 4000 : 200)]));
+  const done = Array.isArray(p.ticket.done) ? p.ticket.done.filter(x => typeof x === 'string' && x.trim()).slice(0, 5).map(x => clip(x, 300)) : [];
+  return t.title ? { ticket: { ...t, ...(done.length ? { done } : {}) } } : {};
+}
 const nowOf = db => db.now?.() ?? Date.now();
 const MSG = (kind, id) => `chatmsg:${kind}:${id}:`;
 
@@ -145,12 +155,12 @@ async function reply(db, agent, c, id, mid, { signal, idleMs, log, emit }) {
     const whole = kept.trim();
     if (!whole) throw new Error('the agent sent no reply');
     if (isErrorText(whole)) throw new Error(`the agent sent an error: ${clip(whole, 200)}`);
-    const acts = proposed.filter(p => c.acts.some(a => a.id === p.id)).slice(0, 3).map(p => ({ id: p.id, ...(typeof p.why === 'string' && p.why ? { why: clip(p.why, 200) } : {}) }));
+    const acts = proposed.filter(p => c.acts.some(a => a.id === p.id)).slice(0, 3).map(p => ({ id: p.id, ...(typeof p.why === 'string' && p.why ? { why: clip(p.why, 200) } : {}), ...carried(c.acts.find(a => a.id === p.id), p) }));
     addRaw(db, kind, id, `${mid}:reply`, { from: 'agent', to: mid, text: clip(whole, CHAT_CHARS), ...(acts.length ? { actions: acts } : {}) });
     emit?.({ type: 'text-end', id: mid });
     for (const a of acts) {
       const act = c.acts.find(x => x.id === a.id);
-      emit?.({ type: 'tool-input-available', toolCallId: `${mid}:${a.id}`, toolName: a.id, input: { label: act.label, ...(a.why ? { why: a.why } : {}), needsReason: act.needsReason, quick: act.quick, by: 'owner' } });
+      emit?.({ type: 'tool-input-available', toolCallId: `${mid}:${a.id}`, toolName: a.id, input: { label: act.label, ...(a.why ? { why: a.why } : {}), ...carried(act, a), needsReason: act.needsReason, quick: act.quick, by: 'owner' } });
     }
     emit?.({ type: 'finish' });
   } catch (e) {

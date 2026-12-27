@@ -18,7 +18,7 @@
 //     each red proof; the engine acts on the pick (src/proof-why.mjs).
 // A paused work stream's proofs are still read, with no why step. A stream with 0 slots starts nothing: each due proof gets the check-in "skipped: stream paused". A check
 // takes no slot; past the limit of side jobs (sideJobs) it stays pending and starts when one ends.
-import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck } from './proof-schedule.mjs';
+import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck, askedCounted } from './proof-schedule.mjs';
 import { httpError } from './http-error.mjs';
 import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
@@ -51,7 +51,7 @@ const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) 
 // `started`, src/proof-schedule.mjs nextCheckOf): the same run keeps its time.
 export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, started: d.run === run && d.started ? d.started : db.now(), ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, started: d.run === run && d.started ? d.started : db.now(), ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}), ...(d.asked ? { asked: d.asked } : {}) }));
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -149,7 +149,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
   const due = outputs.due ?? proofsDue(db, ticket), now = db.now(), id = ticket.id, coded = due.coded ?? [];
   // A check the owner asked for (checkNow) stores manual check-ins: shown, never counted, no line closes and nothing is filed. Each is
   // made when it was read, never at the time of the evidence it read, so the fresh reading is its line's newest check-in.
-  const { quiet, extra = [], manual = false, live = null } = pending(db, id) ?? {};
+  const { quiet, extra = [], manual = false, live = null, asked: askedBy = null } = pending(db, id) ?? {};
   let got, refused = null;
   try { got = due.proofs.length ? readCheckIns(outputs.read, due.proofs, now) : new Map(); }
   catch (e) {
@@ -175,7 +175,7 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       // A line locked while the run read (src/proof-typed.mjs locksReads: a judged-text proof on a clock faster than a day, and a build
       // ticket filed under its line) takes no check-in. Every other proof takes its check-in whatever tickets are open.
       if (lockOn(db, id, l).locked) { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
-      else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}) }]);
+      else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}), ...(askedBy === 'owner' ? { by: 'owner' } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
@@ -215,8 +215,18 @@ export function manualEnded(db, d) {
   });
 }
 
+// A counted check made by code (checkNow with count): the reading is stored as a scheduled one is, with who asked, and the line is judged
+// at once: a good reading can meet the target, a bad one resets a held count. It moves no schedule and files nothing.
+async function counted(db, outcome, l, got, adapters) {
+  db.addCheckIns(outcome, l.line, [{ ...got, made: db.now(), by: 'owner' }]);
+  await proveLines(db, outcome);
+  const met = closeMet(db, outcome, null, { lines: [l.line] });
+  if (met.length) await tickMet(db, db.ticket(outcome), adapters);
+}
+
 const LOCKED = 'the line was locked while it was being read';
 const HELD = 'an open question watches this line: its proof waits for the answer';
+const askedToCount = (db, outcome, line) => askedCounted(db, outcome).includes(line);
 const reading = new WeakMap(); // the store → the lines (outcome and line) whose code read runs now
 
 // The owner's check of one proof now (POST /api/tickets/:id/lines/:line/check, owner 2026-12-22). Only an unmet, unlocked proof of an
@@ -227,7 +237,7 @@ const reading = new WeakMap(); // the store → the lines (outcome and line) who
 // 'queued' }. While the engine starts nothing (`paused`: the owner's pause, the capacity wait or the guard, with its reason) that
 // read is refused (409). A line an open owner question watches waits for his answer (409 held). A manual check-in never counts for
 // or against the target (src/db.mjs checkIns), moves no schedule and files nothing.
-export async function checkNow(db, outcome, l, { run, paused = false, sync = syncCheckouts, ctx } = {}) {
+export async function checkNow(db, outcome, l, { run, paused = false, sync = syncCheckouts, ctx, count = false, adapters = {} } = {}) {
   const t = db.ticket(outcome), no = (code, text) => { throw httpError(409, text, { code }); };
   if (!t || t.intent !== 'open' || t.stage === 'done') no('closed', 'the outcome is closed');
   if (!l.proof) no('no_proof', `line ${l.line} has no proof`);
@@ -236,6 +246,7 @@ export async function checkNow(db, outcome, l, { run, paused = false, sync = syn
   if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
   if (asked(db, outcome).has(l.line)) no('held', `an open question watches line ${l.line}: its proof waits for the answer`);
   if (pending(db, outcome)?.lines?.includes(l.line)) return { read: 'queued' };
+  if (count && askedToCount(db, outcome, l.line)) no('busy', `the proof of line ${l.line} is already asked to be read and counted`);
   const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target, items: l.proof.items };
   const busy = reading.get(db) ?? reading.set(db, new Set()).get(db), key = `${outcome}\n${l.line}`;
   if (byCode(p) && busy.has(key)) no('busy', `the proof of line ${l.line} is being read now`);
@@ -243,12 +254,13 @@ export async function checkNow(db, outcome, l, { run, paused = false, sync = syn
     busy.add(key);
     try {
       const got = await codeRead({ ...p, source: l.proof.source }, { run, sync, ctx });
-      db.addCheckIns(outcome, l.line, [{ ...got, made: db.now(), manual: true }]);
+      if (!count) db.addCheckIns(outcome, l.line, [{ ...got, made: db.now(), manual: true }]);
+      else await counted(db, outcome, l, got, adapters);
       return { read: 'code' };
     } finally { busy.delete(key); }
   }
   if (paused) no('engine_paused', `the engine is paused: ${paused}`);
-  askCheck(db, outcome, l.line);
+  askCheck(db, outcome, l.line, { count });
   db.wake();
   return { read: 'queued' };
 }

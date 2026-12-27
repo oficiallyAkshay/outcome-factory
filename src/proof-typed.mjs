@@ -415,7 +415,7 @@ export function typedView(l, now) {
   const counted = new Set(countedOf(l, l.samples ?? [])), s = l.live ?? l.mark;
   const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
-    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}),
+    .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}), ...(row.by === 'owner' ? { by: 'owner' } : {}),
       counts: !row.manual && counted.has(row) }));
   const source = sourceText(l.proof);
   const values = checkIns.filter(c => c.kind === 'value' && !c.manual && (c.source ?? source) === source && c.made <= now).sort((a, b) => a.made - b.made);
