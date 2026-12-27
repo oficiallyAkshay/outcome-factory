@@ -1,0 +1,1 @@
+Each Mac cell now installs a Pool Shark commit that holds the fix for text-only jobs, so a `--text-only` job on a Claude login runs with no tools and no way to act on the messages it reads (cell 5.4.9).
