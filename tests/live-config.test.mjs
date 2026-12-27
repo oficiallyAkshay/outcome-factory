@@ -99,6 +99,7 @@ function edits(work) {
   cpSync(join(work, 'tools.json'), join(work, 'tools2.json'));
   return {
     paused: () => true,
+    cards: () => ({ npm: true }),
     minFreeGb: () => 1,
     slots: () => 5,
     sideJobs: () => 4,
