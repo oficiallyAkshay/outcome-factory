@@ -3,6 +3,7 @@
 ```bash
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
+outcome-factory questions check presses [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
 ```
@@ -97,6 +98,29 @@ outcome-factory questions count --unneeded [--config <file>]
 | Pass not seen | 1 when the closing pass did not run in the last 10 minutes, or no question asked since the pass first ran stores a need. |
 
 The owner's classes are money, client data, brand, security, accounts, deletion, release and owner. With no open question and a working pass the number is 0.
+
+## Presses of Open page
+
+```bash
+outcome-factory questions check presses [--config <file>]
+```
+
+Each press of Open page has a start record and an end record (`POST /api/questions/:ticket/:round/press`, `POST /api/presses/:id/end`, [api](../api.md)). `questions check presses` prints one number: the newest presses in a row that loaded. The goal is a number that only grows.
+
+| Press | Effect |
+| --- | --- |
+| Loaded | Adds 1. |
+| Loaded, slower than 3 seconds | Adds nothing. One made while the page server was stopped counts when it took 10 seconds or less. |
+| Reason, true (the page was removed, the server did not start, the engine is stopping) | Adds nothing and resets nothing. |
+| Reason, false (the app showed a reason while the page is kept and the engine runs) | Resets to 0. |
+| Failed | Resets to 0. |
+| Start record with no end record after 15 seconds | Resets to 0. |
+
+It prints 0 until the records hold one loaded press made while the page server was stopped and one loaded planted press from each of the three places: the Needs page, the graph and the answer sheet. A press whose new tab shows another title or address than the recorded ones counts as failed. It exits with an error and no number when it cannot read the store. It changes nothing.
+
+## The planted press
+
+Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
 
 ## Chat opens
 

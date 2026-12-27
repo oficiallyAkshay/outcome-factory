@@ -44,6 +44,7 @@ const ALLOWED = {
   'src/meters.mjs': 'reads machine meters: ' + LOCAL,
   'src/open-stream.mjs': 'sets up a stream on the owner\'s order: no timer reaches it',
   'src/page-chrome.mjs': 'starts a local headless Chrome for one kept page and closes it: ' + LOCAL,
+  'src/page-planted-drive.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1 for the hourly planted press: ' + LOCAL,
   'src/page-source.mjs': 'reads a page\'s source from the local checkout: ' + LOCAL,
   'src/phone.mjs': 'asks the local Tailscale command on a 5 minute timer: ' + LOCAL + ' (the command talks to the daemon on this machine)',
   'src/preview.mjs': 'starts the preview server and the setup of a repository, on the owner\'s request from the API: ' + LOCAL + '; no timer starts one',

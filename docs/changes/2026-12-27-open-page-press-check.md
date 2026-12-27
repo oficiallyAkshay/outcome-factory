@@ -1,0 +1,1 @@
+An Open page press is now checked and recorded: the app asks the engine first, the engine starts a stopped page server and answers with the address or one plain reason, and `outcome-factory questions check presses` counts the presses that loaded.
