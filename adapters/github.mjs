@@ -1184,7 +1184,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // seconds after the merge (live, 2026-12-19: a pull request merged at 09:18:26, its commit read with none at 09:18:28), so a
     // commit whose first line names a pull request that merged as this very commit is no push either.
     // `directPaths` (the repository setting) names the paths a timed job may push straight to the base: a commit that changes only
-    // files under them is no stray push, unless it is one of `own`, the step's own commits.
+    // files under them is no stray push (so is one that changes no file), unless it is one of `own`, the step's own commits.
     async strayOnBase(from, to, { own = [] } = {}) {
       if (!to) return [from];
       const c = await compare(from, to);
@@ -1201,7 +1201,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await commitOf(sha).catch(() => null))?.files;
           unread = !files;
-          if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
+          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) return true;
