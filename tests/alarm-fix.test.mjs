@@ -297,3 +297,28 @@ test('a cause that returns after two finished fixes files one redesign ticket na
   assert.match(t.body, new RegExp(first)); assert.match(t.body, new RegExp(second));
   assert.equal(b.fixes().filter(x => !['closed', 'cancelled'].includes(x.intent)).length, 0);
 });
+
+test('a cause record with only a prior, and two closed fix tickets on the board, files one redesign naming both', async () => {
+  const b = board();
+  const old = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'closed', repo: 'engine' });
+  old('F1', 'Fix the recurring alarm stuck:merge'); old('F2', 'Fix the recurring alarm stuck:merge');
+  b.db.kv('alarmcause:stuck:merge', JSON.stringify({ ticket: 'F2', at: 1, done: 1, prior: 'F1' })); // the shape a live record has: no priors list
+  b.boot = b.at() + 10; b.tick(100);
+  for (let i = 0; i < 3; i++) raise(b);
+  const [id] = await b.run();
+  const t = b.db.ticket(id);
+  assert.match(t.title, /^Redesign at the cause of the recurring alarm stuck:merge$/);
+  assert.match(t.body, /F1/); assert.match(t.body, /F2/);
+});
+
+test('an open redesign ticket counts as an open fix ticket for unactedCount and the owner alerts', async () => {
+  const { messagesCount } = await import('../src/owner-alerts.mjs');
+  const b = board();
+  const mk = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'open', repo: 'engine' });
+  mk('R1', 'Redesign at the cause of the recurring alarm stuck:merge');
+  const base = unactedCount(b.db, { bootAt: 0 });
+  mk('D1', 'Fix the recurring alarm stuck:merge');
+  assert.equal(unactedCount(b.db, { bootAt: 0 }), base + 1, 'a redesign and a fix for one cause are two open tickets for it');
+  b.db.alarm({ key: 'x:1', ticket: 'W', text: 'x', cause: 'stuck:merge' });
+  assert.ok(messagesCount(b.db) >= 2, 'both forms count in the owner-alert count');
+});
