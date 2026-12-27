@@ -403,3 +403,11 @@ test('a merge GitHub refuses the same way at the same commit waits for GitHub, a
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.ok(w.calls.filter(c => c.step.id === 'land').length === 3, 'the agent is told with the reason once, then the run waits, not on every look');
 });
+
+test('a clean pull request whose mergeability GitHub has not settled waits for GitHub, and is not sent back again and again (landing-unfinished replay)', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ unknown: true }); }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.ok(w.calls.filter(c => c.step.id === 'land').length <= 2, 'the agent is told once, then the run waits for GitHub');
+});
