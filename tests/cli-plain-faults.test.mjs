@@ -103,6 +103,26 @@ test('webhooks, phone, schema, runbook, workflow, trial and goal with no argumen
   }
 });
 
+test('no help line is longer than 100 bytes, for help, --help, serve --help and an unknown command', () => {
+  for (const args of [['--help'], ['help'], ['serve', '--help'], ['stauts']]) {
+    const r = cli(...args);
+    const text = args[0] === 'stauts' ? r.stderr : r.stdout;
+    const longest = Math.max(...text.split('\n').map(l => Buffer.byteLength(l)));
+    assert.ok(longest <= 100, `${args.join(' ')}: longest line ${longest} bytes`);
+  }
+});
+
+test('serve --help shows only the serve usage, and slots --help lists every slots check option', () => {
+  assert.equal(cli('serve', '--help').stdout.trim(), 'outcome-factory serve [--port n]');
+  assert.match(cli('slots', '--help').stdout, /--unnamed/);
+  assert.match(cli('--help').stdout, /slots check .*--unnamed/);
+});
+
+test('an unknown command prints the help once', () => {
+  const r = cli('stauts');
+  assert.equal(r.stderr.split('\n').filter(l => l.startsWith('outcome-factory init ')).length, 1);
+});
+
 test('bad input to six commands ends in one plain line, exit 1, no stack trace', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-bad-'));
   try {

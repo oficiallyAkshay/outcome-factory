@@ -287,10 +287,52 @@ async function startFront({ on, db, token, web, port }) {
   } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
 }
 
-const USAGE = 'outcome-factory init [dir] [--repo <path>...] | goal "<text>" [--repo <name>] | file <plan file> [--json] | open-stream <name> [--stream id] [--github owner[/name]] [--dir d] [--slots n] [--public] | install <git url or folder> [--dir d] [--no-service] | doctor | serve [--port n] | tick | status [--github-limit wait|refused [--hours n] [--least n]] | burst stop|start | phone on|off|status [--https n] [--json] | restart <id> | report <id> | report missing|backfill [--since d] [--team T] | questions [--json] | questions count --duplicates|--retry [--terms]|--unneeded [--hours n] | releases check --shipped|--culprits [--repo <owner/name>] | slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>] | stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n] | stops --hours <n> --unsaved | faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early | proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits | proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats | service [install|start|stop|status|uninstall] | schema check <file...> [--schema id] | runbook check | instructions check | workflow plan <id> [--param k=v] | lanes | lane <id> <live|off> | memory [--json|--window|--overhead|--mark <label>] | trial check <change>|--unproved | trial run jobs|changes | start-checks [file] | learn | claude [status [--check]|login [--console]] [--json] | webhooks register | screen history <repo> | browser | files [empty|keep|shrink|growth] | update [--check] | version';
+// The one list of commands: each name has its usage forms, one per line. The help, each command's --help and every usage error read it.
+const FORMS = {
+  init: ['init [dir] [--repo <path>...]'],
+  goal: ['goal "<text>" [--repo <name>]'],
+  file: ['file <plan file> [--json]'],
+  'open-stream': ['open-stream <name> [--stream id] [--github owner[/name]]', '  [--dir d] [--slots n] [--public]'],
+  install: ['install <git url or folder> [--dir d] [--no-service]'],
+  doctor: ['doctor'],
+  serve: ['serve [--port n]'],
+  tick: ['tick'],
+  status: ['status [--github-limit wait|refused [--hours n] [--least n]]'],
+  burst: ['burst stop|start'],
+  phone: ['phone on|off|status [--https n] [--json]'],
+  restart: ['restart <id>'],
+  report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
+  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]'],
+  alarms: ['alarms check unacted|retries|messages'],
+  releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
+  slots: ['slots set <total|other-mac|railway> <n>', 'slots check --counts|--sheets|--unnamed|--old-marks|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
+  stops: ['stops --repeats|--no-cause|--moot-waits|--old-waits [--hours n]', 'stops --hours <n> --unsaved'],
+  faults: ['faults --hours <n> --untyped|--unknown', 'faults --reports', 'faults --closed-early'],
+  proof: ['proof audit [--judged-numbers [--list] | --no-evidence [--list]', '  | --standard [--count]]', 'proof convert [--apply]', 'proof shape [--fix]', 'proof scenarios', 'proof waits', 'proof agent-reads --hours <n> --typed|--unchanged|--unread-repeats'],
+  service: ['service [install|start|stop|status|uninstall]'],
+  schema: ['schema check <file...> [--schema id]'],
+  runbook: ['runbook check'],
+  instructions: ['instructions check'],
+  workflow: ['workflow plan <id> [--param k=v]'],
+  lanes: ['lanes'],
+  lane: ['lane <id> <live|off>'],
+  memory: ['memory [--json|--window|--overhead|--mark <label>]'],
+  trial: ['trial check <change>|--unproved', 'trial run jobs|changes'],
+  'start-checks': ['start-checks [file]'],
+  learn: ['learn'],
+  claude: ['claude [status [--check]|login [--console]] [--json]'],
+  webhooks: ['webhooks register'],
+  screen: ['screen history <repo>'],
+  browser: ['browser'],
+  files: ['files [empty|keep|shrink|growth]'],
+  update: ['update [--check]'],
+  version: ['version'],
+};
+const usageOf = names => names.flatMap(n => FORMS[n] ?? []).map(l => l.startsWith('  ') ? `                ${l.trim()}` : `outcome-factory ${l}`).join('\n');
+const USAGE = usageOf(Object.keys(FORMS));
 const usageError = (text) => { console.error(text); process.exitCode = 1; };
 const commands = {
-  help() { console.log(USAGE); },
+  help() { console.log(Object.hasOwn(FORMS, rest[0]) ? usageOf([rest[0]]) : USAGE); },
   async init([dir = '.']) {
     const target = resolve(dir);
     if (existsSync(join(target, 'outcome-factory.json'))) return console.log(`config exists in ${target}`);
@@ -374,7 +416,7 @@ const commands = {
     process.exitCode = r.ok && d.ok ? 0 : 1;
   },
   async webhooks([sub]) {
-    if (sub !== 'register') return usageError(USAGE);
+    if (sub !== 'register') return usageError(usageOf([cmd]));
     const cfg = loadConfig(o.config);
     const { adapters, kernel } = await buildEngine(cfg);
     const db = open(cfg.db);
@@ -391,7 +433,7 @@ const commands = {
       process.exitCode = code;
       return;
     }
-    if (sub !== 'status') return commands.help();
+    if (sub !== 'status') return usageError(usageOf([cmd]));
     // The model of the agent's config, when there is one: the check asks with it, as the engine's runs do.
     let model = null;
     try { const a = loadConfig(o.config).adapters.agent ?? {}; model = a.models?.plan ?? a.model ?? null; } catch {}
@@ -831,20 +873,20 @@ const commands = {
       } catch (e) { console.error(e.message); process.exit(1); }
       return;
     }
-    if (sub !== 'check' || (!change && !o.unproved)) return usageError(USAGE);
+    if (sub !== 'check' || (!change && !o.unproved)) return usageError(usageOf([cmd]));
     const cfg = loadConfig(o.config);
     const g = trialGuard({ file: trialFile(cfg.db), root });
     try { console.log(String(o.unproved ? g.unproved() : g.check(change))); } catch (e) { console.error(e.message); process.exit(1); }
   },
   async runbook([sub]) {
-    if (sub !== 'check') return usageError(USAGE);
+    if (sub !== 'check') return usageError(usageOf([cmd]));
     const cfg = loadConfig(o.config);
     const problems = checkConfig(cfg, await allSteps(cfg, {}));
     if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
     console.log(`runbooks ok: ${Object.keys(cfg.runbooks).length} runbooks, ${Object.keys(cfg.workflows).length} workflows`);
   },
   workflow([sub, id]) {
-    if (sub !== 'plan' || !id) return usageError(USAGE);
+    if (sub !== 'plan' || !id) return usageError(usageOf([cmd]));
     const cfg = loadConfig(o.config);
     const params = Object.fromEntries((o.param ?? []).map(kv => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
     const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
@@ -990,7 +1032,7 @@ const commands = {
     // `--hours <n>` alone prints the table of stops (src/stops-cold.mjs).
     const flagged = o.repeats || o.unsaved || o['no-cause'] || o.canceled || o['moot-waits'] || o['old-waits'] || o.cold;
     const table = o.hours !== undefined && !flagged;
-    if (!(flagged || table) || !(hours > 0)) return usageError('usage: stops --repeats|--unsaved|--no-cause|--canceled|--moot-waits|--old-waits|--cold [--hours <n>]  (--hours <n> alone prints the table)');
+    if (!(flagged || table) || !(hours > 0)) return usageError(usageOf(['stops']));
     let db;
     try {
       const cfg = loadConfig(o.config);
@@ -1024,7 +1066,7 @@ const commands = {
     }
     if (sub === 'agent-reads') {
       const hours = Number(o.hours), flag = [['typed', typedCount], ['unchanged', unchangedCount], ['unread-repeats', unreadRepeatsCount]].find(([k]) => o[k]);
-      if (!flag || !(hours > 0)) return usageError('usage: proof agent-reads --hours <n> --typed | --unchanged | --unread-repeats');
+      if (!flag || !(hours > 0)) return usageError(usageOf(['proof']));
       const db = open(loadConfig(o.config).db);
       try { console.log(flag[1](db, hours)); } finally { db.close(); }
       return;
@@ -1042,7 +1084,7 @@ const commands = {
       try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }
-    if (sub !== 'audit') return usageError('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
+    if (sub !== 'audit') return usageError(usageOf(['proof']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     if (o.standard) { try { const r = standardRows(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.count ? r.length : standardLines(r).join('\n')); } finally { db.close(); } return; }
     if (o['no-evidence']) { try { const r = noEvidence(db, { parentJob: cfg.adapters?.tracker?.parentJob }); console.log(o.list ? r.rows.map(x => `${x.outcome}\tline ${x.line}${x.hold ? '\thold' : ''}`).join('\n') : r.total); } finally { db.close(); } return; }
@@ -1056,7 +1098,7 @@ const commands = {
     if (o['closed-early']) { const cfg = loadConfig(o.config), db = open(cfg.db); try { { const list = closedEarlyList(db, { policy: cfg.policy }); for (const x of list) console.log(`${x.id} ${x.reason}${x.waiting ? ` (${x.waiting} waits)` : ''}`); return console.log(list.length); } } finally { db.close(); } }
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (o.reports) { const cfg = loadConfig(o.config), db = open(cfg.db); try { console.log(reportsLines(db).join('\n')); } finally { db.close(); } return; }
-    if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError('usage: faults --hours <n> --untyped|--unknown | faults --reports | faults --closed-early');
+    if (!(o.untyped || o.unknown) || !(hours > 0)) return usageError(usageOf(['faults']));
     const cfg = loadConfig(o.config), db = open(cfg.db);
     try { console.log(o.unknown ? unknownCount(db, hours, { tries: cfg.policy?.unknownTries }) : untypedCount(db, hours)); } finally { db.close(); }
   },
@@ -1073,7 +1115,7 @@ const commands = {
   },
   // The phone address (src/phone.mjs): the engine's page on the owner's private Tailscale network. Never Funnel.
   async phone([sub]) {
-    if (!['on', 'off', 'status'].includes(sub)) return usageError(USAGE);
+    if (!['on', 'off', 'status'].includes(sub)) return usageError(usageOf([cmd]));
     const cfg = loadConfig(o.config), args = { run: phone.tailscale(), file: o.config, enginePort: cfg.port };
     const https = o.https == null ? undefined : Number(o.https);
     if (https !== undefined && !Number.isInteger(https)) { console.error('--https takes a port number'); process.exitCode = 1; return; }
@@ -1125,7 +1167,7 @@ const commands = {
     }
     if (sub === 'check' && o['old-marks']) { const cfg = loadConfig(o.config), far = cfg.adapters?.agent?.remoteSlots, db = open(cfg.db); try { console.log(checkOldMarks(db, { settings: { railwayOnly: far?.railwayOnly ?? [], runbooks: cfg.runbooks, repoNeeds: Object.fromEntries(Object.entries(cfg.adapters?.repos ?? {}).filter(([, x]) => x?.needs?.length).map(([k, x]) => [k, x.needs])) } })); } finally { db.close(); } return; } // src/old-marks.mjs
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
-    if (sub !== 'check' || !o.counts) return usageError('usage: slots set <total|other-mac|railway> <n> | slots check --counts | slots check --sheets | slots check --unnamed | slots check --old-marks | slots check --unexplained | slots why | slots holds [--json] [--release <text>]');
+    if (sub !== 'check' || !o.counts) return usageError(usageOf(['slots']));
     let used = null;
     try { const engine = await running(); if (engine) { const r = await fetch(`${engine.url}/api/config/slots`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} }); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
     const db = open(loadConfig(o.config).db);
