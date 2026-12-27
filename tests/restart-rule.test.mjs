@@ -8,11 +8,11 @@ import { local } from '../adapters/tracker/local.mjs';
 import { holdReason } from '../src/router.mjs';
 import { restartCheck, recordStop, noteClears, CLEARED, DROPPED } from '../src/restart-gate.mjs';
 
-function factory({ slots = 1 } = {}) {
+function factory({ slots = 1, rules } = {}) {
   const db = open(':memory:');
   const adapters = { tracker: local({ db }), agent: { run: () => new Promise(() => {}) } };
   const { code, waits } = builtins(adapters);
-  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12 });
+  const ctl = createController(db, { lanes: [{ id: 'rest', catchAll: true, slots }], slots, runbooks: { build: { id: 'build', steps: [{ id: 'work', kind: 'agent', index: '/build.md' }] } }, code, waits, adapters, minFreeGb: 0, disk: () => 1e12, ...(rules ? { rules } : {}) });
   return { db, ctl };
 }
 const put = (db, id, more = {}, by) => db.upsertTicket({ id, source: 'local', title: id, job: 'build', intent: 'open', blockers: [], ...more }, by && { by });
@@ -367,4 +367,20 @@ test('the start of a heat-stopped ticket is refused on the hot machine and allow
   assert.equal(at('local'), false, 'not placed on the hot machine again');
   assert.equal(at('remote'), true);
   assert.equal(at('burst'), true);
+});
+
+test('a refused start with a place to file writes its fault record first, so the fix is filed and no fault-record alarm is raised', async () => {
+  const rules = { filing: { alarms: { under: 'FIXES', repo: 'engine' } } };
+  const { db, ctl } = factory({ rules });
+  put(db, 'FIXES', { job: 'review' });
+  put(db, 'C', { intent: 'closed' });
+  put(db, 'W');
+  await ctl.tick();
+  const first = open1(db);
+  withdraw(db, first, 'waits', ['C']);
+  for (let i = 0; i < 4; i++) await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'fault-record').length, 0, 'no fault-record alarm');
+  const rec = db.keyed(`fault:${first.id}:start:`).filter(e => e.kind === 'fault');
+  assert.equal(rec.length, 1, 'one record for the refused start');
+  assert.equal(rec[0].body.code, 'restart-unchanged');
 });

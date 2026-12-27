@@ -89,6 +89,7 @@ for (const [name, pull, says] of [
   ['red', { checks: { failing: ['gate'], pending: [], cancelled: [] } }, /adds two.*expected 4, got 5/s],
   ['in conflict', { conflicting: true }, /conflicts with main/],
   ['green and not merged', {}, /it is not merged/],
+  ['green with a required check that never started', { checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }, /never started: gate.*Close the pull request and open it again/s],
   ['with running checks', { checks: { failing: [], pending: ['gate'], cancelled: [] } }, /checks still run: gate/],
 ]) test(`an old run that waits for its merge with its pull request ${name} reaches its agent at the next look, by itself`, async () => {
   const w = world({ turns: [merges(42)], prs: { 42: PR(pull) } }), { db } = w;
