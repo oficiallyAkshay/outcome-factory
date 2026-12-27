@@ -8,7 +8,7 @@ import { chmodSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync 
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
-import { appActions, asks, benchmarks, chromePath, check, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
+import { amberMarks, appActions, asks, benchmarks, cardFaults, chromePath, check, MAX_WORDS, page, render, sourceFaults, WIDTHS } from '../scripts/note-check.mjs';
 import { buildRelease, REWRITES } from '../scripts/release-notes.mjs';
 
 // CI runners carry Chrome; a machine without it skips the page checks, never in CI.
@@ -24,6 +24,18 @@ const svg = ({ extra = '', size = 14 } = {}) => `<svg xmlns="http://www.w3.org/2
 const note = (title, over = {}) => ({ title, sentence: 'Pick a theme for the app from Settings.', svg: svg(), steps: [{ target: '.st-nav', text: 'Open Settings.', until: 'click' }], ...over });
 
 const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+// The shape of a picture the guide refuses: a side drawer drawn as a mock (every label a word), two amber marks (the border of
+// the Amount box and the Save button), and text wider than the pill and the button it sits in. Made-up labels; the faults are the same.
+const mock = ({ words = true, amber2 = true, wide = true } = {}) => svg({ extra: [
+  '<rect x="340" y="30" width="280" height="320" rx="10" fill="#141516" stroke="#34343A"/>',
+  ...(words ? ['Goal', 'Time', 'Below', 'Hold for', 'Pass', 'Earliest met', 'Amount', 'Notes'] : []).map((w, i) =>
+    `<text x="358" y="${58 + i * 22}" font-size="15" fill="#A4A9B2">${w}</text>`),
+  `<rect x="460" y="190" width="150" height="24" rx="5" fill="#18191b" stroke="${words ? '#E0A458' : '#34343A'}"/>`,
+  `<rect x="358" y="236" width="80" height="26" rx="13" fill="#2a2c31"/><text x="368" y="254" font-size="15" fill="#F7F8F8">${wide ? 'held for seven days' : 'held 7 d'}</text>`,
+  amber2 ? '<rect x="520" y="300" width="96" height="30" rx="6" fill="#E0A458"/><text x="528" y="320" font-size="15" fill="#0D1117">Save changes</text>'
+    : '<rect x="520" y="300" width="96" height="30" rx="6" fill="#33363c"/><text x="548" y="320" font-size="15" fill="#F7F8F8">Save</text>',
+  ...(words ? ['Rows', 'Edit', 'Proof', 'Check', 'Soon', 'Later'].map((w, i) => `<text x="${470 + (i % 3) * 50}" y="${240 + Math.floor(i / 3) * 22}" font-size="15" fill="#A4A9B2">${w}</text>`) : []),
+].join('\n') });
 const NOTES = [
   note('Clean note'),
   note('Raster note', { svg: svg({ extra: `<image x="150" y="200" width="200" height="100" href="data:image/png;base64,${PNG.toString('base64')}"/>` }) }),
@@ -38,6 +50,8 @@ const NOTES = [
   note('Drag no until note', { steps: [{ target: '.oc-card', text: 'Drag a card.' }] }),
   note('Drag until note', { steps: [{ target: '.oc-card', text: 'Drag a card.', until: '[data-did~="card-move"]' }] }),
   note('Part until note', { steps: [{ target: '.oc-card', text: 'Open any outcome.', until: '.gside' }, { target: '.tbtn.gsign', text: 'Pick Stop sign.', until: 'click' }] }),
+  note('Mock drawer note', { svg: mock() }),
+  note('Skeleton drawer note', { svg: mock({ words: false, amber2: false, wide: false }) }),
   note('Next check note', { steps: [{ target: '.oc-row[data-line]', text: 'Hover a line with a fingerprint.', until: '[data-did~="line-card"]' }, { target: '.lc-nx', text: 'Its next check shows here.' }] }),
 ];
 // The notes are checked on first use, not in a before hook: a browser that never starts fails the tests that read the
@@ -250,4 +264,32 @@ test('the controls page lists the Home pause bar, so a Home step can mark it', (
 
 test('a step can mark the proof card\'s next-check part', { skip }, async () => {
   assert.deepEqual(await of('Next check note'), []);
+});
+
+// The three faults the guide's checks add (the Edit proof picture of 0.168.0 broke all three and passed the check).
+test('a picture of words, two amber marks and text wider than its shape fails each of the three, naming the text', { skip }, async () => {
+  const f = await of('Mock drawer note');
+  assert.ok(f.some(x => /"held for seven days" runs past the edge of the rect it sits in/.test(x)), f.join('\n'));
+  assert.ok(f.some(x => /"Save changes" runs past the edge of the rect it sits in/.test(x)), f.join('\n'));
+  assert.ok(f.some(x => /^Mock drawer note: the picture has 3 amber marks \(rect; rect; \"Save changes\"\)/.test(x) || /amber marks/.test(x)), f.join('\n'));
+  assert.ok(f.some(x => new RegExp(`draws \\d+ words as text: keep ${MAX_WORDS} at most`).test(x)), f.join('\n'));
+});
+
+test('the same drawer as a skeleton, with one amber mark and text inside its shapes, passes', { skip }, async () => {
+  assert.deepEqual(await of('Skeleton drawer note'), []);
+});
+
+test('amber pieces that touch are one mark and a piece far off is another', () => {
+  const p = (x0, x1, what) => ({ x0, x1, y0: 0, y1: 10, what });
+  assert.deepEqual(amberMarks([p(0, 50, 'a'), p(80, 120, 'b'), p(150, 190, 'c')]).length, 1, 'chained within the gap');
+  assert.equal(amberMarks([p(0, 50, 'a'), p(300, 350, 'b')]).length, 2);
+  assert.equal(amberMarks([]).length, 0);
+  assert.deepEqual(cardFaults({ amber: [p(0, 50, 'a')], words: MAX_WORDS, textPx: 12, room: { left: 20, top: 20, right: 20, bottom: 20 }, cut: [] }, 1000), []);
+});
+
+test('text past the picture edge fails on a side that does not bleed, and passes on one that does', { skip }, async () => {
+  const wide = x => svg({ extra: `<text x="${x}" y="300" font-size="14" fill="#F7F8F8">A very long label that runs off</text>` });
+  const out = await check([note('Off the edge', { svg: wide(540) }), note('Inside', { svg: wide(200) })], { benchmarks: [] });
+  assert.ok(out.some(f => /^Off the edge: "A very long label that runs off" runs past the edge of the picture/.test(f)), out.join('\n'));
+  assert.deepEqual(out.filter(f => f.startsWith('Inside:')), []);
 });
