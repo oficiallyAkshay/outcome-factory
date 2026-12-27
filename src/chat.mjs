@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import { doneWhenDetail } from './stage.mjs';
 import { historyOf } from './planner.mjs';
 import { LINE_WORDS } from './filing-check.mjs';
+import { replyJson } from '../adapters/agent/result.mjs';
 
 export const CHAT_TOOLS = ['fileTicket', 'fileOutcome'];
 const MAX = { reply: 2000, title: 120, body: 2000, line: 300, lines: 5, children: 6, items: 40 };
@@ -99,7 +100,7 @@ export async function chat(agent, db, { outcome, messages = [] }, { filing = {},
   let out;
   try {
     const reply = String((await agent.complete(chatPrompt(chatContext(db, outcome), historyOf(messages), filing.repos), { signal })) ?? '');
-    out = cleanChat(JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)));
+    out = cleanChat(replyJson(reply, 'chat'));
   } catch (e) {
     return [{ type: 'error', errorText: e instanceof SyntaxError ? 'the agent answered in a form that could not be read' : `the agent failed: ${String(e.message ?? e).slice(0, 200)}` }];
   }

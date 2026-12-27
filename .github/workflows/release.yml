@@ -55,7 +55,8 @@ jobs:
           npm version "$ver" --no-git-tag-version --allow-same-version >/dev/null # the package carries its release version
           printf '{"repo":"%s"}\n' "$GITHUB_REPOSITORY" > release.json # tells the installed engine where its updates come from
           npm pack
-          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" # release-notes.md, notes.json, held.json, notes-assets/
+          notes_rc=0
+          node scripts/release-notes.mjs --repo "$GITHUB_REPOSITORY" --version "$ver" "${tagv[@]}" || notes_rc=$? # release-notes.md, notes.json, held.json, notes-assets/; a refused Linear key fails the step after the release is made
           # The Mac app has its own release (tag "app"). App builds that read releases/latest/download/... still find it,
           # and so does the README download link: carry the files over.
           shopt -s nullglob; mkdir -p mac
@@ -74,3 +75,4 @@ jobs:
             rm -rf mac-new && mkdir mac-new && gh release download app --pattern 'OutcomeFactory.*' --dir mac-new
             gh release upload "$v" mac-new/OutcomeFactory.dmg --clobber && gh release upload "$v" mac-new/OutcomeFactory.json --clobber # the disk image before the feed
           fi
+          exit "$notes_rc"
