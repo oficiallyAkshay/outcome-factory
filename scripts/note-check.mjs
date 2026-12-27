@@ -253,7 +253,11 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
     p.stderr.on('data', d => { err += d; const m = /DevTools listening on (ws:\/\/\S+)/.exec(err); if (m) { clearTimeout(t); ok(m[1]); } });
     p.on('exit', c => { clearTimeout(t); fail(new Error(`Chrome exited ${c}: ${err.slice(-300)}`)); });
   });
-  const stop = async p => { if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); }); };
+  // The exit comes before the error pipe closes, and a Chrome child can hold the pipe longer: close our end, so no handle outlives render.
+  const stop = async p => {
+    if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); });
+    p.stderr.destroy();
+  };
   try {
     let browser;
     try { browser = await start(); } catch { await stop(proc); browser = await start(); }
