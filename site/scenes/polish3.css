@@ -263,3 +263,10 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .v3demo .story .oover { right: 0; }
   :root .v3demo .story .onode, :root .v3demo .story .onode .gn.ocn { max-width: calc(100% - 2 * var(--s3)); width: calc(100% - 2 * var(--s3)) !important; margin-inline: auto; box-sizing: border-box; }
 }
+
+/* At phone width the New outcome panel fills the window less the edge (the side list it made room for is hidden), and sits above the goal cards so Start takes the tap. */
+@media (max-width: 480px) {
+  :root .v3demo .story .stage .composer { z-index: 20; left: 50%; width: calc(100% - 24px); }
+  :root .v3demo .story .stage .composer .nw { width: 100%; height: auto; }
+  :root .v3demo .story .stage .composer .nw-col { padding: 16px 12px; max-width: 100%; }
+}

@@ -471,6 +471,17 @@ test('auditWhole: the review step of an audit ticket owes no skill and no parts 
   assert.deepEqual(await entry('auditWhole')(m.c), GO);
 });
 
+test('auditWhole: the step that only lands an audit ticket\'s work owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done', result: 'merged' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.step = { ...m.c.step, id: 'land', when: 'github.unlanded', session: 'make' };
+  m.c.outputs = {};
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+  m.c.step = { ...m.c.step, when: undefined };
+  assert.match((await entry('auditWhole')(m.c)).back.text, /copy of the skill/);
+});
+
 test('auditWhole: a build ticket whose title says its audit findings are fixed owes no skill and no parts (repeated-shape fault)', async () => {
   const m = mk({ out: { status: 'done' } });
   m.c.runbook = { id: 'build', steps: [m.c.step] };

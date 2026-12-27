@@ -40,7 +40,7 @@ test('each typed event wakes its proof, and only after it arrives', async () => 
     ['pr-merged', db => db.addEvent({ key: 'k', source: 'github', type: 'pr.merged', ticket: 'G-1' })],
     ['ci-finished', db => db.addEvent({ key: 'k', source: 'github', type: 'check.finished', ticket: 'G' })],
     ['release-published', db => db.addEvent(release)],
-    ['run-ended', db => { db.startRun({ id: 'G-1#1', ticket: 'G-1', job: 'build' }); db.moveRun('G-1#1', ['running'], 'done'); }],
+    ['run-ended', db => { db.setIntent('G-1', 'open'); db.startRun({ id: 'G-1#1', ticket: 'G-1', job: 'build' }); db.moveRun('G-1#1', ['running'], 'done'); db.setIntent('G-1', 'closed'); }],
     ['report-landed', db => db.addEvent({ key: 'k', source: 'engine', type: 'report.landed', ticket: 'G' })],
   ];
   for (const [event, arrive] of cases) {
