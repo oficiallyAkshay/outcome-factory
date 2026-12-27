@@ -256,7 +256,7 @@ export async function render(html, steps, { chrome = chromePath(), widths = WIDT
   // The exit comes before the error pipe closes, and a Chrome child can hold the pipe longer: close our end, so no handle outlives render.
   const stop = async p => {
     if (p.exitCode === null) await new Promise(r => { p.once('exit', r); p.kill(); setTimeout(r, 5000).unref(); });
-    p.stderr.destroy();
+    if (!p.stderr.destroyed) await new Promise(r => { p.stderr.once('close', r); p.stderr.destroy(); setTimeout(r, 2000).unref(); });
   };
   try {
     let browser;
