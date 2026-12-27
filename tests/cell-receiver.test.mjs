@@ -533,13 +533,18 @@ test('output is capped; key shapes are masked; the pool settings name one login 
 });
 
 test('a receiver that steps aside frees its port and keeps its job, and the next one answers for that job through it', async t => {
-	const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-aside-'));
-	t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
+	// A Unix socket path holds at most 104 bytes on macOS, and its temp folder is long: keep this folder short.
+	// Use the run's own temp folder when it is short (so the leak check sees any leftover); else /tmp.
+	const root = os.tmpdir().length <= 40 || !fs.existsSync('/tmp') ? os.tmpdir() : '/tmp';
+	const shared = fs.mkdtempSync(path.join(root, 'ca-'));
+	t.after(() => fs.rmSync(shared, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
 	const retiring = path.join(shared, 'retiring');
 	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
 	const id = 'aaaaaaaaaaaa';
 	const first = await old.run('sleep', { repo: 'app', branch: 'of/x', jobId: id });
 	assert.equal(first.status, 202, JSON.stringify(first.json));
+	const realClose = old.service.server.close.bind(old.service.server);
+	old.service.server.close = cb => { setTimeout(() => realClose(cb), 150); return old.service.server; }; // a slow machine frees the port late
 	const ending = old.service.retire();
 	assert.ok(ending.freed instanceof Promise, 'retire says when the port is free');
 	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it
