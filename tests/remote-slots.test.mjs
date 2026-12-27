@@ -436,6 +436,33 @@ test('a step longer than the other machine allows runs here in the run worktree;
   } finally { rig.done(); }
 });
 
+// Live, 2026-12-27: the checks of a pull request passed, the engine made its branch one commit (adapters/github.mjs oneCommit), and the next
+// step pushed the old commits of the worktree back over it. Every check ran again, passed, and the same happened again, without end.
+test('the one commit the engine made of a branch stays: the next step takes it and never pushes the old commits back', async () => {
+  for (const main of ['same main', 'newer main']) {
+    const w = world(), rig = agentRig(w, 'ok');
+    try {
+      const { branch } = await rig.go();
+      const dir = rig.agent.dir({ run: 'T-1#1' }), ref = `refs/heads/${branch}`;
+      const old = sh(w.origin, 'rev-parse', ref).trim();
+      if (main === 'newer main') {
+        writeFileSync(join(w.repo, 'later.txt'), 'later\n');
+        sh(w.repo, 'add', '.'); sh(w.repo, 'commit', '-q', '-m', 'main moves on'); sh(w.repo, 'push', '-q', 'origin', 'HEAD:main');
+      }
+      sh(w.repo, 'fetch', '-q', 'origin');
+      const tree = sh(w.repo, 'merge-tree', '--write-tree', old, 'origin/main').split('\n')[0].trim();
+      const env = { ...process.env, GIT_COMMITTER_DATE: `${Math.floor(Date.now() / 1000) + 60} +0000` };
+      const one = execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', 'commit-tree', tree, '-p', 'origin/main', '-m', 'one commit'], { cwd: w.repo, encoding: 'utf8', env }).trim();
+      sh(w.repo, 'push', '-q', '--force', 'origin', `${one}:${ref}`);
+      assert.equal(sh(dir, 'rev-parse', 'HEAD').trim(), old, `${main}: the worktree still holds the old commits`);
+      await rig.agent.run({ db: rig.db, run: 'T-1#1', step: { id: 's2' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+      const now = sh(w.origin, 'log', '--format=%H', ref).split('\n');
+      assert.ok(now.includes(one), `${main}: the one commit is still on the branch`);
+      assert.ok(!now.includes(old), `${main}: no old commit came back`);
+    } finally { rig.done(); }
+  }
+});
+
 // Replays a run record: an earlier run left the ticket branch on the remote, cut from an older main, and the new run's worktree
 // started again from fresh main. The two histories parted, and the step broke 4 times with "have parted; nothing is merged".
 test('a ticket branch an earlier run left on the remote, parted from the fresh worktree, no longer stops the step', async () => {

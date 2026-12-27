@@ -902,6 +902,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async openPrs(prefix) {
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref }));
     },
+    // Each open pull request of the engine's branches with its title and body, for src/pull-words.mjs.
+    async openPrTexts(prefix) {
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, title: p.title ?? '', body: p.body ?? '' }));
+    },
+    async editPr(number, { title, body }) { await put('pr.edit', `edit:${number}:${title.length}:${body.length}`, () => gh('pr', 'edit', String(number), '--title', title, '--body', body)); },
     // The same list with the time each pull request was opened (ms), for src/stale-prs.mjs.
     async openPrsAged(prefix) {
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));

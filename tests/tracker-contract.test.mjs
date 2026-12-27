@@ -61,7 +61,7 @@ function fakeLinear() {
     if (/workflowStates/.test(q)) return { workflowStates: { nodes: STATES } };
     if (/viewer/.test(q)) return { viewer: { id: 'me' } };
     if (/issues\(/.test(q)) {
-      const since = v.filter.updatedAt?.gte;
+      const since = (v.filter.or?.[0] ?? v.filter).updatedAt?.gte;
       return { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: issues.filter(i => !since || i.updatedAt >= since).map(node) } };
     }
     if (/AttachmentFilter/.test(q)) return { attachments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] } }; // links changed since: none here

@@ -5,7 +5,7 @@ import { inputsOf, ENGINE_OPENED } from './inputs.mjs';
 import { DatabaseSync, StatementSync } from 'node:sqlite';
 import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
-import { setPriority } from 'node:os';
+import { setPriority, tmpdir } from 'node:os';
 import { mkdirSync, existsSync, readFileSync, writeFileSync, appendFileSync, statSync, openSync, readSync, closeSync, watch, readdirSync, rmSync, renameSync, copyFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -464,20 +464,31 @@ const said = { lost: [] }, told = e => ({ message: e.message, code: e.code, errc
   said.file = check(file);
   console.log(JSON.stringify(said));
 })();`;
+// The child writes to two files, not to pipes: with no free file handle node leaves its two pipes open for good when the start
+// fails, and they keep the caller alive. Opening the files first makes a lack of handles a plain error here.
+let checks = 0;
 function inChild(args, what, { timeout, onChild = null, onExit = null }) {
   return new Promise((ok, no) => {
-    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...args], { stdio: ['ignore', 'pipe', 'pipe'], timeout, killSignal: 'SIGKILL' });
-    // First of all: with no free file handle the child has no pid, no stdout and no stderr, only this event.
-    child.on('error', e => { process.off('exit', end); no(Object.assign(new Error(`${what} could not start: ${e.message}`), { code: e.code, syscall: e.syscall })); });
+    const stem = join(tmpdir(), `damage-${process.pid}-${++checks}-${Date.now()}`), files = [`${stem}.out`, `${stem}.err`];
+    let fds = [];
+    const clean = () => { fds.forEach(fd => { try { closeSync(fd); } catch { /* shut already */ } }); fds = []; files.forEach(f => rmSync(f, { force: true })); };
+    let child;
+    try {
+      fds = files.map(f => openSync(f, 'wx'));
+      child = spawn(process.execPath, ['--no-warnings', '-e', CHILD, String(process.pid), String(timeout), ...args], { stdio: ['ignore', fds[0], fds[1]], timeout, killSignal: 'SIGKILL' });
+    } catch (e) { clean(); return no(Object.assign(new Error(`${what} could not start: ${e.message}`), { code: e.code, syscall: e.syscall })); }
+    // First of all: with no free file handle the child has no pid, only this event.
+    child.on('error', e => { process.off('exit', end); clean(); no(Object.assign(new Error(`${what} could not start: ${e.message}`), { code: e.code, syscall: e.syscall })); });
     try { setPriority(child.pid, 19); } catch { /* the child runs at the normal priority */ }
     const end = () => { child.kill('SIGKILL'); onExit?.(); }; // a caller that exits takes the child, and its half file, with it
     process.once('exit', end);
+    fds.forEach(fd => closeSync(fd)); fds = []; // the child holds its own copies
     onChild?.(child);
-    let out = '', err = '';
-    child.stdout?.on('data', d => { out += d; });
-    child.stderr?.on('data', d => { err += d; });
     child.on('close', (code, signal) => {
       process.off('exit', end);
+      const read = f => { try { return readFileSync(f, 'utf8'); } catch { return ''; } };
+      const out = read(files[0]), err = read(files[1]);
+      clean();
       if (code === 0 && out.trim()) return ok(JSON.parse(out));
       no(new Error(`${what} did not end (${signal ?? `exit ${code}`}${err ? `: ${err.trim().split('\n').find(l => /Error\b/.test(l)) ?? ''}` : ''})`));
     });
@@ -2023,6 +2034,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const { putBlob, recordInputs } = h;
       h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
       h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
+      // The raw database is the engine's and the command line's, never a job's: a job that reaches for it gets a named fault, not "undefined".
+      Object.defineProperty(h, 'raw', { get() { throw Object.assign(new Error('a job holds no raw database: it reads and writes through the methods of its own handle'), { faultCause: 'job-raw-database' }); } });
       for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink', 'shrinkQuiet']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });

@@ -42,6 +42,7 @@ export const RAISED = {
   'stuck': 'The ticket looked again and again at the same open part of its own and made no progress',
   'live-check-failed': 'The last live check of a merged change was made on the live system three times and did not pass, so the live system itself does not hold the result yet',
   'landing-unfinished': 'The work was sent back to its agent to finish the landing again and again, and its pull request is still not merged (open with no failed check, closed, or missing)',
+  'job-raw-database': 'A step reached for the raw database through the handle of its job, which holds only the fenced methods, so its write or read could not be made',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';

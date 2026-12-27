@@ -68,6 +68,7 @@ import { exec, runTree } from '../adapters/exec.mjs';
 import { checkBrowser, reapBrowser, tabCloser } from '../src/signed-in-browser.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
+import { tidyPulls } from '../src/pull-words.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
 import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
 import { createFaults } from '../src/faults.mjs';
@@ -572,6 +573,8 @@ const commands = {
     const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
     // An open pull request of an engine branch that sat an hour with no run on its ticket: merged when green and clean, else its ticket starts again.
     const staleOne = serial(e => console.error(`stale pull requests: ${e.message}`))(() => landStale(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix }));
+    // An open pull request of an engine branch whose title or body names a ticket is written again without it (src/pull-words.mjs).
+    const wordsOne = serial(e => console.error(`pull request words: ${e.message}`))(() => tidyPulls(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix, names: b.cfg.adapters?.agent?.branchNames }));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
     const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
@@ -606,6 +609,7 @@ const commands = {
       update: { hours: () => updateHours(b.cfg.update), first: 60_000, run: work.track('update', check) },
       learn: { hours: () => (b.adapters.agent?.complete ? b.cfg.learn.everyHours ?? 0 : 0), run: work.track('learn', learnOne) },
       strays: { hours: () => b.cfg.strays?.everyHours ?? 1, run: work.track('strays', straysOne) },
+      words: { hours: () => 5 / 60, first: 3 * 60_000, run: work.track('words', wordsOne) },
       stale: { hours: () => 5 / 60, first: 2 * 60_000, run: work.track('stale', staleOne) },
       // screen.status on open pull requests the engine did not push: every 10 minutes, the first a minute after start.
       screens: { hours: () => (b.adapters.screenOpen ? 1 / 6 : 0), first: 60_000, run: work.track('screens', screensOne) },
