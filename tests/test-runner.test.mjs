@@ -67,7 +67,7 @@ test('with OF_SHARED_PROCS the shared files run in several processes at once, an
   try {
     const repo = join(dir, 'repo');
     mkdirSync(join(repo, 'tests'), { recursive: true });
-    for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + '\\n');\n`);
+    for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + ' ' + process.env.OF_RUN_TMP_ROOT + '\\n');\n`);
     execFileSync('git', ['init', '-q', repo]);
     const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '2' };
     const r = spawnSync(process.execPath, [runner, ...['a', 'b', 'c', 'd'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
@@ -75,6 +75,7 @@ test('with OF_SHARED_PROCS the shared files run in several processes at once, an
     const rows = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' '));
     assert.deepEqual(rows.map(r => r[0]).sort(), ['a', 'b', 'c', 'd']);
     assert.ok(new Set(rows.map(r => r[1])).size > 1, 'more than one process ran the files');
+    assert.equal(new Set(rows.map(r => r[2])).size, new Set(rows.map(r => r[1])).size, 'each process has its own run temp root');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
