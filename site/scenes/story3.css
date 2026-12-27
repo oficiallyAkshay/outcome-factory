@@ -71,7 +71,7 @@
 .v3demo .story .lchip .pill i { background: var(--acc); }
 .v3demo .story .dlink { position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none; z-index: 30; opacity: 0; transition: opacity .35s; overflow: visible; }
 .v3demo .story .dlink.on { opacity: 1; }
-.v3demo .story .dlink path { fill: none; stroke: var(--acc, #E0A458); stroke-width: 1.2; opacity: .85; }
+.v3demo .story .dlink path { fill: none; stroke: var(--acc); stroke-width: 1.2; opacity: .85; }
 .v3demo .story .dconf { position: absolute; left: 0; top: 0; z-index: 60; pointer-events: none; }
 @media (prefers-reduced-motion: reduce) { .v3demo .story .lpanel .lrow.fresh { animation: none; } }
 
