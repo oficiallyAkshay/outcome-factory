@@ -785,7 +785,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         const cutAt = db && runId && ticket?.id ? cutSession(db, { ticket: ticket.id, step: step.id ?? '', run: runId, machine: hostname(), saved: was }) : null;
         // The count (src/stops-cold.mjs) sees a cut session of the stopped run on its machine at any step: a start that cannot go on in it says why.
         if (!cutAt && !said && db && runId && ticket?.id && was?.run) {
-          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run] }).at(-1)?.body;
+          const left = cutSessionOf(db.entries(ticket.id, 'session'), db.entries(ticket.id, 'proof'), { machine: was.machine, runs: [was.run], before: was.at }).at(-1)?.body;
           if (left) {
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };

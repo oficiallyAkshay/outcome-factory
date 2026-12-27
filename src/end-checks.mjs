@@ -528,7 +528,8 @@ function pickedOnce(c) {
 const AUDIT_WHOLE_BACK = faults => `An audit does not end done on part of its work. Your result lacks: ${faults.join('; ')}. Run each part, or give why this machine cannot, and send the whole RESULT line again.`;
 const AUDIT_NEEDS_BACK = needs => `These parts need a machine this one lacks: ${needs.join('; ')}. Send the RESULT line again with "status": "blocked" and "needs" naming what is lacking, so a machine that has it runs the audit.`;
 async function auditWhole(c) {
-  if (!doneAgent(c) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
+  // The review step of a scheduled audit ticket reads a finished audit: it has no parts of its own to list.
+  if (!doneAgent(c) || c.runbook.id === 'review' || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
   const { faults, needs } = auditFaults(c.out);
   if (faults.length) return back(`audit-whole:${c.at}`, AUDIT_WHOLE_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
   if (needs.length) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });

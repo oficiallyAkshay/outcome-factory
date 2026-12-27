@@ -477,3 +477,12 @@ test('a ci-check proof asks only for finished runs, so a run still going never l
   await readDue(db, db.ticket('G'), { sync: async () => null, ctx });
   assert.match(asked[0], /[?&]status=completed(&|$)/);
 });
+
+test('a number command that searches or tests and exits 1 with nothing printed reads as zero', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  const src = command => ({ readOn: 'engine Mac', source: { type: 'command', command, select: 'number' } });
+  assert.equal((await readByCode(src('printf "a\\nb\\n" | grep zzz'), ctx)).value, 0);
+  assert.equal((await readByCode(src('test 1 -eq 2'), ctx)).value, 0);
+  assert.match((await readByCode(src('exit 1'), ctx)).reason, /exited 1 with no output and no error text/);
+});
