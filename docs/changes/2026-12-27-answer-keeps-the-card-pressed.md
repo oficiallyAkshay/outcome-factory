@@ -1,0 +1,1 @@
+An answer now keeps which card the owner pressed (page or file) and that the owner pressed it, so the real-reviews-used proof can count real reviews. Answers by the supervisor, by a build or to a test question keep neither.
