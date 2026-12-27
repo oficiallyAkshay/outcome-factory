@@ -909,12 +909,28 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
   };
   // A part of the entries as a dependency: 'entries:<kind>' or 'entries#<the start of a key, up to its first colon>'. It moves when
   // such an entry is added, or when any entry changes in a way the view cannot place (addedEntries).
-  const partOf = d => (d.startsWith('entries:') || d.startsWith('entries#') ? `${view.parts.all}.${view.parts.get(d) ?? 0}` : view.tabs.get(d));
+  // A derived dependency moves only when what a plan reads of a table moves, not on every write to it: a running job renews its claim, notes its
+  // work and writes its running step all the time (live, 2026-12-27: each write made the plan over every ticket again, one core held). The
+  // value is read again only when the table's write count changed since it was last read, so a pass of many asks reads it once.
+  //  runs~: a run's row but for its claim time, what it is doing, its cost and its tokens; the runs that ended only by their number in each state.
+  //  steps~: the steps that run, redo or wait (a waiting step with what it waits on), never a running step's count of tries.
+  const DERIVED = {
+    'runs~': { from: 'runs', sig: () => JSON.stringify([
+      st(`SELECT * FROM runs WHERE state IN ('running','interrupted','cancelling','waiting') ORDER BY id`).all().map(r => { for (const k of ['act', 'act_at', 'change', 'claim_until', 'cost', 'tokens', 'ci_minutes', 'ci_cost']) delete r[k]; return r; }),
+      st(`SELECT state, count(*) n, max(ended) e FROM runs WHERE state NOT IN ('running','interrupted','cancelling','waiting') GROUP BY state ORDER BY state`).all()]) },
+    'steps~': { from: 'steps', sig: () => JSON.stringify(st(`SELECT run, id, state, CASE WHEN state='waiting' THEN output END o, CASE WHEN state='waiting' THEN at END a FROM steps WHERE state IN ('running','redo','waiting') ORDER BY run, id`).all()) },
+  };
+  const derived = d => {
+    const x = DERIVED[d], n = view.tabs.get(x.from), e = view.derived.get(d) ?? view.derived.set(d, { n: null, sig: null, moves: 0 }).get(d);
+    if (e.n !== n) { e.n = n; const g = x.sig(); if (g !== e.sig) { e.sig = g; e.moves++; } }
+    return `${d}${e.moves}`;
+  };
+  const partOf = d => (d.startsWith('entries:') || d.startsWith('entries#') ? `${view.parts.all}.${view.parts.get(d) ?? 0}` : DERIVED[d] ? derived(d) : view.tabs.get(d));
   const sigOf = deps => deps.map(d => (d === ANY ? view.at : partOf(d))).join(',');
   let view, proofEvents;
   const dropView = () => {
     proofEvents = { to: 0, list: [] };
-    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null };
+    view = { at: null, tabs: new Map(), rows: new Map(), memo: new Map(), n: 0, parts: Object.assign(new Map(), { all: 0 }), book: new Map(), size: 0, change: null, last: null, derived: new Map() };
     ticketsCache = null; wrote = true;
   };
   dropView();
