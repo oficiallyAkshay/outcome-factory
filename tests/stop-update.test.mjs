@@ -2,12 +2,13 @@
 // and the engine does not restart on the new version. Real serve, a mock release, a real signal.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn, spawnSync, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readClaim } from '../src/claim.mjs';
+import { removeDir } from './remove-dir.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const bin = join(root, 'bin/of.mjs');
@@ -49,7 +50,7 @@ if (process.env.OF_TEST_TIMER) { // the timer's first update check is due 60 s a
     engine.kill('SIGKILL');
     const c = readClaim(home); if (c && c.pid !== engine.pid) try { process.kill(c.pid, 'SIGKILL'); } catch {}
     if (existsSync(pidFile)) try { process.kill(Number(readFileSync(pidFile, 'utf8')), 'SIGKILL'); } catch {}
-    rmSync(dir, { recursive: true, force: true });
+    removeDir(dir);
   });
   const claim = await until(() => readClaim(home));
   assert.ok(claim, 'the engine claims its port');
