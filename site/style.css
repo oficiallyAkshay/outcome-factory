@@ -64,7 +64,7 @@ h1 { font-weight: 600; letter-spacing: -0.04em; line-height: 0.98; font-size: cl
 
 /* The composer: where the app's goal input (appui goalInput) sits before the app appears. Place and motion only; its look is the app's. */
 .composer button { pointer-events: auto; cursor: pointer; }
-/* the lab pages' own composer parts (story.js); the homepage uses the app's goal input instead */
+/* composer parts; the homepage uses the app's goal input instead */
 .clbl { font-size: 13px; font-weight: 600; color: var(--amber); }
 .cfield { margin-top: 10px; min-height: 2.5em; font-size: clamp(26px, 3vw, 42px); font-weight: 600; letter-spacing: -0.025em; line-height: 1.18; color: var(--ink); }
 .cbar { display: flex; align-items: center; justify-content: space-between; margin-top: 18px; padding-top: 14px; border-top: 1px solid #2e2e31; }

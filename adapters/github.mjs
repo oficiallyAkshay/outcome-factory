@@ -1275,26 +1275,32 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // One list costs four requests and every build that starts asks for it: the same one serves for five minutes.
       if (merges?.since !== since || now - merges.at >= MERGES_MS) {
         const page = range => json('pr', 'list', '--state', 'merged', '--search', `merged:${range}`, '--json', 'number,title,files,mergedAt', '--limit', String(MERGES_PAGE));
-        // A full page may hide older merges: ask again for the days up to the oldest one it holds, until a page is not full.
+        // A full page may hide older merges: ask again up to the time of the oldest merge it holds, until a page is not full.
+        // A page that cannot move the bound back (a full page of one second) ends the list: `from` names the date it reaches.
         const all = async () => {
           const seen = new Map();
-          let range = `>=${since}`;
+          let range = `>=${since}`, bound = null, from = null;
           for (;;) {
             const got = (await page(range)) ?? [];
             for (const pr of got) seen.set(pr.number, pr);
-            const oldest = got.map(pr => String(pr.mergedAt ?? '').slice(0, 10)).filter(Boolean).sort()[0];
-            const next = `${since}..${oldest}`;
-            if (got.length < MERGES_PAGE || !oldest || oldest <= since || next === range) break;
-            range = next;
+            const oldest = got.map(pr => String(pr.mergedAt ?? '')).filter(Boolean).sort()[0];
+            if (got.length < MERGES_PAGE || !oldest || oldest.slice(0, 10) <= since) break;
+            if (bound !== null && oldest >= bound) { from = oldest.slice(0, 10); break; }
+            bound = oldest;
+            range = `${since}..${oldest}`;
           }
-          return [...seen.values()];
+          const list = [...seen.values()];
+          list.from = from;
+          return list;
         };
         const at = merges = { since, at: now, list: all() };
         at.list.catch(() => { if (merges === at) merges = null; });
       }
       const prs = await merges.list;
       const hit = f => paths.some(p => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
-      return (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
+      const found = (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
+      if (prs?.from) found.from = prs.from; // the list reaches back only to this date
+      return found;
     },
     async release({ tag, title = tag, notes, target }) {
       try { return (await json('release', 'view', tag, '--json', 'url')).url; }
