@@ -25,7 +25,7 @@ test('a free slot and tickets held for different causes: one reason for the slot
   const db = mk();
   db.upsertTicket(T('A-1', { repo: 'x' }));                          // ready, may run here or there
   db.upsertTicket(T('B-1', { blockers: ['A-1'] }));                  // held by a blocker
-  db.upsertTicket(T('C-1', { labels: ['needs:gpu'] }));              // needs a thing no machine has
+  db.upsertTicket(T('C-1')); recordNeed(db, 'C-1', ['gpu']);        // needs a thing no machine has
   const { explain } = rig(db), got = whyView(db, { view: view(db), explain: explain.explain, remote: far });
   const by = Object.fromEntries(got.waiting.map(w => [w.ticket, w]));
   assert.equal(by['B-1'].code, 'blocked');

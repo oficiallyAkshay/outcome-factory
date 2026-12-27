@@ -13,7 +13,7 @@ import { SIDE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { needsOf, lacking, mayRun, placeKind, dropNeeds, PLACES } from './needs.mjs';
-import { mayTake, pinnedOf, OTHER, RAILWAY } from './may-host.mjs';
+import { mayTake, noHost, pinnedOf, OTHER, RAILWAY } from './may-host.mjs';
 
 export { rewriteDue, burstCells, limitOf, farLost };
 // GET /api/cells `pinned` and `keptHere`: the open tickets that only the engine machine may host now, by what each lacks elsewhere,
@@ -101,8 +101,8 @@ export function needWhy(db, ticket, remote, free, longestMs = 0) {
   if (!needs.length) return null;
   const has = Object.keys(PLACES).filter(p => !lacking(remote, p, needs).length), list = needs.join(', '), words = ps => ps.map(p => PLACES[p]).join(' and ');
   if (!has.length) {
-    const none = needs.filter(n => Object.keys(PLACES).every(p => lacking(remote, p, [n]).length));
-    return `needs ${list}: ${none.length ? `no machine has ${none.join(', ')}` : 'no one machine has all of them'}. It starts when a machine that has them is added`;
+    const held = noHost(db, { ticket: ticket?.id ?? null, step: null, needs }, { remote });
+    return `needs ${list}: ${held.reason}. It starts when a machine that has them is added`;
   }
   const may = has.filter(p => p === 'here' || (p === 'other' ? otherOk : cellsOk)(db, ticket, remote, longestMs));
   if (!may.length) return `needs ${list}, which only ${words(has)} has, and it cannot take this ticket: its repository is not one it may clone, or a step is longer than ${remote.timeoutMin} minutes`;

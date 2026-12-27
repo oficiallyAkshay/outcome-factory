@@ -2,6 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { holdNoHost } from './no-host.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
 import { reopenAgain, faultReturns } from './fault-watch.mjs';
 import { markHandPark } from './hand-park.mjs';
@@ -1293,6 +1294,7 @@ export function createController(db0, cfg) {
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
+    try { holdNoHost(db, far); } catch (e) { log(`tickets that no machine can host were not read: ${e.message ?? e}`); } // one alarm for each need no machine has (src/no-host.mjs)
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;

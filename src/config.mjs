@@ -7,6 +7,7 @@ import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } fro
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { takesAddress } from './burst.mjs';
+import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
@@ -174,6 +175,8 @@ export function refuseRepoKeys(raw, was = {}) {
   if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
   const only = (far?.railwayOnly ?? []).filter(k => !(k in (raw.adapters?.repos ?? {})));
   if (only.length) throw httpError(400, `remoteSlots.railwayOnly names no repository of adapters.repos: ${only.join(', ')}`);
+  const odd = Object.entries(raw.adapters?.repos ?? {}).flatMap(([k, r]) => (r?.needs ?? []).filter(n => !knownNeed(n) && !(was.adapters?.repos?.[k]?.needs ?? []).includes(n)).map(n => `${k}: ${n}`));
+  if (odd.length) throw httpError(400, `adapters.repos needs a name that is not on the list of needs: ${odd.join(', ')}`);
 }
 
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
