@@ -1,0 +1,1 @@
+A shipped page change is now checked on the live page. The engine compares the touched area of each change with its approved before or after picture, leaves out a moving time or count, and files one fix when the live page differs. A page it cannot read is marked live, not compared, and never matches.
