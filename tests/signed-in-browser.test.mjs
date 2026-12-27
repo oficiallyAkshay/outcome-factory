@@ -321,3 +321,15 @@ test('a real hidden start on a throwaway data folder', { skip: chromePath() ? fa
     assert.equal(existsSync(workerDir(cfgB, home)), false);
   } finally { try { if (pid) process.kill(pid, 'SIGKILL'); } catch {} rmSync(home, { recursive: true, force: true }); }
 });
+
+test('a question that says the browser shows a sign-in page names one cause keyed by the host', async () => {
+  const { blockedCause } = await import('../src/cause.mjs');
+  const a = { text: 'The engine browser still shows the GitHub sign-in page. Can you sign it in?', evidence: ['OF_BROWSER_ERROR is empty'] };
+  const b = { text: 'Chrome opened a login page at https://github.com/login for this run', body: 'signed out' };
+  const other = { text: 'The browser shows the Example sign-in page' };
+  assert.deepEqual(blockedCause(a), { kind: 'browser', key: 'sign-in page: github' });
+  assert.deepEqual(blockedCause(b), blockedCause(a));
+  assert.notEqual(blockedCause(other).key, blockedCause(a).key);
+  assert.equal(blockedCause({ text: 'Which colour for the sign-in button?' }), null);
+  assert.equal(blockedCause({ text: 'OF_BROWSER_ERROR is empty, so which colour?' }), null);
+});

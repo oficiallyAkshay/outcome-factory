@@ -81,7 +81,20 @@ export async function browserEnv(browser, deps) {
 const REASON = /no signed-in browser is set up on this machine|nothing attachable answers on port \d+|no Chrome answers on port \d+|the Chrome on port \d+ (?:does not run the signed-in profile folder|did not say which profile folder it runs)/i;
 export function browserCause({ text = '', body = '', evidence = null } = {}) {
   const all = [text, body, ...[].concat(evidence ?? [])].map(String).join('\n').replace(/\s+/g, ' ');
-  return REASON.exec(all)?.[0].toLowerCase() ?? null;
+  return REASON.exec(all)?.[0].toLowerCase() ?? signInCause(all);
+}
+
+// A browser that opened a sign-in or login page: one cause per host, whoever words the question. The key is the host's name without
+// its www, sign-in subdomain and ending ("github.com/login" and "the GitHub sign-in page" are both "github"). Needs the word browser
+// or Chrome, so a question about a sign-in button of some app is no browser cause.
+const PAGE = /\b(?:sign[- ]?in|log[- ]?in)\s+page\b/i;
+const hostName = h => { const p = h.toLowerCase().split('.').filter(x => !/^(?:www|login|accounts?|auth|signin|sso)$/.test(x)); return (p.length > 1 ? p.slice(0, -1) : p).at(-1) ?? null; };
+function signInCause(all) {
+  if (!PAGE.test(all) || !/\b(?:browser|chrome)\b/i.test(all)) return null;
+  const url = /\bhttps?:\/\/([a-z0-9.-]+\.[a-z]{2,})/i.exec(all)?.[1];
+  const word = /\b([a-z0-9][a-z0-9.-]*)\s+(?:sign[- ]?in|log[- ]?in)\s+page\b/i.exec(all)?.[1];
+  const host = url ? hostName(url) : word && !/^(?:the|a|an|this|that|its|a|signed|out|a)$/i.test(word) ? hostName(word) : null;
+  return host ? `sign-in page: ${host}` : null;
 }
 
 // --- The engine starts the browser itself (adapters.agent.browser.app) -------------------------------------------------
