@@ -415,6 +415,12 @@ export function builtins(adapters, rules = {}) {
         let mergeError = null;
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        // A first refusal at a commit is often GitHub's own lag (the base moved, a status not yet settled): the engine looks again once before it sends the agent back for it.
+        const refused = `merge-refused:${run}:${s.p.head}`;
+        if (!db.entrySeq(refused)) {
+          db.addEntry({ ticket: ticket.id, kind: 'finding', key: refused, body: { run, error: mergeError } });
+          return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        }
         throw back({ ...s, mergeError });
       }
       throw back(s);

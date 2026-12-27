@@ -394,3 +394,14 @@ test('a clean pull request the engine could not merge sends its agent back with 
   const last = w.calls.at(-1), told = [].concat(last.instructions, last.landing ?? []).join('\n');
   assert.match(told, /GitHub refused: Pull request is not mergeable: a review thread is unresolved/);
 });
+
+test('a merge GitHub refuses once for a clean pull request is tried again by the engine, and the agent is not sent back a third time', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  let tries = 0;
+  w.hub.mergePr = async n => { if (++tries === 1) throw new Error('Base branch was modified. Review and try the merge again.'); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 4 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.equal(tries, 2);
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land']);
+});
