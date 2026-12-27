@@ -2,12 +2,14 @@
 // a Linux cell installs Pool Shark (./poolshark.mjs) and waits for its clone of Spillproof (./spillproof.mjs), then the service listens.
 // A cell has no private name: the repositories, the token and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
+//   CELL_GH_READ_APPS (optional, gh-lend.mjs)
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createService, jobEnv } from './index.mjs';
 import { createCheckouts } from './checkout.mjs';
+import { createLender } from './gh-lend.mjs';
 import { startLogins } from './login-items.mjs';
 import { sheet } from './sheet.mjs';
 import { cellVersion, toolList, toolFailures, loginFailures, keyFailures, diskFailures } from './checks.mjs';
@@ -66,6 +68,10 @@ async function main(env = process.env) {
 	if (machine) writeState(screenSettings, JSON.stringify(spillproof));
 	if (poolshark.bin) env.PATH = [poolshark.bin, env.PATH].filter(Boolean).join(path.delimiter);
 
+	// Its `gh` comes first on PATH, for the checkouts and the jobs alike; with no lent token it is the real gh.
+	const lender = createLender({ env, stateDir });
+	if (lender?.bin) env.PATH = [lender.bin, env.PATH].filter(Boolean).join(path.delimiter);
+
 	const config = {
 		stateDir, scratch, ...limits,
 		keys: (env.CELL_KEYS ?? '').split(/[\s,]+/).filter(Boolean), repoKeys: JSON.parse(env.CELL_REPO_KEYS || '{}'),
@@ -85,7 +91,7 @@ async function main(env = process.env) {
 	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, lender, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);

@@ -36,6 +36,8 @@ const DEFAULT_TIMEOUT_MIN = 15;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
 const STEP_READ_MS = 500;
+// How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
+const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
@@ -126,10 +128,10 @@ export function runArgs(body, dir) {
 /**
  * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
- * logins' values, a list that may fill later; no answer or log line shows one.
+ * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -213,8 +215,39 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return healthNow;
 	};
 
+	// Every token lent so far is hidden from what this job says.
+	const hideLent = job => { for (const v of lender?.values ?? []) if (!job.secrets.includes(v)) job.secrets.push(v); };
+	const say = (job, text) => { addStep(job, text); wake(job); };
+
+	// Points the job's gh at the lent token (gh-read.mjs) and keeps it fresh. When none can be lent the job reads with GH_TOKEN.
+	async function lendReads(job, childEnv) {
+		let lent = false, told = null;
+		const reads = path.join(job.dir, 'gh-reads');
+		const once = async () => {
+			const got = await lender.lend().catch(e => ({ why: String(e?.message ?? e) }));
+			hideLent(job);
+			const line = got.file ? 'github read: lent token' : `github read: GH_TOKEN (nothing could be lent: ${got.why})`;
+			if (line !== told) say(job, (told = line));
+			if (got.file) Object.assign(childEnv, { CELL_GH_TOKEN_FILE: got.file, CELL_GH_READS: reads });
+			lent ||= !!got.file;
+		};
+		await once();
+		// A job that began with no token keeps GH_TOKEN: its environment is set.
+		const timer = lent ? setInterval(once, renewMs) : null;
+		return () => {
+			clearInterval(timer);
+			hideLent(job);
+			let words = [];
+			try { words = fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean); } catch { /* no read */ }
+			const fell = words.filter(w => w === 'fallback').length;
+			if (fell) say(job, `github read: ${fell} of ${words.length} reads were not answered for the lent token and used GH_TOKEN`);
+			return { githubRead: lent ? 'lent token' : 'GH_TOKEN' };
+		};
+	}
+
 	// The step lines the hook has written since the last read, masked and cut.
 	function readSteps(job) {
+		hideLent(job);
 		let lines;
 		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
 		const fresh = lines.slice(job.stepsRead);
@@ -264,8 +297,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const cwd = work?.dir ?? path.join(callsDir, id);
 			job.state = 'running';
 			write(id, { state: 'running', address: job.address });
+			const lentDone = lender ? await lendReads(job, childEnv) : null;
 			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
-			let r;
+			let r, read = {};
 			try {
 				if (!work) stateFolder(cwd);
 				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
@@ -275,12 +309,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			} finally {
 				clearInterval(reading);
 				readSteps(job);
+				read = lentDone?.() ?? {};
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = readOutput(id, r, job);
+			answer = { ...readOutput(id, r, job), ...read };
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);

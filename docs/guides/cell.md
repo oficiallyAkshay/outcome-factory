@@ -210,9 +210,25 @@ A call is a job with no repository: the body has no `repo` and no `branch`.
 - `OP_CONNECT_HOST` must then be `https`, or plain `http` on Railway's private network (its internal host names) or `127.0.0.1`.
 - A Mac uses its own account pool and does not read this setting.
 
+## GitHub reads with a lent token
+
+Off unless you set it up. A job then reads GitHub with a read token of one of your GitHub Apps, lent by the cell's own Pool Shark, so reads do not spend the hourly limit of `GH_TOKEN`. Writes, pushes and merges stay on `GH_TOKEN`. Each place lends from its own 1Password; no token travels with a job.
+
+1. Make one or more GitHub Apps with read permissions only (Contents, Pull requests, Checks, Actions, Commit statuses, Issues), and install each on the account that owns your repositories.
+2. In the vault of the cell's key server, make one item for each App, with the fields `app id` and `private key` (the whole PEM). Add `installation id` when the App is installed on more than one account.
+3. Set `CELL_GH_READ_APPS` to `{ "<app name>": "<item title>" }`. An app name is letters, digits and `_`. On a Mac it is `ghReadApps` in the settings, as an object.
+
+It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
+
+- The receiver asks `poolshark lend github-reads` and keeps the token in a file of its state folder. A running job's token is asked for again every 5 minutes, so one that ends mid-job is replaced.
+- Read by the lent token: `gh api` reads of `repos/...`, GraphQL queries, `gh pr view`, `list`, `checks` and `diff`, and `gh run view` and `list`. A call about `@me` or the viewer, and everything else, uses `GH_TOKEN`.
+- A read the lent token does not get (no access, limit reached) is made again with `GH_TOKEN`.
+- The job's steps say `github read: lent token`, or `github read: GH_TOKEN` with the reason when nothing could be lent. The answer has the same as `githubRead`. The token is masked in both.
+- A job cannot use the key server to lend. It can read the token file: the token reads only, and ends within an hour.
+
 ## Settings the engine gives a cell
 
-`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), and the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`).
+`CELL_TOKEN`, `CELL_REPOS` (optional: a JSON object of short name to `owner/name`), `CELL_KEYS`, `CELL_REPO_KEYS` (a JSON object of `owner/name` to the key names only its jobs get), `CELL_SLOTS`, `CELL_CALL_SLOTS` (optional, see [Calls](#calls)), `CELL_SPILLPROOF_LIST_COMMAND` (the command that prints the private word list) and `CELL_SPILLPROOF_HASHES` (the same list as salted hashes; see [Spillproof at start](#spillproof-at-start)), the Claude logins (`CELL_LOGIN_ITEMS` or `CELL_CLAUDE_TOKENS`), and `CELL_GH_READ_APPS` (optional, see [GitHub reads with a lent token](#github-reads-with-a-lent-token)).
 
 ## The client
 
