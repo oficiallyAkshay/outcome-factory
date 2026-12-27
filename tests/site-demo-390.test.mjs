@@ -15,7 +15,7 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 
 async function measure(chrome, port, width) {
   const dir = mkdtempSync(join(tmpdir(), 'of-demo-390-'));
-  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--disable-renderer-backgrounding', '--disable-backgrounding-occluded-windows', '--disable-background-timer-throttling', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   try {
     const url = await new Promise((ok, no) => {
       let seen = ''; const t = setTimeout(() => no(new Error('Chrome did not start')), 20000);
@@ -32,6 +32,11 @@ async function measure(chrome, port, width) {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' });
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
+    // A tab that Chrome takes for a background one stops its animation frames, so the demo never plays: bring it to the front.
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true }, sessionId);
+    await send('Page.bringToFront', {}, sessionId);
+    // A machine set to reduce motion shows the finished plan with no panel: the visitor this test stands for has motion on.
+    await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] }, sessionId);
     await send('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
     const expr = `new Promise(ok => { const t0 = Date.now(); const go = () => { if (!document.querySelector('#story .appui-canvas') || !document.querySelector('#story .lpanel') || !document.querySelector('#story .pick h2')) { if (Date.now() - t0 < 30000) return setTimeout(go, 200); } setTimeout(look, 1000); };
     const look = () => {
@@ -61,7 +66,8 @@ async function measure(chrome, port, width) {
     const picker = await run(expr);
     // The visitor picks the first story, then presses the demo's own Start.
     await run(`document.querySelector('#story .pcard').click()`);
-    await run(`new Promise(ok => setTimeout(ok, 2500))`);
+    // The New outcome panel fades in on the demo's own clock: wait until it is shown, not for a fixed time.
+    await run(`new Promise(ok => { const t0 = Date.now(); const w = () => { const c = document.querySelector('#story .composer'); if ((c && getComputedStyle(c).opacity === '1') || Date.now() - t0 > 20000) return setTimeout(ok, 300); setTimeout(w, 100); }; w(); })`);
     const board = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
     await run(`document.querySelector('#story .composer .btn, #story .composer button:not([disabled])')?.click(); 0`);
     await run(`new Promise(ok => setTimeout(ok, 4000))`);
