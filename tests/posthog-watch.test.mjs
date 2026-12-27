@@ -304,5 +304,10 @@ test('faults --reports lists each bad group by fingerprint and what is missing, 
   assert.ok(!out.some(l => l.includes('src/other.mjs'))); // a report with a class and a place is neither counted nor listed
   db.kv(REPORTS_KEY, JSON.stringify({ ...reportCount([good(40), app, fine], { now: T0 }), at: db.now() }));
   assert.deepEqual(reportsLines(db), ['0']);
+  // A look stored by an engine that kept no list: the count stands and a line says why no group is named.
+  db.kv(REPORTS_KEY, JSON.stringify({ count: 3, senders: {}, at: db.now() }));
+  const old = reportsLines(db);
+  assert.equal(old[0], '3');
+  assert.ok(old.some(l => /^groups not listed:/.test(l)));
   db.close();
 });
