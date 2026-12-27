@@ -849,8 +849,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
-              if (!r) throw e;
+              // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
+              let earlier;
+              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              if (!r) throw earlier ?? e;
             }
             break;
           }
@@ -931,7 +933,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const held = new Set((saved?.files ?? []).filter(f => f.why === 'screen').map(f => f.path));
       if (left.length && left.every(p => held.has(p))) throw Object.assign(new Error(`${left.length} edited file(s) hold text the outbound screen stops, so they stay on this machine`), { stays: true });
       if (left.length) throw new Error('the edits of the worktree could not be committed');
-      await farSync(dir, branch, { push: true, db, ticket });
+      // A branch of old history cannot be pushed, now or later: its worktree goes and its branches move out of the way, so the run
+      // starts again from the remote main (restartFromMain). It stays here for that, which is no fault to raise.
+      try { await farSync(dir, branch, { push: true, db, ticket }); }
+      catch (e) {
+        if (!e?.oldHistory) throw e;
+        const moved = await this.restartFromMain({ run: runId, ticket }).catch(() => null);
+        if (moved === null) throw e;
+        throw Object.assign(new Error(`its branch holds old history of the repository, so it starts again from the remote main on this machine${moved.length ? ` (${moved.length} old branch${moved.length > 1 ? 'es' : ''} moved aside)` : ''}`), { stays: true });
+      }
       return true;
     },
     // A run placed on the other machine that goes on here or on a Railway cell (src/controller.mjs placedBack): what it pushed comes
