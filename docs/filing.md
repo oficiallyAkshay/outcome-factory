@@ -35,8 +35,17 @@ for each part ([file](reference/file.md)).
 ```
 
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
-- **Its lines.** Each line is a short title (2 to 5 words) with the full sentence as its detail. A line only a later
-  outcome's ticket could meet belongs on that later outcome.
+- **Its lines.** Each line is a step on the card. Its title is the proof in words, and its detail is the full sentence. A line only a
+  later outcome's ticket could meet belongs on that later outcome. Six rules:
+  1. **The title is the proof.** It names the claim and its target, in 2 to 16 words: "Blocks nothing wrong on 100 real pushes". The card adds only the count.
+  2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
+     waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
+  3. **The smallest count that shows the fault.** The detail names the cases it must include: 100 pushes, with merges among them.
+  4. **What a miss does.** The detail says it. A real fault, such as a wrong block, sets the count back to 0. A weaker result, such as a
+     slow push, adds nothing and resets nothing.
+  5. **Every ticket moves the count.** A ticket that cannot move the count of its line gets its own line.
+  6. **A new reader understands it.** No insider word, command, path or ticket id. Write "a fresh Mac", not "a clean machine". Your pick or approval
+     says so: "You approved the site".
 - **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
   and `Looked up` (facts found). The door writes each one whole after the Done when list and before `Other outcomes`. A title of
   `Done when` or `Other outcomes` is a fault. A plan with `into` takes none. A field the plan does not know (at the plan, `outcome`,
@@ -113,8 +122,9 @@ for each part ([file](reference/file.md)).
   - The number each check reads is the very thing `measure` names. A new outcome's proof with no `measure` is refused.
   - Count one kind of thing. Never add different faults into one number, and never print 0 or 1 for a yes or no.
   - Prefer a count that moves (files left, machines ready) to `"yes"`. A target that is always true, such as 0 or more, is refused.
-  - "Never goes wrong" is met by 50 real cases in a row with no fault when the case happens many times a day. Replay recorded cases when live ones are few.
-  - Size the count by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50.
+  - Use the smallest count that would show the fault, sized by how often the case happens. Work out how long it takes at the real rate and say so when the proof is proposed. For a job that runs weekly or less often, use a small count: 4 in a row by default, never 50. Replay recorded cases when live ones are few.
+  - A real fault resets: count the newest good cases in a row, and say "in a row" in `measure`. A weaker result does not: count the total of good cases.
+  - Time stays only where time is the claim, such as "under 5 seconds" or "on time".
   - A new proof reads not met on the day it is filed. A proof that counts faults or misses passes when nothing has happened, so count good cases instead.
   - The whole claim: a proof never reads met while any part of its line is still false. Before you file it, try it with each part false in turn; it must read not met each time.
   - A rare event: when the case is an emergency or needs a stranger, count a harmless planted case that runs on a clock, together with the real ones. Leave out a real case the system could not have acted on. When no case can be planted, count the state that makes the fault possible.
