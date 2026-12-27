@@ -53,6 +53,7 @@ A run can be stopped at any moment (a hot Mac, an update) and started again in t
 
 - Use made-up names in code, tests, commit messages and notes: never a real person's name, email, path or machine.
 - Never commit `.proof/` or `.report/`. Git ignores both in a run's worktree; never add them by force.
+- A pull request that deletes a file another pull request added in the last 7 days names that file in its note and says where its job now lives.
 
 ## Nothing appears on the owner's screen
 
