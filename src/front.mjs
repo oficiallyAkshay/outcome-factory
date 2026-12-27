@@ -18,8 +18,9 @@ import { readFile, realpath, stat } from 'node:fs/promises';
 import { join, extname, relative, isAbsolute, sep } from 'node:path';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
-const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
+export const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+// A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
+export const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
 // The reads the front keeps: lists. A route with an :id in it is a read of one thing and is never kept.
 const KEPT = /^\/api\/(tickets|questions|runs)$/;
 // Open routes: no token needed (the engine decides the rest).
