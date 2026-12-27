@@ -9,6 +9,7 @@ import { settled, isGate } from './router.mjs';
 import { AFTER_FORM, afterFault, readAfterRow } from './after.mjs';
 import { withAfterRow } from './stage.mjs';
 import { ringOf, ringText } from './ring.mjs';
+import { replyJson } from '../adapters/agent/result.mjs';
 
 export const LINKS_KEY = 'line-links';
 const outcomeKey = id => `line-links:${id}`;
@@ -56,7 +57,7 @@ export function linksPrompt(outcome, lines, tickets, { done = false } = {}) {
   ].join('\n');
 }
 
-const parse = reply => { const s = String(reply ?? ''); return JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)); };
+const parse = reply => replyJson(reply, 'line-links');
 
 // The After rows of the answer checked and written: { body, added, kept, dropped }. Each row is checked against the lines as they
 // stand with the rows added before it, so two answers that make a ring together keep the first and drop the second.

@@ -1,0 +1,8 @@
+{"$id":"reply","version":1,"$defs":{
+ "chat":{"type":"object"},
+ "plan":{"type":"object"},
+ "intake":{"type":"object"},
+ "question-chat":{"type":"object","required":["reply"],"properties":{"reply":{"type":"string"}}},
+ "lessons":{"type":"object","properties":{"lessons":{"type":"array"}}},
+ "line-links":{"type":"object","properties":{"after":{"type":"array"},"blockers":{"type":"array"}}},
+ "interpret":{"type":"object","required":["kind","text"],"properties":{"kind":{"enum":["answer","question","instruction"]},"text":{"type":"string"}}}}}
