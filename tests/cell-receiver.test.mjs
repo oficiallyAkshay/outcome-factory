@@ -541,7 +541,8 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	const first = await old.run('sleep', { repo: 'app', branch: 'of/x', jobId: id });
 	assert.equal(first.status, 202, JSON.stringify(first.json));
 	const ending = old.service.retire();
-	await new Promise(r => setTimeout(r, 100));
+	assert.ok(ending.freed instanceof Promise, 'retire says when the port is free');
+	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it
 	// The old port answers nothing new; the new receiver takes jobs at once while the old job runs.
 	await assert.rejects(fetch(old.url + '/health'));
 	const fresh = await start(t, { stateDir: shared, retiring, slots: 1 });

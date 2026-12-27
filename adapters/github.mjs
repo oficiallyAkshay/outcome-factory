@@ -916,7 +916,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix) && own(p)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
     },
     // Merge a green, clean pull request now, only if its head is still `head` (src/stale-prs.mjs).
-    async mergePr(number, head) { await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), '--squash', '--match-head-commit', head)); },
+    // The method is one the repository allows (squash first): a repository that refuses squash merges made every merge here fail.
+    async mergePr(number, head) {
+      const ok = await allowed().catch(e => { if (isRateFault(e) || e.rateLimited) throw e; return METHODS; });
+      const how = METHODS.find(m => ok.includes(m)) ?? 'squash';
+      await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), `--${how}`, '--match-head-commit', head));
+    },
     // Every open pull request, whoever pushed it: its head commit and base, and the status contexts its head already carries
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
