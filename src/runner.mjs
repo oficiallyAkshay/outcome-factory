@@ -386,7 +386,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
           // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing. A base that takes
           // changes only through pull requests, from everybody, cannot get such a push: nothing is read.
-          const closed = await Promise.resolve(hub?.pullRequestsOnly?.()).catch(() => false) === true;
+          const closed = await closedBase(hub);
           const baseAt = closed ? null : await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
@@ -1192,6 +1192,17 @@ async function mergesOnce(db, run, hub, paths) {
     db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list }));
     return list;
   } catch { return []; }
+}
+
+// Whether nobody can push to the base (adapters/github.mjs pullRequestsOnly). An agent start never waits long for GitHub: a read that
+// fails or takes longer than this says no, so the direct push check stays; a late answer is still kept for the next start.
+const CLOSED_BASE_MS = 3_000;
+async function closedBase(hub) {
+  let timer;
+  const late = new Promise(ok => { timer = setTimeout(ok, CLOSED_BASE_MS, false); });
+  try { return await Promise.race([Promise.resolve(hub?.pullRequestsOnly?.()), late]) === true; }
+  catch { return false; }
+  finally { clearTimeout(timer); }
 }
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:

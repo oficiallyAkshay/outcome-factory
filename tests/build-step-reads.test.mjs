@@ -115,6 +115,18 @@ test('an agent step reads the base before and after only where somebody may push
   }
 });
 
+test('a read of the rules that does not answer holds an agent start only shortly, and the check stays', async () => {
+  const db = open(':memory:');
+  ticketRun(db);
+  let asked = 0;
+  const from = Date.now();
+  const res = await start(db, [step('make')], { agent: { run: async () => ({ status: 'done' }) },
+    github: { pullRequestsOnly: () => new Promise(() => {}), baseHead: async () => { asked++; return 'aaa'; } } });
+  assert.equal(res.state, 'done');
+  assert.equal(asked, 2);
+  assert.ok(Date.now() - from < 30_000);
+});
+
 // A run that waits for pull request 7, with the real adapter over a kernel that counts.
 function waiting(pull) {
   const world = { head: 'a'.repeat(40), conclusion: 'failure', ...pull };
