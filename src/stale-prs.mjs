@@ -10,7 +10,7 @@ export const STALE_MS = 60 * 60_000;
 
 // What the pull request reads as: 'clean' (merge it), 'dirty' (red, conflicting or behind main) or null (checks still run, or GitHub has not said).
 export function readiness(p) {
-  if (!p || p.state !== 'open' || p.unknown) return null;
+  if (!p || p.state !== 'open' || p.unknown || p.refused) return null; // a draft or a rule-blocked pull request: GitHub refuses the merge, and no agent can change that
   const c = p.checks ?? {};
   if (p.conflicting || p.behind || c.failing?.length) return 'dirty';
   return c.pending?.length || c.missing?.length || c.onMain?.length ? null : 'clean';
