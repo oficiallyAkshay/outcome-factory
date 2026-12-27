@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url';
 export const VERSION_FILE = 'cell/VERSION';
 // The files the image is built from: what the workflow runs on.
 // The files of the engine that cell/Dockerfile copies beside the cell folder.
-export const ENGINE_FILES = ['src/start-check.mjs'];
+export const ENGINE_FILES = ['src/start-check.mjs', 'src/credential-shapes.mjs'];
 export const IMAGE_FILES = f => f.startsWith('cell/') || f === '.github/workflows/cell-image.yml' || ENGINE_FILES.includes(f);
 
 // The refusal for a change to these files, or null. `base` and `head` are the text of cell/VERSION on each side (null: no file).
