@@ -868,7 +868,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
       // Only the statuses are read for each head (free while unchanged): the screen posts its context as a status.
-      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref, title: p.title,
+      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref, ...(p.title && { title: p.title }),
         contexts: (await paged(`${api}/commits/${p.head?.sha}/status?per_page=100`, 'statuses')).map(c => c.context) }));
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
