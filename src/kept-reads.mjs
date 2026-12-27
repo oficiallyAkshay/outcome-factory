@@ -25,6 +25,14 @@ export const isFixed = path => /^repos\/[^/{}]+\/[^/{}]+\/(commits\/[0-9a-f]{40}
 // 593 pairs of two sign-ins with the same one, of 603 (2026-12-25), and in every other list a different one for the same body. So only
 // here is the ETag of another sign-in sent. GitHub still answers in full when it differs, and refuses a sign-in with no access.
 export const isShared = path => /^repos\/[^/{}]+\/[^/{}]+\/contents\//.test(path);
+// A pull request that was merged never changes its state, head or merge again, so its kept answer is not asked for again.
+export const isPull = path => /^repos\/[^/{}]+\/[^/{}]+\/pulls\/\d+$/.test(path);
+export function mergedAnswer(entry) {
+  for (const v of Object.values(entry?.by ?? {}).sort((a, b) => b.at - a.at)) {
+    try { const p = JSON.parse(v.body); if (p && p.merged_at && p.state === 'closed') return v; } catch { /* not JSON */ }
+  }
+  return null;
+}
 const SIGNS = 4; // the newest sign-ins kept for one read: a lent token changes every hour or so
 
 // dir: none keeps the answers in memory only. The folder holds at most `count` answers, none unused for longer than `age` ms.

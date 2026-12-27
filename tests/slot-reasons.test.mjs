@@ -70,3 +70,29 @@ test('the route, the card and the command give one text, and free entries equal 
   assert.equal(checkUnexplained(db, { read, explain: explain.explain, remote: far }), 0);
   assert.equal(checkUnexplained(open(':memory:'), { read: () => ({ view: view(db), heat: null }), explain: explain.explain, remote: far, all: [] }) >= 1, true, 'no open ticket reads 1 or more');
 });
+
+// A stream that is off starts nothing: every ready ticket in it reads stream-off, whatever its stage, and no free slot names it.
+const sendBack = (db, id) => { db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); db.moveRun(`${id}#1`, ['running'], 'waiting'); };
+const offRig = (db, mode) => {
+  const Loff = layoutOf([{ id: 'x', key: 'repo', values: ['x'], slots: 3, mode }, { id: 'rest', catchAll: true, slots: 1 }], 3, []);
+  const seat = () => seats(db, { remote: far, total: 3 });
+  return explainer(db, Loff, { seat, remote: far });
+};
+
+test('with its stream off a ready ticket and a ticket sent back to a step read stream-off, and a free slot names neither', () => {
+  const db = mk();
+  db.upsertTicket(T('A-1'));
+  db.upsertTicket(T('B-1'));
+  sendBack(db, 'B-1');
+  assert.equal(db.ticket('B-1').stage, 'waiting');
+  const explain = offRig(db, 'off'), got = whyView(db, { view: view(db), explain: explain.explain, remote: far });
+  for (const id of ['A-1', 'B-1']) assert.equal(explain.explain(db.ticket(id)).code, 'stream-off', id);
+  assert.ok(!got.free.some(f => f.code === 'starts-next'), JSON.stringify(got.free));
+});
+
+test('with the stream live again the same ticket is named as next', () => {
+  const db = mk();
+  db.upsertTicket(T('A-1'));
+  const explain = offRig(db, 'live'), got = whyView(db, { view: view(db), explain: explain.explain, remote: far });
+  assert.ok(got.free.some(f => f.code === 'starts-next' && f.ticket === 'A-1'));
+});
