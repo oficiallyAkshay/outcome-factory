@@ -53,7 +53,11 @@ export function ghRead(real, args, { env = process.env, run = spawnSync, out = p
 	// branch with no pull request or no checks exits 1. The own token gets the same answer, so a second call only spends its limit.
 	const none = args[0] === 'pr' && /^no (?:pull requests found for|open pull requests found for|checks reported on) /m.test(said);
 	const checks = args[1] === 'checks' && [1, 8].includes(r.status) && !/rate limit|HTTP [0-9]{3}|not accessible|Not Found|Could not resolve|credentials|authentication/i.test(said);
+	// A failure on the machine itself, before any request: no branch, no git repository. GitHub was never asked and the own token
+	// fails the same way, so it is neither a fallback nor sent again.
+	const local = !r.error && r.status !== 0 && /^(?:could not determine current branch|fatal: not a git repository|not a git repository)/m.test(said);
 	const answered = !r.error && (r.status === 0 || none || checks);
+	if (local) { err.write(r.stderr); return r.status; }
 	const note = word => { try { if (env.CELL_GH_READS) fs.appendFileSync(env.CELL_GH_READS, `${word}\n`); } catch { /* the call matters more */ } };
 	note(answered ? 'lent' : `fallback ${args.slice(0, 2).join(' ')}: ${said.trim().split('\n')[0].slice(0, 120) || `exit ${r.status}`}`);
 	if (!answered) return asTyped();
