@@ -1,0 +1,1 @@
+A line whose proof changed from a yes-or-no question to a count no longer takes the old "no" (stored as 0) for "none left", also after the line is reworded, so the checker files the work that is missing instead of staying quiet.

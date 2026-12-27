@@ -248,6 +248,26 @@ test('a Clock proof that misses 3 check-ins in a row and never met is red; a wor
   assert.equal(work(db).length, 1, 'a second work pick while the ticket is open files nothing more');
 });
 
+test('a 0 of the old question ("no") never counts as "none left" for the new one, also after the line is reworded', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const { proveLines } = await import('../src/proof-watch.mjs');
+  const clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  // The line asked yes or no first, and "no" was stored as 0. Then it became a count of files whose target is 0.
+  db.setTypedProof('G', 2, { ...ERRORS, target: 'yes', source: { ...SRC, question: 'Is the old name gone everywhere?' } });
+  db.addCheckIns('G', 2, [0, 0].map((value, i) => ({ value, made: T0 - (2 - i) * HOUR })));
+  clock.now += MIN; db.setTypedProof('G', 2, ERRORS);
+  const changed = clock.now;
+  clock.now += MIN; db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES.replace('Errors stay at 0', 'No file uses the old name') });
+  const line = () => db.lines('G').find(l => l.key === 'errors');
+  assert.equal(line().text.includes('old name'), true, 'the line is reworded');
+  await proveLines(db, 'G');
+  assert.equal(line().mark.from, changed, 'the restart of the count outlives the new words');
+  let red = [];
+  for (let i = 0; i < 3; i++) { clock.now += HOUR; db.addCheckIns('G', 2, [{ value: 1, made: clock.now }]); red = redOf(db, 'G', new Map([[2, { value: 1 }]])); }
+  assert.deepEqual(red.map(r => [r.line, r.state]), [[2, 'never met']], 'three misses of the new question are red');
+});
+
 test('a proof that met once, or an event proof, is not red for misses in a row', async () => {
   const { redOf } = await import('../src/proof-why.mjs');
   const db = open(':memory:', { now: () => T0 });

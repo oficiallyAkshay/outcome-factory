@@ -24,7 +24,7 @@
 import { writeFix, fixEnded, coveredBy, linkLine, openIn } from './fixes.mjs';
 import { writeProofs, proofsFaults } from './proof-write.mjs';
 import { proveLines } from './proof-watch.mjs';
-import { meets, valueOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
+import { meets, valueOf, restartOf, sourceText, withEngine, redWhileOpen, fixesDone, lockOf } from './proof-typed.mjs';
 import { raise } from './questions.mjs';
 import { faultOf } from './stage.mjs';
 import { recheckOn, ticketsUnder, ownFixes } from './proof-look.mjs';
@@ -65,7 +65,7 @@ export function redOf(db, outcome, got) {
     const c = got.get(l.line);
     if (!c || !l.proof || l.state === 'met' || l.mark?.state === 'met') continue; // a met line, also one waiting at the close gate
     if (l.mark?.lock || l.mark?.state === 'locked') { const r = redWhileOpen(l.proof) && afterFix(db, outcome, l, c); if (r) out.push(r); continue; }
-    const from = l.mark?.from ?? null, ins = db.checkIns(outcome, l.line);
+    const from = restartOf(l), ins = db.checkIns(outcome, l.line);
     const values = ins.filter(x => (from == null || x.made > from) && x.unread !== true && x.value != null), hit = x => meets(l.proof.target, valueOf(l.proof.target, x.value));
     const clock = triggerOf(l)?.clock, every = clock ? nextClock({ ...clock, at: null }, 0) : 0;
     // A clock proof is compared over its own interval, so the extra readings between (MAX_GAP) neither hide a break nor make one.
