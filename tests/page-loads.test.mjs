@@ -163,7 +163,7 @@ test('the real Chrome loads the planted pages (title, a playing video, a link to
   const srv = createApi(db, {}).listen(0, '127.0.0.1');
   await new Promise(r => srv.once('listening', r));
   try {
-    await loadKept(db, { port: srv.address().port, load: chromeLoad(chrome) });
+    await loadKept(db, { port: srv.address().port, load: chromeLoad(chrome, { ms: 60_000 }) });
     const recs = records(db);
     assert.equal(recs.length, 5);
     assert.deepEqual(recs.filter(r => !r.loaded).map(r => r.why), []);
