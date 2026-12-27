@@ -1,0 +1,1 @@
+A blocked question that says the engine browser shows a sign-in page now stores one browser cause keyed by the page's host, so tickets stopped by the same signed-out host share one open question and one answer starts them all.
