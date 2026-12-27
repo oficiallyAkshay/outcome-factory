@@ -5,6 +5,7 @@
 // An answer carries the chat as it stands to the cell agent (chatLines, written into the answer by answerInstruction in src/questions.mjs, on every path).
 import { documentsOf, textOf } from './documents.mjs';
 import { pageOf } from './pages.mjs';
+import { replyJson } from '../adapters/agent/result.mjs';
 
 export const CHAT_CHARS = 2000, SESSION_CHARS = 12_000, DOC_CHARS = 12_000;
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
@@ -157,7 +158,7 @@ export async function sendChat(db, agent, ticket, { text, retry = null, signal }
   try {
     const history = readChat(db, ticket), images = chatImages(db, q.body);
     const raw = String((await agent.complete(chatPrompt(db, ticket, q, history), { signal, ...(images.length && { images }) })) ?? '');
-    const reply = clip(JSON.parse(raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1)).reply, CHAT_CHARS);
+    const reply = clip(replyJson(raw, 'question-chat').reply, CHAT_CHARS);
     if (!reply) return fail('the agent sent no reply');
     db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:reply`, body: { from: 'agent', to: id, text: reply } });
   } catch (e) { return fail(e?.message ?? e); }
