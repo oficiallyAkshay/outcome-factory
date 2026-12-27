@@ -30,7 +30,8 @@ export async function plantedPress(db, drive, now = () => db.now()) {
 
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
-export function browserDrive({ url, chrome = process.env.CHROME, selectors = {}, load = () => import('puppeteer-core') } = {}) {
+const PUPPETEER = 'puppeteer-core';
+export function browserDrive({ url, chrome = process.env.CHROME, selectors = {}, load = () => import(PUPPETEER) } = {}) {
   const s = { chat: '[data-chat-open]', field: '[data-chat-field]', send: '[data-chat-send]', note: '[data-chat-closed]', question: id => `[data-question="${id}"]`, ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
