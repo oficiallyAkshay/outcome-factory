@@ -478,7 +478,7 @@ export function createController(db0, cfg) {
   function recordSaved(r, saved, cause) {
     if (saved === null && r.state !== 'done') {
       // The run's own end already saved and removed the folder: its result stands in for the sweep's empty one.
-      try { saved = JSON.parse(db.kv(`finished:${r.id}`) ?? 'null'); } catch { saved = null; }
+      try { saved = db.kvJson(`finished:${r.id}`); } catch { saved = null; }
       saved ??= NOTHING;
     }
     // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
@@ -1585,7 +1585,7 @@ export function createController(db0, cfg) {
     for (const k of db.kvKeys(RESTART)) if (!over.some(x => x.r.id === k.slice(RESTART.length))) db.kvDelete(k);
     if (over.length <= LOOKS_AT_ONCE) return;
     for (const { r, held } of over) {
-      let had = null; try { had = JSON.parse(db.kv(`${RESTART}${r.id}`) ?? 'null'); } catch { /* given anew */ }
+      let had = null; try { had = db.kvJson(`${RESTART}${r.id}`); } catch { /* given anew */ }
       const set = had?.at === held.at && had.from > db.now() - SPREAD_MS ? had : { at: held.at, from: spreadAt(db.now(), r.id) };
       restartAt.set(r.id, set);
       db.kv(`${RESTART}${r.id}`, JSON.stringify(set));

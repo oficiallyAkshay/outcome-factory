@@ -55,7 +55,7 @@ const orderKey = t => (t.asked ?? t.at) + (t.rank === 'urgent' ? -URGENT_EARLY :
 const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
-  let s; try { s = JSON.parse(db.kv(key(service))); } catch { /* none yet */ }
+  let s; try { s = db.kvJson(key(service)); } catch { /* none yet */ }
   return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));

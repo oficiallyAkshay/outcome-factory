@@ -26,8 +26,8 @@ export const DOES_BACK = parts => `Your result hands over a step to do as a live
 // made on any machine whose sheet reports what a proof check needs.
 export const liveNeeds = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).flatMap(e => (Array.isArray(e.needs) ? e.needs : [])).filter(n => typeof n === 'string' && n.trim()).map(n => n.trim()))] : []);
 
-const pendingOf = (db, id) => { try { return JSON.parse(db.kv(PENDING + id) ?? 'null'); } catch { return null; } };
-const answerOf = (db, run, round) => { try { return JSON.parse(db.kv(`${ANSWER}${run}:${round}`) ?? 'null'); } catch { return null; } };
+const pendingOf = (db, id) => { try { return db.kvJson(PENDING + id); } catch { return null; } };
+const answerOf = (db, run, round) => { try { return db.kvJson(`${ANSWER}${run}:${round}`); } catch { return null; } };
 
 // The due proofs of a check of live parts, in the shape of a judged proof (src/proof-read.mjs proofsDue).
 export const liveDue = (ticket, live) => live.parts.map((part, i) => ({ line: i + 1, text: part, live: true, target: 'yes', readOn: ENGINE_MACHINE, method: null,

@@ -2140,7 +2140,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const h = { ...api };
       for (const m of Object.keys(api))
         if (typeof api[m] === 'function' && !free.has(m)) h[m] = (...a) => api.tx(() => {
-          if (!((m === 'kv' || m === 'meta') && a[1] === undefined)) held();
+          if (!((m === 'kv' || m === 'meta') && a[1] === undefined) && !(m === 'kvJson' && a.length < 2)) held();
           return api[m](...a);
         });
       // Their files are written before the fence opens its transaction.
@@ -2290,6 +2290,14 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (families && !ownerOfKey(name)) throw new Error(`intake name ${name} is under no declared family (INTAKE_FAMILIES in src/db.mjs)`);
       st('INSERT INTO intake (name,value) VALUES (?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value').run(name, String(value));
       return value;
+    },
+    // The one reader and writer of JSON in the intake table: kvJson(name) is the parsed value, or null when nothing is stored or the
+    // stored text is not JSON; kvJson(name, value) stores JSON.stringify(value).
+    kvJson(name, ...value) {
+      if (value.length) { api.kv(name, JSON.stringify(value[0])); return value[0]; }
+      const text = api.kv(name);
+      if (text == null) return null;
+      try { return JSON.parse(text); } catch { return null; }
     },
     commitFiles: (repo, sha) => { const r = st('SELECT body FROM commit_files WHERE repo=? AND sha=?').get(String(repo).toLowerCase(), sha); return r ? JSON.parse(r.body) : null; },
     // Keeps one commit's { files, message }; rows older than COMMIT_DAYS go.

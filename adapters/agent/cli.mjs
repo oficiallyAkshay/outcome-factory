@@ -675,12 +675,12 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         };
         // `again`: the step goes there once more for the commit a build left out (below).
         const farStep = async (again = false) => {
-          const was = (() => { try { return JSON.parse(db.kv(kept) ?? 'null'); } catch { return null; } })();
+          const was = db.kvJson(kept);
           let got = was ? { text: was.text, raw: was.text } : null, before = was?.before ?? null;
           // The step's tries that got no answer (exit 5): their count, and the job the last one left there. A new request is one the
           // job runner has not answered: its text names the run and, after a try with no answer, the next try.
           const noAnswer = `remote-noanswer:${runId}:${step.id ?? ''}`;
-          const lost = (() => { try { return JSON.parse(db.kv(noAnswer) ?? 'null'); } catch { return null; } })();
+          const lost = db.kvJson(noAnswer);
           if (!got) {
             before = away.bare ? null : String(await farGit(dir, 'rev-parse', 'HEAD')).trim();
             // After no answer: is the old job still there? Then the step waits for it and sends nothing. If it is not, the step goes

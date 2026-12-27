@@ -29,7 +29,7 @@ export function priorFixes(db, cause, entry) {
   return [...ids];
 }
 
-const read = (db, name) => { try { return JSON.parse(db.kv(name) ?? 'null'); } catch { return null; } };
+const read = (db, name) => { try { return db.kvJson(name); } catch { return null; } };
 const stateOf = t => !t ? 'done' : t.intent === 'cancelled' ? 'canceled' : t.intent === 'closed' || t.stage === 'done' ? 'done' : 'open';
 const standing = (r, now) => r.count > 0 && r.text && now - r.last <= RECUR_SPAN; // a row last raised over a day ago waits until it is raised again
 const recovered = r => { try { return JSON.parse(r.recovered_at ?? '[]'); } catch { return []; } };

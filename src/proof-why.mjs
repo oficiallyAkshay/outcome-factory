@@ -132,7 +132,7 @@ const openUnder = (db, outcome, l) => ticketsUnder(db, outcome, l.line).filter(t
 // has seen yet: its red entry, or null. Each merged fix makes the line red once; the open tickets under the line go with it.
 function afterFix(db, outcome, l, c) {
   if (c.unread === true || c.value == null || meets(l.proof.target, valueOf(l.proof.target, c.value))) return null;
-  const k = FIXED + lid(outcome, l), seen = JSON.parse(db.kv(k) ?? '[]'), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
+  const k = FIXED + lid(outcome, l), seen = (db.kvJson(k) ?? []), done = fixesDone(ticketsUnder(db, outcome, l.line), l.line).map(t => t.id);
   const fresh = done.filter(id => !seen.includes(id));
   if (!fresh.length) return null;
   db.kv(k, JSON.stringify(done));
@@ -291,7 +291,7 @@ export function settleLoosens(db, { machines } = {}) {
     const [outcome, round] = [k.slice(LOOSE.length, k.lastIndexOf(':')), Number(k.slice(k.lastIndexOf(':') + 1))];
     const a = db.entries(outcome, 'answer').find(x => x.round === round);
     if (!a) continue;
-    const p = JSON.parse(db.kv(k));
+    const p = db.kvJson(k);
     db.kvDelete(k);
     if (a.body?.choice === LOOSEN) writeProofs(db, outcome, [{ line: p.line, proof: p.proof }], { machines, by: 'owner' });
   }

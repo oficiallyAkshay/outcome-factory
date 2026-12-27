@@ -107,7 +107,7 @@ export async function sendKeys(db, tracker) {
     if (t && fn && t.source === tracker.name) {
       try {
         if (tracker.read) {
-          const now = await tracker.read(id), was = (() => { try { return JSON.parse(db.kv(name)).was; } catch { return undefined; } })();
+          const now = await tracker.read(id), was = (() => { try { return db.kvJson(name).was; } catch { return undefined; } })();
           if (!now || (now[what] ?? null) !== was) {
             if (now && now[what] !== undefined) db.upsertTicket({ id, source: t.source, [what]: now[what] });
             db.kvDelete(name); db.clearAlarm(`keys:${id}`); continue;

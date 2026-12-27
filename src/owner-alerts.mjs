@@ -14,7 +14,7 @@ export const CAPACITY_KEY = 'capacity', RETRY_MS = 5 * 60_000, ON_TIME_MS = 5 * 
 const ASKS = new Set(['budget', 'billing']); // a cause whose own question already sends its alert
 
 const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-const read = (db, cause) => { try { return JSON.parse(db.kv(CAUSE + cause) ?? 'null'); } catch { return null; } };
+const read = (db, cause) => { try { return db.kvJson(CAUSE + cause); } catch { return null; } };
 const owners = db => db.alarmRows().filter(r => r.class === 'owner');
 const causeOfRow = r => r.cause ?? r.key;
 

@@ -537,7 +537,7 @@ function endedFor(db, t, q, need, view) {
     }
     case 'budget': {
       let s = null;
-      try { s = JSON.parse(db.kv('budget:actions') ?? 'null'); } catch { /* an unreadable state holds nothing */ }
+      try { s = db.kvJson('budget:actions'); } catch { /* an unreadable state holds nothing */ }
       return (s?.waiting ?? []).length ? null : 'the Actions budget holds no pull request now';
     }
     default: return null;

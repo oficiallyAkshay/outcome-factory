@@ -46,7 +46,7 @@ export async function shippedCount({ repo = REPO, read, text, now = Date.now() }
 
 // The kept number, or a fresh read that is kept. db: { kv }. A failed read throws and keeps nothing.
 export async function shipped({ db, now = Date.now(), ...rest }) {
-  const kept = JSON.parse(db.kv(KEY) ?? 'null');
+  const kept = db.kvJson(KEY);
   if (kept && Number.isFinite(kept.at) && now - kept.at >= 0 && now - kept.at < KEEP_MS) return kept.count;
   const count = await shippedCount({ ...rest, now });
   db.kv(KEY, JSON.stringify({ at: now, count }));
