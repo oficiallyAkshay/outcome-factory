@@ -36,7 +36,8 @@ function filesIn(path, root, out) {
 }
 
 // Fills the pack for `repoUrl` and reads it, with the extra files or folders `extra` (settings: remoteSlots.files).
-// Returns { text } (the part of the prompt) or { reason } (why the files cannot be given there).
+// Returns { text } (the part of the prompt) or { reason } (why the files cannot be given there). `again`: the filler itself failed (its
+// pins were moving, a time limit), which the next try may not meet.
 // home: the engine's home folder (OF_HOME, else ~/.outcome-factory); run: tests pass a fake for the filler.
 export async function buildPack({ home = process.env.OF_HOME || join(homedir(), '.outcome-factory'), repoUrl, extra = [], run = exec, max = PACK_MAX } = {}) {
   const pins = join(home, 'pins'), filler = join(pins, FILLER);
@@ -52,7 +53,7 @@ export async function buildPack({ home = process.env.OF_HOME || join(homedir(), 
       if (!existsSync(path)) return { reason: `a file the settings name for the other machine is missing here: ${p}` };
       files.push(...filesIn(path, path, []).map(f => ({ ...f, name: `${p.replace(/\/+$/, '').split('/').pop()}/${f.name}`.replace(/\/$/, '') })));
     }
-  } catch (e) { return { reason: `the pack could not be built: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}` }; }
+  } catch (e) { return { reason: `the pack could not be built: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`, again: true }; }
   if (!files.length) return { reason: 'the pack held no file' };
   const size = files.reduce((n, f) => n + Buffer.byteLength(f.text), 0);
   if (size > max) return { reason: `the rule files are ${size} bytes, over the ${max} a job there takes` };
