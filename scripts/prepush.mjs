@@ -1,4 +1,4 @@
-// The quick pre-push check, a few seconds: the leak scan, the pull request's kind, and whether each changed code file parses.
+// The quick pre-push check, a few seconds: the leak scan, the pull request's kind, the cell number (scripts/cell-version.mjs against the merge base), and whether each changed code file parses.
 // It runs no test: CI runs them all. The scan and the kind run the gate's own code, so they fail with its message.
 // Install once: git config core.hooksPath scripts/hooks   (or run `npm run prepush` by hand).
 // Changed = files that differ from the merge base with origin/main, plus uncommitted and untracked files.
@@ -23,12 +23,14 @@ function prBody() {
 }
 
 async function main() {
-  const run = args => spawnSync(process.execPath, args, { stdio: 'inherit' }).status ?? 1;
+  const run = (args, env) => spawnSync(process.execPath, args, { stdio: 'inherit', env: { ...process.env, ...env } }).status ?? 1;
   if (run(['scripts/leak-scan.mjs'])) process.exit(1);
   const body = prBody();
   const fault = body === null ? null : kindFault(body);
   if (fault) { console.error(`prepush: ${fault}`); process.exit(1); }
   if (body === null) console.log('prepush: no pull request body yet, so its kind is not checked (set PR_BODY to check it)');
+  const base = git('merge-base', 'HEAD', 'origin/main');
+  if (base && existsSync('scripts/cell-version.mjs') && run(['scripts/cell-version.mjs'], { BASE_SHA: base })) process.exit(1);
   const broken = changedFiles().filter(f => /\.m?js$/.test(f) && existsSync(f)).filter(f => run(['--check', f]));
   if (broken.length) { console.error(`prepush: these files do not parse: ${broken.join(', ')}`); process.exit(1); }
   console.log('prepush: passed; CI runs the tests');

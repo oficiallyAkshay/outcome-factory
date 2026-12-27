@@ -465,6 +465,8 @@ const reask = (message, text) => Object.assign(new Error(message), { reask: text
 // The only role a review plan may give a ticket it files; any other role (revert, engine, main-repair) is the engine's to set.
 const PLAN_ROLES = Object.freeze(['owner-review']);
 const planRoles = t => (Array.isArray(t.roles) ? t.roles : []).filter(r => PLAN_ROLES.includes(r));
+// A review's plan keeps only the roles planRoles allows, on every node and leaf, children included.
+const planClean = n => !n || typeof n !== 'object' ? n : { ...n, ...(n.roles ? { roles: planRoles(n) } : {}), ...(Array.isArray(n.children) ? { children: n.children.map(planClean) } : {}) };
 const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered', 'separate', 'again'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
@@ -658,7 +660,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [i, f] of items.entries()) {
       const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
-      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
+      plans.push({ plan: planClean(f?.children?.length && !errors.length ? f : itemPlan(f)), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
     // Every picked finding must be accounted for: covered by a ticket (`covers`), left out (`skipped`) or asked about (`ask`). A plan
     // that uses `covers` and leaves a pick out is sent back once; after that the fallback files the missing ones.
