@@ -438,6 +438,8 @@ export function routedAgent(repos, cfg) {
       return saved;
     },
     sweepTmp: ids => forRepo('').sweepTmp?.(ids),
+    // The sweep removes the kept folders of tickets that are over: each repository's agent holds its own kept root.
+    sweepKept: arg => Object.keys(repos).flatMap(n => forRepo(n).sweepKept?.(arg) ?? []),
     // The job service's repository list (src/controller.mjs): read through the no-repository agent, which holds the home folder.
     repoList: () => forRepo('').repoList(),
     sheetAsk: host => forRepo('').sheetAsk(host),

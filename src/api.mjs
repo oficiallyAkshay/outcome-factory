@@ -51,6 +51,8 @@ import { readImpact, liveReaders } from './impact.mjs';
 import { boardFacts, markPrivate, PREVIEW } from './report.mjs';
 import { chat } from './chat.mjs';
 import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
+import { kinds, kindOf, publicContract, routeOf } from './chat-kinds.mjs';
+import { readMessages, prepareChat } from './chat-service.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
@@ -950,6 +952,26 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (r.status !== 200) return json(res, r.status, { error: r.error, ...(r.id ? { id: r.id, messages: readChat(db, params.ticket) } : {}) });
       json(res, 200, { ticket: params.ticket, messages: r.messages });
     } },
+    // One chat for any object that has a contract (src/chat-kinds.mjs, src/chat-service.mjs). The contracts come from here, so the app holds no second list.
+    { method: 'GET', path: '/api/chats/contracts', handler: ({ res }) => json(res, 200, kinds().map(publicContract)) },
+    { method: 'GET', path: '/api/chats/:kind/:id', handler: ({ params, res }) => {
+      const c = kindOf(params.kind);
+      if (!c) throw httpError(404, `no chat for the kind ${params.kind}`);
+      const state = c.closed(db, params.id);
+      if (!state) throw httpError(404, `no such ${c.noun}`);
+      json(res, 200, { kind: c.kind, id: params.id, open: !state.closed, ...(state.closed ? { closed: state.words } : {}), messages: readMessages(db, c.kind, params.id),
+        acts: c.acts.map(a => ({ ...publicContract({ ...c, acts: [a] }).acts[0], ...(a.route ? { route: routeOf(c, db, params.id, a) } : {}) })) });
+    } },
+    // The reply streams as an AI SDK UI message stream (protocol v1). `{ text }` sends a message, `{ retry: id }` sends a failed one again.
+    // A reply may propose an action of the contract as a tool call: the engine runs none, the owner presses it. A closed chat answers 409.
+    { method: 'POST', path: '/api/chats/:kind/:id', handler: async ({ params, req, res, signal }) => {
+      const b = await body(req);
+      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal, log });
+      if (p.error) throw httpError(p.status, p.error);
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
+      await p.run(c => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(c)}\n\n`); });
+      if (!res.writableEnded) res.end('data: [DONE]\n\n');
+    } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       await ownerOnly(req, 'answers a question');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
@@ -1448,7 +1470,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? MODEL_MS, PROC = limits.process ?? 30_000;
-  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['POST /api/outcomes/:id/chat', ['model', MODEL]], ['POST /api/questions/:ticket/chat', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
+  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['POST /api/outcomes/:id/chat', ['model', MODEL]], ['POST /api/questions/:ticket/chat', ['model', MODEL]], ['POST /api/chats/:kind/:id', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
     ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
   // slot and lock the cheap settings reads out.
