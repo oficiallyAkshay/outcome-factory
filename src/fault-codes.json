@@ -45,6 +45,7 @@
     "pr-empty": { "place": "code", "checks": false, "engine": true },
     "saved-commit-missing": { "place": "code", "checks": false, "engine": false },
     "live-check-failed": { "place": "code", "checks": false, "engine": false },
-    "landing-unfinished": { "place": "code", "checks": false, "engine": false }
+    "landing-unfinished": { "place": "code", "checks": false, "engine": false },
+    "step-cut-off": { "place": "code", "checks": false, "engine": true }
   }
 }

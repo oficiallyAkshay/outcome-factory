@@ -239,7 +239,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
       const error = `step cut off ${prior.attempts} times`;
       db.setStep(run, sid, 'failed', { error });
       // The record of this failure too (src/fault-record.mjs): the step failed from the engine's own count, so no error was thrown.
-      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: null });
+      recordFailedStep(db, { ticket: ticket.id, run, sid, e: error, found: { where: 'engine', kind: 'step-cut-off' } });
       return { state: 'failed', step: sid, error };
     }
     // A ticket the tracker already closed stays done while the run finishes.

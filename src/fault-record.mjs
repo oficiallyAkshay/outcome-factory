@@ -43,6 +43,7 @@ export const RAISED = {
   'live-check-failed': 'The last live check of a merged change was made on the live system three times and did not pass, so the live system itself does not hold the result yet',
   'landing-unfinished': 'The work was sent back to its agent to finish the landing again and again, and its pull request is still not merged (open with no failed check, closed, or missing)',
   'push-screen-refused': 'The push hook refused the branch because its screen found text the owner marked private',
+  'step-cut-off': 'The step was cut off again and again before it ended, by the engine\'s own count of its tries, and no run record shows why',
 };
 const LOG_LINES = 50, TEXT = 2000, NONE = 'none';
 // Places that only report a fault: a record placed there says nothing of the cause, so a place is the first frame past them.
