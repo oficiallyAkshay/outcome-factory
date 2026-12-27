@@ -1,0 +1,36 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
+
+test('every declared family has an owner and a shape, and no two overlap', () => {
+  assert.ok(INTAKE_FAMILIES.length >= 100);
+  for (const f of INTAKE_FAMILIES) {
+    assert.match(f.owner, /^(src|adapters|bin)\/.+\.mjs$/, f.prefix);
+    assert.ok(['json', 'text', 'ms', 'flag', 'hash'].includes(f.shape), f.prefix);
+  }
+  assert.deepEqual(checkFamilies(), []);
+});
+
+test('the check names two families that cover one name', () => {
+  const mk = prefix => ({ prefix, owner: 'src/x.mjs', shape: 'text' });
+  assert.equal(checkFamilies([mk('a:'), mk('a:b:')]).length, 1);
+  assert.equal(checkFamilies([mk('solo'), mk('solo')]).length, 1);
+  assert.equal(checkFamilies([mk('solo'), mk('solo2')]).length, 0);
+});
+
+test('a name is owned by one family', () => {
+  assert.equal(ownerOfKey('place:run-1').owner, 'adapters/agent/remote.mjs');
+  assert.equal(ownerOfKey('cell:goes:run-1').prefix, 'cell:goes:');
+  assert.equal(ownerOfKey('nothing:here'), null);
+});
+
+test('a strict database refuses a write under an undeclared name; a plain one keeps its old freedom', () => {
+  const strict = open(':memory:', { families: true });
+  strict.kv('push:told', '[]');
+  assert.equal(strict.kv('push:told'), '[]');
+  assert.throws(() => strict.kv('made-up:one', '1'), /no declared family/);
+  assert.equal(strict.kv('made-up:one'), null);
+  const plain = open(':memory:');
+  plain.kv('made-up:one', '1');
+  assert.equal(plain.kv('made-up:one'), '1');
+});
