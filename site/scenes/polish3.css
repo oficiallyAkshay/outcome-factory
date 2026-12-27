@@ -2,7 +2,7 @@
    Sources:
    - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
    - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
-   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
+   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER (--of-amber) = needs the person only.
    Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
 
 /* ==========================================================================
@@ -23,7 +23,7 @@
   --tx-ink: #0b0b0b;          /* text on light buttons */
   /* Meaning colours. One kind each (taste rule CT17, CT33). */
   --ok: #8fd08e;              /* done, and only done */
-  --ask: #e0a458;             /* needs the person, and only that */
+  --ask: var(--of-amber);             /* needs the person, and only that */
   --info: #9cc3e6;            /* running / information */
   /* Lines. LIN border-primary/secondary/tertiary = white at 8% 12% 15%; hairline 1px. Warm white here. */
   --ln-1: rgba(242, 239, 233, .06);
@@ -68,7 +68,7 @@
   --dot-size: 24px;
   /* map the old names to the new ones so older scene rules follow the system */
   --bg: var(--bg-0); --ink: var(--tx-1); --soft: var(--tx-2); --muted: var(--tx-3); --faint: var(--tx-4);
-  --line: var(--ln-2); --amber: var(--ask);
+  --line: var(--ln-2);
 }
 @media (min-width: 1025px) { :root { --gutter: 20px; } }
 
