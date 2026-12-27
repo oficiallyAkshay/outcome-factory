@@ -201,7 +201,9 @@ const shown = (s, failure) => {
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
     case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
-    case 'green': return { said: `pull request ${n} is open and not merged`, told: [`Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
+    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.p?.behind
+      ? `Pull request ${n} is open and no check of it failed, but its branch is behind main, so GitHub refuses the merge: ${MERGE_TEXT}, push, and go on from step 3. Merging again with no new commit changes nothing.`
+      : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
       checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
     case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work.`] };
     case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,

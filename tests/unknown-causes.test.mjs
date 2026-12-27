@@ -185,3 +185,13 @@ test('a landing that is still open with no failed check ends with its own cause 
   assert.equal(r.body.code, 'landing-unfinished');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
 });
+
+test('a green pull request whose branch is behind main is sent back to merge main, not to merge again', () => {
+  const state = { on: 'green', pr: 112, branch: 'of/S-1', p: { behind: true, checks: { failing: [], pending: [], missing: [] } } };
+  const told = landingFault(state, { text: 'land it' }).sendBack;
+  assert.match(told, /behind main/);
+  assert.match(told, /merge origin\/main into this branch/);
+  assert.match(told, /go on from step 3/);
+  assert.doesNotMatch(told, /Go on from step 6/);
+  assert.match(landingFault({ ...state, p: { ...state.p, behind: false } }, { text: 'land it' }).sendBack, /Go on from step 6/);
+});
