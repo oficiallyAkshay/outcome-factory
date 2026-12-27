@@ -20,7 +20,14 @@ const readOf = ins => ins.filter(c => typeof c.skipped !== 'string' && !c.manual
 
 // The check-ins of the proof the line has now. A read of a source the proof no longer has says nothing about the new one, so an
 // edited proof starts on its own clock and with no unread run. A check-in with no source on it is kept.
-export const ownReads = (l, ins) => { const now = l.proof?.source ? sourceText(l.proof) : null; return now ? ins.filter(c => !c.source || c.source === now) : ins; };
+// When the interval of the line's proof was last changed, or -Infinity.
+export const triggerEditAt = l => Math.max(-Infinity, ...(l.edits ?? []).filter(e => e.changes?.some(c => c.field === 'trigger')).map(e => e.at));
+export const ownReads = (l, ins) => {
+  const now = l.proof?.source ? sourceText(l.proof) : null, kept = now ? ins.filter(c => !c.source || c.source === now) : ins;
+  // A changed interval starts the wait again: a read made before the newest edit of the trigger says nothing about the new one.
+  const since = triggerEditAt(l);
+  return Number.isFinite(since) ? kept.filter(c => !((Number.isFinite(c.began) ? c.began : c.made) < since)) : kept;
+};
 
 // The newest run of unread check-ins that share one cause: { cause, n, last } (last: when the newest was read), or null.
 export function unreadRun(ins) {
@@ -41,6 +48,12 @@ export function backoffAt(ins, period) {
   const run = unreadRun(ins);
   if (!run || !period) return null;
   return run.last + Math.max(period, Math.min(period * 2 ** run.n, DAY));
+}
+
+// Why a backed-off line's next read is later than its interval, in words for its card; null when the line is not backed off.
+export function backoffWhy(ins, period) {
+  const run = unreadRun(ins);
+  return run && period && backoffAt(ins, period) > run.last + period ? `Backed off: unread ${run.n} times in a row (${run.cause}), so each read waits twice as long as the one before, up to a day.` : null;
 }
 
 // The cause is gone (a checkout moved, a script landed): each line whose newest unread cause it is is read again at once.
