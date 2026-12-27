@@ -509,7 +509,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const here = ticket?.id && db?.kv ? needRow(db, ticket.id)?.why || lackWhy(db, ticket, OTHER) || (staysHere(db, runId) && db.kv(`${STAYWHY}${runId}`)) || null : null; // why its step left another machine (below)
       const told = (handover ?? '') + (instructions.length ? `Instructions from a person on this ticket:\n${instructions.map(i => `- ${i}`).join('\n')}\n` : '') +
         (lessons.length ? `Lessons kept from earlier work (follow them):\n${lessons.map(l => `- ${l}`).join('\n')}\n` : '') +
-        (merged ? `Pull requests merged in the last 14 days on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
+        (merged ? `Pull requests merged in the last 14 days${merges.from ? ` (this list covers only back to ${merges.from}: older merges are not shown)` : ''} on the files this ticket names (do not undo their work):\n${merged}\n` : '') +
         (db?.kv && ticket?.id && db.kv(`${PUSHFAULTS}${ticket.id}`) ? `The push check of the repository refused the last push of this ticket. Fix these faults first, so that the next push passes:\n${db.kv(`${PUSHFAULTS}${ticket.id}`)}\n` : '') +
         (here ? `Another machine could not run this ticket's step, so it runs here: ${here}.${/^its job there was stopped/.test(here) ? ' Commit after each part of the work.' : ''}\n` : '');
       // The earlier step outputs are data the agent judges on (a review reads every child ticket of its outcome there): they go in
