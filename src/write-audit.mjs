@@ -6,6 +6,7 @@
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR } from './time.mjs';
 import { madeAway } from './pull-record.mjs';
+import { branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -44,6 +45,19 @@ export function compare(shown, passes) {
   return { people, factory, bypass };
 }
 
+// A pull request an agent opened on another machine whose run the engine never reached the landing of (the agent step ended
+// failed, blocked or stopped, or the pull request was merged by the agent) has no record. Its branch still names its ticket (the
+// branch is a digest of the ticket id), and that ticket's run held a try on another machine, which took no turn there.
+// The map of branches is built once a pass, and only when a pull request needs it.
+function awayBranches(db, prefix) {
+  let map = null;
+  return branch => {
+    map ??= new Map(db.tickets().flatMap(t => [[branchFor(t.id, prefix), t.id], [ticketBranch(t.id, 'review/'), t.id]]));
+    const id = map.get(branch);
+    return !!id && db.runsOf(id).some(r => db.triesOf(r.id).some(t => t.machine !== 'engine Mac'));
+  };
+}
+
 const words = w => `${w.type} ${w.id} at ${new Date(w.at).toISOString().slice(11, 16)} UTC, made by ${w.mark}`;
 
 // The pass: at most once an hour (kept in the database). Reads each hub, compares, keeps the record, raises one alarm or clears it.
@@ -53,25 +67,32 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
   const record = { at: now, upto, people: 0, factory: 0, away: 0, held: 0, bypass: [], failed: [] };
-  let reach = upto;
-  const passes = db.limitLogs({ since: since - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
-  for (const hub of (hubs ?? []).filter(h => h?.recentWrites)) {
-    let shown;
-    try { shown = (await hub.recentWrites(since, { prefix })).filter(w => w.at > since && w.at <= upto); }
-    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); continue; }
+  // Each repository reads from its own cursor: one that cannot be read must not hold every other repository's window open, or
+  // their old writes are read and named again each pass.
+  const cursors = { ...(last?.cursors ?? {}) };
+  const awayBranch = awayBranches(db, prefix);
+  const open_ = (hubs ?? []).filter(h => h?.recentWrites);
+  const earliest = Math.min(since, ...open_.map(h => cursors[h.slug] ?? since));
+  const passes = db.limitLogs({ since: earliest - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
+  for (const hub of open_) {
+    let shown, reach = upto;
+    const hubSince = cursors[hub.slug] ?? since;
+    try { shown = (await hub.recentWrites(hubSince, { prefix })).filter(w => w.at > hubSince && w.at <= upto); }
+    catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); cursors[hub.slug] = hubSince; continue; }
     const out = compare(shown, passes);
     // A pull request an agent opened on another machine took no turn there; the engine recorded it when it found it. It is counted, not named.
-    const away = out.bypass.filter(w => w.type === 'pr' && madeAway(db, hub.slug, w.id));
+    const away = out.bypass.filter(w => w.type === 'pr' && (madeAway(db, hub.slug, w.id) || awayBranch(String(w.mark).replace(/^branch /, ''))));
     const held = out.bypass.filter(w => w.type === 'pr' && !away.includes(w) && w.at > now - PR_GRACE);
     out.bypass = out.bypass.filter(w => !away.includes(w) && !held.includes(w));
     for (const w of held) reach = Math.min(reach, w.at - 1);
+    cursors[hub.slug] = reach;
     record.held += held.length;
     record.people += out.people; record.factory += out.factory; record.away += away.length;
     record.bypass.push(...out.bypass.map(w => ({ repo: hub.slug, type: w.type, id: w.id, at: w.at, mark: w.mark })));
   }
-  // A hub that could not be read leaves the window open: the next pass reads it again from the same time.
-  const reached = record.failed.length ? since : reach;
-  db.kv(STATE, JSON.stringify({ ...record, upto: reached }));
+  // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time.
+  const reached = Math.min(upto, ...Object.values(cursors).filter(c => c >= since));
+  db.kv(STATE, JSON.stringify({ ...record, upto: reached, cursors }));
   let log = []; try { log = JSON.parse(db.kv(LOG) ?? '[]'); } catch { /* none yet */ }
   db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
   if (record.bypass.length) {

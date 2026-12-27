@@ -93,6 +93,48 @@ test('three checks that did not pass stop the build for a person, and a new roun
   assert.equal(w.db.keyed('unknown:').length, 0, 'no timed retry as an unknown fault');
 });
 
+test('a check about something that has not happened yet is looked at again later, never sent back to the build', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'no such ticket has resolved yet', saw: 'status lists the only candidate as failing' };
+  const w = world({ checks: [notYet, notYet, notYet, notYet, { value: 1, saw: 'a ticket resolved on another machine' }] });
+  await w.pass(12);
+  assert.equal(w.calls.check.length, 1, 'it waits before it looks again');
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  for (let i = 0; i < 3; i++) { w.clock.now += 7 * 3600_000; await w.pass(4); }
+  assert.ok(w.calls.check.length >= 4, 'asked again each time, more than the three tries that fail a check');
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.keyed('fault:').length, 0, 'no fault record');
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
+test('a check that stays not yet for three days goes back like one that did not pass', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'still nothing', saw: 'nothing' };
+  const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(4);
+  w.clock.now += 73 * 3600_000; await w.pass(8);
+  assert.equal(w.calls.make.length, 2, 'sent back with what was seen');
+});
+
+test('a check that could not be made (the release is not installed yet) holds the run and is not sent back', async () => {
+  const w = world({ checks: [{ unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { unread: true, reason: 'the installed engine is older than the release' }, { value: 1, saw: 'prints 0' }] });
+  for (let i = 0; i < 8; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }
+  await w.pass(3);
+  assert.equal(w.calls.make.length, 1, 'the build was never sent back for a check it cannot fix');
+  assert.equal(w.calls.check.length, 5, 'asked again until the release was there');
+  assert.equal(w.db.ticket('T').stage, 'done');
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0);
+});
+
+test('replay: a load reading that cannot be taken on a young engine process three times holds the run, never a fault', async () => {
+  const young = { unread: true, reason: 'The engine serve process has run only 1 min 25 s and has used 22.6 percent CPU so far, so a 5-minute reading started well after a restart is not possible now. I also could not confirm that 5 or more runs were waiting for a slot.' };
+  const w = world({ checks: [young, young, young, { value: 1, saw: 'CPU stayed under 30 percent over 5 minutes' }] });
+  for (let i = 0; i < 6; i++) { await w.pass(3); w.clock.now += 31 * 60_000; }
+  await w.pass(3);
+  assert.equal(w.db.keyed('fault:').filter(e => e.kind === 'fault').length, 0, 'no live-check-failed fault');
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
+
 test('a cancelled ticket needs no check', async () => {
   const w = world();
   await w.pass();
@@ -111,4 +153,17 @@ test('the shape and the words: live is a state of leftOut, no other machine is a
   const brief = readFileSync(new URL('../template/index/build.md', import.meta.url), 'utf8');
   assert.match(brief, /you never wait for the engine machine to make a last check there/);
   assert.match(brief, /end blocked and name that thing in `needs`/);
+});
+
+test('a check that read 0 because a needed event on another machine has not happened is looked at again, never sent back', async () => {
+  const zero = { value: 0, notYet: true, saw: 'works.seen holds 3 builds items; merge other mac, merge railway and fork pull request are not seen' };
+  const w = world({ checks: [zero, zero, zero, zero, { value: 1, saw: 'all builds items seen' }] });
+  await w.pass(12);
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  for (let i = 0; i < 3; i++) { w.clock.now += 7 * 3600_000; await w.pass(4); }
+  assert.ok(w.calls.check.length >= 4);
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.keyed('fault:').length, 0);
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
 });

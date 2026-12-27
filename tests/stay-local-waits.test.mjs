@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { stayLocal } from '../adapters/agent/cells.mjs';
-import { remoteOf, PLACE, STAYS } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const make = { id: 'make', kind: 'code', run: 'make' };
@@ -31,7 +31,7 @@ test('a run that gave up its place waits while the one local slot is in use, sta
     w.db.setStep(r, 'build/make', 'running');
     const e = stayLocal(w.db, r, 'its saved notes are too large for the other machine');
     assert.match(e.message, /waits for a free local slot/);
-    assert.equal(w.db.kv(`${PLACE}${r}`), STAYS, 'the place away is free at once');
+    assert.notEqual(w.db.kv(`${STAYWHY}${r}`), null, 'the place away is free at once');
     assert.equal(e.lacks, true); assert.ok(e.retryAt <= w.db.now(), 'retried at once');
     w.db.setStep(r, 'build/make', 'waiting', { retryAt: w.db.now() + 1, tries: 0, faults: 0, kind: 'transient', error: e.message, until: { kind: 'time', at: w.db.now() + 1 } });
     assert.ok(w.db.moveRun(r, ['running'], 'waiting'));
@@ -52,6 +52,6 @@ test('a run that gave up its place waits while the one local slot is in use, sta
 test('a run that holds no place away is local as it is: stayLocal asks it for nothing', () => {
   const w = rig(), r = w.run('plain');
   assert.equal(stayLocal(w.db, r, 'any reason'), null);
-  w.db.kv(`${PLACE}${r}`, STAYS);
+  w.db.kv(`${STAYWHY}${r}`, 'it stays on this machine');
   assert.equal(stayLocal(w.db, r, 'any reason'), null);
 });

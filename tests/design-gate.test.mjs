@@ -122,3 +122,44 @@ test('the build runbook holds the page brief and review as steps that run only f
   assert.equal(code['design.pageCheck']({ outputs: { pagereview: { skipped: true } } }), 'no page changed');
   assert.throws(() => code['design.pageCheck']({ outputs: { pagereview: ok(PASS) } }), e => /brief lacks/.test(e.reask));
 });
+
+test('a board that never set designJob still gives a look ticket the design job when it holds the design runbook', async () => {
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const { ticketRules } = await import('../adapters/tracker/core.mjs');
+  const look = { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' };
+  const job = designJobFor({ kind: 'linear' }, { build: {}, design: {} });
+  assert.equal(job, 'design');
+  assert.equal(ticketRules({ designJob: job }).jobOf([], look), 'design');
+  assert.equal(designJobFor({ kind: 'linear' }, { build: {} }), null, 'no design runbook, no design job');
+  assert.equal(designJobFor({ designJob: 'looks' }, { design: {} }), 'looks', 'the config wins');
+});
+
+test('a board whose runbooks folder lacks the design file still loads the design runbook, so its look tickets take the design job', async () => {
+  const { loadConfig } = await import('../src/config.mjs');
+  const { designJobFor } = await import('../src/design-gate.mjs');
+  const dir = mkdtempSync(join(tmpdir(), 'of-design-'));
+  writeFileSync(join(dir, 'outcome-factory.json'), JSON.stringify({ runbooks: 'runbooks' }));
+  const cfg = loadConfig(join(dir, 'outcome-factory.json'));
+  assert.deepEqual(cfg.runbooks.design.steps.map(s => s.id), ['brief', 'draw', 'review', 'seal', 'ask', 'report']);
+  const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
+  assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
+  assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
+});
+
+test('a look ticket that reaches a local board as a plain build takes the design job, once, and only before a run', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }), agent: { run: async () => ({ status: 'done', result: 'x' }) } };
+  const { code, waits } = builtins(adapters);
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] }, design: { id: 'design', steps: [{ id: 'brief', kind: 'agent', index: '/d.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code, waits, adapters });
+  let n = 0;
+  const send = (id, extra) => db.addEvent({ key: `e${++n}`, source: 's', type: 'ticket.upsert', ticket: id, payload: { id, source: 's', job: 'build', intent: 'open', repo: 'r', ...extra } });
+  send('L-1', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' });
+  send('L-2', { title: 'Fix the retry', body: 'The retry loops.' });
+  send('L-3', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.', labels: ['job:build'] });
+  await c.tick();
+  assert.equal(db.ticket('L-1').job, 'design');
+  assert.equal(db.ticket('L-2').job, 'build');
+  assert.equal(db.ticket('L-3').job, 'build', 'a job label wins');
+});

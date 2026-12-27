@@ -165,3 +165,17 @@ test('a result object after words that holds a raw line break inside a text is r
   assert.equal(parseResult(text, { build: true }).result, 'first line\nsecond line');
   assert.throws(() => parseResult('Done.\n{"status":"maybe","result":"a\nb"}'), /no RESULT line/);
 });
+
+// A build step gave "no RESULT line" after every resend: the RESULT line sat in an assistant message of the stream,
+// followed by more messages than the engine looked back through, and the final text held none.
+test('a RESULT line in an assistant message far before the last words is found', async () => {
+  const lines = [{ type: 'system', subtype: 'init', session_id: 's1' },
+    { type: 'assistant', message: { content: [{ type: 'text', text: GOOD }] } },
+    ...Array.from({ length: 8 }, (_, i) => ({ type: 'assistant', message: { content: [{ type: 'text', text: `note ${i}` }] } })),
+    { type: 'result', subtype: 'success', result: 'finished', session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }];
+  const calls = [];
+  const a = cliAgent({ run: async (cmd, args, opts) => { calls.push(args); return lines.map(l => JSON.stringify(l)).join('\n') + '\n'; } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+});

@@ -1,10 +1,11 @@
 // A run that keeps its place on this machine and finds no free local cell is kept in `lacking` (src/controller.mjs mayGo says 'cell'),
 // so a slot that frees up after the walk goes to it, not to a new build. Live, 2026-12-23: two built runs waited while new builds took slots.
+import { recordNeed } from '../src/needs.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, HERE, STAYS, PLACE } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = (id, more = {}) => ({ id, source: 'test', job: 'build', repo: 'x', outcome: 'o1', ...more });
@@ -23,10 +24,10 @@ function rig(db, total, guard) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    db.kv(`${PLACE}${id}#1`, STAYS); // it keeps its place on this machine
+    db.kv(`${STAYWHY}${id}#1`, 'it stays on this machine'); // it keeps its place on this machine
     return `${id}#1`;
   };
-  const fresh = (id, more = {}) => { db.upsertTicket(T(id, more)); db.kv(`${HERE}${id}`, 'a step needs the Mac screen'); };
+  const fresh = (id, more = {}) => { db.upsertTicket(T(id, more)); recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' }); };
   const holder = id => {
     db.upsertTicket(T(id));
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
