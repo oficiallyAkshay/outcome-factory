@@ -26,6 +26,7 @@ export const ALARM_CLASSES = {
   'billing': owner('Fix the billing of the code host account, then answer its question.'),
   'burst:cost': owner('Start the burst again after you check what it cost.'),
   'homeless': owner('Give each named ticket a parent outcome in a work stream, or move it to Backlog.'),
+  'no-ability': owner('Add a machine that has the named ability, or take the ability out of the tickets that wait for it.'),
   'unknownrepo': owner('Add the repository to adapters.repos, or give the ticket another repo label.'),
   'alarm-unfiled': owner('Give the engine a tracker and an open outcome under filing.alarms, or fix the named cause yourself.'),
   'railway-only': owner('Set the Railway slots above 0, or take the repository out of remoteSlots.railwayOnly.'),
