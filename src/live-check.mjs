@@ -31,7 +31,7 @@ function askLive(db, ticket, live) {
 
 // What the check read, by the line number of liveDue: { value } or { unread, reason }. The answer ends the wait of the run that asked (liveAnswered).
 export function liveRead(db, ticketId, live, got) {
-  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.unread === true && c.notYet === true; return { part, unread: c.unread === true && c.ended !== true && !notYet, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
+  const rows = live.parts.map((part, i) => { const c = got.get(i + 1) ?? { unread: true }; const notYet = c.notYet === true && (c.unread === true || Number(c.value) !== 1); return { part, unread: c.unread === true && c.ended !== true && !notYet, ...(notYet ? { notYet: true } : {}), seen: c.unread !== true && Number(c.value) === 1, saw: String((c.unread === true ? `not checked: ${c.reason ?? 'no reason given'}` : c.saw) ?? '').slice(0, 500) }; });
   db.tx(() => {
     db.kv(`${ANSWER}${live.run}:${live.round}`, JSON.stringify(rows));
     db.kvDelete(PENDING + ticketId);
