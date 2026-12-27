@@ -54,7 +54,7 @@ import { recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds,
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
+import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
@@ -1663,7 +1663,7 @@ export function createController(db0, cfg) {
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
-  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const faultKey = o => faultOf(o.error);
   const outageOf = (runs, now) => {
     const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
     if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;

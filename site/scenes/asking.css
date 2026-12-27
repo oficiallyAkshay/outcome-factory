@@ -6,7 +6,7 @@
 .asking .ak-cur { position: absolute; left: 0; top: 0; z-index: 20; pointer-events: none; margin: -2px 0 0 -2px; }
 .asking .ak-click { animation: akclick .35s; }
 @keyframes akclick { 50% { transform: scale(.97); } }
-.asking .ak-nh { display: flex; align-items: center; height: 28px; padding: 0 12px; background: rgba(224,164,88,.1); border-bottom: 1px solid rgba(224,164,88,.3); border-radius: 7px 7px 0 0; font-size: 12px; font-weight: 560; color: #E0A458; }
+.asking .ak-nh { display: flex; align-items: center; height: 28px; padding: 0 12px; background: rgba(224,164,88,.1); border-bottom: 1px solid rgba(224,164,88,.3); border-radius: 7px 7px 0 0; font-size: 12px; font-weight: 560; color: var(--of-amber); }
 .asking .qnode { width: 500px !important; max-height: none !important; }
 .asking .qnode .qbody { overflow: visible !important; padding: 10px 12px 12px; gap: 8px; }
 .asking .qnode .dq .id, .asking .qnode .npos { display: none; }

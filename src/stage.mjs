@@ -33,7 +33,11 @@ export const ticketOver = t => !t || CLOSED_TICKET.includes(t.intent) || CLOSED_
 export const sqlList = list => list.map(s => `'${s}'`).join(',');
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
-const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
+export const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
+// The stages a tracker status may be written as: every stage but 'new'.
+export const WRITE_STAGES = STAGES.slice(1);
+// The stages a ticket still has work in.
+export const LIVE_STAGES = STAGES.slice(0, 4);
 
 // An intent passes through; a stage name maps by intentOfStage. Stored tickets hold only intents, but the tracker status maps
 // still write stage names (adapters/tracker/*.mjs DEFAULT_STATES map completed to 'done', canceled to 'stopped', and a saved

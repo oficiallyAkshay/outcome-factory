@@ -10,11 +10,13 @@ const TIMEOUT = 20 * 60_000;
 const git = (dir, args, o) => outboundRun({ call: 'git-cleanup', target: basename(dir) }, 'git', args, o);
 
 export async function cleanRepos(paths, { run = git, log = m => console.error(m) } = {}) {
-  let cleaned = 0;
+  let cleaned = 0; const failed = [];
   for (const path of new Set(paths.filter(p => p && existsSync(p)))) {
     // In the foreground, so the next one starts only when this one is done.
     try { await run(path, ['-C', path, '-c', 'maintenance.autoDetach=false', '-c', 'gc.autoDetach=false', 'maintenance', 'run', '--auto', '--quiet'], { timeout: TIMEOUT }); cleaned++; }
-    catch (e) { log(`git cleanup: ${path}: ${String(e.message ?? e).split('\n')[0].slice(0, 200)}`); }
+    catch (e) { const why = String(e.message ?? e).split('\n')[0].slice(0, 200); log(`git cleanup: ${path}: ${why}`); failed.push(`${path}: ${why}`); }
   }
+  // After every repository was tried, so the pass fails and its alarm can be raised (alarmed() in bin/of.mjs).
+  if (failed.length) throw new Error(`git cleanup failed in ${failed.length} of ${cleaned + failed.length} repositories: ${failed.join('; ')}`);
   return cleaned;
 }

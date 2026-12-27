@@ -71,7 +71,7 @@ const ARRIVE = {
   'pr-merged': db => db.addEvent({ key: 'e', source: 'github', type: 'pr.merged', ticket: 'G-s1' }),
   'ci-finished': db => db.addEvent({ key: 'e', source: 'github', type: 'check.finished', ticket: 'G' }),
   'release-published': db => db.addEvent({ key: 'e', source: 'github', type: 'release.published', ticket: null, payload: { repo: 'scratch/r', tag: 'v1.0.0' } }),
-  'run-ended': db => { db.startRun({ id: 'G-s1#1', ticket: 'G-s1', job: 'build' }); db.moveRun('G-s1#1', ['running'], 'done'); },
+  'run-ended': db => { db.setIntent('G-s1', 'open'); db.startRun({ id: 'G-s1#1', ticket: 'G-s1', job: 'build' }); db.moveRun('G-s1#1', ['running'], 'done'); db.setIntent('G-s1', 'closed'); },
   'report-landed': db => db.addEvent({ key: 'e', source: 'engine', type: 'report.landed', ticket: 'G' }),
 };
 const eventCase = event => ({
