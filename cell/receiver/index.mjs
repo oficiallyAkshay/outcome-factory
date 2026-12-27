@@ -575,8 +575,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
 		fs.rmSync(socketPath, { force: true });
 		const side = http.createServer(server.listeners('request')[0]);
-		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
-		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+		const freed = new Promise(resolve => side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); resolve(); }));
+		// `freed` settles once the port refuses new calls: a caller waits on it and never on a clock.
+		return Object.assign(ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); })), { freed });
 	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {
