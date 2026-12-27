@@ -415,8 +415,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // protection when the rules name none), and the answer is kept for a day. A read
   // that fails gives the last answer, or none, and is not kept. `requiredRead` throws on a fault; `requiredChecks` never does.
   const lastRules = branch => facts.get(repo, `rules:${branch ?? baseName ?? facts.get(repo, 'info')?.value.default_branch}`)?.value ?? [];
-  const requiredRead = async onBranch => {
-    if (requiredCheck) return [requiredCheck];
+  const requiredRead = async onBranch => (requiredCheck ? [requiredCheck] : rulesRead(onBranch));
+  const rulesRead = async onBranch => {
     const branch = onBranch ?? await mainName();
     if (!branch) return [];
     const had = facts.get(repo, `rules:${branch}`, FACT_DAY);
@@ -433,6 +433,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return facts.set(repo, `rules:${branch}`, [...names]);
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
+  // The checks that hold a pull request: the setting's and every one GitHub requires. The setting alone answers for main, where a check
+  // that runs only on pull requests never reports; on a pull request such a check still blocks the merge, so its failure must be seen.
+  const pullChecks = async branch => { try { return [...new Set([...(requiredCheck ? [requiredCheck] : []), ...await rulesRead(branch)])]; } catch { return requiredCheck ? [requiredCheck] : lastRules(branch); } };
   // Whether the base branch takes changes only through a pull request, from everybody: an active `pull_request` rule that nobody bypasses.
   // The branch's rules do not name who bypasses them; the ruleset does, and only to a sign-in that may change it, so it is read with the
   // login. False whenever that cannot be confirmed. Kept a day; a read that fails, or gives no answer, is not kept.
@@ -527,7 +530,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // head failed too. A check red on main is not the branch's fault: it never sends the build to a fix round, which cannot make it
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
-    const names = await requiredChecks(base);
+    const names = await pullChecks(base);
     const live = newest(rollup ?? []), checks = names.length ? live.filter(c => names.includes(c.name ?? c.context)) : live, { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
@@ -951,7 +954,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
       // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
       const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
-      const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
+      const absent = (await pullChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;

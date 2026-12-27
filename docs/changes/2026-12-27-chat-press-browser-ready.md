@@ -1,0 +1,1 @@
+The planted chat press no longer needs a hand step: the engine package lists puppeteer-core as an optional dependency, so install and update bring it in, and a missing Chrome or puppeteer-core is named in the engine log and in the failed press that `questions check chat-opens --why` prints.
