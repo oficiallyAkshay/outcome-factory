@@ -215,12 +215,12 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
       if (!existsSync(path)) return branch(id, ticket);
       return String(await run('git', ['-C', path, 'branch', '--show-current'])).trim() || branch(id, ticket);
     },
-    // An agent that checked out the ticket's own branch name (of/<ticket id>) holds its commits there: the run's branch takes them,
+    // An agent that checked out the ticket's own branch name (of/<ticket id>), or made another branch under of/, holds its commits there: the run's branch takes them,
     // and the worktree goes back to it. The run's branch commits the agent's branch lacks (a resumed run, a branch re-made from the base)
     // join it by a merge, never a force; a conflict keeps the agent's side of the hunk. Returns true when moved.
     async adopt(id, ticket) {
       const path = join(root, name(id)), own = branch(id, ticket), at = await this.branchAt(id, ticket);
-      if (at === own || !ticket || at !== `of/${ticket}`) return false;
+      if (at === own || !ticket || !at.startsWith('of/')) return false; // the ticket's own name or any other of/ branch the agent made
       const tip = String(await run('git', ['-C', path, 'rev-parse', '-q', '--verify', `refs/heads/${own}`]).catch(() => '')).trim();
       if (tip && !(await ok(run('git', ['-C', path, 'merge-base', '--is-ancestor', tip, 'HEAD'])))) {
         const merge = (...x) => run('git', ['-C', path, '-c', 'user.name=Outcome Factory', '-c', 'user.email=noreply@outcome-factory.invalid', 'merge', '-q', '--no-edit', ...x, tip]);
