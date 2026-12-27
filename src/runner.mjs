@@ -14,6 +14,7 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
+import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
@@ -1198,11 +1199,10 @@ async function mergesOnce(db, run, hub, paths) {
 // fails or takes longer than this says no, so the direct push check stays; a late answer is still kept for the next start.
 const CLOSED_BASE_MS = 3_000;
 async function closedBase(hub) {
-  let timer;
-  const late = new Promise(ok => { timer = setTimeout(ok, CLOSED_BASE_MS, false); });
+  const late = sleep(CLOSED_BASE_MS);
   try { return await Promise.race([Promise.resolve(hub?.pullRequestsOnly?.()), late]) === true; }
   catch { return false; }
-  finally { clearTimeout(timer); }
+  finally { late.stop(); }
 }
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
