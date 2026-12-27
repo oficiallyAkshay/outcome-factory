@@ -409,11 +409,16 @@ export function builtins(adapters, rules = {}) {
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
-      if (s.on === 'green' && n !== null && sent && s.p?.checks?.missing?.length) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
+      // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
+      if (s.on === 'green' && n !== null && sent && (s.p?.checks?.missing?.length || s.p?.refused === 'blocked')) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
         let mergeError = null;
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        // The same refusal at the same commit, after the agent was told it: no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
+        if (told?.error === mergeError) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
       throw back(s);

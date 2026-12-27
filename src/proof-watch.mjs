@@ -5,7 +5,7 @@
 // check-in the count restarted after: src/proof-typed.mjs countedOf), lock (the count of open build tickets under the line, while its proof is locked:
 // src/proof-look.mjs lockOn) }. A locked line is never due; once unlocked, its count starts from that moment, and check-ins made
 // before it never count. A line with a proof waits for another line's proof by its proof-met trigger, never by an After row.
-import { proofState, countedOf, sourceText } from './proof-typed.mjs';
+import { proofState, countedOf, restartOf, sourceText } from './proof-typed.mjs';
 import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { fixesDone, meets, valueOf, checkInOf } from './proof-typed.mjs';
 import { PROOF_MET } from './proof-schedule.mjs';
@@ -65,7 +65,7 @@ export async function proveLines(db, outcome) {
     const lock = lockOn(db, outcome, l), s = stateOf(db, outcome, l, lock, now);
     // An open build ticket never stops, hides or restarts the count: `from` and `since` move only when the proof's
     // source or machine changes, or a met line opens again, never when a ticket opens or closes. `lock` is the count of open tickets.
-    const from = l.mark?.from ?? null, since = l.mark?.since ?? now, merge = mergeOf(db, outcome, l, now);
+    const from = restartOf(l), since = l.mark?.since ?? now, merge = mergeOf(db, outcome, l, now);
     const mark = { state: s.state, reason: s.reason, since, ...(from != null ? { from } : {}), ...(lock.waitsFor > 0 ? { lock: lock.waitsFor } : {}), ...merge };
     if (JSON.stringify(mark) !== JSON.stringify(l.mark)) db.markLine(outcome, l.line, mark);
   }

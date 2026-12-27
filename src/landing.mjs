@@ -127,6 +127,9 @@ export function failsAsMain(db, { run, ticket, state, main, tests = [] }) {
   return state.on === 'red' ? tests.length > 0 && tests.every(t => main.includes(t.name)) : state.on === 'green' && !!state.p.checks?.onMain?.length;
 }
 
+// Was the agent of this run already sent back for failed checks at this commit?
+const heardRed = (db, run, ticket, head) => db.entries(ticket.id, 'instruction').some(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'red' && (x.body.head ?? null) === (head ?? null));
+
 // ---- The state of the landing -----------------------------------------------------------------------------------------------
 export const branchOf = (ticket, outputs = {}, step = {}, prefix) => step.branch ?? (typeof outputs.branch === 'string' ? outputs.branch : null)
   ?? Object.values(outputs).find(v => v && typeof v.branch === 'string')?.branch ?? branchFor(ticket.id, prefix);
@@ -186,8 +189,11 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   }
   if (p.state !== 'open') return (await differs()) ? { on: 'closed', ...found } : { on: 'nothing', ...found };
   if (p.conflicting) return { on: 'conflict', ...found };
-  if (p.checks?.pending?.length) return { on: 'checks', ...found };
-  return { on: p.checks?.failing?.length ? 'red' : 'green', ...found };
+  // A failed check is acted on at once, also while others run: a slow one must not hide it. Two waits stay: only cancelled jobs (their run
+  // cannot start again before it ends), and a commit whose agent already heard of the failure (the rest of its checks may tell it more).
+  const failed = p.checks?.failing?.length > 0;
+  if (p.checks?.pending?.length && (!failed || p.checks.cancelledAt || heardRed(db, run, ticket, p.head))) return { on: 'checks', ...found };
+  return { on: failed ? 'red' : 'green', ...found };
 }
 
 // The pull requests of the ticket's other runs that are still open: [{ pr, slug }]. A ticket never ends done while one is.
@@ -217,7 +223,8 @@ const shown = (s, failure) => {
   const n = s.pr, checks = s.p?.checks ?? {};
   switch (s.on) {
     case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}${checks.ran?.length ? ` (run ${checks.ran.join(', ')})` : ''}`,
-      told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
+      told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, checks.pending?.length && `Others still run (${checks.pending.join(', ')}): do not wait for them.`,
+        failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
         checks.cut?.length && `These jobs were cancelled at their time limit, not failed by a test: ${checks.cut.map(j => `${j.name}${j.minutes ? ` (after ${j.minutes} minutes)` : ''}`).join(', ')}. Find why they ran so long and make them end inside the limit, or run them again once with gh run rerun <run> --failed.`,
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
