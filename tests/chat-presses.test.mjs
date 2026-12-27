@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { createApi } from '../src/api.mjs';
 import { pressStart, pressEnd, readPresses, chatOpens, PLANTED_OPEN } from '../src/chat-presses.mjs';
-import { plantedPress, turnOf } from '../src/chat-plant.mjs';
+import { plantedPress, turnOf, plantUrl } from '../src/chat-plant.mjs';
 
 const board = () => { const db = open(':memory:'); db.upsertTicket({ id: 'A-1', source: 't' }); return db; };
 // One whole press: start at t, end after `ms` with the outcome.
@@ -135,4 +135,10 @@ test('an unreadable store exits with an error and prints no number; a readable o
   assert.equal(good.stdout, '0\n');
   const why = run('--why');
   assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 4);
+});
+
+test('the planted press opens the engine page server when chatPlant.url is not set', () => {
+  assert.equal(plantUrl({ port: 7420, chatPlant: {} }), 'http://127.0.0.1:7420');
+  assert.equal(plantUrl({ port: 7420 }), 'http://127.0.0.1:7420');
+  assert.equal(plantUrl({ port: 7420, chatPlant: { url: 'http://app.example:9' } }), 'http://app.example:9');
 });
