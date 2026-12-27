@@ -707,7 +707,7 @@ export function createController(db0, cfg) {
     return where;
   }
   // A run that stays on this machine (no place, or STAYS) and goes back into work with no local cell free is placed again by the rule a
-  // new pick has (placeRun): the other machine, then a Railway cell. Its edits are committed and its branch is pushed first
+  // new pick has (placeRun): a Railway cell, then the other machine. Its edits are committed and its branch is pushed first
   // (adapters/agent/cli.mjs handOff); a push that fails keeps the run here, and the board says why. A ticket that must run on this Mac
   // (what it needs is here alone) is given no other place by placeRun, so it stays and waits (localCell); so does a run bound here (BOUND).
   async function placedAway(r, step) {

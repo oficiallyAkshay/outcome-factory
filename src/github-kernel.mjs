@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { DAY, HOUR } from './time.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
-import { answerStore, isFixed, isShared, plainFault, readAnswer } from './kept-reads.mjs';
+import { answerStore, isFixed, isPull, isShared, mergedAnswer, plainFault, readAnswer } from './kept-reads.mjs';
 import { classify, isRateFault } from './error-kind.mjs';
 import { RateLimited, budgetOf } from '../adapters/github.mjs';
 import { onRelease } from './refused-call.mjs';
@@ -299,6 +299,10 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     const path = pathOf(args);
     if (how.key && isFixed(path)) {
       const got = store.get(how.key)?.by.fixed;
+      if (got) { store.used(how.key); return { text: got.body, status: 304, etag: got.etag, changed: false }; }
+    }
+    if (how.key && isPull(path)) {
+      const got = mergedAnswer(store.get(how.key));
       if (got) { store.used(how.key); return { text: got.body, status: 304, etag: got.etag, changed: false }; }
     }
     const loginOnly = o.own || !lend || path === 'rate_limit' || path === 'user';

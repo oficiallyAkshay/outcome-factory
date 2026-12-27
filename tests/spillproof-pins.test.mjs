@@ -180,3 +180,11 @@ test('a green pin pull request that will not merge puts the reason in the alarm'
   await watchPins(db, { kernel, log() {} });
   assert.match(db.alarms().find(a => a.key === pinAlarmKey('o/R')).text, /behind v9\.9\.9 \(its pin pull request did not merge: Resource not accessible by personal access token\)/);
 });
+
+test('a repository that refuses rebase merges has its pin pull request squashed', async () => {
+  const f = fake({ 'ci.yml': wf(OLD) }); const inner = f.kernel.gh;
+  f.kernel.gh = async args => (args[1] === 'repos/o/R' ? JSON.stringify({ default_branch: 'main', allow_rebase_merge: false, allow_squash_merge: true }) : inner(args));
+  await pinOne('o/R', rel, f.kernel);
+  const m = f.calls.filter(a => a[0] === 'pr' && a[1] === 'merge');
+  assert.ok(m.length && m.every(a => a.includes('--squash') && !a.includes('--rebase')));
+});

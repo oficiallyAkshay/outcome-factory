@@ -58,6 +58,23 @@ for each part ([file](reference/file.md)).
   takes an outcome link, and the fault says to put the ticket in the outcome that needs it. Before filing, look for an open ticket
   that already does the work. An outcome with a line no ticket serves starts nothing: the engine never writes an outcome's
   first tickets, and a ticket the engine files itself never counts toward a line.
+- **An outcome that only runs a schedule.** An audit outcome has no ticket of its own: its schedule makes them. File it with
+  `"tickets": []`, and give every line a proof with `"watchOnly": true` and a clock trigger. The plan's `fates` name each
+  outcome it waits for as `blocks`: the wait is written in the same step that makes the outcome, so nothing starts before it.
+  A plan with no ticket and a line without such a proof is refused as before.
+
+<!-- example:schedule -->
+```json
+{ "key": "weekly-audit",
+  "outcome": { "title": "Parent: the weekly audit runs", "goal": "The audit runs each week and files its own rounds.",
+    "lines": ["A round is filed\nOne round is filed each week."],
+    "proofs": [{ "line": 1, "proof": { "measure": "a round is filed each week", "target": { "comparison": ">=", "number": 1, "unit": "count" },
+      "window": { "count": 7, "unit": "days", "reason": "one round each week" }, "trigger": { "type": "clock", "every": 7, "unit": "days" },
+      "source": { "type": "metric", "provider": "posthog", "name": "weekly rounds", "select": "field:count" }, "readOn": "anywhere", "watchOnly": true } }] },
+  "tickets": [],
+  "fates": [{ "outcome": "O-41", "fate": "blocks" }] }
+```
+
 - **Its work stream.** The tickets' repositories pick the work stream: the one whose repositories hold them all. `stream`
   in the outcome picks one by its id instead. A work stream that is off is refused before anything is written, and the fault names the
   live work streams; `"allowOff": true` in the plan (`outcome-factory file --allow-off`) files there on purpose.
