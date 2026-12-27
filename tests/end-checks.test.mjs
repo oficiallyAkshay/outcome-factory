@@ -470,6 +470,13 @@ test('auditWhole: the review step of an audit ticket owes no skill and no parts 
   assert.deepEqual(await entry('auditWhole')(m.c), GO);
 });
 
+test('auditWhole: a build ticket whose title says its audit findings are fixed owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round findings fixed', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+});
+
 test('auditWhole: a full result ends the audit, and a build ticket is left alone', async () => {
   assert.deepEqual(await entry('auditWhole')(auditRun(WHOLE).c), GO);
   assert.deepEqual(await entry('auditWhole')(mk({ out: { status: 'done' } }).c), GO);
