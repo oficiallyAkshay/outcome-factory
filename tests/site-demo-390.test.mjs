@@ -33,7 +33,8 @@ async function measure(chrome, port, width) {
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
     await send('Emulation.setDeviceMetricsOverride', { width, height: 800, deviceScaleFactor: 1, mobile: false }, sessionId);
     await send('Page.navigate', { url: `http://127.0.0.1:${port}/index.html` }, sessionId);
-    const expr = `new Promise(ok => setTimeout(() => {
+    const expr = `new Promise(ok => { const t0 = Date.now(); const go = () => { if (!document.querySelector('#story .appui-canvas') || !document.querySelector('#story .lpanel') || !document.querySelector('#story .pick h2')) { if (Date.now() - t0 < 30000) return setTimeout(go, 200); } setTimeout(look, 1000); };
+    const look = () => {
       const vis = e => e && getComputedStyle(e).display !== 'none';
       const story = document.querySelector('#story');
       const canvas = story.querySelector('.appui-canvas'), panel = story.querySelector('.lpanel');
@@ -42,7 +43,7 @@ async function measure(chrome, port, width) {
       const text = [...story.querySelectorAll('.pick h2, .pick .ph, .pick .psub, .pick *')].filter(e => e.children.length === 0 && e.textContent.trim());
       const out = text.filter(e => { const r = e.getBoundingClientRect(); return r.right > win.right + 1 || r.left < win.left - 1; }).length;
       ok({ panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
-    }, 3000))`;
+    }; go(); })`;
     const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, sessionId);
     return r.result.value;
   } finally { child.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
