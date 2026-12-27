@@ -1,6 +1,6 @@
 // Where a job may run. A job declares what it needs, a place declares what it has, and there is one rule: a job may run where `has`
 // covers `needs`. A name is only text here: no code knows one. Pure data in, except the need a step gave in its own answer (NEED).
-//   has: what each place has by name. The engine machine has the signed-in browser and the board data; the other machine has nothing by name;
+//   has: what each place has by name. The engine machine has the signed-in browser, the board data, the live engine, a Mac, its desktop apps and time for a long run; the other machine has nothing by name;
 //   a cell has only the repositories railwayOnly names. The sheet of each machine (src/sheets.mjs) says the rest. No setting writes a list.
 //   needs: only from a declared field: `needs` of a kind of job (src/job-kinds.json), of a runbook step or of a repository
 //   (adapters.repos), a ticket label `needs:<name>`, and `needs` of a step's own blocked answer. Never from the words of a message.
