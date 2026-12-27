@@ -55,6 +55,29 @@ test('the files not on the isolated list share one process; a listed file runs i
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('with OF_SHARED_PROCS the shared files run in several processes at once, and the chunks hold every file once', async () => {
+  const { chunksOf, sharedProcs } = await import('../scripts/test.mjs');
+  const files = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  assert.deepEqual(chunksOf(files, 3), [['a', 'd', 'g'], ['b', 'e'], ['c', 'f']]);
+  assert.deepEqual(chunksOf(['a'], 8), [['a']]);
+  assert.equal(sharedProcs({}), 1);
+  assert.equal(sharedProcs({ OF_SHARED_PROCS: '6' }), 6);
+  assert.equal(sharedProcs({ OF_SHARED_PROCS: 'x' }), 1);
+  const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
+  try {
+    const repo = join(dir, 'repo');
+    mkdirSync(join(repo, 'tests'), { recursive: true });
+    for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + '\\n');\n`);
+    execFileSync('git', ['init', '-q', repo]);
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '2' };
+    const r = spawnSync(process.execPath, [runner, ...['a', 'b', 'c', 'd'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    const rows = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' '));
+    assert.deepEqual(rows.map(r => r[0]).sort(), ['a', 'b', 'c', 'd']);
+    assert.ok(new Set(rows.map(r => r[1])).size > 1, 'more than one process ran the files');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a file on the timed list runs after every other file, one at a time, each in its own process', () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-runner-'));
   try {
