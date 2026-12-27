@@ -1,8 +1,8 @@
 // Dense on purpose: the push screen of this repository is slow on short lines that many files share.
-import { test } from 'node:test'; import assert from 'node:assert/strict'; import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path';
+import { test } from 'node:test'; import assert from 'node:assert/strict'; import { mkdtempSync, writeFileSync } from 'node:fs'; import { tmpdir } from 'node:os'; import { join } from 'node:path'; import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process'; import { holes, newHoles } from '../scripts/osv-new.mjs';
 const report = (...found) => ({ results: [{ source: { path: 'x/package-lock.json' }, packages: found.map(([name, version, ...ids]) => ({ package: { ecosystem: 'npm', name, version }, vulnerabilities: ids.map((id) => ({ id })) })) }] });
-const script = new URL('../scripts/osv-new.mjs', import.meta.url).pathname;
+const script = fileURLToPath(new URL('../scripts/osv-new.mjs', import.meta.url));
 const run = (...args) => spawnSync(process.execPath, [script, ...args], { encoding: 'utf8' });
 const file = (dir, name, body) => { const p = join(dir, name); writeFileSync(p, typeof body === 'string' ? body : JSON.stringify(body)); return p; };
 test('osv-new: a hole the base already has is not new; one only the head has is', () => { const base = report(['left-pad', '1.0.0', 'GHSA-aaaa']); const head = report(['left-pad', '1.0.0', 'GHSA-aaaa'], ['right-pad', '2.0.0', 'GHSA-bbbb']);
