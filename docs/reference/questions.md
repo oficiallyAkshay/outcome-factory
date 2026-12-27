@@ -138,7 +138,7 @@ It prints 0 until the good presses hold all four: a planted press from the Needs
 
 ### The planted press
 
-Each hour the engine drives a headless browser on the app (it needs `chatPlant.url` in the config; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` must be installed beside the engine). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When the browser or `puppeteer-core` is missing, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` must be installed beside the engine). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When the browser or `puppeteer-core` is missing, the press is recorded as failed, so the number stays 0 and `--why` shows it.
 
 ## Kept pages open
 

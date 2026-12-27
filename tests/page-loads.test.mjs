@@ -57,10 +57,10 @@ test('10 good records print 10', async () => {
 test('a failed record in the middle prints the count after it, and names the page with --why', async () => {
   const db = open(':memory:');
   await allCases(db);
-  await new Promise(r => setTimeout(r, 3)); // records are ordered by time: the bad one must be later than every record before it
+  await new Promise(r => setTimeout(r, 2)); // records of one millisecond sort by page id: the bad one must come after the good ones
   keep(db, 'C-1', 'Bad one');
   await run(db, good((a, spec) => (spec.title === 'Bad one' ? { title: 'Error' } : {})));
-  for (let i = 0; i < 3; i++) { await new Promise(r => setTimeout(r, 3)); keep(db, `D-${i}`, `After ${i}`); await run(db); }
+  for (let i = 0; i < 3; i++) { keep(db, `D-${i}`, `After ${i}`); await new Promise(r => setTimeout(r, 2)); await run(db); }
   const r = pageOpens(db);
   assert.equal(r.count, 3);
   assert.equal(r.why.length, 1);
