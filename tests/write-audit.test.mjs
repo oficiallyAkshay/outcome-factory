@@ -5,6 +5,7 @@ import { open } from '../src/db.mjs';
 import { hold, settle } from '../src/limiter.mjs';
 import { auditWrites, compare, KEY, EVERY } from '../src/write-audit.mjs';
 import { recordPull } from '../src/pull-record.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createController } from '../src/controller.mjs';
 
 const T0 = 1_000_000_000_000, MIN = 60_000;
@@ -123,4 +124,20 @@ test('a repository that cannot be read does not hold the window of the others, s
   f.at(EVERY);
   await auditWrites({ db: f.db, hubs: [good, down], now: f.now() });
   assert.ok(seen[2] > seen[1], 'the readable repository reads from where its last pass ended');
+});
+
+test('a pull request with no record is excused when its branch names a ticket whose run had an agent on another machine', async () => {
+  const f = mk();
+  await auditWrites({ db: f.db, hubs: [hub([])], now: f.now() });
+  f.at(EVERY);
+  for (const id of ['T-8', 'T-9']) { f.db.upsertTicket({ id, source: 'test', title: id }, { by: 'engine' }); f.db.startRun({ id: `${id}#1`, ticket: id, job: 'build' }); }
+  f.db.tryOpen({ run: 'T-8#1', step: 'build/make', ticket: 'T-8', machine: 'cell:abc123' });
+  f.db.tryOpen({ run: 'T-9#1', step: 'build/make', ticket: 'T-9', machine: 'engine Mac' });
+  const shown = [
+    { type: 'pr', id: 41, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-8')}` },
+    { type: 'pr', id: 42, at: f.now() - 40 * MIN, mark: `branch ${branchFor('T-9')}` },
+  ];
+  const r = await auditWrites({ db: f.db, hubs: [hub(shown)], now: f.now() });
+  assert.deepEqual(r.bypass.map(w => w.id), [42], 'only the ticket whose agent ran on the engine machine is named');
+  assert.equal(r.away, 1);
 });

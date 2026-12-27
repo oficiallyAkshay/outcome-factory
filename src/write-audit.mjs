@@ -6,6 +6,7 @@
 // listings of the repository (adapters/github.mjs), on the existing read budget.
 import { MINUTE, HOUR } from './time.mjs';
 import { madeAway } from './pull-record.mjs';
+import { branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -44,6 +45,19 @@ export function compare(shown, passes) {
   return { people, factory, bypass };
 }
 
+// A pull request an agent opened on another machine whose run the engine never reached the landing of (the agent step ended
+// failed, blocked or stopped, or the pull request was merged by the agent) has no record. Its branch still names its ticket (the
+// branch is a digest of the ticket id), and that ticket's run held a try on another machine, which took no turn there.
+// The map of branches is built once a pass, and only when a pull request needs it.
+function awayBranches(db, prefix) {
+  let map = null;
+  return branch => {
+    map ??= new Map(db.tickets().flatMap(t => [[branchFor(t.id, prefix), t.id], [ticketBranch(t.id, 'review/'), t.id]]));
+    const id = map.get(branch);
+    return !!id && db.runsOf(id).some(r => db.triesOf(r.id).some(t => t.machine !== 'engine Mac'));
+  };
+}
+
 const words = w => `${w.type} ${w.id} at ${new Date(w.at).toISOString().slice(11, 16)} UTC, made by ${w.mark}`;
 
 // The pass: at most once an hour (kept in the database). Reads each hub, compares, keeps the record, raises one alarm or clears it.
@@ -56,6 +70,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   // Each repository reads from its own cursor: one that cannot be read must not hold every other repository's window open, or
   // their old writes are read and named again each pass.
   const cursors = { ...(last?.cursors ?? {}) };
+  const awayBranch = awayBranches(db, prefix);
   const open_ = (hubs ?? []).filter(h => h?.recentWrites);
   const earliest = Math.min(since, ...open_.map(h => cursors[h.slug] ?? since));
   const passes = db.limitLogs({ since: earliest - BEFORE }).filter(r => r.service === 'github' && r.event === 'pass').map(r => ({ kind: r.kind, at: r.at }));
@@ -66,7 +81,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
     catch (e) { record.failed.push(`${hub.slug ?? 'repository'}: ${String(e.message ?? e).slice(0, 120)}`); cursors[hub.slug] = hubSince; continue; }
     const out = compare(shown, passes);
     // A pull request an agent opened on another machine took no turn there; the engine recorded it when it found it. It is counted, not named.
-    const away = out.bypass.filter(w => w.type === 'pr' && madeAway(db, hub.slug, w.id));
+    const away = out.bypass.filter(w => w.type === 'pr' && (madeAway(db, hub.slug, w.id) || awayBranch(String(w.mark).replace(/^branch /, ''))));
     const held = out.bypass.filter(w => w.type === 'pr' && !away.includes(w) && w.at > now - PR_GRACE);
     out.bypass = out.bypass.filter(w => !away.includes(w) && !held.includes(w));
     for (const w of held) reach = Math.min(reach, w.at - 1);
