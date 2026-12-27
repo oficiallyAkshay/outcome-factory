@@ -702,6 +702,17 @@ has its answer adds nothing when the request repeats the stored answer (`200`, `
 choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
+### What changed in a file since the version read
+
+A question that carries a plan or report gives each versioned file a `since` field. The engine keeps, for each ticket and file name, the versions the owner read: a version is read when he answers the question that held it, or when the app reports that he closed its card after he opened its text. An answer or a close from a build session or the chat marks nothing (`403`). The card compares with the last read version older than the one it shows, so a second look at the same question still shows the changes.
+
+```
+POST /api/tickets/T-1/files/read
+{ "round": 2, "name": "plan.md" }
+```
+
+Answers `200 { name, version, added }`; `409` when that round has no such file. `since` is `{ "whole": "first" }` when no older version was read, `{ "whole": "most" }` when more than half of the parts changed (the whole file is then the change), else `{ "from": <version>, "changes": [...], "removed": [...] }`. Each change has `status` (`added`, `changed` or `moved`), `kind` (heading, paragraph, item, row or code), the `heading` it is under, its new `text`, and its `old` text (a changed part) or `from` heading (a moved part). A change of only spaces or line ends is no change.
+
 ## Stats
 
 ```json
