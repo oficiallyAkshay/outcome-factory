@@ -218,7 +218,7 @@ export async function ensureBrowser(browser0, deps = {}) {
         rmSync(browser.profileDir, { recursive: true, force: true }); mkdirSync(browser.profileDir, { recursive: true }); // empty at each start
         const before = await look(deps);
         let child;
-        try { child = start(program, browserArgs(browser, home), home); } catch (e) { throw down(e.message); }
+        try { child = start(program, [...browserArgs(browser, home), ...(deps.extraArgs ?? [])], home); } catch (e) { throw down(e.message); }
         writeFileSync(file, JSON.stringify({ pid: child?.pid, at: now(), used: now() }));
         let up = null;
         while (now() - t0 < waitMs) {
@@ -351,3 +351,6 @@ export function tabCloser(browserNow, { log = m => console.error(m), ...deps } =
     finally { busy = false; }
   };
 }
+
+// Whether a list of needs holds the signed-in browser: the one place that names it for the agent adapter.
+export const needsBrowser = needs => (needs ?? []).includes('signed-in-browser');

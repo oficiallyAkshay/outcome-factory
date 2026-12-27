@@ -40,7 +40,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed, lookAt } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, lookAt, needsBrowser } from '../../src/signed-in-browser.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
@@ -431,7 +431,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const inherited = childEnv(spec, process.env);
     const keys = spec.cmd === 'claude' && !account ? await sideKeys({ env: inherited, run }) : {};
     // The engine starts the signed-in browser when the setting names its app (a fault that retries and raises engine:browser, never a question).
-    const needBrowser = [...repoNeeds, ...(step.needs ?? [])].includes('signed-in-browser');
+    const needBrowser = needsBrowser([...repoNeeds, ...(step.needs ?? [])]);
     const browser = await startedEnv(cfg.browser, { id: step.id ?? null }, { need: needBrowser });
     if (cfg.browser?.app && db) healed(db, 'browser');
     markUsed(cfg.browser);

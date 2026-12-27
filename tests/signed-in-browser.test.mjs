@@ -313,7 +313,7 @@ test('a real hidden start on a throwaway data folder', { skip: chromePath() ? fa
   const home = mk(join(tmpdir(), 'of-b-')); let pid;
   try {
     const cfgB = { port: 19000 + (process.pid % 1000), profileDir: `${home}/profile`, app: 'x' };
-    const r = await ensureBrowser(cfgB, { home, stateDir: home, waitMs: 15000, quiet: async () => ({ quiet: true, why: 'ok' }) });
+    const r = await ensureBrowser(cfgB, { home, stateDir: home, waitMs: 15000, extraArgs: ['--no-sandbox'], quiet: async () => ({ quiet: true, why: 'ok' }) });
     assert.equal(r.ok, true);
     pid = JSON.parse(rd(recordFile(cfgB, home), 'utf8')).pid;
     assert.equal(isWorker(pid, workerDir(cfgB, home)), true);
