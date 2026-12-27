@@ -1,0 +1,180 @@
+// The trial of the "reader" change: the front process (src/front.mjs) answers the lists from the last ready answer. The trial opens it
+// on a copy of the work database (withCopy), serves the real API on the copy behind it and replays recorded kinds of change, at least
+// 5,000 of them: a new ticket, a reopened one, a removed one, a moved parent, a proof that turns red, a wait that ends by the clock,
+// a pause and a changed config. After each change it compares every answer of the front process (tickets, questions, runs, lanes,
+// stats, throughput) with a full read made straight on the engine at the same change number: one check for each change, one mismatch
+// for each answer that differs.
+//
+// The trial stays out of the way: one at a time (a lock file), at low priority for the processor and the disk, waiting between changes
+// while the engine holds back new jobs for heat or load, at most MAX_RSS of memory (then it stops, and a stopped trial is no pass), and
+// it checks the free disk before it copies the board. The copy is removed at its end; a copy a crash left is removed at the engine's start.
+import { open } from './db.mjs';
+import { createApi } from './api.mjs';
+import { createFront } from './front.mjs';
+import { withCopy } from './trial-changes.mjs';
+import { DatabaseSync } from 'node:sqlite';
+import { request } from 'node:http';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { setPriority } from 'node:os';
+import { sleep } from './time.mjs';
+
+export const REPLAY = 5000;
+export const MAX_RSS = 1024 ** 3; // 1 GB
+const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput'];
+const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
+
+// The one trial at a time: a lock file beside the database holds the process of the trial that runs. A lock of a dead process is taken over.
+export function lockTrial(dbFile) {
+  const file = `${resolve(dbFile)}.reader-trial.lock`;
+  for (let tries = 0; tries < 2; tries++) {
+    try { const fd = openSync(file, 'wx'); writeSync(fd, String(process.pid)); closeSync(fd); return () => rmSync(file, { force: true }); }
+    catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      const pid = Number(readFileSync(file, 'utf8'));
+      if (pid && alive(pid)) throw new Error(`a reader trial already runs (process ${pid}); one trial runs at a time`);
+      rmSync(file, { force: true });
+    }
+  }
+  throw new Error('the reader trial lock could not be taken');
+}
+
+// Whether the engine holds back new jobs: a hot machine, a guard reason or a capacity hold, read from the board's own meta rows.
+export function readerHoldBack(dbFile) {
+  return () => {
+    let db;
+    try {
+      db = new DatabaseSync(resolve(dbFile), { readOnly: true });
+      db.exec('PRAGMA busy_timeout=1000');
+      const m = k => db.prepare('SELECT value FROM meta WHERE key=?').get(k)?.value ?? null;
+      return !!(JSON.parse(m('heat') ?? 'null')?.machines?.length || m('guard_reason') || Number(m('capacity_until') ?? 0) > Date.now());
+    } catch { return false; } finally { try { db?.close(); } catch { /* closed */ } }
+  };
+}
+
+// The disk check before the copy: where the disk cannot share blocks the copy takes as much room as the database, so ask for that and a margin.
+export function checkDisk(dbFile, free = dir => { const s = statfsSync(dir); return s.bavail * s.bsize; }) {
+  const file = resolve(dbFile), need = Math.ceil((statSync(file).size + (existsSync(`${file}-wal`) ? statSync(`${file}-wal`).size : 0)) * 1.2) + 64 * 1024 * 1024;
+  const have = free(dirname(file));
+  if (have < need) throw new Error(`the reader trial stopped before it copied the board: ${have} bytes of disk are free and it needs ${need}`);
+}
+
+// One kind of change each, cycled. Each moves a row the lists show.
+export const KINDS = [
+  ['a new ticket', (db, i) => db.upsertTicket(T(db, `TRIAL-N${i}`, { parent: 'TRIAL-G1', outcome: 'TRIAL-G1', line: 1 }))],
+  ['a ticket closed', (db, i) => db.upsertTicket(T(db, 'TRIAL-A2', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1', line: 2, intent: 'closed' }))],
+  ['a ticket reopened', (db, i) => db.upsertTicket(T(db, 'TRIAL-A2', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1', line: 2, intent: 'open' }))],
+  ['a comment', (db, i) => db.addEntry({ ticket: 'TRIAL-A1', kind: 'note', body: { text: `Note ${i}.` } })],
+  ['a parent moved', (db, i) => db.upsertTicket(T(db, 'TRIAL-A3', { parent: i % 2 ? 'TRIAL-G2' : 'TRIAL-G1', outcome: i % 2 ? 'TRIAL-G2' : 'TRIAL-G1' }))],
+  ['a run started', (db, i) => db.startRun({ id: `TRIAL-A1#${i}`, ticket: 'TRIAL-A1', job: 'build', lane: 'main' })],
+  ['a proof met', (db, i) => db.judgeLines('TRIAL-G1', `TRIAL-A1#${i}`, [{ line: 1, state: 'met', value: '1', evidence: 'seen once' }])],
+  ['a proof turns red', (db, i) => db.judgeLines('TRIAL-G1', `TRIAL-A1#${i}`, [{ line: 1, state: 'not met', value: '0', evidence: 'seen no more' }])],
+  ['a wait ends by the clock', (db, i) => { db.judgeLines('TRIAL-G2', `TRIAL-B1#${i}`, [{ line: 1, state: 'wait', value: '', evidence: 'waits for a time', next: 'a later look' }]); db.watchLines('TRIAL-G2', [1], { due: Date.now() - 1000 }); }],
+  ['a ticket removed', (db, i) => { for (const id of [`TRIAL-X${i}a`, `TRIAL-X${i}b`]) db.upsertTicket(T(db, id, { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' })); db.renumber(`TRIAL-X${i}a`, `TRIAL-X${i}b`); }],
+  ['a pause', (db, i) => db.setGuardReason(i % 2 ? 'trial pause' : null)],
+  ['a changed config', (db, i, s) => { s.lanes[0].slots = 1 + (i % 3); }],
+];
+
+function seed(db) {
+  db.upsertTicket(T(db, 'TRIAL-G1', { job: 'review', body: 'First outcome.\n\n## Done when\n\n- The first thing is seen\n- The second thing is counted' }));
+  db.upsertTicket(T(db, 'TRIAL-G2', { job: 'review', body: 'Second outcome.\n\n## Done when\n\n- A wait ends' }));
+  db.readLines('TRIAL-G1', ['The first thing is seen', 'The second thing is counted']);
+  db.readLines('TRIAL-G2', ['A wait ends']);
+  db.upsertTicket(T(db, 'TRIAL-A1', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1', line: 1, blockers: ['TRIAL-A2'] }));
+  db.upsertTicket(T(db, 'TRIAL-A2', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1', line: 2 }));
+  db.upsertTicket(T(db, 'TRIAL-A3', { parent: 'TRIAL-G1', outcome: 'TRIAL-G1' }));
+  db.upsertTicket(T(db, 'TRIAL-B1', { parent: 'TRIAL-G2', outcome: 'TRIAL-G2' }));
+}
+
+const get = (opts, path) => new Promise((ok, no) => {
+  const req = request({ ...opts, path, method: 'GET', headers: { host: '127.0.0.1', authorization: 'Bearer trial', 'accept-encoding': 'identity' } }, res => {
+    const parts = [];
+    res.on('data', c => parts.push(c));
+    res.on('end', () => ok({ status: res.statusCode, change: Number(res.headers['x-change']) || 0, by: res.headers['x-answered-by'], body: Buffer.concat(parts).toString() }));
+    res.on('error', no);
+  });
+  req.on('error', no); req.end();
+});
+
+// `serve(copyFile, lanes)` gives { db, sock, port, lanes, close }: the real API on a socket and the front process in front of it.
+async function serveCopy(file, lanes) {
+  const db = open(file, { log: () => {} });
+  seed(db);
+  const sock = join(dirname(file), 'engine.sock'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
+  await new Promise(r => api.listen(sock, r));
+  const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, log: () => {} });
+  await new Promise(r => front.listen(0, '127.0.0.1', r));
+  front.start();
+  return { db, lanes, sock, port: front.address().port, close: async () => { await new Promise(r => front.close(r)); await new Promise(r => api.close(r)); try { db.close(); } catch { /* the server closed it */ } } };
+}
+
+// The stamp of the moment an answer was made is no part of what it says.
+const norm = body => { try { const j = JSON.parse(body); if (j && !Array.isArray(j) && 'at' in j) delete j.at; return JSON.stringify(j); } catch { return body; } };
+
+// Every route, front against the engine, at the same change number; waits up to `wait` ms for the front's last ready answer to catch up.
+// A tickets list is read page by page. Gives how many routes differ.
+export async function compare(s, wait = 10_000) {
+  const eng = { socketPath: s.sock }, fro = { host: '127.0.0.1', port: s.port };
+  let differing = ROUTES;
+  for (const until = Date.now() + wait; ; await sleep(10)) {
+    const next = [];
+    for (const r of differing) {
+      const path = r === '/api/tickets' ? '/api/tickets?limit=1000&offset=0' : r;
+      const a = await get(fro, path), b = await get(eng, path), c = await get(eng, path);
+      const same = a.status === b.status && (a.change === b.change || a.by !== 'front') && norm(a.body) === norm(b.body);
+      // a read that shows a new change number between the two engine reads is no stable full read: look again
+      if (!same || b.change !== c.change) next.push(r);
+    }
+    differing = next;
+    if (!differing.length || Date.now() >= until) return differing.length;
+  }
+}
+
+export async function runReaderTrial({ guard, dbFile, lanes = [{ id: 'main', catchAll: true, slots: 1 }], replay = Number(process.env.OF_READER_REPLAY) || REPLAY, kinds = KINDS, serve = serveCopy,
+  holdBack = () => false, holdPollMs = 1000, maxRss = MAX_RSS, rss = () => process.memoryUsage().rss, free, switchOn = true, wait, now = Date.now, lowPriority = true, timePass = true }) {
+  const unlock = lockTrial(dbFile);
+  const startedAt = now(), state = { peak: 0, stopped: null, held: 0 };
+  if (lowPriority) { try { setPriority(0, 19); } catch { /* the normal priority */ } if (process.platform === 'linux') try { spawnSync('ionice', ['-c', '3', '-p', String(process.pid)], { stdio: 'ignore' }); } catch { /* no ionice */ } }
+  const watch = setInterval(() => { const r = rss(); if (r > state.peak) state.peak = r; if (r > maxRss && !state.stopped) state.stopped = `the reader trial stopped: it holds ${r} bytes of memory, over the limit of ${maxRss}`; }, 100);
+  let out;
+  try {
+    out = await withCopy(dbFile, async copy => {
+      const s = await serve(copy, lanes);
+      let checks = 0, mismatches = 0, passMs = null;
+      const log = [];
+      try {
+        await sleep(100);
+        const pass = async () => { const t = now(); await get({ socketPath: s.sock }, '/api/tickets?limit=1000&offset=0'); return now() - t; };
+        const without = timePass ? await pass() : null;
+        await compare(s, wait); // the first read of each list goes to the engine and is kept
+        let withTrial = null;
+        for (let i = 0; i < replay && !state.stopped; i++) {
+          while (holdBack() && !state.stopped) { state.held++; await sleep(holdPollMs); } // the engine holds back new jobs: so does the trial
+          const [name, change] = kinds[i % kinds.length];
+          try { await change(s.db, i, s); } catch (e) { log.push({ step: name, error: String(e?.message ?? e) }); checks++; mismatches++; continue; }
+          const d = await compare(s, wait);
+          checks++; mismatches += d;
+          if (d) log.push({ step: name, differences: d, at: i });
+          if (timePass && i === Math.floor(replay / 2)) withTrial = await pass();
+        }
+        passMs = { without, with: withTrial };
+      } finally { await s.close(); }
+      return { checks, mismatches, log: log.slice(0, 50), passMs };
+    }, { before: f => checkDisk(f, free) });
+  } catch (e) {
+    clearInterval(watch); unlock();
+    throw e;
+  }
+  clearInterval(watch); unlock();
+  if (state.stopped) { // a stopped trial is no pass
+    const record = guard.record('reader', { checks: 0, mismatches: out.mismatches, stopped: state.stopped, peakRssBytes: state.peak, runMs: now() - startedAt });
+    throw Object.assign(new Error(state.stopped), { record });
+  }
+  const record = guard.record('reader', { checks: out.checks, mismatches: out.mismatches, replayed: out.checks, steps: out.log, passMs: out.passMs, peakRssBytes: state.peak, runMs: now() - startedAt, waitedForHoldBack: state.held });
+  guard.reading('reader', { ok: out.mismatches === 0 && out.checks > 0, detail: `${out.mismatches} difference(s) between the front process and a full read`, each: true });
+  let on = false;
+  if (switchOn && record.result === 'passed') { guard.turnOn('reader'); on = true; }
+  return { record, on };
+}
