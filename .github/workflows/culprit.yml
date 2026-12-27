@@ -72,7 +72,7 @@ jobs:
           CHECK: '${{ matrix.check }}'
           SHA: '${{ matrix.sha }}'
           ENTRY: '${{ matrix.i }}'
-          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }} # the same secret the gate gives the leak scan
+          OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: 'again-${{ matrix.i }}', path: out/ }
   decide:

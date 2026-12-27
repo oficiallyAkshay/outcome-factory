@@ -36,7 +36,8 @@ export function fakeJira({ project = 'PROJ', first = 'To Do' } = {}) {
     if (method === 'POST' && path === '/search/jql') {
       const back = /updated >= "-(\d+)m"/.exec(b.jql)?.[1], latest = issues.map(i => i.updated).sort().at(-1);
       const from = back && latest ? Date.parse(latest) - back * 60_000 : null;
-      return { issues: issues.filter(i => from === null || Date.parse(i.updated) >= from).sort((x, y) => x.updated.localeCompare(y.updated)).map(i => node(i)), isLast: true };
+      const label = /labels = "([^"]+)"/.exec(b.jql)?.[1];
+      return { issues: issues.filter(i => !label || i.labels.includes(label)).filter(i => from === null || Date.parse(i.updated) >= from).sort((x, y) => x.updated.localeCompare(y.updated)).map(i => node(i)), isLast: true };
     }
     if (method === 'POST' && path === '/issue') {
       const f = b.fields, i = add({ summary: f.summary, description: f.description ?? null, labels: f.labels, parent: f.parent?.key ?? null, type: f.issuetype.name });
@@ -69,6 +70,7 @@ export function fakeJira({ project = 'PROJ', first = 'To Do' } = {}) {
       const all = Object.keys(STATUSES).filter(s => s !== i.status), to = all[Number(b.transition.id) - 11];
       setStatus(i.key, to); return {};
     }
+    if (method === 'GET' && rest === '/comment') return { comments: i.comments };
     if (method === 'POST' && rest === '/comment') { const id = String(++c); i.comments.push({ id, body: b.body }); return { id }; }
     if (method === 'PUT' && (m = /^\/comment\/(\d+)$/.exec(rest))) {
       const k = i.comments.find(x => x.id === m[1]);
