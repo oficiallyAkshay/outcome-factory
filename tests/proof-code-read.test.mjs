@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { readDue, checkNow } from '../src/proof-read.mjs';
 import { scheduleProofs } from '../src/proof-schedule.mjs';
-import { selectFault, selectValue } from '../src/proof-select.mjs';
+import { selectFault, selectValue, selectItems } from '../src/proof-select.mjs';
 import { proofFaults, loosenings } from '../src/proof-typed.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { shapeFaults } from '../src/watch.mjs';
@@ -284,35 +284,54 @@ test('the git shim skips an engine folder that is no repository and reads the ma
   execFileSync('git', ['init', '-q', repo]);
   writeFileSync(join(repo, 'a.txt'), 'x');
   execFileSync('git', ['-C', repo, 'add', 'a.txt']);
-  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo]), { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo], home), { mode: 0o755 });
   const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'a.txt');
 });
 
-test('the git shim reads any managed checkout when the engine has no repository of its own', async () => {
+test('the git shim reads no other repository: a plain folder fails, and so does the home folder when the engine has none', async () => {
   const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { execFileSync } = await import('node:child_process');
+  const { spawnSync, execFileSync } = await import('node:child_process');
   const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
-  const bin = join(base, 'bin'), plain = join(base, 'installed'), managed = join(base, 'repos'), repo = join(managed, 'other'), home = join(base, 'home');
-  for (const d of [bin, plain, managed, repo, home]) mkdirSync(d);
-  execFileSync('git', ['init', '-q', repo]);
-  writeFileSync(join(repo, 'b.txt'), 'x');
-  execFileSync('git', ['-C', repo, 'add', 'b.txt']);
-  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
-  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
-  assert.equal(out.trim(), 'b.txt');
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), other = join(base, 'repos', 'other'), home = join(base, 'home'), tmp = join(base, 'tmp');
+  for (const d of [bin, plain, other, home, tmp]) mkdirSync(d, { recursive: true });
+  execFileSync('git', ['init', '-q', other]);
+  writeFileSync(join(other, 'b.txt'), 'x');
+  execFileSync('git', ['-C', other, 'add', 'b.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], home), { mode: 0o755 });
+  const run = cwd => spawnSync('/bin/sh', ['-c', 'git ls-files'], { cwd, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.notEqual(run(tmp).status, 0);
+  assert.match(run(tmp).stderr, /not a git repository/);
+  assert.notEqual(run(home).status, 0);
+  assert.match(run(home).stderr, /not a git repository/);
 });
 
-test('the git shim names the configured repository folders after the engine folders', async () => {
+test('the git shim writes nowhere else: git init in a plain folder makes the repository there', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home'), tmp = join(base, 'tmp');
+  for (const d of [bin, repo, home, tmp]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([repo], home), { mode: 0o755 });
+  execFileSync('/bin/sh', ['-c', 'git init -q'], { cwd: tmp, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` } });
+  assert.ok(existsSync(join(tmp, '.git')));
+});
+
+test('the git shim names only the engine\'s own configured repository folder after the engine folders', async () => {
   const { ownCommandDir } = await import('../src/proof-code-read.mjs');
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = ownCommandDir(['/srv/configured/repo one']);
-  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
-  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+  const dir = ownCommandDir(['/srv/configured/outcome-factory', '/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/outcome-factory'/);
+  assert.doesNotMatch(readFileSync(join(dir, 'git'), 'utf8'), /repo one/);
+  assert.doesNotMatch(readFileSync(join(dir, 'node'), 'utf8'), /repo one/);
 });
 
 test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
@@ -333,9 +352,11 @@ test('the node shim finds a relative script of an engine folder when the command
   const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home');
   for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
   writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
-  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo], home), { mode: 0o755 });
   const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
   assert.equal(run('node tools/n.mjs'), '42');
+  const away = join(base, 'away'); mkdirSync(away);
+  assert.throws(() => execFileSync('/bin/sh', ['-c', 'node tools/n.mjs'], { cwd: away, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, stdio: 'pipe' }));
   assert.equal(run('node --no-warnings tools/n.mjs'), '42');
   assert.equal(run('node -e "console.log(7)"'), '7');
   writeFileSync(join(home, 'own.mjs'), 'console.log(1)');
@@ -404,4 +425,47 @@ test('a command source gets five minutes to read, not the one minute of a web or
   assert.ok(COMMAND_TIMEOUT >= 5 * 60_000 && COMMAND_TIMEOUT > CODE_TIMEOUT);
   await assert.rejects(defaultContext({ commandTimeout: 300 }).shell('sleep 3'), /timed out after 300 ms/);
   assert.equal((await defaultContext({ commandTimeout: 5000 }).shell('sleep 1; echo 7')).trim(), '7');
+});
+
+const SPEC = { path: 'rows', name: 'title', ok: 'state', is: 'closed', url: 'link' };
+const ROWS = { total: 2, rows: [{ title: 'First', state: 'closed', link: 'https://example.com/1' }, { title: 'x'.repeat(200), state: 'open', link: 'javascript:alert(1)' }] };
+
+test('selectItems names each item: ok by true or by the text, a link only when it is http(s), a long name cut', () => {
+  const got = selectItems(SPEC, JSON.stringify(ROWS));
+  assert.deepEqual(got, { items: [{ name: 'First', ok: true, url: 'https://example.com/1' }, { name: 'x'.repeat(120), ok: false }] });
+  const long = selectItems(SPEC, JSON.stringify({ rows: [{ title: 'A', state: 'closed', link: `https://example.com/${'a'.repeat(4000)}` }] }));
+  assert.deepEqual(long, { items: [{ name: 'A', ok: true }] }, 'a very long link is left out: a list read carries it');
+  const left = selectItems(SPEC, JSON.stringify({ rows: Array.from({ length: 60 }, (_, i) => ({ title: `Row ${i}`, state: i === 59 ? 'open' : 'closed' })) }));
+  assert.deepEqual([left.items[0], left.items.length, left.itemsCut], [{ name: 'Row 59', ok: false }, 50, 10], 'a cut list keeps what is still left');
+  assert.deepEqual(selectItems({ path: '', name: 'n', ok: 'ok' }, '[{"n":7,"ok":true},{"n":"b","ok":1},{"ok":true}]'), { items: [{ name: '7', ok: true }, { name: 'b', ok: false }], itemsCut: 1 });
+  const many = selectItems({ path: '', name: 'n', ok: 'ok' }, JSON.stringify(Array.from({ length: 60 }, (_, i) => ({ n: `i${i}`, ok: true }))));
+  assert.deepEqual([many.items.length, many.itemsCut], [50, 10]);
+  assert.deepEqual(selectItems(SPEC, '{"rows":[]}'), { items: [] }, 'nothing left is an answer');
+  for (const bad of ['plain words', '{"rows":5}', '{}', '{"rows":[{"other":1}]}']) assert.equal(selectItems(SPEC, bad), null, bad);
+});
+
+test('one read of the source gives the value and its items; a fault in the items never touches the value', async () => {
+  for (const [spec, items] of [[SPEC, 2], [{ ...SPEC, path: 'gone' }, undefined]]) {
+    const db = world({ type: 'metric', provider: 'ph', name: 'x', select: 'field:total' }, 'anywhere', undefined, false);
+    db.setTypedProof('G', 1, { ...db.lines('G')[0].proof, items: spec });
+    // The line as it was written, items and all, whatever the store keeps of them.
+    const lines = db.lines.bind(db);
+    db.lines = id => lines(id).map(l => ({ ...l, proof: { ...l.proof, items: spec } }));
+    let reads = 0;
+    const stored = [], add = db.addCheckIns.bind(db);
+    db.addCheckIns = (o, n, list) => { stored.push(...list); return add(o, n, list); };
+    await checkNow(db, 'G', db.lines('G')[0], { ctx: { ...ctxFor('metric', ROWS), metric: async () => { reads += 1; return JSON.stringify(ROWS); } } });
+    assert.equal(reads, 1);
+    assert.equal(stored[0].unread, undefined);
+    assert.equal(stored[0].value, 2);
+    assert.equal(stored[0].items?.length, items);
+  }
+});
+
+test('a due proof hands its items to the code read', async () => {
+  const db = world({ type: 'metric', provider: 'ph', name: 'x', select: 'field:total' });
+  const lines = db.lines.bind(db);
+  db.lines = id => lines(id).map(l => ({ ...l, proof: { ...l.proof, items: SPEC } }));
+  const out = await readDue(db, db.ticket('G'), { sync: async () => null, ctx: ctxFor('metric', ROWS) });
+  assert.equal(out.coded[0].checkIn.items.length, 2);
 });

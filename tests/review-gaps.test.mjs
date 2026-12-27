@@ -114,10 +114,10 @@ test('a ticket that repeats closed work goes back once, and `again` files it wit
   }
 });
 
-test('a proof that is not met with every ticket of its line done is a gap, once', async () => {
+test('a proof line that reads not met with every ticket of its line done is a gap, once', async () => {
   const s = world([{ verdict: 'met' }], { left: null }), { db } = s;
-  const red = { ...db, lines: id => db.lines(id).map(l => (l.line === 1 ? { ...l, mark: { state: 'not met', reason: 'the due date passed' } } : l)) };
-  assert.deepEqual(gapLines(red, db.ticket('G')).map(g => [g.why, g.reason]), [['red', 'the due date passed']]);
+  const red = { ...db, lines: id => db.lines(id).map(l => (l.line === 1 ? { ...l, state: 'not met', mark: { state: 'waiting', reason: 'no check-in has met the target yet' } } : l)) };
+  assert.deepEqual(gapLines(red, db.ticket('G')).map(g => [g.why, g.reason]), [['red', 'no check-in has met the target yet']]);
   const [g] = gapLines(red, db.ticket('G'));
   db.addEntry({ ticket: 'G', kind: 'note', key: 'gaps:G#1', body: { text: 'Looked.', looked: [{ name: g.name, why: g.why, finished: g.finished }] } });
   assert.deepEqual(gapLines(red, db.ticket('G')), []);

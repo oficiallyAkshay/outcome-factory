@@ -83,7 +83,7 @@ test('a test watcher on a moved clock files, asks once across a restart, brings 
   clock.now = T0;
   try {
     let { db, c, pass } = engine(file, clock);
-    db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the crashes', body: BODY('No crash is seen for 30 days') });
+    db.upsertTicket({ id: 'W', source: 's', job: 'review', intent: 'open', title: 'Watch the crashes', body: BODY('No crash is seen within 30 days') });
     filed(db, 'W');
     const asks = () => db.children('F').filter(t => t.kind === 'gate');
     const openAsks = () => asks().filter(t => db.openQuestion(t.id));
