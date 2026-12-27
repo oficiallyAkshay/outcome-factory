@@ -203,3 +203,13 @@ test('an answer that ends with a bare findings object and no status is a done re
   assert.equal(r.findings.length, 1);
   assert.equal(calls.length, 1, 'no resend');
 });
+
+// A build ended on "agent gave no RESULT line" because its brief told it to answer with one line when its first command was refused.
+test('a one-line refusal for a tool the brief did not allow is a blocked answer that waits, not a result-shape fault', async () => {
+  const { isPassingFault } = await import('../src/error-kind.mjs');
+  const line = 'I lack the Bash tool: the brief was sent without an allowance for it (--allowed-tools).';
+  const r = parseResult(line);
+  assert.equal(r.status, 'blocked');
+  assert.equal(isPassingFault(r.result), true);
+  assert.throws(() => parseResult('Done. Everything is pushed.'), /no RESULT line/);
+});
