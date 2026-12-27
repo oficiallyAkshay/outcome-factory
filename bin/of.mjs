@@ -1216,7 +1216,8 @@ if (!Object.hasOwn(commands, cmd)) { console.error(`unknown command: ${cmd}\n${U
 try { await commands[cmd](rest); } catch (e) {
   // No config where one was looked for: one line that names it and the fix, not a stack trace.
   if (e?.code === 'ENOENT' && e.path === resolve(o.config)) { console.error(`${o.config} not found in ${dirname(e.path)}: run outcome-factory init, or pass --config <file>`); process.exit(1); }
-  // Any other fault: its message on one line, never a stack trace.
-  console.error(String(e?.message ?? e).split('\n')[0]);
+  // A fault the engine raised on purpose: its message on one line. A bug (a built-in error type) keeps its stack, so the file and line show.
+  const bug = [TypeError, ReferenceError, RangeError, SyntaxError, EvalError, URIError].some(t => e instanceof t);
+  console.error(bug && e.stack ? e.stack : String(e?.message ?? e).split('\n')[0]);
   process.exit(1);
 }
