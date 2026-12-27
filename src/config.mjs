@@ -135,6 +135,7 @@ export function loadConfig(file, { job = false } = {}) {
     companions: cfg.companions ?? {},
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
+    cards: cfg.cards ?? {},
     chatPlant: cfg.chatPlant ?? {}, chat: cfg.chat ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
     cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},

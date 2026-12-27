@@ -2,7 +2,7 @@
  "$schema":{"type":"string"},
  "version":{"type":"integer","minimum":1},
  "paused":{"x-reload":"live","type":"boolean"},
- "cards":{"x-reload":"live","type":"object","additionalProperties":false,"properties":{"npm":{"type":"boolean","default":false,"description":"Show the npm setup card on a question. Off ships every question in today's form; a test copy of the board turns it on."}}},
+ "cards":{"x-reload":"live","type":"object","additionalProperties":false,"description":"Switches of the question cards. Both are off by default. reviews: a question about a page's look gives a list of changes, each with its own before and after pair, and the engine refuses a bad pair (src/page-changes.mjs).","properties":{"npm":{"type":"boolean","default":false,"description":"Show the npm setup card on a question. Off ships every question in today's form; a test copy of the board turns it on."},"reviews":{"type":"boolean","default":false}}},
  "minFreeGb":{"x-reload":"boot","type":"number","minimum":0},
  "slots":{"x-reload":"live","type":"integer","minimum":1,"maximum":1000,"default":2},
  "sideJobs":{"x-reload":"live","type":"integer","minimum":1,"maximum":100,"default":3,"description":"How many side jobs (src/job-kinds.json: an outcome review, a proof check, a done report, a filing run) run on this machine at once. They hold no slot, so `slots` does not count them."},
