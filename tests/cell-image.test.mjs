@@ -176,3 +176,14 @@ test('the image holds no Pool Shark, and the workflow gives every version the Do
   const given = [...workflow.slice(workflow.indexOf('build-args:')).matchAll(/^\s+([A-Z][A-Z0-9_]+)=/gm)].map(m => m[1]).sort();
   assert.deepEqual(given, asked);
 });
+
+test('the workflow starts the built image and gets a health answer before any tag is pushed', () => {
+  const wf = readFileSync(new URL('../.github/workflows/cell-image.yml', import.meta.url), 'utf8');
+  assert.doesNotMatch(wf, /push: true/, 'the build step publishes nothing');
+  const start = wf.indexOf('Start the image and ask /health'), publish = wf.indexOf('docker push');
+  assert.ok(start > 0 && publish > start, 'the health step comes before the push');
+  assert.match(wf, /CELL_TOKEN=made-up-token/);
+  assert.match(wf, /CELL_SPILLPROOF_LIST_COMMAND='echo word'/);
+  assert.match(wf, /docker logs --tail 80 cell-check[^\n]*\n\s+exit 1/, 'a failure prints the last log lines and fails');
+  assert.match(wf, /pull_request:/, 'a pull request that changes the image runs the same step');
+});
