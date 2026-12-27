@@ -849,8 +849,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
-              if (!r) throw e;
+              // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
+              let earlier;
+              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              if (!r) throw earlier ?? e;
             }
             break;
           }

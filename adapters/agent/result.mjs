@@ -75,6 +75,10 @@ function parseRaw(body) {
 
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
+// An audit that ends with its findings list as the bare object ({"findings":[...]}, the shape of the audit runbook's findings file) and
+// no status has finished: the object is a done result. The findings are then checked like any other.
+const finished = o => (o && typeof o === 'object' && o.status === undefined && Array.isArray(o.findings) ? { status: 'done', result: '', ...o } : o);
+
 // The last whole {...} object of a text that carries a status of the contract, wherever it sits: after words, in a fence, over several
 // lines, after a RESULT that is not followed by a colon. A build gave "no RESULT line" after every resend with its line in such a form.
 function lastResultObject(text) {
@@ -88,7 +92,7 @@ function lastResultObject(text) {
       else if (c === '{') depth++;
       else if (c === '}' && --depth === 0) {
         const body = text.slice(at, i + 1);
-        if (BARE.has(parseRaw(body)?.status)) found = body;
+        const o = finished(parseRaw(body)); if (BARE.has(o?.status)) found = JSON.stringify(o);
         break;
       }
     }
@@ -116,9 +120,9 @@ function parseLines(text, { build = false } = {}) {
   if (!ats.length) {
     // The last message is the bare result object (no RESULT: before it, perhaps in a code fence): AST-3469 (step build/make) gave "no RESULT line" after every resend.
     const bare = lines.map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}')).at(-1) ?? String(text).replace(/^\s*```\w*\s*|\s*```\s*$/g, '').trim();
-    const o = bare.startsWith('{') ? parseObject(bare) : undefined;
+    const o = bare.startsWith('{') ? finished(parseObject(bare)) : undefined;
     if (!BARE.has(o?.status)) throw new Error('agent gave no RESULT line');
-    return readAt([`RESULT: ${bare}`], 0, 1);
+    return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
   }
   let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
   if (!names(got)) for (const i of ats.slice(0, -1).reverse()) {
