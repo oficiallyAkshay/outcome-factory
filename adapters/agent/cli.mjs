@@ -17,6 +17,7 @@ import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, needRow, lacking, unlisted, placeKind, recordNeed, hasOpenPull } from '../../src/needs.mjs';
 import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
+import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
@@ -184,6 +185,18 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     try { db.noteAct(runId, `This step runs on the engine machine: ${text}`); } catch {}
     try { if (ticket?.id) db.addEntry({ ticket: ticket.id, kind: 'note', key: `stays-here:${runId}:${db.entries(ticket.id, 'note').length + 1}`, body: { text: `This step runs on the engine machine: ${text}.` } }); } catch {}
   };
+  // A refused push goes to the ticket's agent with the rule, file and line of each finding (src/refused-push.mjs), never the text. The same
+  // findings refused a second time stop the ticket with them shown: no timed try runs.
+  async function handRefused(db, dir, e, id) {
+    const at = remote ?? 'origin', main = String(base ?? 'HEAD').replace(/^refs\/heads\//, '').replace(new RegExp(`^${at}/`), '');
+    const told = `${e?.message ?? ''}\n${e?.err ?? ''}`, count = countOf(told);
+    let found = [];
+    try { found = findingsOf(String(await farGit(dir, 'diff', '-U0', '--no-color', '--no-ext-diff', `refs/remotes/${at}/${main}...HEAD`)), { words: cfg.words ? await cfg.words(pushRules?.repo) : [], held: t => mask(t) !== t }); } catch { /* the lines stay unnamed: the count says how many */ }
+    const key = keyOf(found, count), mark = `refused-push:${id}`;
+    if (db.kv(mark) === key) throw Object.assign(new Error(stopReason(found)), { kind: 'fatal', final: true });
+    db.kv(mark, key);
+    db.kv(`${PUSHFAULTS}${id}`, refusedBrief(found, count));
+  }
   async function foldBeforePush(dir, branch, mainRef, { db, ticket } = {}) {
     const at = remote ?? 'origin', stay = why => Object.assign(new Error(why), { stayHere: true });
     try {
@@ -561,10 +574,11 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       }
       const homeBranch = placed && !dir && !wt && far.homeDir ? await farGit(far.homeDir, 'rev-parse', '--abbrev-ref', `${remote ?? 'origin'}/HEAD`).then(b => String(b).trim().split('/').slice(1).join('/') || null, () => null) : null;
       // A repository archived on GitHub is read only: its branch can never go out, so the step runs here (live, 2026-12-22: an outcome review broke 4 times alike on the refused push).
-      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(e => {
+      const ready = placed && dir && await farReady(dir, wt.branch(runId, ticket?.id), { db, ticket }).catch(async e => {
         if (e?.stayHere) { lackedSend('run', e.message); const wait = local(e.message); why(db, runId, ticket, e.message); if (wait) throw wait; return false; }
         // A branch the push screen refuses cannot go out either: the step runs here, where the build writes the text another way.
         const screened = e?.faultCause === 'push-screen-refused';
+        if (screened && db?.kv && ticket?.id) await handRefused(db, dir, e, ticket.id);
         if (!screened && !ARCHIVED_TEXT.test(String(e?.message ?? e))) throw e;
         const reason = screened ? 'the push screen refused its branch' : 'its repository is archived on GitHub';
         lackedSend('ticket', `${reason}, so its branch cannot go to the other machine`);

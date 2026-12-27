@@ -973,6 +973,36 @@ test('a run placed there whose first push the screen refuses runs its step here 
   } finally { rig.done(); }
 });
 
+test('the first refusal of the engine\'s push reaches the agent with the rule, file and line, and a second refusal of the same finding stops the ticket', async () => {
+  const w = world(), rig = agentRig(w, 'ok');
+  const SECRET = 'zebra-marker-text';
+  const refused = 'git exited 1: spillproof pre-push: refused: private-word x1\nerror: failed to push some refs';
+  const diff = `diff --git a/src/a.mjs b/src/a.mjs\n--- a/src/a.mjs\n+++ b/src/a.mjs\n@@ -3,0 +4,1 @@\n+const x = '${SECRET}';\n`;
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'] }, words: async () => [/zebra-[a-z]+-text/],
+    run: async (cmd, args, o) => {
+      if (cmd !== 'git') { rig.here.push(cmd); rig.prompts.push(o?.input); return 'RESULT: {"status":"done","result":"ran here"}\n'; }
+      if (args.includes('push')) throw Object.assign(new Error(refused), { code: 1, faultCause: 'push-screen-refused' });
+      if (args.includes('diff') && args.includes('-U0')) return diff;
+      return execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...args], { cwd: o?.cwd, encoding: 'utf8' });
+    } });
+  try {
+    const go = run => agent.run({ db: rig.db, run, step: { id: 'make' }, ticket: rig.db.ticket('T-1'), outputs: {} });
+    await assert.rejects(go('T-1#1'), e => e.lacks === true);
+    const told = rig.db.kv('pushfaults:T-1');
+    assert.match(told, /private-words in src\/a\.mjs line 4/);
+    assert.ok(!told.includes(SECRET), 'no private text in the brief');
+    await go('T-1#1');
+    assert.match(String(rig.prompts.at(-1)), /private-words in src\/a\.mjs line 4/);
+    assert.ok(!rig.prompts.join('\n').includes(SECRET), 'no private text in the prompt: ' + rig.prompts.join('').split(SECRET).map(p => p.slice(-150)).join('<<>>'));
+    rig.db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(rig.db.startRun({ id: 'T-1#2', ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); rig.db.kv(`${PLACE}T-1#2`, 'remote');
+    const again = await go('T-1#2').catch(e => e);
+    assert.equal(again.kind, 'fatal');
+    assert.match(again.message, /refused the same findings twice \(private-words in src\/a\.mjs line 4\)/);
+    assert.ok(!again.message.includes(SECRET), 'no private text in the stop');
+    assert.equal(rig.here.length, 1, 'no further try ran');
+  } finally { rig.done(); }
+});
+
 test('a remote run blocked on a missing signed-in browser runs again here with no question, as its answer names the need', async () => {
   const w = world(), rig = agentRig(w, 'browser');
   try {
