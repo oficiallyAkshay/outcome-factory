@@ -6,10 +6,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 import { LOAD_MS } from './page-loads.mjs';
+import { sleep } from './time.mjs';
 
 export const findChrome = (configured, env = process.env) => configured || chromePath(env);
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 // A Chrome for `address`, as { title, playing, linkTitle }; throws when it cannot load it in time.
 export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
   return async (address, spec) => {

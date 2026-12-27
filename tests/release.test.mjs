@@ -14,8 +14,8 @@ test('the npm package ships the engine and leaves out tests and repo scripts', (
   for (const need of ['bin/of.mjs', 'src/db.mjs', 'adapters/github.mjs', 'template/runbooks/build.json', 'LICENSE', 'README.md', 'package.json'])
     assert.ok(paths.includes(need), `missing ${need}`);
   // The engine checks a feature's note with the gate's own rules before it opens the pull request (src/steps.mjs), so those three
-  // scripts ship with it; every other script stays a repository tool.
-  const engineScripts = ['scripts/leak-scan.mjs', 'scripts/plain-note.mjs', 'scripts/pr-kind.mjs'];
+  // scripts ship with it, and scripts/chrome.mjs finds the Chrome that loads a kept page; every other script stays a repository tool.
+  const engineScripts = ['scripts/chrome.mjs', 'scripts/leak-scan.mjs', 'scripts/plain-note.mjs', 'scripts/pr-kind.mjs'];
   assert.deepEqual(paths.filter(p => p.startsWith('scripts/')).sort(), engineScripts, 'ships only the scripts the engine imports');
   assert.ok(!paths.some(p => p.startsWith('tests/') || p.startsWith('.github/')), 'ships repo-only files');
   // Every file the shipped code imports by a relative path ships too, so the installed engine never fails on a missing module.
