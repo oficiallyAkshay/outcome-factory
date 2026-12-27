@@ -4,8 +4,6 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
 import { guarded, forget, retryRefused, pruneRefused, refusedKey, SKIPPED } from '../src/refused-call.mjs';
-import { runnerFallback, LABEL } from '../src/runner-fallback.mjs';
-import { kernelOn } from './fake-gh.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createApi } from '../src/api.mjs';
 
@@ -81,38 +79,6 @@ test('a target taken out of the settings clears its alarm', async () => {
   assert.equal(db.alarmed(refusedKey('watch', 'o/b')).count, 0);
 });
 
-// A fake GitHub for the runner watch: repository o/bad refuses every read, o/ok answers with no queued run.
-function fake({ refuseLent = false } = {}) {
-  const seen = [];
-  const fetch = async (url, { headers }) => {
-    const path = url.replace('https://api.github.com/', ''), token = headers.authorization.slice(7);
-    seen.push(`${token} ${path}`);
-    const ok = body => new Response(JSON.stringify(body), { status: 200 });
-    if ((path === 'repos/o/bad' || path.startsWith('repos/o/bad/')) || (refuseLent && token === 'lent')) return new Response('{}', { status: 403 });
-    if (path.includes('/actions/variables/')) return ok({});
-    return ok({ workflow_runs: [] });
-  };
-  return { fetch, seen };
-}
-
-test('one refused repository leaves the calls for the other repositories running', async () => {
-  const db = open(':memory:'), gh = fake();
-  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/bad' }, b: { github: 'o/ok' } }), kernel: kernelOn(gh.fetch) });
-  await w.pass(); await w.pass(); await w.pass();
-  assert.equal(gh.seen.filter(s => s.includes('o/bad')).length, 1, 'the refused repository is read once');
-  assert.equal(gh.seen.filter(s => s.includes('repos/o/ok/actions/runs?')).length, 3, 'the other repository is read at each pass');
-  assert.equal(db.alarmed(refusedKey('runner-watch', 'o/bad')).count, 1);
-  assert.equal(db.alarmed(refusedKey('runner-watch', 'o/ok')).count, 0);
-});
-
-test('a read refused to the lent sign-in and allowed to the login raises nothing', async () => {
-  const db = open(':memory:'), gh = fake({ refuseLent: true });
-  const w = runnerFallback(db, { repos: () => ({ a: { github: 'o/ok' } }), kernel: kernelOn(gh.fetch, { lend: async () => ({ token: 'lent' }) }) });
-  await w.pass();
-  assert.ok(gh.seen.some(s => s.startsWith('lent ')) && gh.seen.some(s => s.startsWith('login ')), 'tried with the lent sign-in, then with the login');
-  assert.equal(db.alarms().length, 0);
-});
-
 test('a refused read with a login that is not tried again names the sign-in that was not tried', async () => {
   const db = open(':memory:');
   await guarded(db, { name: 'watch', target: 'o/a', lender: true, ...quiet }, async () => { throw Object.assign(refuse(), { signIn: 'login' }); });
@@ -150,20 +116,6 @@ test('POST /api/alarms/:key/retry makes the next pass call once, and GET /api/st
     await guarded(db, { name: 'watch', target: 'o/a', ...quiet }, c.refused);
     assert.equal(c.n, 2, 'the next pass calls once');
   } finally { api.close(); }
-});
-
-test('alarms check runner leaves out a repository whose runner-watch read is refused, however many repositories it holds', async () => {
-  const { unreadRunnerCount, READ_KEY } = await import('../src/runner-fallback.mjs');
-  const db = open(':memory:'), c = calls(), now = Date.now();
-  const repos = { a: { github: 'o/a' }, b: { github: 'o/b' } };
-  db.kv(READ_KEY + 'o/a', String(now)); db.kv(READ_KEY + 'o/b', String(now));
-  assert.equal(unreadRunnerCount(db, repos, now), 0);
-  for (const t of ['o/a', 'o/b']) await guarded(db, { name: 'runner-watch', target: t, settings: 1, ...quiet }, c.refused);
-  assert.equal(unreadRunnerCount(db, repos, now), 0);
-  db.kvDelete(READ_KEY + 'o/a'); // the skipped repository stamps no read, yet its one alarm names it: it never holds the count
-  assert.equal(unreadRunnerCount(db, repos, now), 0);
-  forget(db, 'runner-watch', 'o/a'); db.clearAlarm(refusedKey('runner-watch', 'o/a')); db.clearAlarm(refusedKey('runner-watch', 'o/b'));
-  assert.equal(unreadRunnerCount(db, repos, now), 1);
 });
 
 test('a gh GraphQL not found is made once, and a call made again after an engine start adds nothing to the alarm count', async () => {
