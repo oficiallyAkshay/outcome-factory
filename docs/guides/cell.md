@@ -224,7 +224,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 - Read by the lent token: `gh api` reads of `repos/...`, GraphQL queries, `gh pr view`, `list`, `checks` and `diff`, and `gh run view` and `list`. A call about `@me` or the viewer, and everything else, uses `GH_TOKEN`.
 - A read the lent token does not get (no access, limit reached) is made again with `GH_TOKEN`.
 - The job's steps say `github read: lent token`, or `github read: GH_TOKEN` with the reason when nothing could be lent. The answer has the same as `githubRead`. The token is masked in both.
-- A job cannot use the key server to lend. It can read the token file: the token reads only, and ends within an hour.
+- A job is not given the key server's sign-in, and it can read the token file: that token reads only, and ends within an hour. A job runs as the same user as the receiver, so this is not a wall against a job that goes looking. Give these Apps read permissions only.
 
 ## Settings the engine gives a cell
 
