@@ -520,7 +520,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
-  const pictures = new Map(); // note pictures read from the release, by tag/name (GET /api/notes/pictures/:tag/:name)
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
@@ -623,19 +622,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // A note's picture (a release file the feed links), served as an svg so the What's new page draws it: GitHub serves it as
     // octet-stream, which no browser draws in an <img>. Open like a blob, so an <img> needs no token; it reads only the
-    // repository's own release files. Kept in memory (at most 64), as a release file does not change; a sandbox CSP stops any script.
+    // repository's own release files. Kept on disk (src/note-pictures.mjs), as a release file does not change; a sandbox CSP stops any script.
     { method: 'GET', path: '/api/notes/pictures/:tag/:name', handler: async ({ params, res }) => {
       const { tag, name } = params;
       if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) throw httpError(400, 'a picture is a release tag and an .svg file name');
-      const key = `${tag}/${name}`;
-      let data = pictures.get(key);
-      if (!data) {
-        const read = updater().picture;
-        if (!read) throw httpError(409, 'this engine cannot read note pictures');
-        try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
-        if (pictures.size >= 64) pictures.delete(pictures.keys().next().value);
-        pictures.set(key, data);
-      }
+      const read = updater().picture;
+      if (!read) throw httpError(409, 'this engine cannot read note pictures');
+      let data;
+      try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
       res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox" });
       res.end(data);
     } },
