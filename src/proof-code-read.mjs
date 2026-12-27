@@ -2,7 +2,8 @@
 // the number its selector takes from it. No agent session is started for a typed source.
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { join, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
@@ -103,21 +104,28 @@ for a in "$@"; do shift
 done
 exec '${node.replace(/'/g, `'\\''`)}' "$@"
 `;
-let shims, shimKey;
 // `checkouts`: the configured repository folders (adapters.repos.<name>.path), tried after the engine's own folders: the engine's
 // repositories need not sit under the managed folder.
+// The folder is named by a hash of its files, so every process with the same shims reuses one folder: none is made per process, and a killed
+// process leaves nothing new. Each file is written beside its place and renamed into it, so a process that reads while another writes sees a whole file.
 export function ownCommandDir(checkouts = []) {
-  const key = JSON.stringify(checkouts);
-  if (shims && key === shimKey && [...NAMES, 'tar', 'git', 'node'].every(n => existsSync(join(shims, n)))) return shims;
-  shimKey = key;
-  shims = mkdtempSync(join(tmpdir(), 'of-own-'));
   const q = s => `'${s.replace(/'/g, `'\\''`)}'`;
-  for (const name of NAMES) writeFileSync(join(shims, name), `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`, { mode: 0o755 });
+  const files = {};
+  for (const name of NAMES) files[name] = `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`;
   // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
-  writeFileSync(join(shims, 'tar'), TAR_SHIM, { mode: 0o755 });
-  writeFileSync(join(shims, 'node'), NODE_SHIM(process.execPath, [...engineCheckouts(), ...checkouts]), { mode: 0o755 });
-  writeFileSync(join(shims, 'git'), GIT_SHIM([...engineCheckouts(), ...checkouts]), { mode: 0o755 });
-  return shims;
+  files.tar = TAR_SHIM;
+  files.node = NODE_SHIM(process.execPath, [...engineCheckouts(), ...checkouts]);
+  files.git = GIT_SHIM([...engineCheckouts(), ...checkouts]);
+  const dir = join(tmpdir(), `of-own-${createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 16)}`);
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries(files)) {
+    const at = join(dir, name);
+    if (existsSync(at) && readFileSync(at, 'utf8') === text) continue;
+    const part = `${at}.${process.pid}.part`;
+    writeFileSync(part, text, { mode: 0o755 });
+    renameSync(part, at);
+  }
+  return dir;
 }
 
 // The shim only sees a `tar` found on the PATH: a command that calls /usr/bin/tar, bsdtar or tar through env or xargs by another route still hits
