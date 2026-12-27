@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import '../src/quiet-sqlite.mjs'; // first: drops node:sqlite's experimental notice, keeps every other warning
 import { cleanRepos } from '../src/git-cleanup.mjs';
-import { jobToken } from '../adapters/agent/job-gh.mjs';
+import { jobToken, farLimiterUrl } from '../adapters/agent/job-gh.mjs';
 import { parseArgs } from 'node:util';
 import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } from 'node:fs';
 import { join, dirname, resolve, basename } from 'node:path';
@@ -479,7 +479,7 @@ const commands = {
       try {
         const bound = front ? front.port : api.address().port;
         claim({ port: bound, version: VERSION, token });
-        b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: b.cfg.webhooks?.publicUrl?.replace(/\/+$/, '') }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
+        b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
         console.log(`api on http://127.0.0.1:${bound}`);
       } catch (e) { fatal(e); }
     });
