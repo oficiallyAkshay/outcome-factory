@@ -118,7 +118,10 @@ function freeCells(db) {
 }
 function freeCellsAll(db) {
   const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
-  return burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null) && !backgroundOn(db, c.id).length);
+  const free = burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null) && !backgroundOn(db, c.id).length);
+  // The cell of a run that waits is given last, so that run finds its own cell again when another one is free.
+  const kept = new Set(db.kvKeys(PLACE).filter(k => KEPT.includes(db.run(k.slice(PLACE.length))?.state)).map(k => String(db.kv(k)).replace(/^burst:/, '')));
+  return [...free.filter(c => !kept.has(c.id)), ...free.filter(c => kept.has(c.id))];
 }
 export const freeCell = db => freeCells(db)[0] ?? null;
 
