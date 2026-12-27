@@ -34,7 +34,7 @@ export function macChanged(files, read) {
 export const FILES_LEG_LIMIT = 5;
 export const HELPER_TESTS = 20;
 // The limit of each of main's macOS legs, in minutes. Main's one whole leg took 20 minutes in one test process (2026-12-26); with the shared
-// files in 6 processes at once a third of the suite takes about 2.5, so main runs three legs, as a pull request does.
+// files in 3 processes at once a third of the suite takes about 2.5, so main runs three legs, as a pull request does.
 export const MAIN_MAC_LIMIT = 15;
 const TEST_FILE = /^tests\/[^/]+\.test\.mjs$/;
 const HELPER = /^tests\/.+\.(?:mjs|js)$/;

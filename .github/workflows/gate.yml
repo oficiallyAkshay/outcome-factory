@@ -87,10 +87,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
-      # OF_SHARED_PROCS: the shared test files run in 6 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
+      # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
       # child), and one process left two cores idle: main's whole macOS run took 17 minutes in one.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 6 }
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
