@@ -702,6 +702,8 @@ has its answer adds nothing when the request repeats the stored answer (`200`, `
 choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
+The app also sends `"by": "owner"` and, for a new page or file card, `"card": "page"` or `"file"`. The answer entry then keeps `by` and `card` beside `choice` and `text`; the proof of the real-reviews-used line counts them. The old card sends no `card`, and an answer by the supervisor or a build, or to a planted test question, never keeps either field.
+
 ## Stats
 
 ```json
