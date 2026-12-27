@@ -3,6 +3,7 @@
 // sends. By turns it runs on the Needs page and in the graph; one run in four holds the earlier messages back 5 seconds.
 // The planted questions are not tickets: no list reads them, and the chat routes answer for them without a model (src/api.mjs).
 // This file holds the turns and the records; the browser work is `drive`, which is handed in so a test never starts one.
+import { chromePath } from '../scripts/chrome.mjs';
 import { pressStart, pressEnd, PLANTED_OPEN, PLANTED_CLOSED } from './chat-presses.mjs';
 
 export const HOLD_MS = 5000;
@@ -37,11 +38,12 @@ export async function plantedPress(db, drive, now = () => db.now()) {
 // The browser, through puppeteer-core when it is installed beside the engine; the engine has no dependency of its own. Without it the
 // press is recorded as failed, so the count stays 0 and `--why` says so. The selectors are the app's: set under `chatPlant.selectors`.
 const PUPPETEER = 'puppeteer-core';
-export function browserDrive({ url, chrome = process.env.CHROME, selectors = {}, load = () => import(PUPPETEER) } = {}) {
+export function browserDrive({ url, chrome = chromePath(), selectors = {}, load = () => import(PUPPETEER) } = {}) {
   const s = { chat: '[data-chat-open]', field: '[data-chat-field]', send: '[data-chat-send]', note: '[data-chat-closed]', question: id => `[data-question="${id}"]`, ...selectors };
   return async ctx => {
     if (!url) throw new Error('chatPlant.url is not set');
-    const { default: puppeteer } = await load();
+    if (!chrome) throw new Error('no Chrome found: install Chrome or Chromium, or set chatPlant.chrome or CHROME');
+    const { default: puppeteer } = await load().catch(e => { throw new Error(`puppeteer-core is not installed beside the engine (${String(e?.message ?? e).split('\n')[0]})`); });
     const browser = await puppeteer.launch({ executablePath: chrome, headless: true });
     try {
       const page = await browser.newPage();
