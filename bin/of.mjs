@@ -40,6 +40,7 @@ import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
+import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
@@ -156,7 +157,7 @@ async function boot({ check = false } = {}) {
   try { const b = await bootOne(cfg0, check); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
 async function bootOne(cfg, check) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check }); // check: the start of serve checks the whole file
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check, families: true }); // check: the start of serve checks the whole file
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
@@ -316,6 +317,7 @@ const FORMS = {
   restart: ['restart <id>'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
   questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses'],
+  chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
   slots: ['slots set <total|other-mac|railway> <n>', 'slots check --counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
@@ -1014,6 +1016,12 @@ const commands = {
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number of an alarm check (docs/reference/alarms.md). Read only.
+  // `chats check opens|answers|cases|runs [--why]`: until its own ticket fills each in, it prints no number, says what is missing and exits 1 (docs/reference/chats.md).
+  async chats([sub, what]) {
+    if (sub !== 'check' || !CHAT_CHECKS.includes(what)) return usageError(`usage: chats check ${CHAT_CHECKS.join('|')} [--why]`);
+    console.error(`chats check ${what}: not built yet: ${CHAT_CHECK_MISSING[what]}`);
+    process.exitCode = 1;
+  },
   async alarms([sub, what]) {
     if (sub !== 'check' || !['unacted', 'retries', 'messages'].includes(what)) return usageError('usage: alarms check unacted|retries|messages');
     let n;
