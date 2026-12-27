@@ -183,5 +183,8 @@ test('faults --closed-early is listed in outcome-factory help and in the faults 
   const { fileURLToPath } = await import('node:url');
   const bin = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin/of.mjs');
   assert.match(execFileSync('node', [bin, 'help'], { encoding: 'utf8' }), /faults --closed-early/);
-  assert.match(execFileSync('node', [bin, 'faults'], { encoding: 'utf8' }), /faults --closed-early/);
+  const { spawnSync } = await import('node:child_process');
+  const usage = spawnSync('node', [bin, 'faults'], { encoding: 'utf8' });
+  assert.equal(usage.status, 1);
+  assert.match(usage.stderr, /faults --closed-early/);
 });
