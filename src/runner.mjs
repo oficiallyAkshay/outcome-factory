@@ -1187,10 +1187,11 @@ async function mergesOnce(db, run, hub, paths) {
   if (!hub?.recentMerges) return [];
   const asked = JSON.stringify([hub.slug ?? null, paths]);
   const had = JSON.parse(db.meta(`${MERGES}${run}`) ?? 'null');
-  if (had?.asked === asked) return had.list;
+  const withFrom = (list, from) => { if (from) list.from = from; return list; };
+  if (had?.asked === asked) return withFrom(had.list, had.from);
   try {
     const list = await hub.recentMerges(paths) ?? [];
-    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list }));
+    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list, from: list.from ?? null }));
     return list;
   } catch { return []; }
 }
