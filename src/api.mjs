@@ -1059,7 +1059,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'POST', path: '/api/window-times', handler: async ({ req, res }) => {
       if (!windowTimes) throw httpError(409, 'no folder for window times');
       const { rows } = await body(req);
-      json(res, 200, { saved: recordWindowTimes(windowTimes, rows, { jobs: db.runsIn('running').length }) });
+      json(res, 200, recordWindowTimes(windowTimes, rows, { jobs: db.runsIn('running').length }));
     } },
     { method: 'GET', path: '/api/statuses', handler: async ({ res }) => json(res, 200, await statusesNow()) },
     { method: 'PUT', path: '/api/statuses', handler: async ({ req, res }) => {
