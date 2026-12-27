@@ -44,13 +44,16 @@ import { goalDate } from './proof-panel.mjs';
 import { DAY } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
-import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
+import { isDocument, DOCUMENT_TYPE, withReplaced, documentsOf, textOf } from './documents.mjs';
+import { markRead, lastReadBefore, changesBetween, changedParts } from './file-changes.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { boardFacts, markPrivate, PREVIEW } from './report.mjs';
 import { chat } from './chat.mjs';
 import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
+import { kinds, kindOf, publicContract, routeOf } from './chat-kinds.mjs';
+import { readMessages, prepareChat } from './chat-service.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
@@ -87,10 +90,20 @@ const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
+// What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
+// { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
+function sinceRead(db, ticket, a) {
+  if (!a?.version || a.notes || !a.hash) return a;
+  const read = lastReadBefore(db, ticket, a), was = read && db.blob(read.hash), now = db.blob(a.hash);
+  if (!now) return a;
+  const r = changesBetween(was ? textOf(db, read) : null, textOf(db, a));
+  return { ...a, since: r.whole ? { whole: r.whole } : { from: read.version, changes: changedParts(r), removed: r.removed } };
+}
+
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
 function dressQuestion(db, ticket, b, port) {
-  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments) } : b;
+  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments).map(a => sinceRead(db, ticket, a)) } : b;
   return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
 }
 
@@ -950,22 +963,53 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (r.status !== 200) return json(res, r.status, { error: r.error, ...(r.id ? { id: r.id, messages: readChat(db, params.ticket) } : {}) });
       json(res, 200, { ticket: params.ticket, messages: r.messages });
     } },
+    // One chat for any object that has a contract (src/chat-kinds.mjs, src/chat-service.mjs). The contracts come from here, so the app holds no second list.
+    { method: 'GET', path: '/api/chats/contracts', handler: ({ res }) => json(res, 200, kinds().map(publicContract)) },
+    { method: 'GET', path: '/api/chats/:kind/:id', handler: ({ params, res }) => {
+      const c = kindOf(params.kind);
+      if (!c) throw httpError(404, `no chat for the kind ${params.kind}`);
+      const state = c.closed(db, params.id);
+      if (!state) throw httpError(404, `no such ${c.noun}`);
+      json(res, 200, { kind: c.kind, id: params.id, open: !state.closed, ...(state.closed ? { closed: state.words } : {}), messages: readMessages(db, c.kind, params.id),
+        acts: c.acts.map(a => ({ ...publicContract({ ...c, acts: [a] }).acts[0], ...(a.route ? { route: routeOf(c, db, params.id, a) } : {}) })) });
+    } },
+    // The reply streams as an AI SDK UI message stream (protocol v1). `{ text }` sends a message, `{ retry: id }` sends a failed one again.
+    // A reply may propose an action of the contract as a tool call: the engine runs none, the owner presses it. A closed chat answers 409.
+    { method: 'POST', path: '/api/chats/:kind/:id', handler: async ({ params, req, res, signal }) => {
+      const b = await body(req);
+      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log });
+      if (p.error) throw httpError(p.status, p.error, { ...(p.id ? { details: { id: p.id, text: p.text } } : {}) });
+      res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
+      await p.run(c => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(c)}\n\n`); });
+      if (!res.writableEnded) res.end('data: [DONE]\n\n');
+    } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
       await ownerOnly(req, 'answers a question');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
-      const { round, choice = null, text = '', by, card } = await body(req);
+      const { round, choice = null, text = '', by, card, kept } = await body(req);
       const q = db.entries(params.id, 'question').find(e => e.round === round);
       if (!q) throw httpError(409, 'no question in that round');
       if (choice !== null && !q.body.choices?.some(c => (c.label ?? c) === choice)) throw httpError(400, 'choice is not one the question offers');
       if (typeof text !== 'string' || (choice === null && !text.trim())) throw httpError(400, 'a choice or text is required');
       // One event per round, whose answer the controller writes when it reads it: the same answer again is a replay, another is a 409, never dropped.
-      const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(typeof card === 'string' ? { card } : {}) } };
+      const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(typeof card === 'string' ? { card } : {}), ...(Array.isArray(kept) ? { kept: kept.filter(n => typeof n === 'string').slice(0, 50) } : {}) } };
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
       const stored = a?.body ?? (db.addEvent(ev) ? null : db.event(ev.key).payload);
-      if (!stored) return json(res, 201, { round, added: true });
+      const read = () => { for (const d of documentsOf(q.body)) markRead(db, params.id, d); }; // his answer is a read of what the question held (owner only: ownerOnly above)
+      if (!stored) { read(); return json(res, 201, { round, added: true }); }
       const shown = { choice: stored.choice ?? null, text: stored.text ?? '' };
       if (shown.choice !== choice || shown.text !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: shown } });
+      read();
       json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? db.event(ev.key).at } });
+    } },
+    // The app reports that the owner closed the card of a document after he opened its text: { round, name }. That version is read.
+    { method: 'POST', path: '/api/tickets/:id/files/read', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'reads a file');
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const { round, name } = await body(req);
+      const a = documentsOf(db.entries(params.id, 'question').find(e => e.round === round)?.body).find(d => d.name === name);
+      if (!a) throw httpError(409, 'no such file in that round');
+      json(res, 200, { name, version: a.version ?? null, added: markRead(db, params.id, a) });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, url, res }) => {
       const b = db.blob(params.hash);
@@ -1448,7 +1492,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // The routes that call a model or start a process: each has a deadline (504 when it passes), an abort signal that
   // fires when the client leaves or the deadline passes, and a share of a small in-flight limit per class, model or process (429 above it).
   const MODEL = limits.model ?? MODEL_MS, PROC = limits.process ?? 30_000;
-  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['POST /api/outcomes/:id/chat', ['model', MODEL]], ['POST /api/questions/:ticket/chat', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
+  const guards = new Map([['POST /api/planner', ['model', MODEL]], ['POST /api/planner/stream', ['model', MODEL]], ['POST /api/outcomes/:id/chat', ['model', MODEL]], ['POST /api/questions/:ticket/chat', ['model', MODEL]], ['POST /api/chats/:kind/:id', ['model', MODEL]], ['GET /api/integrations', ['process', PROC]],
     ['POST /api/integrations/:id/install', ['process', limits.install ?? 6 * 60_000]], ['GET /api/roles', ['process', PROC]], ['POST /api/roles/:role', ['process', PROC]]]);
   // Each class (model calls, process routes) has its own in-flight count, so slow planner calls cannot take every
   // slot and lock the cheap settings reads out.
