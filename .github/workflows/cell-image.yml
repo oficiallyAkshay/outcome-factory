@@ -74,7 +74,7 @@ jobs:
           login="$(mktemp)"; printf '{"accounts":[{"number":1}]}' > "$login"
           docker run -d --name cell-check -p 8000:8000 -e CELL_TOKEN=made-up-token -e "CELL_ACCOUNT_EXPORT=$(cat "$login")" \
             -e CELL_SPILLPROOF_LIST_COMMAND='echo word' cell-check:local >/dev/null
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             code=$(curl -s -o health.json -w '%{http_code}' http://127.0.0.1:8000/health || true)
             if { [ "$code" = 200 ] || [ "$code" = 503 ]; } && grep -q "\"version\":\"$CELL\"" health.json; then echo "health answered $code"; cat health.json; exit 0; fi
             [ "$(docker inspect -f '{{.State.Running}}' cell-check)" = true ] || break
@@ -85,7 +85,8 @@ jobs:
           exit 1
       - name: Publish the image
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env: { TAG: "${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}" }
         run: |
-          tag="$IMAGE:${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}"
+          tag="$IMAGE:$TAG"
           docker tag cell-check:local "$tag"
           docker push "$tag"
