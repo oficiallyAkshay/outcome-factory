@@ -344,6 +344,20 @@ test('a failed check starts the agent at once while another still runs, and is t
   assert.equal(w.run().state, 'done');
 });
 
+test('a clean pull request that a rule of the repository blocks is waited for once the agent was told, never sent back for again and again', async () => {
+  const w = world({ turns: [push({ checks: checks(), refused: 'blocked' }), stay, merge] });
+  await w.go();
+  for (let i = 0; i < 40; i++) await w.go(15 * MIN);
+  assert.equal(w.calls.length, 2, 'the agent is told once, at the same commit');
+  assert.match(w.told(1), /rule of the repository blocks the merge/);
+  assert.equal(w.run().state, 'waiting', 'the run waits with no agent while the rule blocks');
+  delete w.prs[7].refused;
+  w.event('check.finished', { conclusion: 'success' });
+  await w.go(MIN);
+  assert.equal(w.calls.length, 3);
+  assert.equal(w.run().state, 'done');
+});
+
 test('jobs that were only cancelled wait for the rest of their run', async () => {
   const w = world({ turns: [push(), merge] });
   await w.go();
