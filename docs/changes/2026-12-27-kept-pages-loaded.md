@@ -1,0 +1,1 @@
+Each kept page is loaded once in a real headless Chrome and gets one record; `outcome-factory questions check pages` counts the newest records in a row that loaded, and prints 0 while a page has no record or a case is missing.
