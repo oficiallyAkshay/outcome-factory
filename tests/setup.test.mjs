@@ -129,6 +129,14 @@ test('doctor fails a config whose agent step names a missing index file', async 
   assert.match(line.detail, /gone\.md/);
 });
 
+test('doctor passes the config check on a fresh init, whose index folder holds no shipped file', async () => {
+  const src = tmp('of-fresh-');
+  execFileSync('node', [join(root, 'bin/of.mjs'), 'init', src], { stdio: 'ignore' });
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  const line = r.lines.find(l => l.name === 'config');
+  assert.equal(line.ok, true, line.detail);
+});
+
 test('the template runs every job in a lane or a pool and has a README that explains every field', () => {
   const cfg = loadConfig(join(root, 'template/outcome-factory.json'));
   const pooled = new Set(cfg.pools.flatMap(p => p.jobs));

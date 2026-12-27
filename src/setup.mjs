@@ -1,7 +1,7 @@
 // Set up an install: `install` takes a config repository (a git url or a folder),
 // checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
 import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join, resolve, dirname, isAbsolute } from 'node:path';
+import { join, resolve, dirname, basename, isAbsolute } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
+import { SHIPPED } from './instructions.mjs';
 import { checkConfig } from './workflows.mjs';
 import { screenState } from './screen.mjs';
 import { spillproofOn, SPILLPROOF_LINE } from './spillproof.mjs';
@@ -82,7 +83,7 @@ const portFree = port => new Promise(res => {
 
 function missingIndexFiles(cfg) {
   return Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
-    .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
+    .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p) && !(basename(dirname(p)) === 'index' && existsSync(join(SHIPPED, basename(p))))));
 }
 
 export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, home = homedir(), exists = existsSync, live = false, tokenOf = ghToken } = {}) {
