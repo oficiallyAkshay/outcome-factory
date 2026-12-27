@@ -42,6 +42,8 @@ import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
 import { chromeLoad, findChrome } from '../src/page-chrome.mjs';
+import { openHome } from '../src/home-opens.mjs';
+import { homeDrive } from '../src/home-chrome.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -681,6 +683,16 @@ const commands = {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
         plantPages(b.db);
         await loadKept(b.db, { port: b.cfg.port, load: chromeLoad(chrome) });
+        return true;
+      })) },
+      // Once an hour Home is opened in a headless Chrome on this board and one row is added to state/home-opens.jsonl (src/home-opens.mjs).
+      // Every second open starts with an empty browser store. A hot machine still opens it, and the row says `hot`. Off: homeOpens.off.
+      homeOpens: { hours: () => (b.cfg.homeOpens?.off ? 0 : 1), first: 4 * 60_000, run: work.track('homeOpens', serial(e => console.error(`home open: ${e.message}`))(async () => {
+        const chrome = findChrome(), h = b.cfg.homeOpens ?? {}, f = pages.front, base = dirname(resolve(b.cfg.db)), n = Number(b.db.kv('home-opens:n') ?? 0);
+        b.db.kv('home-opens:n', String(n + 1));
+        const url = `http://127.0.0.1:${f?.port ?? port}${h.path ?? '/#/'}`, figures = h.figures ?? '[data-home-figure]';
+        const drive = async o => { if (!chrome) throw new Error('no Chrome found: set CHROME'); return homeDrive({ chrome, url, figures, current: h.current ?? figures, profile: join(base, 'state', 'home-profile') })(o); };
+        await openHome({ file: join(base, 'state', 'home-opens.jsonl'), version: VERSION, drive, fresh: n % 2 === 1, github: () => b.kernel.counts().total, jobs: () => b.db.openRuns().filter(r => r.state === 'running').length, hot: async () => (await b.machine.read()).thermal?.state === 'hot' });
         return true;
       })) },
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
