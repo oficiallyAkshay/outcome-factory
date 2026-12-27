@@ -54,8 +54,18 @@ export function dropNeeds(db, over) {
 export const needsOf = (db, ticket, remote) => [...new Set([
   ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
   ...(ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length)),
-  ...(ticket?.id ? needRow(db, ticket.id)?.needs ?? [] : [])])];
+  ...(ticket?.id ? rowNeeds(db, remote, ticket.id) : [])])];
 export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
+// The ticket has a pull request that is not merged (a run recorded it, and the engine has not recorded it as merged).
+export function hasOpenPull(db, id) {
+  const runs = db.runsOf(id), merged = new Set(runs.flatMap(r => db.eventsKeyed(`engine:merged:${r.id}:`)).map(e => Number(e.key.split(':').at(-1))));
+  return runs.some(r => { const n = db.pr(r.id); return n !== null && n !== undefined && !merged.has(Number(n)); });
+}
+// What a step of the ticket named. A name no place has never holds a ticket that has an open pull request: its failed check goes to the agent.
+const rowNeeds = (db, remote, id) => {
+  const names = needRow(db, id)?.needs ?? [];
+  return remote && names.length && hasOpenPull(db, id) ? names.filter(n => Object.keys(PLACES).some(p => !lacking(remote, p, [n]).length)) : names;
+};
 // The rule. With remote slots off there is one place, and nothing is placed.
 export const mayRun = (db, ticket, remote, place) => !remote || !lacking(remote, place, needsOf(db, ticket, remote)).length;
 export const placeKind = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
