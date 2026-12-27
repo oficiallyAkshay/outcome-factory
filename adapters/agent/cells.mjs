@@ -187,7 +187,8 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
 
 // Refusals before any job started, by their words (the branch, the numbers and the ids in them aside): REFUSALS_ALARM tickets refused
 // alike within REFUSALS_MS are one fault of the job sender, so they raise one alarm, never one for each ticket. It ends with the first
-// job taken once no such row of refusals is left (farWorked).
+// job taken once no row of refusals is left (farWorked): a row still in the window means the fault goes on, and ending the alarm then
+// made it recover and raise again when the next equal refusals came (recovered 3 times in a day).
 const REFUSALS = 'refusals', REFUSALS_ALARM = 3, REFUSALS_MS = 30 * 60_000;
 const refusalsOf = db => { let all = []; try { all = JSON.parse(db.kv(REFUSALS) ?? '[]'); } catch {} return all.filter(x => db.now() - x.at < REFUSALS_MS); };
 const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
@@ -245,4 +246,4 @@ export function farFailed(db, runId, e, downSec, branch = null) {
 }
 
 // A job there that answered ends the row of failures.
-export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.some(x => alike(all, x.words) >= REFUSALS_ALARM)) { healed(db, 'job-refused'); if (!all.length) db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };
+export const farWorked = (db, runId) => { if (db.kv(REFUSALS) !== null) { const all = refusalsOf(db); if (!all.length) { healed(db, 'job-refused'); db.kvDelete(REFUSALS); } } if (String(placeOf(db, runId) ?? '').startsWith('burst:')) db.kvDelete(NOROOM); else db.kvDelete(FAILS); };

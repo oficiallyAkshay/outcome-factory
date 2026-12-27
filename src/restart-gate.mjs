@@ -55,7 +55,9 @@ export function restartCheck(db, t, { side = [], cap = null, placed = false, hol
   if (by === 'waits' || by === 'fix') {
     const named = stop?.on?.length ? stop.on : (db.runSteps(last.id).flatMap(s => s.output?.waitsOn ?? []));
     if (named.length && named.every(id => closedAfter(db, id, last.ended ?? last.started))) return ok('b');
-    return hold(`it waited for ${named.join(', ') || 'a ticket'}, and nothing it waited for ended after that run`);
+    // A wait for a ticket that is still open names what it waits for: a wait, never a fault. Only a wait on tickets that were already closed is one.
+    const stillOpen = named.some(id => { const w = db.ticket(id); return w && !CLOSED_STAGE.includes(w.stage); });
+    return hold(`it waited for ${named.join(', ') || 'a ticket'}, and nothing it waited for ended after that run`, stillOpen);
   }
   if (by === 'order') {
     if (!stop) return ok('c');
