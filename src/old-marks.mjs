@@ -31,15 +31,28 @@ const JOB_NEEDS = { review: ['board-data'], 'proof-check': ['board-data'] };
 const NEED_FIELD = { 'signed-in-browser': 'browser', 'board-data': 'board' };
 const WORK = 'work'; // a need a step gave: its row is cleared once the step ends, so neither table counts it
 
+// The `needs` of the steps of a job's runbook and of the runbooks it reaches through workflow steps (the setting `runbooks`).
+function runbookNeeds(runbooks, id, seen = new Set()) {
+  if (!runbooks || seen.has(id) || !Object.hasOwn(runbooks, id)) return [];
+  seen.add(id);
+  return (runbooks[id].steps ?? []).flatMap(s => (s.kind === 'workflow' ? runbookNeeds(runbooks, s.workflow, seen) : s.needs ?? []));
+}
+
 // The names a try of `run` needed, from: the repository grant of the settings, the job of the run, the labels `needs:<name>` of the
 // ticket, and the notes a step wrote before the try (`needs:<ticket>:<names>`).
 export function derivedNeeds(db, t, { settings = {} } = {}) {
-  const ticket = (t.ticket && db.ticket(t.ticket)) || {}, run = (t.run && db.run(t.run)) || {}, out = new Set();
+  const ticket = (t.ticket && db.ticket(t.ticket)) || {}, out = new Set();
   if (ticket.repo && (settings.railwayOnly ?? []).includes(ticket.repo)) out.add(`repo:${ticket.repo}`);
   for (const n of settings.repoNeeds?.[ticket.repo] ?? []) out.add(n);
-  for (const n of JOB_NEEDS[run.job ?? ticket.job] ?? []) out.add(n);
+  // The job of the ticket: the engine reads the needs of the job a try belongs to from its ticket, so a side run (a proof check, a
+  // review) of a ticket of another job is tried with that job's needs.
+  for (const n of JOB_NEEDS[ticket.job] ?? []) out.add(n);
+  for (const n of runbookNeeds(settings.runbooks, ticket.job)) out.add(n);
   for (const l of ticket.labels ?? []) if (/^needs:\S/.test(l)) out.add(l.slice('needs:'.length));
-  for (const e of db.entries(t.ticket, 'note')) if (String(e.key).startsWith(`needs:${t.ticket}:`) && e.at < t.start) for (const n of String(e.key).slice(`needs:${t.ticket}:`.length).split(',')) if (n) out.add(n);
+  // Each note holds the whole list a step gave so far, so the newest note before the try is the list; a person's answer after it ends the need.
+  const notes = db.entries(t.ticket, 'note').filter(e => String(e.key).startsWith(`needs:${t.ticket}:`) && e.at < t.start).sort((a, b) => a.at - b.at);
+  const last = notes[notes.length - 1];
+  if (last && !db.entries(t.ticket, 'answer').some(a => a.at > last.at && a.at < t.start)) for (const n of String(last.key).slice(`needs:${t.ticket}:`.length).split(',')) if (n) out.add(n);
   out.delete(WORK);
   return out;
 }

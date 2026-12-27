@@ -66,3 +66,16 @@ test('the old-marks check reads 1 or more for a try whose needs the second table
   assert.equal(checkOldMarks(db, { free: [OTHER] }), 1, 'the refusal row takes the free-slot count away; the try still counts');
   assert.equal(checkOldMarks(open(':memory:', { now: () => clock.t })), 1, 'no try in the last 24 hours');
 });
+
+test('a side run and a runbook step need read as the engine recorded them, so a clean board counts 0', () => {
+  const db = mk();
+  db.upsertTicket(T('A-1'));
+  assert.ok(db.startRun({ id: 'A-1#proof-1', ticket: 'A-1', job: 'proof-check', lane: 'l', ttl: 60_000, runbook: RB }));
+  const h = sheet(db, ENGINE, { browser: true, board: true });
+  const runbooks = { build: { steps: [{ id: 'make', needs: ['desktop-app'] }] } };
+  // The engine records the needs of the ticket's own job (here the runbook step's need), and the side run adds none of its own.
+  db.tryOpen({ run: 'A-1#proof-1', step: 'make', ticket: 'A-1', machine: ENGINE, sheet: h, needs: ['desktop-app'], inputs: 'x' });
+  db.refusalNote({ ticket: 'A-1', machine: OTHER, reason: 'x' });
+  assert.equal(checkOldMarks(db, { free: [OTHER], settings: { runbooks } }), 0);
+  assert.ok(checkOldMarks(db, { free: [OTHER] }) >= 1, 'without the runbook the second table differs');
+});

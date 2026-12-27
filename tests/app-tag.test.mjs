@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { ensureAppTag, pictureLinks, brokenPictures } from '../scripts/app-tag.mjs';
+import { ensureAppTag, pictureLinks, brokenPictures, cardsWithoutPicture } from '../scripts/app-tag.mjs';
 
 const SHA = 'a'.repeat(40), repo = 'o/r';
 // A fake gh: release = null (none) | { isDraft }; tag = whether refs/tags/app exists; fail = a call that throws.
@@ -59,4 +59,13 @@ test('a picture link that answers 404, in the feed or among the held notes, give
   assert.ok(lines[0].startsWith('::warning::') && lines[0].includes('gone.svg'));
   assert.ok(lines[1].includes('held-gone.svg'));
   assert.deepEqual(await brokenPictures(['https://x.test/a.svg'], async () => { throw new Error('net'); }), ["::warning::the picture a.svg of What's new does not load"]);
+});
+test('a card with no picture, in the feed or among the held notes, gives one warning that names it', () => {
+  const feed = { entries: [{ title: 'Export a board', picture: 'https://x.test/a.svg' }, { title: 'Pin a card' }, { version: '1.2.3', picture: null }] };
+  const held = { held: [{ entry: { title: 'Held card' } }] };
+  const lines = cardsWithoutPicture(feed, held);
+  assert.equal(lines.length, 3);
+  assert.ok(lines.every(l => l.startsWith('::warning::')));
+  assert.ok(lines[0].includes('Pin a card') && lines[1].includes('1.2.3') && lines[2].includes('Held card'));
+  assert.deepEqual(cardsWithoutPicture({ entries: [{ picture: 'https://x.test/a.svg' }] }, null), []);
 });
