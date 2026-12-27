@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { guard } from './outgoing.mjs';
+import { guard, realCommits } from './outgoing.mjs';
 import { repoOf, visibility } from './screen.mjs';
 
 const [file, tool, ...args] = process.argv.slice(2);
@@ -46,7 +46,7 @@ try {
 				const text = git(['cat-file', 'commit', c]).replace(/^parent ([0-9a-f]+)$/gm, (l, p) => (copies.has(p) ? `parent ${copies.get(p)}` : l));
 				copies.set(c, git(['hash-object', '-t', 'commit', '-w', '--stdin'], `${text}\n`).trim());
 			}
-			return copies.has(commit) ? read(branch, copies.get(commit)) : null;
+			return copies.has(commit) ? realCommits(await read(branch, copies.get(commit)), copies) : null;
 		},
 	}));
 } catch (e) {

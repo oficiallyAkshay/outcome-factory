@@ -111,6 +111,16 @@ export function ghOut(args, { env = process.env, stdin = () => fs.readFileSync(0
 }
 
 /**
+ * The screen reads copies of the pushed commits, so its refusal names ids no repository holds. This gives it the ids of the branch's own
+ * commits. why: the refusal, or null. copies: a map from each commit to its copy.
+ */
+export function realCommits(why, copies) {
+	if (!why) return why;
+	const own = [...copies].map(([commit, copy]) => [copy, commit]);
+	return why.replace(/\b[0-9a-f]{7,40}\b/g, id => own.find(([copy]) => copy.startsWith(id))?.[1].slice(0, id.length) ?? id);
+}
+
+/**
  * Runs what was typed, or refuses it. bin: the folder of the two programs. hooks, common, url, slug, remote, branches: the hooks folder,
  * the git folder, the remote's address, the repository (owner/name), the remote's name and the branches of this session.
  * screenTexts({ texts, own, repos }) and screenCommit({ commit, branch }) give the reason to refuse, or null. Returns the exit code.
