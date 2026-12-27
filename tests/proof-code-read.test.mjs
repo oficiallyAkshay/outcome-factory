@@ -414,6 +414,8 @@ test('selectItems names each item: ok by true or by the text, a link only when i
   assert.deepEqual(got, { items: [{ name: 'First', ok: true, url: 'https://example.com/1' }, { name: 'x'.repeat(120), ok: false }] });
   const long = selectItems(SPEC, JSON.stringify({ rows: [{ title: 'A', state: 'closed', link: `https://example.com/${'a'.repeat(4000)}` }] }));
   assert.deepEqual(long, { items: [{ name: 'A', ok: true }] }, 'a very long link is left out: a list read carries it');
+  const left = selectItems(SPEC, JSON.stringify({ rows: Array.from({ length: 60 }, (_, i) => ({ title: `Row ${i}`, state: i === 59 ? 'open' : 'closed' })) }));
+  assert.deepEqual([left.items[0], left.items.length, left.itemsCut], [{ name: 'Row 59', ok: false }, 50, 10], 'a cut list keeps what is still left');
   assert.deepEqual(selectItems({ path: '', name: 'n', ok: 'ok' }, '[{"n":7,"ok":true},{"n":"b","ok":1},{"ok":true}]'), { items: [{ name: '7', ok: true }, { name: 'b', ok: false }], itemsCut: 1 });
   const many = selectItems({ path: '', name: 'n', ok: 'ok' }, JSON.stringify(Array.from({ length: 60 }, (_, i) => ({ n: `i${i}`, ok: true }))));
   assert.deepEqual([many.items.length, many.itemsCut], [50, 10]);

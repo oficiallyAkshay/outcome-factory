@@ -291,7 +291,7 @@ one item; an item passes when `ok` is true, or, with `is`, when the value equals
 with the `number` and `match` selectors, whose text is no JSON: print JSON and use `field:` or `count:`. No count reads `kind` or
 `items`, a change of one is no edit and restarts no count, and a save that sends none keeps the line's while the target and source
 stay. The read that gives the value also gives the items: a value check-in may carry `items` (`[{ name, ok, url? }]`, at most 50,
-each name at most 120 characters, `url` http or https only) and `itemsCut` (how many were left out). A fault in reading items never
+each name at most 120 characters, `url` http or https only) and `itemsCut` (how many were left out; what does not pass is kept first). A fault in reading items never
 changes the value and never makes the check unread: the check-in is stored without them.
 
 The proof scheduler (src/proof-schedule.mjs) decides on each tick when a proof is due; it starts nothing, and its output is the list

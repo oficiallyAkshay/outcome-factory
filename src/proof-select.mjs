@@ -34,7 +34,8 @@ export function selectItems(items, text) {
         ...(typeof url === 'string' && url.length <= ITEM_URL_MAX && /^https?:\/\//i.test(url) ? { url } : {}) }];
     });
     if (found.length && !named.length) return null;
-    const kept = named.slice(0, ITEMS_MAX), cut = found.length - kept.length;
+    // A list that is too long keeps what does not pass first: those are the ones still left.
+    const kept = (named.length > ITEMS_MAX ? named.toSorted((a, b) => a.ok - b.ok) : named).slice(0, ITEMS_MAX), cut = found.length - kept.length;
     return { items: kept, ...(cut ? { itemsCut: cut } : {}) };
   } catch { return null; }
 }
