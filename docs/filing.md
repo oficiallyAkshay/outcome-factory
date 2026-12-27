@@ -182,16 +182,17 @@ You see why a ticket is not running without opening it.
 
 ## Check the plan for these faults
 
-A review of a real plan with 13 tickets found each of these after the plan had passed the filing check. Look for them before a reviewer does.
+These faults come from filing one real plan with 13 tickets. The filing check does not find them, so look for them before a reviewer does. They add to the proof rules above. Where a row and a proof rule differ, the proof rule wins.
 
 | Area | Rule | The fault it stops |
 |---|---|---|
 | Proofs | The first ticket of the chain stores what a proof counts. | A ticket could not close until a later ticket, which waited on it, stored the record. |
-| Proofs | A count of runs on "the code people use" names the list of files that make that code. A change to one of them sets the count to 0. | Each ticket picks its own list, and an old pass stands for new code. |
+| Proofs | A count of runs on "the code people use" names the list of files that make that code. A change to one of them sets the count to 0, so keep the list and the count small. | Each ticket picks its own list, and an old pass stands for new code. |
 | Proofs | Say what adds nothing and resets nothing: a test session, a closed object, a person who left early. | Test traffic fills the count, or normal use sets it to 0. |
-| Proofs | When two kinds must both work, print twice the smaller of the two counts. | 40 good cases of one kind hide a broken second kind. |
+| Proofs | When two kinds must both work, name both in `measure`, and count one kind only as far as the other. | 40 good cases of one kind hide a broken second kind. |
 | Proofs | Code checks numbers, times, names and states. A second session checks every other statement against the record. | A reply with right numbers and a false cause passes. |
-| Proofs | A command that a ticket still has to build may be a source: while a build ticket of its line is open, an unread check files no fix. Keep each present command that another outcome's proof reads. | A rename breaks the proof of another outcome. |
+| Proofs | A command that a ticket still has to build may be a source. Its line reads not met until the command works, and an unread check files no fix while a build ticket of the line is open. | A line gets a weak reason because its command is not there yet. |
+| Proofs | Keep each present command that another outcome's proof reads. | A rename breaks the proof of another outcome. |
 | Rigor | Each miss has a way to its fix. A build files no ticket, so a job files the miss through the ticket door, or the result lists it as an open part with its repository. | The proof finds a fault that nobody repairs. |
 | Rigor | A limit on paid replies or runs says what happens at the limit and after a later change. | The job stops for good and its line can never be met. |
 | Rigor | A last review and the runs before it pass on the same version. | A fix from the review makes the runs old, or a fix from a run makes the review old. |
@@ -199,11 +200,9 @@ A review of a real plan with 13 tickets found each of these after the plan had p
 | Tests | Code builds the list of cases from the contract where it can. A missing test, a skipped test and a pass on the second try each count as not passed. | A new action ships with no test and the check stays green. |
 | Tests | A result names the commit of each repository it tested. | A change in the engine breaks the app and the old result still reads 0. |
 | Tests | A case that stops or breaks the engine runs against a second engine with its own empty board. | A test run stops the live engine. |
-| Tests | A test of a lock tries each way through it, by mouse and by key. | The lock looks right and a key still sends. |
 | Order | An After row names each line that this line waits for, and no other. It only orders the card: `blockers` hold the tickets. | The card shows a wait that is not real, or hides one that is. |
 | Speed | Fetch the latest main of each repository before you read a rule, run a check or cut a branch. | The plan follows a rule that has changed. |
 | Speed | Give the reviewer the tickets with the outcome. Ask for at most 12 faults, then 6, then 3, each with its exact new text. | Deadlocks between tickets show only when the tickets are there. |
-| Speed | With `outcome.stream`, `--draft` still reads the team and the fates from the `repo:` labels in the text. Trust the faults of `outcome-factory file`: it reads the real work stream and writes nothing when it refuses. | You make a label or a fate that the plan does not need. |
 | Files | Attach a design to each ticket that uses it, because a file on the outcome does not reach its tickets. Send a page as a zip: an agent gets only the first 20,000 characters of a text file in its prompt. | The builder never sees the design. |
 | After | Read each filed ticket again and compare its text, line, blockers and files with the plan. | The receipt shows that a ticket exists, not that it says the right thing. |
 
