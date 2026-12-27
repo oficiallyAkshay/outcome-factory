@@ -8,7 +8,7 @@ import { isShapeFault, parseResult } from '../adapters/agent/result.mjs';
 import { open } from '../src/db.mjs';
 import { askFailure } from '../src/failure.mjs';
 
-const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
+const said = result => `${JSON.stringify({ type: 'system', subtype: 'init', session_id: 's1' })}\n${result ? `${JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: result }] } })}\n` : ''}${JSON.stringify({ type: 'result', subtype: 'success', result, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } })}\n`;
 const BAD = 'RESULT: {"status":"blocked","result":{"title":"Which drafts?"},"suggestion":"all","evidence":["x"]}';
 const GOOD = 'RESULT: {"status":"done","result":"19 drafts are ready"}';
 
@@ -178,4 +178,18 @@ test('a RESULT line in an assistant message far before the last words is found',
   const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
   assert.equal(r.result, '19 drafts are ready');
   assert.equal(calls.length, 1, 'no resend');
+});
+
+test('a resend answered with no words is sent back with the fault of the earlier RESULT line, not "no RESULT line"', async () => {
+  const { a, calls } = agent([BAD, '', GOOD]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 3);
+  assert.match(calls[2].input, /expected string, got object/, 'the third call names the real fault');
+  assert.doesNotMatch(calls[2].input, /held no line that starts with RESULT/);
+});
+
+test('a shape fault of an earlier answer is the failure when the resends come back with no words', async () => {
+  const { a } = agent([BAD, '']);
+  await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /expected string, got object/.test(e.message));
 });
