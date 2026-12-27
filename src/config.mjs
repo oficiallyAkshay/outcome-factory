@@ -183,15 +183,15 @@ export function refuseRepoKeys(raw, was = {}) {
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
 export function settings(file) {
   const raw = JSON.parse(readFileSync(resolve(file), 'utf8'));
-  return { paused: raw.paused === true, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
+  return { paused: raw.paused === true, cards: { commands: raw.cards?.commands === true }, companions: Object.fromEntries(COMPANIONS.map(k => [k, raw.companions?.[k] ?? null])) };
 }
 
 export function saveSettings(file, change) {
   if (!change || typeof change !== 'object' || Array.isArray(change)) throw httpError(400, 'body must be an object');
-  const other = Object.keys(change).filter(k => !['paused', 'companions'].includes(k));
+  const other = Object.keys(change).filter(k => !['paused', 'companions', 'cards'].includes(k));
   if (other.length) throw httpError(400, `unknown key: ${other.join(', ')}`);
   editConfig(file, raw => {
-    const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }) };
+    const next = { ...raw, ...change, ...(change.companions && { companions: { ...raw.companions, ...change.companions } }), ...(change.cards && { cards: { ...raw.cards, ...change.cards } }) };
     refuseRepoKeys(next, raw);
     return next;
   });
