@@ -1,0 +1,31 @@
+// One client for local engine calls (src/remote-door.mjs): the command line and a job both call the engine through it.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { engineCall, remoteDoor } from '../src/remote-door.mjs';
+
+test('engineCall sends the token and the body, and a get sends no body', async () => {
+  const seen = [];
+  const fetchImpl = async (url, init) => (seen.push({ url, init }), { ok: true });
+  await engineCall({ url: 'http://x:1', token: 'made-up' }, '/api/a', { method: 'POST', body: { n: 1 }, fetchImpl });
+  await engineCall({ port: 2 }, '/api/b', { fetchImpl });
+  assert.equal(seen[0].url, 'http://x:1/api/a');
+  assert.equal(seen[0].init.headers.authorization, 'Bearer made-up');
+  assert.equal(seen[0].init.body, '{"n":1}');
+  assert.equal(seen[1].url, 'http://127.0.0.1:2/api/b');
+  assert.deepEqual(seen[1].init.headers, {});
+  assert.equal(seen[1].init.body, undefined);
+});
+
+test('remoteDoor with no engine tells the waiter once, then fails with the start hint', async () => {
+  const told = [];
+  const door = remoteDoor({ home: '/nonexistent-of-home', wait: 30, poll: 5, onWait: w => told.push(w) });
+  await assert.rejects(() => door({}), /start it with outcome-factory serve/);
+  assert.deepEqual(told, [30]);
+});
+
+test('the command line holds no engine token: it calls the shared client', () => {
+  const src = readFileSync(new URL('../bin/of.mjs', import.meta.url), 'utf8');
+  assert.equal((src.match(/engine\.token/g) ?? []).length, 0);
+  assert.match(src, /remoteDoor\(/);
+});
