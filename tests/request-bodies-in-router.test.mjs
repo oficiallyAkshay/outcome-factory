@@ -29,7 +29,7 @@ function badBody(schema, components) {
   return { [name]: t === 'string' ? 12345 : 'x' };
 }
 
-test('a body the spec refuses answers 400 invalid_body for every operation with a JSON requestBody', async () => {
+test('a body the spec refuses answers 400 with the faults for every operation with a JSON requestBody', async () => {
   const { srv, base } = await serve();
   let n = 0;
   const skipped = [];
@@ -46,7 +46,8 @@ test('a body the spec refuses answers 400 invalid_body for every operation with 
         const r = await fetch(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: JSON.stringify(bad) });
         const b = await r.json();
         assert.equal(r.status, 400, `${method} ${path}: ${JSON.stringify(b)}`);
-        assert.equal(b.code, 'invalid_body', `${method} ${path} is refused by the router`);
+        assert.equal(b.code, 'bad_request', `${method} ${path}`);
+        assert.match(b.error, /^body is invalid: /, `${method} ${path} is refused by the router`);
         assert.ok(Array.isArray(b.details) && b.details.length, `${method} ${path} names the faults`);
         n++;
       }

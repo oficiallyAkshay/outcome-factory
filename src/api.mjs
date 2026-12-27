@@ -82,7 +82,6 @@ const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !run
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
 
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
-const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
@@ -1411,14 +1410,12 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       if (!db.ticket(ticket) && !lines.length) throw httpError(404, 'no ticket');
       json(res, 200, lines.filter(l => l.value != null).map(({ line, text, value, at }) => ({ line, text, value, at })));
     } },
-    // The app's door: source is always 'ui' and the types are only those the controller acts on (a type with no handler would
+    // The app's door: source is always 'ui' and the types are the ones the spec's Event names, those the controller acts on (a type with no handler would
     // answer 200 and do nothing). A tracker event comes only from its adapter, so this door cannot forge tracker truth.
     { method: 'POST', path: '/api/events', handler: async ({ req, res }) => {
       const ev = await body(req);
-      if (!UI_EVENT_TYPES.includes(ev?.type)) throw httpError(400, `type must be one of: ${UI_EVENT_TYPES.join(', ')}`);
       // Its key is namespaced, so it cannot collide with a tracker event's key (linear:ID:ts) and swallow it, and its
       // payload is checked per type, so a bad one is refused here, not dead-lettered by the controller later.
-      if (typeof ev.key !== 'string' || !ev.key) throw httpError(400, 'key is required');
       const p = ev.payload;
       if (ev.type === 'ticket.upsert') {
         if (!p || typeof p !== 'object' || Array.isArray(p)) throw httpError(400, 'payload must be an object');
@@ -1469,7 +1466,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const b = await body(ctx.req);
       if (spec.required || !noBody.has(ctx.req)) {
         const faults = bodyFaults(spec.schema, b);
-        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { code: 'invalid_body', details: faults });
+        if (faults.length) throw httpError(400, `body is invalid: ${faults.join('; ')}`, { details: faults });
       }
       return r.handler(ctx);
     };
