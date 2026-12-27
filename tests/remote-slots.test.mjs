@@ -1705,7 +1705,8 @@ test('a refusal of the one question stops both the start pass and the step send:
   } finally { rig.done(); }
 });
 
-const say = (w, answer) => { process.env.FAKE_SAY = JSON.stringify(answer); const rig = agentRig(w, 'say'); const done = rig.done; rig.done = () => { delete process.env.FAKE_SAY; done(); }; return rig; };
+// FAKE_SAY is set after the rig took its copy of the environment, so the rig's own done() takes it out again.
+const say = (w, answer) => { const rig = agentRig(w, 'say'); process.env.FAKE_SAY = JSON.stringify(answer); return rig; };
 
 test('a blocked answer that names a passing fault leaves no need and no lacked try, and a real need still does', async () => {
   const words = ['The push screen did not answer, so the word list could not be fetched.', 'The shared GitHub rate limit is used up until the reset.', 'The network is unreachable: connection timed out.', 'gh said Bad credentials, so the sign-in is not valid.'];
