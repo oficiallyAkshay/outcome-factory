@@ -113,6 +113,7 @@ function edits(work) {
     pools: c => c.pools.map(l => ({ ...l, slots: l.slots + 1 })),
     laneOrder: c => (c.lanes ?? []).map(l => l.id).reverse(),
     tools: () => 'tools2.json',
+    cards: () => ({ reviews: true }),
     companions: () => ({ cleanup: 'none' }),
     update: () => ({ auto: false, everyHours: 400 }),
     strays: () => ({ everyHours: 400 }),

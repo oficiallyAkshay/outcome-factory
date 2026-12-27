@@ -24,7 +24,7 @@ test('GET /api/config returns paused and the configured companions', async () =>
   const { srv, base } = await serve(open(), { configFile: file });
   try {
     assert.deepEqual(await (await fetch(`${base}/api/config`)).json(),
-      { paused: true, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null }, runnerChanges: [] });
+      { paused: true, cards: { reviews: false }, companions: { agent: null, logins: 'claude-swap', cleanup: null, resources: null }, runnerChanges: [] });
   } finally { srv.close(); }
 });
 
@@ -34,7 +34,7 @@ test('POST /api/config writes a partial change to the config file and refuses an
   try {
     const r = await post(base, '/api/config', { paused: true, companions: { cleanup: 'swarmjanitor' } });
     assert.equal(r.status, 200);
-    assert.deepEqual(await r.json(), { paused: true, companions: { agent: null, logins: null, cleanup: 'swarmjanitor', resources: null } });
+    assert.deepEqual(await r.json(), { paused: true, cards: { reviews: false }, companions: { agent: null, logins: null, cleanup: 'swarmjanitor', resources: null } });
     const raw = JSON.parse(readFileSync(file, 'utf8'));
     assert.equal(raw.port, 7999, 'the rest of the file is kept');
     assert.equal(raw.paused, true);
