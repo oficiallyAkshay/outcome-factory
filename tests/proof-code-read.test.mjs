@@ -398,3 +398,10 @@ test('a process that reads a proof leaves no new of-own folder, a killed one inc
   assert.equal(first, last);
   assert.equal(readdirSync(root).filter(n => n.startsWith('of-own-')).length, 1);
 });
+
+test('a command source gets five minutes to read, not the one minute of a web or GitHub read', async () => {
+  const { COMMAND_TIMEOUT, CODE_TIMEOUT, defaultContext } = await import('../src/proof-code-read.mjs');
+  assert.ok(COMMAND_TIMEOUT >= 5 * 60_000 && COMMAND_TIMEOUT > CODE_TIMEOUT);
+  await assert.rejects(defaultContext({ commandTimeout: 300 }).shell('sleep 3'), /timed out after 300 ms/);
+  assert.equal((await defaultContext({ commandTimeout: 5000 }).shell('sleep 1; echo 7')).trim(), '7');
+});

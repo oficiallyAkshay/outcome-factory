@@ -23,13 +23,13 @@ const ticket = (db, o = {}) => { db.upsertTicket({ id: 'T-1', source: 'local', t
 const cell = db => db.kv(`${CELL}c1`, JSON.stringify({ id: 'c1', state: 'up', url: 'c1.example.invalid', startedAt: 1, upAt: 1, idleSince: 1, run: null }));
 
 test('a settings file with no lists loads, and only this machine has the signed-in browser and the live board', () => {
-  assert.deepEqual(remoteOf(slots()).has, { here: ['signed-in-browser', 'board-data'], other: [], cells: [] });
+  assert.deepEqual(remoteOf(slots()).has, { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: [], cells: [] });
   const file = has => ({ db: 'x.db', adapters: { agent: { remoteSlots: slots(has && { has }) } } });
   const faults = f => validate('config', f).filter(e => /remoteSlots/.test(e.path));
   assert.deepEqual(faults(file()), []);
   assert.deepEqual(faults(file({ other: ['signed-in-browser'] })), []);
   assert.deepEqual(faults(file({ moon: ['x'] })), [], 'an old list loads: the engine raises one alarm that it is not read');
-  assert.deepEqual(hasOf(slots({ has: { other: ['signed-in-browser'] } })), { here: ['signed-in-browser', 'board-data'], other: [], cells: [] }, 'a list in the settings is not read');
+  assert.deepEqual(hasOf(slots({ has: { other: ['signed-in-browser'] } })), { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: [], cells: [] }, 'a list in the settings is not read');
 });
 
 test('no code of the engine compares a need with a name', () => {
@@ -101,7 +101,7 @@ test('a need a step gave goes when the ticket is over, its text changes or a per
 
 test('the agent of a step is told what its place has, what others have, and how to name a need', () => {
   const far = remoteOf(slots({ railwayOnly: ['r'] }));
-  assert.match(needsNote(far, 'other'), /has: no special thing\. Another machine has, and this one lacks: signed-in-browser, board-data\..*"needs"/);
+  assert.match(needsNote(far, 'other'), /has: no special thing\. Another machine has, and this one lacks: signed-in-browser, board-data, engine, mac, desktop-app, long-run\..*"needs"/);
   assert.doesNotMatch(needsNote(far, 'cells'), /repo:/);
   assert.equal(needsNote(far, 'here'), '', 'a step here is told nothing while no other place has more');
   for (const needs of ['gpu', ['gpu', 'lab']]) assert.deepEqual(validate('result', { status: 'blocked', needs }), []);
@@ -140,4 +140,10 @@ test('the runbook check takes a step with needs and refuses an item in an unlist
   assert.deepEqual(checkConfig(step({ secrets: [{ vault: 'ok', item: 'i', field: 'f', env: 'X' }] }), code), []);
   assert.deepEqual(checkConfig(step({ needs: ['gpu'] }), code), []);
   assert.match(checkConfig(step({ secrets: [{ vault: 'other', item: 'i', field: 'f', env: 'X' }] }), code)[0], /a\/x: .*vault "other".*secretVaults/);
+});
+
+test('every name the note offers an agent is on a machine, so a step that gives one is never held for good', () => {
+  const note = needsNote({ has: hasOf() }, 'cells'), offered = [...note.matchAll(/"([a-z-]+)"(?= (?:is the|an app|more time))/g)].map(m => m[1]);
+  assert.deepEqual(offered, ['engine', 'desktop-app', 'long-run']);
+  for (const n of offered) assert.ok(Object.values(hasOf()).some(has => has.includes(n)), n);
 });

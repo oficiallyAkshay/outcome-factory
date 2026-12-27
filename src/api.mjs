@@ -79,6 +79,13 @@ const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.15.0';
 
+// A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
+// engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
+function dressQuestion(db, ticket, b, port) {
+  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments) } : b;
+  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o;
+}
+
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
   const offset = Number(url.searchParams.get('offset') ?? 0);
@@ -616,14 +623,15 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
-    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, req, res }) => {
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       const lines = lineViews(t.id);
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port) } : e), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -844,7 +852,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => { const o = b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b; return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o; })(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...dressQuestion(db, r.ticket, JSON.parse(r.body), port), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count

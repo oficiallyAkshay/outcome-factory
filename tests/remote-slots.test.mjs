@@ -47,7 +47,7 @@ function fakeRunner(dir) {
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 const [verb, ...rest] = process.argv.slice(2), e = process.env, log = l => appendFileSync(e.FAKE_LOG, l + '\\n');
-if (verb === 'cancel') { log('cancel ' + rest[0]); process.exit(0); }
+if (verb === 'cancel') { log('cancel ' + rest[0]); await new Promise(r => setTimeout(r, Number(e.FAKE_CANCEL_MS ?? 0))); process.exit(0); }
 if (verb === 'status') { log('status ' + rest[0]); if (e.FAKE_RUNNING) { process.stdout.write('job ' + rest[0] + ' running\\n'); process.exit(0); } process.exit(1); }
 const arg = n => rest[rest.indexOf(n) + 1];
 const prompt = readFileSync(0, 'utf8');
@@ -198,7 +198,7 @@ test('remote slots are off without a command or a count, 0 slots are not off, an
   assert.equal(remoteOf({ cmd: ['x'] }), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data'], other: [], cells: [] }, repoNeeds: {} });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: [], cells: [] }, repoNeeds: {} });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1, steps: false }).steps, undefined, 'steps: false turns them off');
   assert.equal(remoteOf({ cmd: ['/opt/bin/poolshark', 'x'], slots: 1 }).steps, undefined, 'poolshark does not take --steps: off by default');
@@ -360,12 +360,15 @@ test('a step line that holds a 1Password value of the step reaches the card mask
 test('a stop here cancels the job there', async () => {
   const w = world();
   const stop = new AbortController();
-  const going = remoteCall({ cmd: w.cmd, repo: 'r', branch: 'b', prompt: 'p', timeoutMs: 600_000, signal: stop.signal, env: w.env('hang') });
+  const going = remoteCall({ cmd: w.cmd, repo: 'r', branch: 'b', prompt: 'p', timeoutMs: 600_000, signal: stop.signal, env: { ...w.env('hang'), FAKE_CANCEL_MS: '800' } });
   assert.ok(await until(() => w.said().length === 1));
   await new Promise(r => setTimeout(r, 300)); // the job line is read
   stop.abort();
-  await assert.rejects(going, e => e.aborted === true);
-  assert.ok(await until(() => w.said().includes('cancel abc12345')), w.said().join('\n'));
+  let stopping;
+  await assert.rejects(going, e => { stopping = e.stopping; return e.aborted === true; });
+  assert.ok(stopping, 'the stop carries the wait for its cancel command');
+  await stopping; // the cancel command has ended before the test ends: no child or pipe is left open
+  assert.ok(w.said().includes('cancel abc12345'), w.said().join('\n'));
 });
 
 test('a job process that dies leaves a guard that ends the command and cancels the job there', async () => {

@@ -10,6 +10,7 @@
   "publishConfig": { "access": "public" },
   "scripts": {
     "test": "node scripts/test.mjs",
+    "test:order": "node scripts/test-order.mjs",
     "prepush": "node scripts/prepush.mjs",
     "leak-scan": "node scripts/leak-scan.mjs"
   }

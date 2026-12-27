@@ -154,3 +154,16 @@ test('the shape and the words: live is a state of leftOut, no other machine is a
   assert.match(brief, /you never wait for the engine machine to make a last check there/);
   assert.match(brief, /end blocked and name that thing in `needs`/);
 });
+
+test('a check that read 0 because a needed event on another machine has not happened is looked at again, never sent back', async () => {
+  const zero = { value: 0, notYet: true, saw: 'works.seen holds 3 builds items; merge other mac, merge railway and fork pull request are not seen' };
+  const w = world({ checks: [zero, zero, zero, zero, { value: 1, saw: 'all builds items seen' }] });
+  await w.pass(12);
+  assert.equal(w.calls.make.length, 1, 'the build was not sent back');
+  for (let i = 0; i < 3; i++) { w.clock.now += 7 * 3600_000; await w.pass(4); }
+  assert.ok(w.calls.check.length >= 4);
+  assert.equal(w.calls.make.length, 1);
+  assert.equal(w.db.keyed('fault:').length, 0);
+  w.clock.now += 7 * 3600_000; await w.pass(6);
+  assert.equal(w.db.ticket('T').stage, 'done');
+});
