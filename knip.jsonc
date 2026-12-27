@@ -8,4 +8,5 @@
     "src/job-process.mjs", // started as its own process by path (tests/job-cancel-watch.test.mjs)
     "tests/fixtures/*.mjs"], // stand-in engines that the tests start as processes by path
   "ignoreBinaries": ["ffmpeg", // scripts/motion.mjs cuts the release videos with the ffmpeg of the machine that draws them
-    "jq"] } // tests/ci-gate.test.mjs runs the jq program of a workflow step
+    "jq", // tests/ci-gate.test.mjs runs the jq program of a workflow step
+    "pmset"] } // cell/receiver/sheet.mjs reads the sleep setting of the Mac it runs on

@@ -269,6 +269,8 @@ A Mac takes a job that needs the signed-in browser, the board data, the live eng
 5. **The desktop app.** Install `Outcome Factory.app` in `/Applications`. Check: `ls "/Applications/Outcome Factory.app/Contents/Info.plist"` lists the file.
 6. **Long runs.** The Mac must not sleep and the settings must set no time limit (`timeoutMin` unset). Check: `pmset -g | grep SleepDisabled` prints `1`. To set it once, run `sudo pmset -a disablesleep 1`.
 
+The Mac's receiver makes these same checks itself each time it is asked for its sheet, and a flag in `sheet` no longer stands for a check: the browser counts when `OF_BROWSER_CDP` answers `/json/version`, the board when `<board folder>/state/work.db` is readable (`boardDir` in the settings, default `~/.outcome-factory/board`), the engine when `engine.address` answers `/api/cells` with `keptHere` (`engine.token` is the bearer token), the app when the `Info.plist` exists, and a long run when sleep is disabled and `sheet.minutes` is unset (the sheet then gives `minutes` null). A check that fails sends false and its reason in `lacks`. Set `remoteSlots.timeoutMin` to null in the engine settings so the engine keeps that no time limit for the other Mac.
+
 Last, ask the Mac for its own sheet: `node cell/client.mjs sheet --host <address>`. It prints `"browser":true`, `"board":true` and `"os":"mac"`. The engine Mac's own sheet reads `{"os":"mac","minutes":null,"browser":true,"board":true,"engine":true,"app":true}`: `minutes` null is no time limit. A thing the sheet lacks shows on a waiting ticket's card as `it lacks <thing>`; run its step again and check once more.
 
 ## The key server for Railway cells
