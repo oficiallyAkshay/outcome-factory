@@ -4,13 +4,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DAY } from './time.mjs';
 import { keepPage } from './pages.mjs';
 import { ask } from './questions.mjs';
 import { PLACES, pressesOf } from './page-press.mjs';
 
 export const PLANTED_TICKET = 'press-test';
 const HTML = '<!doctype html><title>Press test page</title><p>The page the engine presses Open page on, to check that it opens.</p>';
-const DAY = 86_400_000;
 
 // The planted ticket and its one open question with a kept page; made once, found again after. Returns { ticket, round }.
 export function ensurePlanted(db, { now = Date.now } = {}) {

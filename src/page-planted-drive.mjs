@@ -5,9 +5,9 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { sleep } from './time.mjs';
 import { chromePath } from '../scripts/chrome.mjs';
 
-const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Where each place is in the app (the app's own addresses), overridable in the config as `pagePress.places`.
 export const PLACE_PATHS = { needs: '/#/needs', graph: '/#/graph', sheet: '/#/ticket/{ticket}' };
 
