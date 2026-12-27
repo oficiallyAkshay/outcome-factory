@@ -147,3 +147,25 @@ test('every name the note offers an agent is on a machine, so a step that gives 
   assert.deepEqual(offered, ['engine', 'desktop-app', 'long-run']);
   for (const n of offered) assert.ok(Object.values(hasOf()).some(has => has.includes(n)), n);
 });
+
+test('a ticket with a browser block needs the browser, with no label and whatever its words say; one without is placed as before', () => {
+  const db = board(), far = remoteOf(slots()), block = j => `Words.\n\n\`\`\`browser\n${j}\n\`\`\`\n`;
+  const withBlock = ticket(db, { body: block('{ "apps": ["repo"] }') });
+  const need = needsOf(db, withBlock, far);
+  assert.equal(need.length, 1);
+  assert.ok(far.has.here.includes(need[0]) && !far.has.other.includes(need[0]), 'the name is data: only this machine has it');
+  assert.equal(mayRun(db, withBlock, far, 'other'), false, 'a ticket with a block is not placed on a machine with no browser flag');
+  assert.equal(mayRun(db, withBlock, far, 'here'), true);
+  assert.deepEqual(needsOf(db, ticket(db, { body: 'Open the page signed in on the Mac, with a browser.' }), far), []);
+  assert.deepEqual(needsOf(db, ticket(db, { body: block('{ "apps": ["repo"] }'), labels: ['needs:' + need[0]] }), far), need, 'the label and the block give one need');
+  assert.deepEqual(needsOf(db, ticket(db, { body: 'plain' }), far), []);
+});
+
+test('a block that is not valid JSON gives no need and one note on the ticket that names its line', () => {
+  const db = board(), far = remoteOf(slots()), t = ticket(db, { body: 'a\n```browser\n{ nope\n```\n' });
+  assert.deepEqual(needsOf(db, t, far), []);
+  needsOf(db, t, far);
+  const notes = db.entries('T-1', 'note').filter(n => /browser block/.test(n.body.text));
+  assert.equal(notes.length, 1, 'once');
+  assert.match(notes[0].body.text, /line 3/);
+});

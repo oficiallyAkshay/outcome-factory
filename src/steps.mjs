@@ -415,6 +415,10 @@ export function builtins(adapters, rules = {}) {
         let mergeError = null;
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        // The same refusal at the same commit, after the agent was told it: no agent can clear it by being sent back again, so the run waits for GitHub's next message.
+        const refusal = `merge-refused:${run}:${s.p.head}`, told = db.entries(ticket.id, 'finding').find(x => x.key === refusal)?.body;
+        if (told?.error === mergeError) return holdOn({ pr: n, head: s.p.head, next: looked + QUIET_MS });
+        db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
       throw back(s);

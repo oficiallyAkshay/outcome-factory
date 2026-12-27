@@ -66,3 +66,19 @@ A slot limits jobs, not the browsers a job starts. When `adapters.agent.environm
 A start that waits 10 minutes starts without a place and says so on stderr. The worker browser above takes no place. A run on another machine does not get the launcher, and a browser that a job starts by another path than these two is not counted. A run on another machine has no logins: the browser is on the engine's machine, so a step that needs it runs there.
 
 Back to the [README](../../README.md) · [all commands](./)
+
+## Apps and the browser block
+
+`adapters.agent.browser.apps` names the apps a ticket may need: `{ "<name>": { "address": "https://app.example.com", "signedIn": "<text or selector only a signed-in page has>", "repo": "<repository key>", "reads": ["<addresses that read with POST>"], "keepAlive": ["<addresses that keep a login alive>"], "signOut": ["<sign-out addresses>"] } }`. Only `address` is required. It also names the site whose cookies the engine imports for a run. The name `repo` is kept: it means the app of the ticket's repository.
+
+A ticket's text may hold one fenced block, in JSON:
+
+````
+```browser
+{ "apps": ["repo"], "changes": [{ "app": "repo", "method": "POST", "path": "/api/verdict", "times": 3 }] }
+```
+````
+
+`changes` is optional, and each app in it is in `apps`. A ticket with a block needs the signed-in browser, so it runs only on a machine whose sheet has the browser flag. A ticket with the `needs:` label for it and no block keeps the need. The words of a ticket never give or take the need. A block that is not valid JSON gives no need, and the ticket gets one note that names the line.
+
+A run that finds it needs an app its block lacks ends blocked with `"needs": { "app": "<name>" }`. When the settings hold the app, the engine adds it to the block and starts the step again, with no question. This happens once for each app. An app the settings lack becomes one question that names it. The engine does not yet enforce `changes`.

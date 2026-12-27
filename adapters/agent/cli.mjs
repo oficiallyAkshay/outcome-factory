@@ -41,6 +41,7 @@ import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
 import { startedEnv, markUsed, needsBrowser as hasBrowserNeed } from '../../src/signed-in-browser.mjs';
+import { askedApp, addApp } from '../../src/browser-field.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
@@ -877,6 +878,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // A side job runs here alone, so its answer here is a question too.
         // A passing fault is no need: no mark, no lacked try. The step waits and runs again as a short fault does (src/error-kind.mjs isPassingFault).
         if (r.status === 'blocked' && isPassingFault(r.result)) throw Object.assign(new Error(`a passing fault ended the step, so it waits and runs again: ${String(r.result).slice(0, 300)}`), { kind: 'transient', proof });
+        // A step that needs an app its ticket's browser block lacks (`needs: { app }`): when the settings hold the app, the block gets it and the step
+        // starts again with no question and no failed try; once for each app, since a block that holds it already is a question. An app the
+        // settings lack is one question that names it (src/browser-field.mjs addApp).
+        if (r.status === 'blocked' && askedApp(r.needs) !== null && db && ticket?.id) {
+          const got = addApp(db.ticket(ticket.id)?.body, askedApp(r.needs), Object.keys(cfg.browser?.apps ?? {}));
+          if (got.body) { db.rebody(ticket.id, got.body); throw Object.assign(new Error(`the step needs the app "${askedApp(r.needs)}": it is added to the browser block, and the step starts again`), { kind: 'transient', retryAt: db.now(), proof }); }
+          r = { ...r, needs: undefined, result: String(r.result ?? '').trim() || got.why, body: r.body ?? got.why };
+        }
         // A need is named from the one list only; another name is refused with its name, and the agent answers again.
         if (r.status === 'blocked' && r.needs && far) { const odd = unlisted(far, r.needs).filter(n => !String(n).startsWith('repo:')); if (odd.length) throw Object.assign(new Error(`the need ${odd.map(n => `"${n}"`).join(', ')} is not on the list of needs; name one from the list, or answer with no need`), { kind: 'fatal', proof }); }
         const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && (away || !SIDE_JOBS.has(db.run(runId)?.job)) ? lacking(seen, away ? kindAt : 'here', [r.needs].flat()) : [];
