@@ -1195,15 +1195,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let closed;
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       const held = async ({ sha, commit }) => {
+        // A commit's files that GitHub does not answer (a refused read, a spent limit) show nothing about it: like a failed read of
+        // the base head, that checks nothing, so the commit is held once the pull request reads below also name none.
+        let unread = false;
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await commitOf(sha).catch(() => null))?.files;
+          unread = !files;
           if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) return true;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        return !!((pr?.merged_at && pr.merge_commit_sha === sha) || (await mergedAs(sha)));
+        return !!((pr?.merged_at && pr.merge_commit_sha === sha) || (await mergedAs(sha))) || unread;
       };
       let loose = [];
       for (const k of c.commits ?? []) if (!(await held(k))) loose.push(k);
