@@ -1,0 +1,1 @@
+A periodic engine job (the stale pull request pass, the stray sweep, the pull request words pass or the git cleanup) that fails for 5 minutes in 3 passes now raises an engine alarm, and a good pass clears it.

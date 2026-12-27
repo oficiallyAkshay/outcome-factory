@@ -85,3 +85,9 @@ test('a cut sentence the report does not hold stays as it is', () => {
   assert.equal(mendCut('Current: Nothing in the report says this sentence…', [REPORT]), 'Current: Nothing in the report says this sentence…');
   assert.equal(mendCut(CUT, []), CUT);
 });
+
+test('a quoted or bracketed ellipsis is not a cut sentence', () => {
+  for (const text of ['Current: the page says "Loading..." forever.', 'Current: the call run(...) fails.', 'Current: the list is [a, b, ...] only.'])
+    assert.equal(cutFindings([{ key: 'k', text }]).length, 0, text);
+  assert.equal(cutFindings([{ key: 'k', text: 'Current: the page says it…' }]).length, 1);
+});

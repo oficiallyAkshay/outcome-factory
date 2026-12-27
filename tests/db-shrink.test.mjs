@@ -42,6 +42,7 @@ test('with a job open, nothing happens and the log says why', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-shrink-'));
   try {
     const { path, db } = emptied(dir);
+    db.upsertTicket({ id: 'T-1', source: 'test', job: 'build' });
     db.startRun({ id: 'T-1#1', ticket: 'T-1', job: 'build', lane: 'x', owner: 'p' });
     const before = statSync(path).size, said = [];
     const r = await db.shrinkQuiet({ log: m => said.push(m) });
