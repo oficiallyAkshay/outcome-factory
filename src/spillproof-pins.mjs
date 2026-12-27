@@ -53,9 +53,11 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   const had = JSON.parse(await gh(['api', `repos/${slug}/pulls?state=open&head=${slug.split('/')[0]}:${branch}`]));
   // A pin pull request younger than the grace is on its way to merge: it is no fault, so it raises no alarm (every release made all repositories behind at once).
   // Nothing else merges a pin pull request (the first ones sat 7 hours with green checks), so each is armed to merge itself once its checks pass.
+  // The merge method is one the repository allows: rebase when it does (or says nothing), else squash, else a merge commit.
+  const method = info.allow_rebase_merge === false ? (info.allow_squash_merge === false ? '--merge' : '--squash') : '--rebase';
   const arm = async number => {
     if (!Number.isInteger(number)) return;
-    const merge = extra => send(['pr', 'merge', String(number), '-R', slug, '--rebase', ...extra], `merge:${number}:${extra.length}`);
+    const merge = extra => send(['pr', 'merge', String(number), '-R', slug, method, ...extra], `merge:${number}:${extra.length}`);
     // A repository that refuses auto-merge (no required check: "clean status"; or the setting is off: "not allowed") merges the pull request now,
     // but only when GitHub reads it as clean, so a red or pending one is never merged here.
     try { await merge(['--auto']); } catch (e) {
