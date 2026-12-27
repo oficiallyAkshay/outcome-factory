@@ -533,7 +533,8 @@ test('output is capped; key shapes are masked; the pool settings name one login 
 });
 
 test('a receiver that steps aside frees its port and keeps its job, and the next one answers for that job through it', async t => {
-	const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-aside-'));
+	// A Unix socket path holds at most 104 bytes on macOS, and its temp folder is long: keep this folder short.
+	const shared = fs.mkdtempSync(path.join(fs.existsSync('/tmp') ? '/tmp' : os.tmpdir(), 'ca-'));
 	t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
 	const retiring = path.join(shared, 'retiring');
 	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
