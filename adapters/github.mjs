@@ -197,6 +197,13 @@ const cutOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' 
   const ms = Date.parse(c.completedAt ?? '') - Date.parse(c.startedAt ?? '');
   return { name: c.name ?? c.context, ...(ms > 0 && { minutes: Math.round(ms / 60000) }) };
 });
+// When every failed check of the newest runs is a cancelled job (or the aggregate of a run that holds one), the time the last cancel ended, in ms; else null.
+const cancelOnlyAt = rollup => {
+  const runs = new Set(cancelledOf(rollup)), bad = (rollup ?? []).filter(c => classify(c) === 'fail');
+  if (!bad.length || !bad.every(c => c.conclusion === 'CANCELLED' || (c.detailsUrl && runs.has(runUrlOf(c.detailsUrl))))) return null;
+  const at = Math.max(...(rollup ?? []).filter(c => c.conclusion === 'CANCELLED').map(c => Date.parse(c.completedAt ?? '')).filter(Number.isFinite));
+  return Number.isFinite(at) ? at : null;
+};
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -930,7 +937,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },

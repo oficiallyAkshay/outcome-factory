@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -357,6 +357,19 @@ export function builtins(adapters, rules = {}) {
           if (w) holdLanding(db, run, { pr: n, head: s.p.head, next: null }); // the next look reads again
           ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon; ctx.until = until;
           return false;
+        }
+        // Only cancelled jobs, and no newer run: they run again once, CANCEL_WAIT_MS after the cancel. A second cancel at the same commit goes back to the agent.
+        const cutAt = s.p.checks?.cancelledAt;
+        if (n !== null && cutAt) {
+          const key = `cancel-rerun:${run}:${s.p.head}`, mark = db.entries(ticket.id, 'finding').find(x => x.key === key)?.body;
+          const hold = next => holdOn({ pr: n, head: s.p.head ?? null, next });
+          if (!mark) {
+            if (looked < cutAt + CANCEL_WAIT_MS) return hold(cutAt + CANCEL_WAIT_MS);
+            await rerunOf(ticket.id, n);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { at: looked, cancelledAt: cutAt } });
+            return hold(looked + START_MS);
+          }
+          if (cutAt <= mark.cancelledAt && looked < mark.at + CANCEL_WAIT_MS) return hold(looked + START_MS); // the rerun is not shown yet
         }
         // The failing tests and the log go with the send-back. One that cannot be read never fails the step.
         const tests = (await Promise.resolve(own.failedTests?.(n)).catch(() => null) ?? []).filter(t => t?.name).slice(0, 20);

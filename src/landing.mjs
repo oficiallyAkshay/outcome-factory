@@ -24,6 +24,8 @@ export const STILL_RUNS_MS = 15 * 60_000;
 // The wait of the engine for the checks of a landing: with no message from GitHub for QUIET_MS it reads the pull request once. Checks that
 // have not started yet get START_MS (a repository with no check at all is then taken as green). After LONG_MS of one wait the agent looks at
 // what holds the checks.
+// A check of the newest run that only ended cancelled runs again this long after the cancel, when no newer run came.
+export const CANCEL_WAIT_MS = 20 * 60_000;
 export const QUIET_MS = 15 * 60_000, START_MS = 2 * 60_000, LONG_MS = 90 * 60_000;
 // The most rounds of one run that are not counted against `maxRedo`, and of one commit whose checks still run.
 const ROUNDS = 12, STILL_ROUNDS = 4;
