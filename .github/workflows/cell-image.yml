@@ -14,8 +14,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Read the versions
         id: v
         run: |
@@ -26,15 +27,16 @@ jobs:
             echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"
             echo "gl=$(j 't.gitleaks.version')"; echo "gls=$(j 't.gitleaks.sha256')"; echo "ru=$(j 't.rustup.version')"; echo "rus=$(j 't.rustup.sha256')"; echo "rust=$(j 't.rust')"
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
       - name: The number must be new when cell/ changed
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env: { CELL: '${{ steps.v.outputs.cell }}' }
         run: |
-          if docker manifest inspect "$IMAGE:${{ steps.v.outputs.cell }}" >/dev/null 2>&1; then
-            echo "cell/VERSION ${{ steps.v.outputs.cell }} is already published: raise the number" >&2; exit 1
+          if docker manifest inspect "$IMAGE:$CELL" >/dev/null 2>&1; then
+            echo "cell/VERSION $CELL is already published: raise the number" >&2; exit 1
           fi
-      - uses: docker/build-push-action@v6
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: cell/Dockerfile

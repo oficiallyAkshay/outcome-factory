@@ -15,7 +15,7 @@ import { OUTCOME } from '../scripts/pr-kind.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
 import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand } from './landing-step.mjs';
 
-export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand };
+export { LAND_MARK, LAND_END, landsLater, onlyLands, landNow, mayLand };
 
 // What an agent ends with ("waitsFor") while its checks run, at once. The run goes on to the check, which starts it again.
 export const MERGE_WAIT = 'merge';

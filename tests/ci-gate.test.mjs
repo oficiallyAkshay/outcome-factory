@@ -121,15 +121,17 @@ test('ci-gate: the gate has no browser lane; the browser scene tests were remove
   assert.equal(existsSync(new URL('./site-scenes-browser.test.mjs', import.meta.url)), false);
 });
 
-test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full commit id, with no input and no job of its own', () => {
-  const step = block(gate, 'pack').match(/uses: oficiallyAkshay\/spillproof@([0-9a-f]{40})\b.*\n(\s+with:.*)?/);
-  assert.ok(step, 'the pack job has no pinned Spillproof step');
+test('ci-gate: Spillproof runs once, as the spillproof step of the repo-checks job, pinned to a full commit id, with no input and no job of its own', () => {
+  const checks = readFileSync(dir + 'repo-checks.yml', 'utf8');
+  const step = checks.match(/- name: spillproof\n(?:\s+if:.*\n)?\s+uses: oficiallyAkshay\/spillproof@([0-9a-f]{40})\b.*\n(\s+with:.*)?/);
+  assert.ok(step, 'repo-checks has no pinned spillproof step');
   assert.equal(step[2], undefined, 'the action takes no private list, hash or settings file');
-  assert.equal(gate.match(/spillproof@/g).length, 1);
-  assert.match(block(gate, 'pack'), /actions\/checkout@v4\s*\n\s+with: \{ fetch-depth: 0 \}/, 'a shallow checkout makes Spillproof screen the whole tree');
-  assert.ok(!jobsOf(gate).some((j) => /spill/i.test(j)), 'no job of its own');
-  assert.doesNotMatch(gate, /secrets\./, 'no secret, so no private word list in CI');
-  assert.doesNotMatch(gate, /LEAK_WORDS/);
+  assert.equal(checks.match(/spillproof@/g).length, 1);
+  assert.doesNotMatch(gate, /spillproof@/, 'a tool runs once on a pull request: gate.yml no longer runs it');
+  assert.match(checks, /actions\/checkout@[0-9a-f]{40}.*\n\s+with: \{ fetch-depth: 0,/, 'a shallow checkout makes Spillproof screen the whole tree');
+  assert.ok(!jobsOf(checks).some((j) => /spill/i.test(j)), 'no job of its own');
+  assert.doesNotMatch(checks, /secrets\./, 'no secret, so no private word list in CI');
+  assert.doesNotMatch(checks, /LEAK_WORDS/);
 });
 
 test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
