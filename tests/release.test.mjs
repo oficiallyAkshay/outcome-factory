@@ -110,3 +110,22 @@ test('a release waits for the gate on the same commit and runs no test suite its
   assert.doesNotMatch(wf, /macos|npm test|scripts\/test\.mjs|\bmac:/, 'the suite runs in the gate only');
   assert.doesNotMatch(wf, /GITHUB_SHA/, 'no step uses the latest main commit in place of the gated one');
 });
+
+test('a pull request merged after the commit being released is in neither its version nor its notes, and in the next release once', async () => {
+  const { mergedPulls, mergedKinds, released } = await import('../scripts/next-version.mjs');
+  // v0.140.0 is commit c1 at 02:45; pull request 1433 merged at 03:02, while the gate ran, so c1 does not hold it.
+  const pulls = [
+    { number: 1433, merged_at: '2026-12-26T03:02:26Z', updated_at: '2026-12-26T03:02:27Z', merge_commit_sha: 'c2', body: 'Kind: feature' },
+    { number: 1432, merged_at: '2026-12-26T02:44:00Z', updated_at: '2026-12-26T02:44:01Z', merge_commit_sha: 'c1', body: 'Kind: fix' },
+    { number: 1431, merged_at: '2026-12-26T02:30:00Z', updated_at: '2026-12-26T02:30:01Z', merge_commit_sha: 'c0', body: 'Kind: fix' }];
+  const gh = a => a[1].includes('/commits/') ? 'c0 2026-12-26T02:20:00Z\n' : JSON.stringify(pulls);
+  const holds = held => sha => held.includes(sha);
+  const first = mergedPulls('o/r', '2026-12-26T02:20:00Z', gh, null, holds(['c0', 'c1']));
+  assert.deepEqual(first.map(p => p.number), [1432, 1431]);
+  assert.deepEqual(mergedKinds('o/r', '2026-12-26T02:20:00Z', gh, null, holds(['c0', 'c1'])), ['fix', 'fix'], 'the later feature does not raise the version');
+  // The next release, from commit c2 and the tag of c1: 1433 counts, and nothing before is counted twice.
+  const second = mergedPulls('o/r', '2026-12-26T02:45:00Z', gh, 'c1', holds(['c0', 'c1', 'c2']));
+  assert.deepEqual(second.map(p => p.number), [1433]);
+  assert.deepEqual([...first, ...second].map(p => p.number).sort(), [1431, 1432, 1433], 'each is in exactly one release');
+  assert.equal(released('o/r', '0.140.0', gh).sha, 'c0');
+});
