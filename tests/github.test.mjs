@@ -475,14 +475,29 @@ test('the store of failed logs shares one read, drops the oldest over its size, 
 
 test('recent-merges-on-named-files: 150 merges in the window are all searched, not only the newest 100', async () => {
   const now = Date.parse('2026-01-20T00:00:00Z');
-  // 150 merges, number 1 the oldest (Jan 7) and the only one that touches the path; the list gives the newest 100 of a range.
-  const all = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: `2026-01-${String(7 + Math.floor(i / 12)).padStart(2, '0')}T10:00:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
-  const { g } = gh([['pr list --state merged', line => {
-    const [, lo, hi] = /merged:(?:>=)?(\d{4}-\d\d-\d\d)(?:\.\.(\d{4}-\d\d-\d\d))?/.exec(line);
-    const day = p => p.mergedAt.slice(0, 10);
-    return JSON.stringify(all.filter(p => day(p) >= lo && (!hi || day(p) <= hi)).sort((a, b) => b.number - a.number).slice(0, 100));
-  }]]);
-  assert.deepEqual(await g.recentMerges(['src/old.mjs'], { now }), [{ number: 1, title: 't1' }]);
+  const search = all => ['pr list --state merged', line => {
+    const [, lo, hi] = /merged:(?:>=)?(\d{4}-\d\d-\d\d)(?:\.\.(\S+?))?(?:\s|$)/.exec(line);
+    const t = p => p.mergedAt;
+    return JSON.stringify(all.filter(p => t(p).slice(0, 10) >= lo && (!hi || t(p) <= (hi.length === 10 ? `${hi}T99` : hi))).sort((a, b) => t(b).localeCompare(t(a)) || b.number - a.number).slice(0, 100));
+  }];
+  // Spread over days: number 1 the oldest (Jan 7) and the only one that touches the path.
+  const spread = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: `2026-01-${String(7 + Math.floor(i / 12)).padStart(2, '0')}T10:00:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
+  assert.deepEqual(await gh([search(spread)]).g.recentMerges(['src/old.mjs'], { now }), [{ number: 1, title: 't1' }]);
+  // 140 on one day (Jan 15, a minute apart) with 10 older: the next page must start at the oldest time, not at the day.
+  const busy = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: i < 10 ? `2026-01-${String(7 + i % 5).padStart(2, '0')}T10:00:00Z` : `2026-01-15T${String(Math.floor(i / 60) + 8).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
+  const day = await gh([search(busy)]).g.recentMerges(['src/old.mjs'], { now });
+  assert.deepEqual([...day], [{ number: 1, title: 't1' }]);
+  assert.equal(day.from, undefined);
+});
+
+test('recent-merges-on-named-files: a full page of one second ends the list and names the date reached', async () => {
+  const now = Date.parse('2026-01-20T00:00:00Z');
+  const same = Array.from({ length: 100 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: '2026-01-15T10:00:00Z', files: [{ path: i === 0 ? 'src/a.mjs' : 'x.md' }] }));
+  const { g, calls } = gh([['pr list --state merged', () => JSON.stringify(same)]]);
+  const got = await g.recentMerges(['src/a.mjs'], { now });
+  assert.deepEqual([...got], [{ number: 1, title: 't1' }]);
+  assert.equal(got.from, '2026-01-15');
+  assert.equal(calls.filter(c => c.includes('pr list --state merged')).length, 2);
 });
 
 test('the merged pull requests of the last days are listed once in five minutes, and a failed list is asked again', async () => {

@@ -236,3 +236,10 @@ test('the answer instruction carries the chat of the ticket asked about, and say
   assert.match(text, /his answer wins/);
   assert.doesNotMatch(answerInstruction('Which colour?', 'Green', ''), /chat/);
 });
+
+test('a reply that is an object is refused, never stored as [object Object]', async () => {
+  const db = board();
+  const r = await sendChat(db, { complete: () => JSON.stringify({ reply: { text: 'x' } }) }, 'A-1', { text: 'Why blue?' });
+  assert.equal(r.status, 502);
+  assert.ok(readChat(db, 'A-1').every(m => !/\[object Object\]/.test(m.text)));
+});
