@@ -1633,8 +1633,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const file = await realpath(join(root, p === '/' ? 'index.html' : p)).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
-      let data = await readFile(file);
-      if (token && file === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
+      const data = await readFile(file);
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {

@@ -90,8 +90,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     try { f = await realpath(join(root, p === '/' ? 'index.html' : p)); } catch { return refuse(res, 404, 'no such file'); }
     if (!inside(f)) return refuse(res, 403, 'path outside the web folder');
     if (!(await stat(f)).isFile()) return refuse(res, 404, 'no such file');
-    let data = await readFile(f);
-    if (token && f === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
+    const data = await readFile(f);
     res.writeHead(200, { 'content-type': TYPES[extname(f)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
     res.end(data);
   };

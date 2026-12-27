@@ -1430,3 +1430,15 @@ test('POST /api/tickets/:id/restart takes a done ticket back to work only with a
   assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
   srv.close();
 });
+
+test('GET / on the engine returns index.html as it is, with no token in the page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
+  const html = '<html><head></head><body>hi</body></html>';
+  writeFileSync(join(dir, 'index.html'), html);
+  const { srv, base } = await serve(open(), { web: dir, token: 'sekret-page-token' });
+  try {
+    const page = await (await fetch(`${base}/`)).text();
+    assert.equal(page, html);
+    assert.ok(!page.includes('of-token') && !page.includes('sekret-page-token'));
+  } finally { srv.close(); rmSync(dir, { recursive: true, force: true }); }
+});
