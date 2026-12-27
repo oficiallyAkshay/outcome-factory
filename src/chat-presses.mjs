@@ -105,6 +105,9 @@ export function chatOpens(db, now = db.now()) {
     if (verdict === 'bad') { count = 0; why.push(`${new Date(p.at).toISOString()} ${p.ticket} ${p.place}${p.planted ? ' planted' : ''}: ${reason}`); }
     else if (verdict === 'good') { count++; good.push(p); }
   }
+  // A planted press that failed for want of a browser: one line of its own, with the newest cause.
+  const browser = presses.filter(p => p.planted && p.end?.outcome === 'failed' && /puppeteer-core is not installed|no Chrome found/.test(p.end.reason ?? '')).pop();
+  if (browser) why.unshift(`missing: the press browser: ${browser.end.reason}`);
   const missing = CASES.filter(([, f]) => !good.some(f)).map(([name]) => `missing: no ${name}`);
   return { count: missing.length ? 0 : count, why: [...missing, ...why] };
 }
