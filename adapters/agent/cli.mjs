@@ -30,6 +30,7 @@ import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, delimiter, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
+import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
@@ -620,6 +621,17 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       if (away && !away.bare) unguarded.add(runId); else unguarded.delete(runId);
+      // The start check of this machine (adapters.agent.startCheck, docs/reference/start-check.md) for a step the engine starts itself. A refusal
+      // starts nothing, uses no try and fails no ticket: one alarm names the machine and the reason, and the step is asked again in a minute.
+      if (!away && cfg.startCheck?.command) {
+        const got = await startCheck({ command: cfg.startCheck.command, machine: cfg.startCheck.machine || hostname(), version: cfg.startCheck.version ?? null, file: cfg.startCheck.file ?? (db?.file ? join(dirname(db.file), 'start-checks.jsonl') : null) });
+        if (!got.ok) {
+          const name = REFUSED.exec(got.reason)?.[1] ?? 'this machine';
+          if (db) { fault(db, `start-check:${name}`, got.reason); leaveFar(db, runId); }
+          throw Object.assign(new Error(got.reason), { kind: 'transient', remote: true, retryAt: (db?.now?.() ?? Date.now()) + 60_000 });
+        }
+        if (db) for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
+      }
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
