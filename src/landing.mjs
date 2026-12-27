@@ -197,6 +197,7 @@ const shown = (s, failure) => {
   switch (s.on) {
     case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}`,
       told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
+        checks.cut?.length && `These jobs were cancelled at their time limit, not failed by a test: ${checks.cut.map(j => `${j.name}${j.minutes ? ` (after ${j.minutes} minutes)` : ''}`).join(', ')}. Find why they ran so long and make them end inside the limit, or run them again once with gh run rerun <run> --failed.`,
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
