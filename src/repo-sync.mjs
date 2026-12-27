@@ -1,6 +1,6 @@
 // A command proof runs a script from a managed repo checkout (<home>/.outcome-factory/repos/<name>). A checkout that fell behind
 // its remote lacks the script, and every read fails the same way. Before the command runs, each checkout it names is fetched and
-// fast-forwarded. Only a clean tree moves; one that cannot fast-forward gives a reason, and the proof's check-in is unread with it.
+// fast-forwarded. An untracked file or an edit the update leaves alone does not block it; one that cannot fast-forward gives a reason, and the proof's check-in is unread with it.
 import { homedir } from 'node:os';
 import { join, basename } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -23,11 +23,12 @@ export async function syncCheckouts(command, { home = homedir(), run = git, faul
     const dir = join(home, '.outcome-factory', 'repos', name);
     if (!existsSync(join(dir, '.git'))) continue;
     try {
-      if ((await run(dir, ['status', '--porcelain'])).trim()) { fault.code = 'checkout-dirty'; return `the ${name} checkout has uncommitted changes, so it was not fast-forwarded`; }
       await run(dir, ['fetch', '--quiet', 'origin']);
       await run(dir, ['merge', '--ff-only', '--quiet', '@{upstream}']);
     } catch (e) {
-      fault.code = 'checkout-behind';
+      // git refuses a fast-forward only when an uncommitted edit clashes with the update, or the history diverged.
+      const dirty = /would be overwritten|local changes|untracked working tree/i.test(String(e.message ?? e));
+      fault.code = dirty ? 'checkout-dirty' : 'checkout-behind';
       return `the ${name} checkout could not be fast-forwarded: ${String(e.message ?? e).split('\n')[0].slice(0, 200)}`;
     }
   }
