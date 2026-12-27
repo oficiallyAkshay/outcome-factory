@@ -62,6 +62,10 @@ async function joinFault(db, adapters, f) {
   return id;
 }
 
+// An alarm fix ticket's title, either form: a plain fix, or the redesign filed after two finished fixes. Group 1 is the cause.
+const ALARM_FIX = 'Fix the recurring alarm', ALARM_REDESIGN = 'Redesign at the cause of the recurring alarm';
+export const FIX_TITLE = new RegExp(`^(?:${ALARM_FIX}|${ALARM_REDESIGN}) (\\S+)$`);
+
 export const FIXES = {
   // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the outcome of the ticket that broke, on that ticket's
   // own line, so the ticket waits on it inside its own outcome. The config's `filing.alarms` outcome is only the fallback, for a ticket
@@ -139,7 +143,7 @@ export const FIXES = {
     causes: f => [`alarm:${f.cause}`.slice(0, 400)],
     key: f => `alarm:${f.cause}:${f.prior ?? 'new'}`.slice(0, 400),
     repo: (f, a) => engineRepo(a, f.into),
-    title: f => (f.priors?.length ?? 0) >= 2 ? `Redesign at the cause of the recurring alarm ${f.cause}` : `Fix the recurring alarm ${f.cause}`,
+    title: f => `${(f.priors?.length ?? 0) >= 2 ? ALARM_REDESIGN : ALARM_FIX} ${f.cause}`,
     body: f => [`The engine alarm cause ${f.cause} keeps coming back: ${f.why}.`,
       `Keys: ${f.keys.join(', ')}`, ...f.texts.map(x => `Text: ${x}`),
       `Raised ${f.raises} times, recovered ${f.recoveries} times in 24 hours; first at ${new Date(f.first).toISOString()}, last at ${new Date(f.last).toISOString()}.`,
