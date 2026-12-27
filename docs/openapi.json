@@ -4583,6 +4583,28 @@
         }
       }
     },
+    "/api/alive": {
+      "get": {
+        "summary": "Answered by the engine alone, never kept by the front process: the engine is alive, and how old its last pass is. With the engine away the front process answers 503 with engineAway true.",
+        "responses": {
+          "200": {
+            "description": "Alive.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "alive": { "type": "boolean" },
+                    "pass": { "type": ["integer", "null"], "description": "When the last pass ended, in milliseconds since 1970; 0 before the first." },
+                    "passAgeMs": { "type": ["integer", "null"], "description": "How old the last pass is; null before the first." }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/stats": {
       "get": {
         "summary": "Counts by stage, slots used per lane, claim-to-done times.",
