@@ -104,8 +104,8 @@ export function linear({
     async pull(db) {
       const at = new Date(now()).toISOString(); scope.start(db, 'linear', at); if (db && db.kv('linear:unpark-from') === null) db.kv('linear:unpark-from', at);
       const missing = scope.missing(db), full = whole.due(db) || scope.whole(missing);
-      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt
-      return pullChanged({ db, name: 'linear', full,
+      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt, and the next pull reads it from the position this read leaves alone
+      return pullChanged({ db, name: 'linear', full, partial: thin,
         async page(since, after, ids) { // ids: the issues whose links changed
           const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null, data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
             ...(ids ? { id: { in: ids } } : since ? { or: [{ updatedAt: { gte: since } }, { archivedAt: { gte: since } }] } /* trashing moves archivedAt, not updatedAt */ : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
