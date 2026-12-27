@@ -24,7 +24,7 @@ function repoOf(ctx, s) {
 }
 export const READERS = {
   'pull-request': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/pulls/${s.number}`),
-  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(workflowFile(s.workflow))}/runs?branch=${encodeURIComponent(s.branch)}&per_page=1`),
+  'ci-check': (s, ctx) => gh(ctx, `repos/${repoOf(ctx, s)}/actions/workflows/${encodeURIComponent(workflowFile(s.workflow))}/runs?branch=${encodeURIComponent(s.branch)}&status=completed&per_page=1`),
   'github-query': (s, ctx) => gh(ctx, s.repo ? `repos/${repoOf(ctx, s)}/${s.query.replace(/^\//, '')}` : `users/${s.owner}/${s.query.replace(/^\//, '')}`),
   'web-page': async (s, ctx) => {
     const r = await ctx.fetch(s.url);

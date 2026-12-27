@@ -64,3 +64,22 @@ export function fixShape(db) {
   }
   return { fixed, titled };
 }
+
+// Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), or a run of the audit runbook. Pure.
+export const isAudit = (ticket, tickets, runbookId) => runbookId === 'audit' || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
+
+// What a done audit result owes: `skill` (the copy of the skill it read) and `parts` (each part its text names: { part, ran } with what
+// was run, or { part, notRun, lacks } with what this machine lacks). A part left out for any reason but a lack, or a missing list or
+// skill, is a fault. `needs` are the parts only another machine can run. Pure.
+export function auditFaults(out) {
+  const faults = [], needs = [], parts = out?.parts;
+  if (!String(out?.skill ?? '').trim()) faults.push('"skill": name the copy of the skill you read (its path or pinned commit); an audit with no copy of its skill is not done');
+  if (!Array.isArray(parts) || !parts.length) faults.push('"parts": list each part the ticket text names, one { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks');
+  else for (const p of parts) {
+    const name = String(p?.part ?? '').trim();
+    if (!name) faults.push('"parts": each entry needs a "part"');
+    else if (String(p.lacks ?? '').trim() && !String(p.ran ?? '').trim()) needs.push(name);
+    else if (!String(p.ran ?? '').trim()) faults.push(`part "${name}" was not run and gives no "ran" and no "lacks" (what this machine lacks)`);
+  }
+  return { faults, needs };
+}

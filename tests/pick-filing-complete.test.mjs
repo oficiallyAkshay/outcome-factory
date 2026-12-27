@@ -24,7 +24,7 @@ function setup({ findings = FINDINGS, headBody = HEAD_BODY, rules = {}, repo = '
   db.upsertTicket({ id: 'OF-1', source: 'test', title: 'Outcome head', body: headBody, job: 'review', intent: 'open', repo });
   db.upsertTicket({ id: 'OF-2', source: 'test', title: 'Full audit', labels: ['role:audit-pick'], parent: 'OF-1', job: 'build', intent: 'open', repo, line: 1 });
   db.startRun({ id: 'OF-2#1', ticket: 'OF-2', job: 'build' });
-  const adapters = { agent: { run: async () => ({ status: 'done', result: 'x', findings }) }, tracker: local({ db }) };
+  const adapters = { agent: { run: async () => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings }) }, tracker: local({ db }) };
   const code = { report: () => 'ok' };
   // The owner's picks wait for the conductor's outcome review; one that gives no plan files them by the engine's fallback.
   const go = async () => { const r = await runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules }); await settle(db, adapters, rules, 'OF-1'); return r; };
@@ -113,7 +113,7 @@ test('filed picks are To Do tickets (the owner\'s pick is his approval) with the
 });
 
 test('findingsOf and pickQuestion carry the optional done list and line', () => {
-  const f = findingsOf({ status: 'done', result: 'x', findings: [{ key: 'a-b', title: 'A', problem: 'P', done: ['One', ' ', 'Two'], line: 2 }, { key: 'c-d', title: 'C', problem: 'P', done: 'Only one' }] });
+  const f = findingsOf({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings: [{ key: 'a-b', title: 'A', problem: 'P', done: ['One', ' ', 'Two'], line: 2 }, { key: 'c-d', title: 'C', problem: 'P', done: 'Only one' }] });
   assert.deepEqual(f[0].done, ['One', 'Two']);
   assert.equal(f[0].line, 2);
   assert.deepEqual(f[1].done, ['Only one']);
