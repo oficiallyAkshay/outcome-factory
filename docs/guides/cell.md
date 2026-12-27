@@ -251,7 +251,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 
 A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
 
-- `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
+- `update` does not wait for the running jobs. The old receiver frees the port and finishes its own jobs, and the new version takes new jobs at once. A job the old receiver runs is still answered, cancelled and messaged through the new one. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
