@@ -58,7 +58,7 @@ import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
 import { plantedRefusal, settleRefused, retriesCount, PLANTED_EVERY_HOURS } from '../src/outbound-check.mjs';
 import { isStopFault } from '../src/error-kind.mjs';
-import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickFailed, endingTick, tickAge, watchTick, snapshotPass } from '../src/intake.mjs';
+import { createHooks, serial, periodic, pullAndTick, trackerHealth, fault, faultChanged, faultSoon, healed, retired, restartNeeded, tickFinished, tickFailed, endingTick, tickAge, watchTick, snapshotPass, alarmed } from '../src/intake.mjs';
 import { checkFile, formatErrors, SCHEMAS } from '../src/schema.mjs';
 import { planWorkflow, formatPlan, checkConfig } from '../src/workflows.mjs';
 import { buildEngine, allSteps } from '../src/engine.mjs';
@@ -630,14 +630,14 @@ const commands = {
     const learnOne = serial(e => console.error(`learn: ${e.message}`))(() => learn(b.db, b.adapters.agent, b.cfg.learn));
     // Stray pull requests (an open one on the engine's branches with no live run): closed with a comment, or adopted
     // with "github": { "strays": "adopt" }; once an hour ("strays": { "everyHours": n } changes it), never inside the tick.
-    const straysOne = serial(e => console.error(`strays: ${e.message}`))(() => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails }));
+    const straysOne = serial(e => console.error(`strays: ${e.message}`))(alarmed(b.db, 'strays', () => settleStrays(b.db, b.adapters.githubs ?? [b.adapters.github], { strays: b.cfg.adapters?.github?.strays, prefix: b.cfg.adapters?.agent?.branchPrefix, limit: b.cfg.policy.startFails })));
     // An open pull request of an engine branch that sat an hour with no run on its ticket: merged when green and clean, else its ticket starts again.
-    const staleOne = serial(e => console.error(`stale pull requests: ${e.message}`))(() => landStale(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix }));
+    const staleOne = serial(e => console.error(`stale pull requests: ${e.message}`))(alarmed(b.db, 'stale', () => landStale(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix })));
     // An open pull request of an engine branch whose title or body names a ticket is written again without it (src/pull-words.mjs).
-    const wordsOne = serial(e => console.error(`pull request words: ${e.message}`))(() => tidyPulls(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix, names: b.cfg.adapters?.agent?.branchNames }));
+    const wordsOne = serial(e => console.error(`pull request words: ${e.message}`))(alarmed(b.db, 'words', () => tidyPulls(b.db, b.adapters.githubs ?? [b.adapters.github], { prefix: b.cfg.adapters?.agent?.branchPrefix, names: b.cfg.adapters?.agent?.branchNames })));
     // Tools that update themselves ("updaters"): every few minutes the waited versions are read back (src/release-wait.mjs).
     // The repositories with no required check on GitHub and no setting: named in the status, the hold and the repair are off for them (src/main-red.mjs).
-    const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(() => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path)));
+    const cleanOne = serial(e => console.error(`git cleanup: ${e.message}`))(alarmed(b.db, 'gitCleanup', () => cleanRepos(Object.values(b.cfg.adapters?.repos ?? {}).map(r => r?.path))));
     const requiredOne = serial(e => console.error(`required checks: ${e.message}`))(() => watchRequired(b.db, b.adapters.githubs ?? [b.adapters.github]));
     // A public repository with no counter, no badge or a failed counter run: one alarm line each (src/clonometer-check.mjs).
     let clonometerUnread = 0; // reads the last pass could not make; the next pass comes after 15 minutes, not an hour
