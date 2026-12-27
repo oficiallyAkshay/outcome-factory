@@ -65,7 +65,7 @@ export async function fileChild(db, adapters, parent, spec) {
   const ruled = noPick(t, db.ticket(parent));
   const reviewed = !ruled && (asksOwner(t) || db.ticket(parent)?.roles?.includes('owner-review'));
   const given = ruled ? (t.roles ?? []).filter(r => r !== 'owner-review') : t.roles ?? [];
-  const own = [...new Set([...(reviewed && t.kind !== 'gate' ? ['owner-review'] : []), ...given])];
+  const own = given.length ? given : reviewed && t.kind !== 'gate' ? ['owner-review'] : [];
   const engine = !session && t.kind !== 'gate';
   const roles = engine && !own.includes(ENGINE_ROLE) ? [...own, ENGINE_ROLE] : own;
   // line: the parent's Done-when line the child serves. Its key goes in the title, which is where the tie lives (a rebuilt

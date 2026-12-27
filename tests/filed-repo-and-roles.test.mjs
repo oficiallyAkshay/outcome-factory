@@ -119,6 +119,7 @@ test('a review plan cannot give a ticket the revert role, and a child under an o
   assert.equal(seen[0].roles.includes('revert'), false);
   const w = world();
   w.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'unpoll', roles: ['owner-review'] });
-  await fileChild(w.db, { tracker: { ...local({ db: w.db }), create: t => { w.seen.push(t); return local({ db: w.db }).create(t); } } }, 'G', { key: 'k', title: 'Child', body: 'x', roles: ['other'] });
+  await w.code['outcome.apply']({ db: w.db, run: 'G#2', ticket: w.db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Child', roles: ['revert'] }] } } });
   assert.ok(w.seen[0].roles.includes('owner-review'));
+  assert.equal(w.seen[0].roles.includes('revert'), false);
 });
