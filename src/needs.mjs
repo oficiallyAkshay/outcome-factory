@@ -55,6 +55,9 @@ export const needsOf = (db, ticket, remote) => [...new Set([
   ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
   ...(ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length)),
   ...(ticket?.id ? needRow(db, ticket.id)?.needs ?? [] : [])])];
+// The one list of needs: every name a place has. A step names a need only from it; any other name is refused with the name.
+export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).flat());
+export const unlisted = (remote, needs) => [needs].flat().filter(n => !listedNeeds(remote).has(n));
 export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
 // The rule. With remote slots off there is one place, and nothing is placed.
 export const mayRun = (db, ticket, remote, place) => !remote || !lacking(remote, place, needsOf(db, ticket, remote)).length;

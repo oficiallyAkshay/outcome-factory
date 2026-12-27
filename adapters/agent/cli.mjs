@@ -5,7 +5,7 @@ import { write } from '../../src/github-write.mjs';
 import { PRESETS, childEnv } from './presets.mjs';
 import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
-import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT, mainUnread } from '../../src/error-kind.mjs';
+import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT, mainUnread, isPassingFault } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
@@ -15,7 +15,7 @@ import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
-import { needsOf, needRow, lacking, placeKind, recordNeed } from '../../src/needs.mjs';
+import { needsOf, needRow, lacking, unlisted, placeKind, recordNeed } from '../../src/needs.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
@@ -817,6 +817,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
         // engine places it where the need is met, or the card says that no machine has it. Each such answer adds a name this place lacks, so
         // the ticket never comes back to it. Nobody is asked; an answer that names only what this place has is a question like any other.
         // A side job runs here alone, so its answer here is a question too.
+        // A passing fault is no need: no mark, no lacked try. The step waits and runs again as a short fault does (src/error-kind.mjs isPassingFault).
+        if (r.status === 'blocked' && isPassingFault(r.result)) throw Object.assign(new Error(`a passing fault ended the step, so it waits and runs again: ${String(r.result).slice(0, 300)}`), { kind: 'transient', proof });
+        // A need is named from the one list only; another name is refused with its name, and the agent answers again.
+        if (r.status === 'blocked' && r.needs && far) { const odd = unlisted(far, r.needs).filter(n => !String(n).startsWith('repo:')); if (odd.length) throw Object.assign(new Error(`the need ${odd.map(n => `"${n}"`).join(', ')} is not on the list of needs; name one from the list, or answer with no need`), { kind: 'fatal', proof }); }
         const lacked = far && db && runId && ticket?.id && r.status === 'blocked' && r.needs && (away || !SIDE_JOBS.has(db.run(runId)?.job)) ? lacking(seen, away ? kindAt : 'here', [r.needs].flat()) : [];
         if (lacked.length) {
           const why = String(r.result ?? '').trim() || `it needs ${lacked.join(', ')}`;

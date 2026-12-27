@@ -73,8 +73,9 @@ if (e.FAKE_MODE === 'fail') { process.stderr.write('the model call failed\\n'); 
 if (e.FAKE_MODE === 'hang') setInterval(() => {}, 1000);
 else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blocked","needs":["signed-in-browser"],"result":"The app opens a Google sign-in page. Can you sign the browser in?","class":"accounts","suggestion":"Sign in once","evidence":"The page showed a sign-in page and neither OF_BROWSER_CDP nor OF_BROWSER_ERROR is set"}\\n');
 else if (e.FAKE_MODE === 'other') process.stdout.write('RESULT: {"status":"blocked","result":"Which colour should the badge be?","class":"brand","suggestion":"Blue","evidence":"The ticket does not say"}\\n');
+else if (e.FAKE_MODE === 'say') process.stdout.write('RESULT: ' + e.FAKE_SAY + '\\n');
 else if (e.FAKE_MODE === 'mac') process.stdout.write('RESULT: {"status":"blocked","needs":"desktop-app","result":"it needs a Mac to build the Mac app"}\\n');
-else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":["vault"],"result":"it needs the 1Password sign-in"}\\n');
+else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":["mac"],"result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
   const work = mkdtempSync(join(e.FAKE_TMP, 'far-'));
@@ -1698,5 +1699,36 @@ test('a refusal of the one question stops both the start pass and the step send:
     const out = await rig.go().catch(e => e);
     assert.deepEqual(w.said().filter(l => l.startsWith('run ')), [], 'the step send sent nothing to the other Mac');
     assert.ok(out, 'the step ended here or waited, never there');
+  } finally { rig.done(); }
+});
+
+const say = (w, answer) => { process.env.FAKE_SAY = JSON.stringify(answer); const rig = agentRig(w, 'say'); const done = rig.done; rig.done = () => { delete process.env.FAKE_SAY; done(); }; return rig; };
+
+test('a blocked answer that names a passing fault leaves no need and no lacked try, and a real need still does', async () => {
+  const words = ['The push screen did not answer, so the word list could not be fetched.', 'The shared GitHub rate limit is used up until the reset.', 'The network is unreachable: connection timed out.', 'gh said Bad credentials, so the sign-in is not valid.'];
+  for (const [i, reason] of words.entries()) for (const needs of [['push-screen'], ['board-data'], ['engine']]) {
+    const w = world(), rig = say(w, { status: 'blocked', needs, result: reason });
+    try {
+      const e = await rig.go().catch(x => x);
+      assert.equal(e.kind, 'transient', `${i} ${needs}: ${e.message}`);
+      assert.notEqual(e.lacks, true, `${i} ${needs}`);
+      assert.equal(needRow(rig.db, 'T-1'), null, `${i} ${needs}: no need is kept`);
+      assert.equal(rig.db.triesSince(0).filter(t => t.ended === 'lacked').length, 0, `${i} ${needs}: no lacked try`);
+    } finally { rig.done(); }
+  }
+  const w = world(), rig = say(w, { status: 'blocked', needs: ['mac'], result: 'It needs a Mac to build the app.' });
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.equal(e.lacks, true, e.message);
+    assert.deepEqual(needRow(rig.db, 'T-1').needs, ['mac']);
+  } finally { rig.done(); }
+});
+
+test('a need name that is not on the list of needs is refused with its name', async () => {
+  const w = world(), rig = say(w, { status: 'blocked', needs: ['made-up-lab'], result: 'It needs a lab.' });
+  try {
+    const e = await rig.go().catch(x => x);
+    assert.match(e.message, /"made-up-lab" is not on the list of needs/);
+    assert.equal(needRow(rig.db, 'T-1'), null);
   } finally { rig.done(); }
 });
