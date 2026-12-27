@@ -36,7 +36,7 @@ Rules:
 
 ### Worked examples
 
-The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (outcome-factory-web); these files are the same drawings on the card's picture area (16 by 9.6).
+The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (the web app repository); these files are the same drawings on the card's picture area (16 by 9.6).
 
 | Picture | Kind | What it shows |
 | -- | -- | -- |

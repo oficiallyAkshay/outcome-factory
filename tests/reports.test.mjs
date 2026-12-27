@@ -118,8 +118,8 @@ test('a database at this schema version that has no report table gains it when i
 
 test('a done report never keeps the "Parent:" of an outcome head in its title, saved new or stored before', () => {
   const db = open();
-  assert.equal(db.saveReport({ ...short(), title: 'Parent: Vidya holds everything known' }).title, 'Vidya holds everything known');
-  assert.equal(db.report('OUT-2').title, 'Vidya holds everything known');
+  assert.equal(db.saveReport({ ...short(), title: 'Parent: The pack holds everything known' }).title, 'The pack holds everything known');
+  assert.equal(db.report('OUT-2').title, 'The pack holds everything known');
   const dir = mkdtempSync(join(tmpdir(), 'of-reports-'));
   try {
     const path = join(dir, 'work.db');
