@@ -24,7 +24,7 @@ import { checkOldMarks } from '../src/old-marks.mjs';
 import { macStartsSinceWait } from '../src/mac-starts.mjs';
 import { whyText } from '../src/slot-reasons.mjs';
 import { applyCounts, checkCounts, setCounts, commandRefused, NAMES } from '../src/slot-counts.mjs';
-import { loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
+import { editConfig, loadConfig, pinConfig, prunePins, setLaneMode, watchConfig, bootView, restartKeys, saveStatus, dropStreamLists, droppedRepos } from '../src/config.mjs';
 import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
@@ -69,6 +69,7 @@ import { passingStreak, readRecords } from '../src/start-check.mjs';
 import { install, doctor, format, bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
 import { createPictureStore } from '../src/note-pictures.mjs';
 import { update, updateHours, pace, MIN_GAP_MS, notesFeed, notePicture, REPO as NOTE_REPO, linkCommand, commandDir, VERSION } from '../src/update.mjs';
+import { remoteDoor, engineCall } from '../src/remote-door.mjs';
 import { running, holder, lock, claim, release, newToken, isStopping, markStopping } from '../src/claim.mjs';
 import { learn } from '../src/lessons.mjs';
 import { reportsMissing } from '../src/report.mjs';
@@ -191,7 +192,7 @@ function moveLists(db, cfg) {
 async function toEngine(path, body) {
   const engine = await running();
   if (!engine) return null;
-  const r = await fetch(`${engine.url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(body ?? {}) });
+  const r = await engineCall(engine, path, { method: 'POST', body: body ?? {} });
   const answer = await r.json().catch(() => ({}));
   if (!r.ok) throw Object.assign(new Error(answer.error ?? `the engine answered ${r.status}`), { details: answer.details });
   return answer;
@@ -205,7 +206,7 @@ async function listQuestions() {
     if (engine) {
       const list = [];
       for (let offset = 0; ; offset += 100) {
-        const r = await fetch(`${engine.url}/api/questions?state=open&limit=100&offset=${offset}`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} });
+        const r = await engineCall(engine, `/api/questions?state=open&limit=100&offset=${offset}`);
         if (!r.ok) throw new Error(`the engine answered ${r.status}`);
         const page = await r.json();
         list.push(...page);
@@ -360,10 +361,12 @@ const commands = {
     const shippedIndex = join(root, 'template', 'index'); // the shipped instructions are read from the engine at each step: init writes no copy
     cpSync(join(root, 'template'), target, { recursive: true, filter: src => src !== shippedIndex });
     const file = join(target, 'outcome-factory.json');
-    const cfg = JSON.parse(readFileSync(file, 'utf8'));
-    cfg.adapters.tracker = process.env.LINEAR_API_KEY && team ? { kind: 'linear', team, parentJob: 'review' } : { kind: 'local' };
-    if (Object.keys(repos).length) { cfg.adapters.repos = repos; cfg.adapters.github = { repo: Object.values(repos)[0].github }; }
-    writeFileSync(file, `${JSON.stringify(cfg, null, 2)}\n`);
+    let cfg;
+    editConfig(file, c => {
+      cfg = c;
+      cfg.adapters.tracker = process.env.LINEAR_API_KEY && team ? { kind: 'linear', team, parentJob: 'review' } : { kind: 'local' };
+      if (Object.keys(repos).length) { cfg.adapters.repos = repos; cfg.adapters.github = { repo: Object.values(repos)[0].github }; }
+    }); // validated before the rename: a bad write leaves the template as it was
     console.log(`config written to ${target} (board: ${cfg.adapters.tracker.kind})`);
     if (!Object.keys(repos).length) console.log('next: run init again with --repo <path to a GitHub clone>, or set adapters.repos by hand');
     console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
@@ -392,22 +395,10 @@ const commands = {
     let plan;
     try { plan = JSON.parse(readFileSync(path === '-' ? 0 : path, 'utf8')); } catch (e) { console.error(`${path}: ${e.message}`); process.exitCode = 1; return; }
     if (o['allow-off']) plan.allowOff = true;
-    // An engine that restarts for an update is not serving for a moment: wait and send again, at most 5 minutes. The plan's key makes
-    // a second send safe: it files nothing twice.
-    const wait = Number(process.env.OF_FILE_WAIT_MS ?? 300_000), poll = Number(process.env.OF_FILE_POLL_MS ?? 2000), until = Date.now() + wait;
-    let r, said = false;
-    for (;;) {
-      const engine = await running();
-      if (engine) {
-        try { r = await fetch(`${engine.url}/api/filing`, { method: 'POST', headers: { 'content-type': 'application/json', ...(engine.token && { authorization: `Bearer ${engine.token}` }) }, body: JSON.stringify(plan) }); break; }
-        catch { /* the engine went away as it was sent to: wait for it */ }
-      }
-      if (Date.now() >= until) { console.error('no engine serves here: start it with outcome-factory serve, then file the plan again'); process.exitCode = 1; return; }
-      if (!said) { said = true; console.error(`no engine serves now: waiting up to ${Math.round(wait / 60000)} minutes for it to start, then filing the plan (a plan filed twice files nothing twice)`); }
-      await sleep(poll);
-    }
-    const answer = await r.json().catch(() => ({}));
-    if (!answer.receipt) { console.error(answer.error ?? `the engine answered ${r.status}`); process.exitCode = 1; return; }
+    // An engine that restarts for an update is not serving for a moment: remoteDoor waits and sends again (a plan filed twice files nothing twice).
+    let answer;
+    try { answer = await remoteDoor({ onWait: wait => console.error(`no engine serves now: waiting up to ${Math.round(wait / 60000)} minutes for it to start, then filing the plan (a plan filed twice files nothing twice)`) })(plan); }
+    catch (e) { console.error(e.message); process.exitCode = 1; return; }
     console.log(o.json ? JSON.stringify(answer, null, 2) : receiptText(answer));
     if (!answer.ok) process.exitCode = 1;
   },
@@ -1188,7 +1179,7 @@ const commands = {
     if (sub === 'why' || (sub === 'check' && o.unexplained)) { // src/slot-reasons.mjs: both read the running engine, the one place that knows the free slots
       const engine = await running();
       if (!engine) { console.error('the engine is not running: the free slots are known only to it'); process.exit(1); }
-      const r = await fetch(`${engine.url}/api/cells${sub === 'why' ? '' : '/unexplained'}`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} });
+      const r = await engineCall(engine, `/api/cells${sub === 'why' ? '' : '/unexplained'}`);
       if (!r.ok) { console.error(`the engine answered ${r.status}`); process.exit(1); }
       const got = await r.json();
       return console.log(sub === 'why' ? (o.json ? JSON.stringify({ free: got.free, waiting: got.waiting }) : whyText(got)) : got.unexplained);
@@ -1198,7 +1189,7 @@ const commands = {
     if (sub === 'check' && o.unnamed) { const db = open(loadConfig(o.config).db); try { console.log(checkUnnamed(db, { cells: burstCells(db) })); } finally { db.close(); } return; } // src/tries.mjs
     if (sub !== 'check' || !o.counts) return usageError(usageOf(['slots']));
     let used = null;
-    try { const engine = await running(); if (engine) { const r = await fetch(`${engine.url}/api/config/slots`, { headers: engine.token ? { authorization: `Bearer ${engine.token}` } : {} }); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
+    try { const engine = await running(); if (engine) { const r = await engineCall(engine, '/api/config/slots'); if (r.ok) used = (await r.json()).used ?? null; } } catch { used = null; }
     const db = open(loadConfig(o.config).db);
     try { console.log(checkCounts(db, used)); } finally { db.close(); }
   },

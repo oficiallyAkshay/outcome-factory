@@ -49,3 +49,14 @@ test('a change that returns false writes nothing, and a backup keeps the old fil
   editConfig(file, raw => { raw.slots = 5; }, { backup: `${file}.old` });
   assert.equal(readFileSync(`${file}.old`, 'utf8'), text);
 });
+
+test('init writes its config through the checked editor: a repository name the schema refuses leaves the template as it was', async () => {
+  const { spawnSync, execFileSync } = await import('node:child_process');
+  const { mkdtempSync: mk } = await import('node:fs');
+  const root = mk(join(tmpdir(), 'of-init-')), repo = join(root, 'repo'), dir = join(root, 'board');
+  execFileSync('git', ['init', '-q', repo]);
+  execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/bad owner/some repo.git']);
+  const r = spawnSync(process.execPath, ['--no-warnings', 'bin/of.mjs', 'init', dir, '--repo', repo], { encoding: 'utf8', timeout: 30_000 });
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(read(join(dir, 'outcome-factory.json')).adapters.repos ?? {}, {}, 'the bad repository was not written');
+});

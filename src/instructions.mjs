@@ -27,7 +27,7 @@ export function nearWords(x, y) {
 
 // Files that carry one shared part after their own text (the owner-question rules have one home), and the sections of a file that
 // only some modes read: { "<file>.md": { "<section heading>": [modes that get it] } }; a section not listed goes to every mode.
-export const PARTS = { 'build.md': ['owner-question.md'], 'review.md': ['owner-question.md'] };
+export const PARTS = { 'build.md': ['owner-question.md'], 'review.md': ['review-filing.md', 'owner-question.md'] };
 export const MODES = {
   'review.md': {
     'Hand-off at close': ['whole'], 'Pull request kind': ['whole', 'line'], 'Feature note': ['whole', 'line'], 'Line review': ['line'],

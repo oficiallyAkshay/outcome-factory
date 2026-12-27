@@ -124,7 +124,7 @@
     for (const d of fallers) {
       if (d.done || now < d.fall) continue;
       const p = Math.min(1, (now - d.fall) / FALL), e = p * p * (3 - 2 * p);
-      d.r.setAttribute('width', 10 + 19 * e); d.r.setAttribute('fill', d.amber && p >= 1 ? '#E0A458' : mix(e));
+      d.r.setAttribute('width', 10 + 19 * e); d.r.setAttribute('fill', d.amber && p >= 1 ? 'var(--of-amber)' : mix(e));
       if (p >= 1) d.done = true;
     }
     raf = requestAnimationFrame(frame);
@@ -159,7 +159,7 @@
       // 4: the gap
       const st = P.M.stall, last = P.M.doms[st.idx - 1], gaps = P.M.doms.filter(d => d.missing);
       await wait((st.t - T() + FALL) * 1000, t);
-      last.amber = true; last.r.setAttribute('fill', '#E0A458');
+      last.amber = true; last.r.setAttribute('fill', 'var(--of-amber)');
       glowDot.setAttribute('cx', last.x); glowDot.setAttribute('cy', last.y); glowDot.classList.add('on');
       gaps.forEach(d => d.hole.classList.add('pulse'));
       setCap(t, 'One piece was missing. That is the only part it needed you for.').catch(() => {});
