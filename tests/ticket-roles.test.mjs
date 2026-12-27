@@ -45,10 +45,10 @@ test('a database from before the roles column gets the column, and the first pul
   const fetchImpl = async (_u, init) => { const b = JSON.parse(init.body); queries.push(b.variables.filter); return new Response(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [issue([link('design-review')])] } } }), { status: 200 }); };
   const t = linear({ apiKey: 'k', team: 'T', fetchImpl, states: { in: { 'To Do': 'ready' } } });
   const first = await t.pull(db); first.commit();
-  assert.equal(queries[0].updatedAt, undefined); // a full pull
+  assert.equal(queries[0].or, undefined); assert.equal(queries[0].updatedAt, undefined); // a full pull
   assert.match(first[0].key, /^linear:T-1:[0-9a-f]{16}$/); // its key is its content, so it is no repeat of the stored one
   const second = await t.pull(db);
-  assert.ok(queries[1].updatedAt); // after it, only what changed
+  assert.ok(queries[1].or[0].updatedAt); // after it, only what changed
 });
 
 test('a role link on any <name>-role.invalid host reads, so a record another tool on the tracker wrote still counts; another host does not', async () => {

@@ -1,0 +1,1 @@
+In a repository that takes only rebase merges, the engine makes a finished branch one commit. The next step on another machine could then push the old commits back, so the checks passed and started again without end. The step now takes the newer branch when it holds all the same work.

@@ -10,7 +10,7 @@ import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
@@ -134,6 +134,7 @@ export const FOLLOW_MODEL = 'default';
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
@@ -238,9 +239,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     let lease = lifted;
     if (head !== tip) {
       const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
+      const both = String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim();
+      const treeOf = async c => String(await farGit(dir, 'rev-parse', `${c}^{tree}`)).trim(), timeOf = async c => Number(String(await farGit(dir, 'log', '-1', '--format=%ct', c)).trim());
       if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
       else if (base === tip) { if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`); }
-      else if (String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim() === String(await farGit(dir, 'rev-parse', 'HEAD^{tree}')).trim()) {
+      // The remote copy is newer and holds all the work here: the engine made the branch one commit after its checks passed (adapters/github.mjs
+      // oneCommit). The worktree takes it. Pushing the old commits back started every check again, without end (live, 2026-12-27).
+      else if (both === await treeOf(tip) && await timeOf(tip) > await timeOf('HEAD') && !String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) {
+        await farGit(dir, 'reset', '-q', '--hard', tip);
+      } else if (both === await treeOf('HEAD')) {
         if (push) lease = lifted ?? tip;
       } else {
         const merged = await farGit(dir, 'merge', '--no-edit', '-q', tip).then(() => true, () => false);
@@ -254,8 +261,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // Both hold work of their own (a run here built on fresh main while an earlier run's work sat on the remote): the newer
           // work goes on, as the run that made it started after the other. The other side's tip is kept in this clone under
           // refs/parted/, so no work is lost. Edits no commit holds are the newest work: the worktree keeps them.
-          const time = async c => Number(String(await farGit(dir, 'log', '-1', '--format=%ct', c)).trim());
-          const mine = own && (edits || await time('HEAD') >= await time(tip));
+          const mine = own && (edits || await timeOf('HEAD') >= await timeOf(tip));
           if (own) await farGit(dir, 'update-ref', `refs/parted/${branch}/${(mine ? tip : head).slice(0, 12)}`, mine ? tip : head);
           if (mine) { if (push) lease = lifted ?? tip; } else await farGit(dir, 'reset', '-q', '--hard', tip);
         } else if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`);
