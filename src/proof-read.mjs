@@ -22,7 +22,7 @@ import { dueProofs, checkEnded, checkCounted, holdEvent, askCheck, askedCounted 
 import { httpError } from './http-error.mjs';
 import { proveLines, closeMet, lockOn } from './proof-watch.mjs';
 import { syncCheckouts } from './repo-sync.mjs';
-import { sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
+import { restartOf, sourceText, ENGINE_MACHINE } from './proof-typed.mjs';
 import { readByCode, defaultContext, CODE_TIMEOUT } from './proof-code-read.mjs';
 import { lookMethod, noteLook, staleMethod } from './proof-look.mjs';
 import { tickMet } from './outcomes.mjs';
@@ -170,12 +170,12 @@ export async function countProofs(db, run, ticket, outputs, adapters = {}, rules
       // The source (a judged proof's question) changed while the run read: the check-in answered the old one. It is kept with the
       // source it read, before the count restarted, so it never counts; its method is not kept for the new source.
       const p = [...due.proofs, ...coded].find(q => q.line === n), asked = p?.source ? sourceText({ source: p.source, readOn: p.readOn ?? l.proof.readOn }) : sourceText(l.proof);
-      const old = asked !== sourceText(l.proof) && Number.isFinite(l.mark?.from);
+      const old = asked !== sourceText(l.proof) && restartOf(l) != null;
       if (old) older.add(n);
       // A line locked while the run read (src/proof-typed.mjs locksReads: a judged-text proof on a clock faster than a day, and a build
       // ticket filed under its line) takes no check-in. Every other proof takes its check-in whatever tickets are open.
       if (lockOn(db, id, l).locked) { if (manual) db.addCheckIns(id, n, [{ unread: true, reason: LOCKED, manual }]); }
-      else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, l.mark.from) } : {}), ...(manual ? { manual, made: now } : {}), ...(askedBy === 'owner' ? { by: 'owner' } : {}) }]);
+      else db.addCheckIns(id, n, [{ ...checkIn, began, source: asked, ...(old ? { made: Math.min(checkIn.made, restartOf(l)) } : {}), ...(manual ? { manual, made: now } : {}), ...(askedBy === 'owner' ? { by: 'owner' } : {}) }]);
       if (!manual) noteLook(db, id, l, { at: now, run, result: read ? `read ${c.value}` : `the source could not be read: ${c.reason ?? 'no reason given'}`, refusals: refused ? [refused] : [], ...(refused ? { error: refused } : {}) }, read && !old ? method : null);
     }
   });
