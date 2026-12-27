@@ -1,0 +1,1 @@
+The engine keeps each What's new picture on disk beside its database: a feed read downloads every picture it does not hold, the picture route answers from disk, a failed download is tried again at the next read, and each answer is recorded with its time and whether it came from disk in `note-pictures/answers.jsonl`.
