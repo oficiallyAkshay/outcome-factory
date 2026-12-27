@@ -1,7 +1,7 @@
 // `outcome-factory releases check --shipped`: each part of the count on stored GitHub answers (src/releases-check.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
@@ -107,8 +107,9 @@ test('the number is kept 30 minutes: a later call prints it with no GitHub read,
 test('the command prints one number or the usage, and is listed in the usage text', () => {
   const home = mkdtempSync(join(tmpdir(), 'of-rel-'));
   try {
-    const out = execFileSync('node', [join(root, 'bin/of.mjs'), 'releases'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } });
-    assert.match(out, /usage: releases check --shipped/);
+    const r = spawnSync('node', [join(root, 'bin/of.mjs'), 'releases'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } });
+    assert.equal(r.status, 1);
+    assert.match(r.stderr, /usage: releases check --shipped/);
     assert.match(execFileSync('node', [join(root, 'bin/of.mjs'), 'help'], { encoding: 'utf8', env: { ...process.env, OF_HOME: home } }), /releases check --shipped/);
   } finally { rmSync(home, { recursive: true, force: true }); }
 });
