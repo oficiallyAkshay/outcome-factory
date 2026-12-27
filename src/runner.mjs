@@ -657,7 +657,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
   const looks = !scope && lookAfterMerge(db, { run, runbook, ticket, outputs });
   if (looks) return looks;
   // A live check the build handed over: the run waits here for it, on no machine (src/live-check.mjs).
-  const live = runbook.id === PROOF_JOB ? null : liveCheck(db, { run, runbook, ticket, outputs, scope });
+  const live = runbook.id === PROOF_JOB ? null : await liveCheck(db, { run, runbook, ticket, outputs, scope, adapters, rules });
   if (live?.fail) return failStep(db, run, live.step, Object.assign(new Error(live.fail), { kind: 'fatal', faultCause: 'live-check-failed', notThrown: true }), rules.classes);
   return live ?? { state: 'done', outputs };
 }
