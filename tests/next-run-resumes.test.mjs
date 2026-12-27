@@ -190,6 +190,24 @@ test('--cold --list names each cold start, whether its entry predates the fix, a
   assert.match(coldRows(db, 24)[0], /^T-1  \d{4}-.*(before|after) the fix  /);
 });
 
+test('--cold --list labels a row by the fix that covers its missing part', async () => {
+  const { coldList, COLD_FIXES } = await import('../src/stops-cold.mjs');
+  const fix = n => COLD_FIXES.find(f => f.pr === n);
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'x' });
+  db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-1:1', body: { run: 'R-1', cause: 'heat', head: null, files: [], leftOut: [], kept: null, commits: [], machine: 'm', whole: true } });
+  const whole = HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: none`).join('\n');
+  db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:R-2:1', body: { run: 'R-2', saved: 'saved:R-1:1', start: null, handover: whole, how: 'handover', holds: false } });
+  db.raw.prepare('UPDATE entries SET at=? WHERE key=?').run(fix(1065).at + 1000, 'saved:R-1:1');
+  db.now = () => fix(1710).at + 3600000;
+  const [row] = coldList(db, 24 * 30);
+  assert.equal(row.missing, 'saved work not held, no reason');
+  assert.equal(row.fix, 1710);
+  assert.equal(row.predatesFix, true, 'saved after pull request 1065 but before 1710, which covers this part');
+  db.raw.prepare('UPDATE entries SET at=? WHERE key=?').run(fix(1710).at + 1, 'saved:R-1:1');
+  assert.equal(coldList(db, 24 * 30)[0].predatesFix, false);
+});
+
 test('a newest saved commit that is gone falls back to an older saved entry, and the missing alarm clears', async () => {
   const r = rig();
   const saved = await stop(r, 'R-1', { 'work.txt': 'edit\n' });
