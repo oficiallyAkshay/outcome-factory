@@ -115,14 +115,14 @@ test('with the engine held for 10 seconds, every list read is still answered wit
   } finally { await r.stop(); }
 });
 
-test('the page files are the front\'s own, and the token is put in the page', async () => {
+test('the page files are the front\'s own, and the token is never put in the page', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
   writeFileSync(join(dir, 'index.html'), '<html><head></head><body>hi</body></html>');
   const socket = join(dir, 'none.sock'), front = createFront({ socket, token: TOKEN, web: dir, log: () => {} });
   await listen(front, [0, '127.0.0.1']);
   try {
     const page = await call(front.address().port, '/');
-    assert.equal(page.status, 200); assert.match(page.body, new RegExp(`of-token" content="${TOKEN}`));
+    assert.equal(page.status, 200); assert.equal(page.body, '<html><head></head><body>hi</body></html>'); assert.ok(!page.body.includes('of-token') && !page.body.includes(TOKEN));
     assert.equal((await call(front.address().port, '/../x')).status, 404);
     assert.equal((await call(front.address().port, '/api/tickets', { headers: auth })).status, 502); // no engine behind: said so, not hung
   } finally { front.close(); rmSync(dir, { recursive: true, force: true }); }

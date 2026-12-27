@@ -1,0 +1,1 @@
+A renumber that merges two tickets now ends the old open run through the run door, so it keeps its stopped entry and inputs record, and starting a run for a missing or closed ticket is refused in one place.

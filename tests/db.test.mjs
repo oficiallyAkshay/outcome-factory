@@ -77,6 +77,7 @@ test('every hot query uses an index', () => {
 test('a claim is a compare-and-set: a live claim of another owner wins', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100 });
   assert.equal(db.claim('r', { owner: 'p2', ttl: 100 }), false, 'live claim holds');
   t = 1200;
@@ -95,7 +96,7 @@ test('two processes never both win the claim on one run', async () => {
     // 100 runs is enough overlap for the race; 300 made the loser wait past the 5 s busy timeout on a loaded CI runner.
     const N = 100;
     const db = open(path);
-    db.tx(() => { for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
+    db.tx(() => { for (let i = 0; i < N; i++) db.upsertTicket({ id: `t${i}`, source: 'test', job: 'build', outcome: 'x' }); for (let i = 0; i < N; i++) db.startRun({ id: `r${i}`, ticket: `t${i}`, job: 'build', ttl: -1 }); });
     db.close();
     const go = Date.now() + 400;
     const child = owner => new Promise((res, rej) => {
@@ -170,6 +171,7 @@ test('opening a database waits on a lock another process holds, instead of faili
 test('moveRun moves a run only from the states it names, and sets the claim or the end the new state needs', () => {
   let t = 1000;
   const db = open(':memory:', { now: () => t });
+  db.upsertTicket({ id: 'a', source: 'test', job: 'build', outcome: 'x' });
   db.startRun({ id: 'r', ticket: 'a', job: 'build', ttl: 100, owner: 'p1' });
   assert.equal(db.moveRun('r', ['waiting'], 'cancelled'), false, 'a run not in the named state does not move');
   assert.equal(db.run('r').state, 'running');
