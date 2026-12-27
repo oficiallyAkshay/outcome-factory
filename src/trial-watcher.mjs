@@ -1,0 +1,78 @@
+// The trial of the "watcher" change: new jobs use the one shared watcher (src/job-watcher.mjs). The trial starts a watcher on a scratch
+// folder, runs 20 jobs, each with a process group and a tagged process that left its group, and ends each job. It passes only when
+// every job's processes are gone, one watcher ran and it held under 50 MB. Then the guard may switch the change on, and only jobs that
+// start after the switch use the watcher; a job that runs now keeps its own to its end. `run({ jobs })` returns
+// { checks, orphans, watchers, bytes }.
+import { spawn, execFileSync } from 'node:child_process';
+import { createConnection } from 'node:net';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { READERS } from './trial.mjs';
+import { ensureWatcher, running } from './job-watcher.mjs';
+
+export const TRIAL_JOBS = 20;
+const alive = p => { try { process.kill(p, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const until = async (f, ms) => { const end = Date.now() + ms; while (!f()) { if (Date.now() > end) return false; await sleep(50); } return true; };
+const hit = (p, sig = 'SIGKILL') => { try { process.kill(p, sig); } catch {} };
+// What the watcher holds beyond a node that does nothing: on Linux its anonymous memory (the node program file is shared), elsewhere its
+// resident size less that of an idle node process.
+const rss = p => { try { return Number(execFileSync('ps', ['-o', 'rss=', '-p', String(p)], { encoding: 'utf8' }).trim()) * 1024 || 0; } catch { return 0; } };
+async function rssOf(pid) {
+  try { const a = /^RssAnon:\s+(\d+) kB/m.exec(readFileSync(`/proc/${pid}/status`, 'utf8')); if (a) return Number(a[1]) * 1024; } catch {}
+  const bare = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 5000)'], { stdio: 'ignore' });
+  await sleep(1000);
+  const base = rss(bare.pid); bare.kill();
+  return Math.max(1, rss(pid) - base);
+}
+
+async function say(socket, lines) {
+  const c = createConnection(socket);
+  await new Promise((ok, no) => { c.on('error', no); c.on('connect', ok); });
+  await new Promise(ok => c.end(lines.map(l => `${JSON.stringify(l)}\n`).join(''), ok));
+}
+
+// The real run, on a scratch folder of its own: the live watcher and the live jobs are never touched.
+export async function realRun({ jobs = TRIAL_JOBS } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'of-watch-trial-'));
+  const env = { ...process.env }; delete env.OF_WATCHER; delete env.OF_JOB_TAG;
+  const fleet = [];
+  try {
+    const sock = ensureWatcher(dir);
+    if (!await until(() => running(dir), 20_000)) return { checks: 0, orphans: 0, watchers: 0, bytes: 0 };
+    for (let i = 0; i < jobs; i++) {
+      const tag = `trial-${process.pid}-${i}-${Date.now()}`;
+      const job = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, stdio: 'ignore', env });
+      const group = spawn('sleep', ['120'], { detached: true, stdio: 'ignore', env });
+      const tagged = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 120000)'], { detached: true, stdio: 'ignore', env: { ...env, OF_JOB_TAG: tag } });
+      for (const p of [job, group, tagged]) p.unref();
+      fleet.push({ job: job.pid, group: group.pid, tagged: tagged.pid, tag });
+    }
+    await sleep(300);
+    await say(sock, fleet.flatMap(j => [{ op: 'job', job: j.job, tag: j.tag }])); // the job's line comes before its groups'
+    await sleep(300);
+    await say(sock, fleet.map(j => ({ op: 'group', job: j.job, pid: j.group })));
+    await sleep(500);
+    for (const j of fleet) hit(j.job);
+    const left = () => fleet.filter(j => alive(j.job) || alive(j.group) || alive(j.tagged)).length;
+    await until(() => left() === 0, 20_000);
+    const w = running(dir);
+    return { checks: jobs, orphans: left(), watchers: w ? 1 : 0, bytes: w ? await rssOf(w.pid) : 0 };
+  } finally {
+    for (const j of fleet) { hit(-j.job); hit(-j.group); hit(-j.tagged); hit(j.tagged); }
+    const w = running(dir); if (w) hit(w.pid);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export async function runWatcherTrial({ guard, jobs = TRIAL_JOBS, run = realRun, switchOn = true }) {
+  let m;
+  try { m = await run({ jobs }); } catch (e) { m = { checks: 0, orphans: 0, watchers: 0, bytes: 0, error: String(e?.message ?? e) }; }
+  const reading = READERS.watcher(m);
+  const record = guard.record('watcher', { checks: m.checks, mismatches: m.orphans + (reading.ok || m.orphans ? 0 : 1), jobs: m.checks, orphans: m.orphans, watchers: m.watchers, bytes: m.bytes });
+  guard.reading('watcher', reading);
+  let on = false;
+  if (switchOn && record.result === 'passed') { guard.turnOn('watcher'); on = true; }
+  return { record, on };
+}
