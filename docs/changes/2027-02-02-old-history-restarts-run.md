@@ -1,0 +1,1 @@
+A push refused for old history no longer fails the step. The run drops its worktree, moves the old branches aside and goes back to its first agent step, which starts again from the remote main, with no engine fault and no question to the owner.
