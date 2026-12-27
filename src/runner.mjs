@@ -1358,7 +1358,7 @@ export function cancelRun(db, id, { cause = null, person = false } = {}) {
 }
 
 // The engine's key for a repository an agent names: the key itself, or the repository's GitHub name (owner/name or name) or its
-// folder name, so an agent that writes "outcome-factory-web" for the key "outcome-factory-app" still moves the ticket (2026-12-12).
+// folder name, so an agent that writes a repository GitHub name for the key "outcome-factory-app" still moves the ticket (2026-12-12).
 export function repoKey(name, known, info = null) {
   const want = String(name ?? '').trim().toLowerCase().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
   if (!want) return null;

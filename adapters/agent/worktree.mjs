@@ -35,7 +35,11 @@ export function ticketBranch(ticket, prefix = 'of/') {
 
 // The engine's branch of a ticket: the prefix and a short digest of the id, so no ticket number shows in a branch or a pull request.
 // The engine's record of its pull requests (src/pull-record.mjs) maps the branch back to the ticket. The same id is the same branch every time.
+// useTicketBranches(true) brings the old name back (`<prefix><ticket>`): adapters.agent.branchNames "ticket". Set once by the engine at start.
+let TICKET_NAMES = false;
+export const useTicketBranches = on => { TICKET_NAMES = !!on; };
 export function branchFor(ticket, prefix = 'of/') {
+  if (TICKET_NAMES) return ticketBranch(ticket, prefix);
   return `${prefix}b-${createHash('sha256').update(String(ticket)).digest('hex').slice(0, 12)}`;
 }
 
