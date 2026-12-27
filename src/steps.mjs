@@ -745,7 +745,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
-    if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit (see "Completion audit" in your instructions). Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
+    if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit: "audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works|trusted|finished|lean|holds","lines":[1],"did":"<the command, record or live run>","result":"<what it showed>"}]}, at least one check for each of the five groups, with every done line in a \`works\` check that observed it live, made by helpers that wrote none of this work. Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
     return { verdict: 'met', closed: gates, released };
   }
