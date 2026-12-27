@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { DAY, HOUR } from './time.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
 import { writeKind } from './github-write.mjs';
-import { answerStore, isFixed, isPull, isShared, mergedAnswer, plainFault, readAnswer } from './kept-reads.mjs';
+import { answerStore, isFixed, isFinished, isPull, isShared, mergedAnswer, plainFault, readAnswer } from './kept-reads.mjs';
 import { classify, isRateFault } from './error-kind.mjs';
 import { RateLimited, budgetOf } from '../adapters/github.mjs';
 import { onRelease } from './refused-call.mjs';
@@ -94,6 +94,8 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
       const a = (into[k] ??= { calls: 0, notModified: 0 });
       a.calls += v.calls; a.notModified += v.notModified;
       if (v.unbilled) a.unbilled = (a.unbilled ?? 0) + v.unbilled;
+      if (v.again) a.again = (a.again ?? 0) + v.again;
+      if (v.againDone) a.againDone = (a.againDone ?? 0) + v.againDone;
       if (v.github != null) {
         // GitHub's own count at the start of the token's window (its first answer, with its own call in it) and at the last answer.
         // A new window (another reset time) starts again from its first answer.
@@ -105,7 +107,8 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
   };
   // total: every call made. notModified: answered 304. unbilled: GitHub counts none (a read of the limits, a 401, a call that never
   // reached it). counted: what GitHub counts, and what the target of calls an hour is measured on.
-  const sum = by => { let total = 0, notModified = 0, unbilled = 0; for (const v of Object.values(by)) { total += v.calls; notModified += v.notModified; unbilled += v.unbilled ?? 0; } return { total, notModified, unbilled, counted: total - notModified - unbilled }; };
+  // again: counted reads whose full answer equalled the kept one (charged again after a token change); againDone: of those, about finished work.
+  const sum = by => { let total = 0, notModified = 0, unbilled = 0, again = 0, againDone = 0; for (const v of Object.values(by)) { total += v.calls; notModified += v.notModified; unbilled += v.unbilled ?? 0; again += v.again ?? 0; againDone += v.againDone ?? 0; } return { total, notModified, unbilled, counted: total - notModified - unbilled, again, againDone }; };
   const stored = (h, key = CALLS_KEY) => { try { return JSON.parse(db?.kv?.(key + h) ?? '{}'); } catch { return {}; } };
   const memory = {}, memoryB = {}; // with no database: this process's counts
   function flush() {
@@ -128,11 +131,11 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     if (hour && hour !== h) {
       flush();
       const s = sum(countsOf(hour));
-      try { log(`github calls ${hour}:00 UTC: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified, ${s.unbilled} not counted by GitHub`); } catch {}
+      try { log(`github calls ${hour}:00 UTC: ${s.total} made, ${s.counted} counted, ${s.notModified} not modified, ${s.unbilled} not counted by GitHub, ${s.again} charged again unchanged, ${s.againDone} of them about finished work`); } catch {}
     }
     hour = h;
     const un = more.unbilled && !free ? 1 : 0;
-    add((pending[h] ??= {}), { [`${action}|${signIn}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }) } });
+    add((pending[h] ??= {}), { [`${action}|${signIn}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }), ...(more.again && { again: 1 }), ...(more.again && more.done && { againDone: 1 }) } });
     if (more.sign) {
       const label = more.sign === 'login' ? 'login' : `${signIn}-${more.sign.slice(0, 6)}`;
       add((pendingB[h] ??= {}), { [`${label}|${more.lim?.resource ?? more.res}`]: { calls: 1, notModified: free ? 1 : 0, ...(un && { unbilled: 1 }), ...(more.lim?.used != null && { github: more.lim.used, githubStart: more.lim.used, reset: more.lim.reset || undefined }) } });
@@ -228,11 +231,12 @@ export function createKernel({ run = defaultRun, lend, keepDir, db, now = Date.n
     const answer = added && /^HTTP\/\S+ \d{3}/.test(text) ? readAnswer(text) : null;
     const free = !!was && answer?.status === 304;
     note(sign, res, answer && limitsOf(text), free);
-    count(action, signIn, free, { sign, res, lim: answer && limitsOf(text), unbilled: path === 'rate_limit' });
+    const body = hide(answer ? answer.body : text, lent?.token), etag = answer?.etag ?? null;
+    const again = !free && !!answer && answer.status === 200 && !!last && last.body === body;
+    count(action, signIn, free, { sign, res, lim: answer && limitsOf(text), unbilled: path === 'rate_limit', again, done: again && isFinished(body) });
     if (!held(sign)) paused.delete(sign);
     if (lent) report(lent, sign);
     if (free) { store.used(key); return { text: was.body, status: 304, etag: was.etag, changed: last?.body !== was.body }; }
-    const body = hide(answer ? answer.body : text, lent?.token), etag = answer?.etag ?? null;
     if (keep && (etag || fixed)) store.put(key, who, etag, body);
     return { text: body, status: answer?.status ?? 200, etag, changed: last ? last.body !== body : true };
   }
