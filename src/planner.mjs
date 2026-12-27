@@ -3,6 +3,7 @@
 import { AFTER_FORM } from './after.mjs';
 import { PROOF_ASK } from './proof-typed.mjs';
 import { proofsFaults, reasonsFaults, uncoveredFaults } from './proof-write.mjs';
+import { replyJson } from '../adapters/agent/result.mjs';
 
 const MAX = { reply: 1200, suggestion: 200, line: 600, step: 300, lesson: 300, title: 120, est: 40, suggestions: 3, lines: 5, plan: 8, lessons: 3, history: 20 };
 
@@ -96,8 +97,7 @@ export async function plan(agent, input, { jobs = [], signal } = {}) {
   let out;
   try {
     const reply = await agent.complete(plannerPrompt(input, jobs), { signal });
-    const s = String(reply ?? '');
-    out = cleanPlan(JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1)), { outcome: input.outcome, jobs });
+    out = cleanPlan(replyJson(reply, 'plan'), { outcome: input.outcome, jobs });
   } catch (e) {
     return { status: 502, body: { error: e instanceof SyntaxError ? 'the planner answered in a form that could not be read' : `the planner failed: ${String(e.message ?? e).slice(0, 200)}`, code: 'bad_gateway' } };
   }
@@ -174,7 +174,7 @@ export function intakeChunks(out, id) {
 export async function intake(agent, { outcome = {}, messages = [] } = {}, { jobs = [], signal, id = `m${Date.now().toString(36)}` } = {}) {
   try {
     const reply = String((await agent.complete(intakePrompt({ outcome, history: historyOf(messages) }, jobs), { signal })) ?? '');
-    const out = cleanIntake(JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)), { jobs });
+    const out = cleanIntake(replyJson(reply, 'intake'), { jobs });
     if (!out) return [{ type: 'error', errorText: 'the planner sent an answer with no reply' }];
     return intakeChunks(out, id);
   } catch (e) {
