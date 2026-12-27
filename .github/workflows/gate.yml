@@ -23,8 +23,8 @@ jobs:
       mac: ${{ steps.legs.outputs.mac }}
       run: ${{ steps.newest.outputs.run }}
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 2 }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 2, persist-credentials: false }
       - id: legs
         run: node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
         env:
@@ -58,8 +58,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.limit || 15 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
       # npm test, in this leg's shard: the files share a few Node processes, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
@@ -87,8 +88,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.limit || 15 }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
       # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
       # child), and one process left two cores idle: main's whole macOS run took 17 minutes in one.
@@ -98,16 +100,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      # Full history: Spillproof tells the commits a pull request adds from the base's by walking back to it, and a shallow
-      # checkout makes the head look like a root commit, so it would screen every file in the tree as new.
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - run: npm pack --dry-run
-      # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
-      # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
-      - uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
+      # Spillproof, the leak guard, runs in the repo-checks workflow with the other checks of the repository (.github/workflows/repo-checks.yml).
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:
@@ -115,10 +113,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v4
-        with: { ref: '${{ github.event.pull_request.base.sha }}' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: '${{ github.event.pull_request.base.sha }}', persist-credentials: false }
       # The pull request's own files, read only for the list of app actions and controls it may add.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: head, persist-credentials: false }
       # The latest notes feed, so a title it already holds is refused; no release or no feed yet checks against none.
       - run: curl -fsSL -o "$RUNNER_TEMP/notes.json" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/notes.json" || echo "no notes feed yet"
@@ -133,8 +131,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}', persist-credentials: false }
       - run: git show "${{ github.event.pull_request.base.sha }}:scripts/cell-version.mjs" > "$RUNNER_TEMP/cell-version.mjs" || echo "the base has no cell version check yet"
       - run: if [ -s "$RUNNER_TEMP/cell-version.mjs" ]; then node "$RUNNER_TEMP/cell-version.mjs"; fi
         env:
@@ -147,11 +145,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-        with: { ref: '${{ github.event.pull_request.base.sha }}', path: base }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: '${{ github.event.pull_request.base.sha }}', path: base, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: head, persist-credentials: false }
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - run: if [ -f base/scripts/note-check.mjs ]; then node base/scripts/note-check.mjs; else echo "the base has no note check yet"; fi
         env:
@@ -175,6 +173,6 @@ jobs:
           if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
         env:
           GH_TOKEN: ${{ github.token }}
-      - run: |
+      - run: | # zizmor: ignore[template-injection] only job results and the event name, never text a person writes
           if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ] && [ "${{ needs.cell-version.result }}" = success ]; }; }; then exit 0; fi
           echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }} cell-version=${{ needs.cell-version.result }}"; exit 1

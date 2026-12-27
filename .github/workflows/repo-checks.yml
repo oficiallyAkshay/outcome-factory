@@ -1,0 +1,142 @@
+name: repo-checks
+# The repository's own checks, one job named repo-checks and one step for each tool, named exactly as the tool. Every step runs even
+# when an earlier one failed, and the job fails when a blocking step fails. A tool that is missing or crashes fails its step.
+#   blocks:  zizmor, actionlint, spillproof, osv-scanner (a hole this pull request adds), lychee (links between our own files),
+#            knip, shellcheck, publint
+#   warns:   lychee-outside (links to other sites), jscpd (copies), agnix (the instruction files for agents)
+# Each tool has an exact version that Dependabot raises: the actions by their commit, the pip and npm tools in .github/tools.
+# Read-only token and no secret.
+on:
+  pull_request:
+permissions: { contents: read }
+concurrency:
+  group: repo-checks-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  repo-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # Full history: Spillproof and jscpd walk back to the base of the pull request.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: { node-version: 22 }
+      - name: Install the tools
+        run: |
+          python3 -m venv "$RUNNER_TEMP/tools"
+          "$RUNNER_TEMP/tools/bin/pip" install --quiet --disable-pip-version-check -r .github/tools/requirements.txt
+          echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
+          npm ci --prefix .github/tools --ignore-scripts --no-audit --no-fund --loglevel=error
+          # The install script of agnix fetches its program, and --ignore-scripts left it out.
+          npm rebuild @avifen/agnix --prefix .github/tools
+          echo "$GITHUB_WORKSPACE/.github/tools/node_modules/.bin" >> "$GITHUB_PATH"
+      # The online audits of zizmor (impostor commits, known vulnerable actions) read GitHub with the read-only token.
+      - name: zizmor
+        if: ${{ !cancelled() }}
+        run: zizmor --no-progress --format plain .github/workflows
+        env: { GH_TOKEN: '${{ github.token }}' }
+      # Reads .github/actionlint.yaml; its shellcheck is the one of the tools above.
+      - name: actionlint
+        if: ${{ !cancelled() }}
+        run: actionlint
+      # The public rules only, no private word list: the action takes none.
+      - name: spillproof
+        if: ${{ !cancelled() }}
+        uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
+      # A security hole counts only when this pull request adds it: the head is scanned, then the base (in .osv-base), and the two
+      # reports are compared (scripts/osv-new.mjs). The scans themselves may exit 1 for a hole; the step below judges the reports.
+      - name: Scan the head for osv-scanner
+        id: osv-head
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --recursive
+            --allow-no-lockfiles
+            --format=json
+            --output-file=osv-head.json
+            ./
+      - name: Take the base for osv-scanner
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: git worktree add --detach .osv-base "$BASE_SHA"
+        env: { BASE_SHA: '${{ github.event.pull_request.base.sha }}' }
+      - name: Scan the base for osv-scanner
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: google/osv-scanner-action/osv-scanner-action@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+        with:
+          scan-args: |-
+            --recursive
+            --allow-no-lockfiles
+            --format=json
+            --output-file=osv-base.json
+            ./.osv-base
+      - name: osv-scanner
+        if: ${{ !cancelled() }}
+        run: |
+          trap 'git worktree remove --force .osv-base 2>/dev/null || true; rm -f osv-head.json osv-base.json' EXIT
+          node scripts/osv-new.mjs osv-head.json osv-base.json
+      # Offline: only the links between the repository's own files. What lychee leaves out is in lychee.toml, each with its reason.
+      - name: lychee
+        if: ${{ !cancelled() }}
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --offline --no-progress './**/*.md' './**/*.html'
+          output: lychee/own.md
+          fail: true
+      - name: lychee-outside
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
+        with:
+          args: --no-progress --scheme http --scheme https --max-retries 1 --timeout 20 './**/*.md' './**/*.html'
+          output: lychee/outside.md
+          fail: true
+      # Warns only: the copies in the run summary, the ones this pull request adds first (against the base of the pull request).
+      - name: jscpd
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_SHA"
+          git update-ref refs/remotes/origin/jscpd-base "$BASE_SHA"
+          paths=(bin src adapters cell scripts)
+          { echo "### New copies"; jscpd "${paths[@]}" --format javascript --baseline-from-ref origin/jscpd-base --new-only --reporters markdown --output "$RUNNER_TEMP/new" --report-name new >/dev/null || true; cat "$RUNNER_TEMP/new/new.md" 2>/dev/null || echo "none"; } >> "$GITHUB_STEP_SUMMARY"
+          { echo "### All copies"; jscpd "${paths[@]}" --format javascript --reporters markdown --output "$RUNNER_TEMP/all" --report-name all >/dev/null || true; cat "$RUNNER_TEMP/all/all.md" 2>/dev/null || echo "none"; } >> "$GITHUB_STEP_SUMMARY"
+          jscpd "${paths[@]}" --format javascript --baseline-from-ref origin/jscpd-base --fail-on-new-clones
+        env: { BASE_SHA: '${{ github.event.pull_request.base.sha }}' }
+      # What nothing uses is removed; a false alarm is an exception with its reason in knip.jsonc.
+      - name: knip
+        if: ${{ !cancelled() }}
+        run: knip
+      # Every tracked shell script: a name ending in .sh or .bash, or a first line that starts a shell.
+      - name: shellcheck
+        if: ${{ !cancelled() }}
+        run: |
+          command -v shellcheck
+          git ls-files -z | while IFS= read -r -d '' f; do
+            [ -f "$f" ] || continue
+            case "$f" in *.sh|*.bash) printf '%s\0' "$f"; continue;; esac
+            first="$(head -n 1 "$f" | tr -d '\0')"
+            if grep -Eq '^#!.*(^|[/ ])(ba|da|k|z)?sh( |$)' <<< "$first"; then printf '%s\0' "$f"; fi
+          done > "$RUNNER_TEMP/scripts.list"
+          echo "$(tr -cd '\0' < "$RUNNER_TEMP/scripts.list" | wc -c) shell scripts"
+          xargs -0 -r shellcheck < "$RUNNER_TEMP/scripts.list"
+      # Every package that is published to npm: each package.json that is not private.
+      - name: publint
+        if: ${{ !cancelled() }}
+        run: |
+          command -v publint
+          git ls-files -z '*package.json' | while IFS= read -r -d '' f; do
+            if node -e 'process.exit(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).private ? 1 : 0)' "$f"; then dirname "$f"; fi
+          done > "$RUNNER_TEMP/packages.list"
+          test -s "$RUNNER_TEMP/packages.list" || { echo "no package to lint: the list must not be empty" >&2; exit 1; }
+          while IFS= read -r dir; do echo "publint $dir"; publint run "$dir" --strict || exit 1; done < "$RUNNER_TEMP/packages.list"
+      # Warns only: AGENTS.md, CLAUDE.md and skills (format, size, what they name), its findings in the run summary. It never fails the job.
+      - name: agnix
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          { echo "### agnix"; echo '```'; agnix validate . 2>&1 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

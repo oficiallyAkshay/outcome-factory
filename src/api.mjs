@@ -1,7 +1,7 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
-import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
+import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { ownerAlarms } from './owner-alerts.mjs';
@@ -72,7 +72,8 @@ import { readFacts, writeFacts } from './engine-facts.mjs';
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
-const PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/;
+const PAGE_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.page\.localhost(?::\d+)?$/;
+const OLD_PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/; // the address before names: still answered, never given out
 const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 // A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
 const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
@@ -89,7 +90,7 @@ const API_VERSION = '0.17.0';
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
 function dressQuestion(db, ticket, b, port) {
   const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments) } : b;
-  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o;
+  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
 }
 
 function page(url, max) {
@@ -973,7 +974,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
       if (!q?.page?.id) throw httpError(404, 'no page');
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
-      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port) });
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port, pageName(db, params.ticket, q.page)) });
     } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
@@ -1553,6 +1554,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     res.writeHead(200, { ...head, 'content-length': size });
     res.end(req.method === 'HEAD' ? undefined : data);
   }
+  namePages(db); // a page kept before names existed gets its readable address now
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -1562,8 +1564,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // A page the owner judges is served from its own origin, a host name of its own (<id>.page.localhost: browsers send *.localhost to
       // this machine): its script is another origin than the engine's, so it can read neither the token nor the API. Only a request
       // from this machine, with no proxy header, reaches it, and it holds no secret in its address.
-      const pageHost = PAGE_HOST.exec(req.headers.host ?? '');
-      if (pageHost) return servePage(req, res, p, pageHost[1]);
+      const hostName = String(req.headers.host ?? '').toLowerCase();
+      const oldHost = OLD_PAGE_HOST.exec(hostName), pageHost = oldHost ?? PAGE_HOST.exec(hostName);
+      if (pageHost) return servePage(req, res, p, oldHost ? pageHost[1] : pageIdOf(db, pageHost[1]) ?? '');
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
       const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       const host = req.headers.host ?? '';

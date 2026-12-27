@@ -15,7 +15,7 @@ import { OUTCOME } from '../scripts/pr-kind.mjs';
 import { MERGE_TEXT } from './error-kind.mjs';
 import { CHECK, LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand } from './landing-step.mjs';
 
-export { LAND_MARK, LAND_END, LAND_LIMIT_MS, landsLater, onlyLands, landNow, mayLand };
+export { LAND_MARK, LAND_END, landsLater, onlyLands, landNow, mayLand };
 
 // What an agent ends with ("waitsFor") while its checks run, at once. The run goes on to the check, which starts it again.
 export const MERGE_WAIT = 'merge';
@@ -29,6 +29,15 @@ export const CANCEL_WAIT_MS = 20 * 60_000;
 export const QUIET_MS = 15 * 60_000, START_MS = 2 * 60_000, LONG_MS = 90 * 60_000;
 // The most rounds of one run that are not counted against `maxRedo`, and of one commit whose checks still run.
 const ROUNDS = 12, STILL_ROUNDS = 4;
+// The rounds of a landing whose fix ticket closed while its pull request stayed red are counted apart from the first fix rounds
+// (`after` on the instruction). The wait between them doubles from AFTER_WAIT_MS, so a check nobody can fix starts no run every few minutes.
+export const AFTER_ROUNDS = 3, AFTER_WAIT_MS = 30 * 60_000, AFTER_MAX_MS = 24 * 3600_000;
+export const afterRounds = (db, ticket, run) => db.entries(ticket, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.after);
+// The time the next round after the fix may start, or null when it may start now.
+export function afterNext(db, ticket, run) {
+  const made = afterRounds(db, ticket, run);
+  return made.length ? made.at(-1).at + Math.min(AFTER_WAIT_MS * 2 ** (made.length - 1), AFTER_MAX_MS) : null;
+}
 
 // ---- The runbook ------------------------------------------------------------------------------------------------------------
 export const landingWait = runbook => runbook?.steps?.find(s => s.until === CHECK) ?? null;
@@ -207,7 +216,7 @@ export const SCAN_SQUASH = 'The public scan refused a line that an earlier commi
 const shown = (s, failure) => {
   const n = s.pr, checks = s.p?.checks ?? {};
   switch (s.on) {
-    case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}`,
+    case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}${checks.ran?.length ? ` (run ${checks.ran.join(', ')})` : ''}`,
       told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
         checks.cut?.length && `These jobs were cancelled at their time limit, not failed by a test: ${checks.cut.map(j => `${j.name}${j.minutes ? ` (after ${j.minutes} minutes)` : ''}`).join(', ')}. Find why they ran so long and make them end inside the limit, or run them again once with gh run rerun <run> --failed.`,
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
@@ -231,9 +240,9 @@ const shown = (s, failure) => {
 
 // The error of a landing that is not finished: the runner sends the work back to its agent with `sendBack` (src/runner.mjs). `free`:
 // the round is not counted (freeRound). The text stands by itself: a session on another machine has read nothing.
-export function landingFault(state, { text, failure = {}, free = state.on === 'checks' }) {
+export function landingFault(state, { text, failure = {}, free = state.on === 'checks', after = false }) {
   const { said, told } = shown(state, failure), red = state.on === 'red';
-  return Object.assign(new Error(said), { landing: state.on, free, kind: red ? 'checks-failed' : state.on === 'conflict' ? 'conflict' : 'fatal', pr: state.pr ?? null, head: state.p?.head,
+  return Object.assign(new Error(said), { landing: state.on, free: free && !after, ...(after && { after }), kind: red ? 'checks-failed' : state.on === 'conflict' ? 'conflict' : 'fatal', pr: state.pr ?? null, head: state.p?.head,
     ...(!red && state.on !== 'conflict' && state.on !== 'checks' && { faultCause: 'landing-unfinished' }),
     ...(red && SCAN_REFUSED.test(failure.log ?? '') && { rewrites: true }),
     ...(red && { checksFailed: true, failing: state.p.checks.failing, failedTests: failure.tests ?? [], failedLog: failure.log ?? '' }), ...(state.on === 'conflict' && { conflict: true }),

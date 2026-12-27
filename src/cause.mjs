@@ -11,7 +11,7 @@ import { holdsOf, HOLDS } from './holds.mjs';
 export { holdsOf };
 
 export const SINCE = 'causes-since';
-export const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing'];
+const KINDS = ['break', 'hand step', 'browser', 'blocker', 'billing'];
 
 // The error text of a break with the run's own id taken out: the run names the asker, not the break.
 export const ownText = (error, run) => (run ? String(error).split(run).join('<run>') : String(error));
