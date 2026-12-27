@@ -103,23 +103,38 @@ function page(url, max) {
 // so a runbook edit never relabels a run; a nested step ("<sid>>review/apply") is found in that runbook's children.
 function labeler(db) {
   const cache = new Map();
-  const labelsOf = run => {
+  const defsOf = run => {
     if (cache.has(run)) return cache.get(run);
     const m = new Map();
     const rb = db.runbookOf(run);
     for (const book of rb ? [rb, ...Object.values(rb.children ?? {})] : [])
-      for (const s of book.steps ?? []) if (typeof s.label === 'string' && !m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s.label);
+      for (const s of book.steps ?? []) if (!m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s);
     if (cache.size > 2000) cache.clear();
     cache.set(run, m);
     return m;
   };
-  return (run, id) => labelsOf(run).get(String(id).split('>').at(-1)) ?? null;
+  const def = (run, id) => defsOf(run).get(String(id).split('>').at(-1)) ?? null;
+  const label = (run, id) => (typeof def(run, id)?.label === 'string' ? def(run, id).label : null);
+  label.def = def;
+  return label;
+}
+
+// Who holds a step now: 'owner' (it waits on an open question), 'github' (a wait or code step on GitHub), 'spillproof' (the agent's newest
+// call is a push, which the leak screen reads), 'agent' (with the run's own preset), else 'engine'.
+const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
+function holderOf(db, label, r) {
+  const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
+  if (r.state === 'waiting' && db.openQuestion(r.ticket)) return { holder: 'owner' };
+  if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
+  if (kind !== 'agent') return { holder: 'engine' };
+  if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };
+  return { holder: 'agent', ...(r.agent ? { agent: r.agent } : {}) };
 }
 
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
+    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...holderOf(db, label, r), ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 
