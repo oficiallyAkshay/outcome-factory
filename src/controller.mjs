@@ -1314,7 +1314,10 @@ export function createController(db0, cfg) {
       const pickSince = Number(db.kv(`${PICK_WAIT}${ticket.id}`) ?? Infinity);
       const older = x => Number(db.kv(`${SLOT_WAIT}${x.r.id}`) ?? Infinity) < pickSince;
       const markPick = () => { if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
-      const ahead = side ? [] : lacking.filter(x => mayLand(db, x.r.id) || (urgentTicket(ticket.id) ? urgentRun(x.r) : older(x)));
+      // A slot is left only to a run that would go on in it: one held back by its own stream, by heat or by another limit keeps no slot
+      // from the front ticket of another stream (live, 2026-12-25: such a run held a free local slot for two hours).
+      const goesNow = x => { const had = overRuns.has(x.r.id), m = mayGo(x.r, db.waitingStep(x.r.id)); if (!had) overRuns.delete(x.r.id); return m === true || (m === 'far' && where === 'remote'); };
+      const ahead = side ? [] : lacking.filter(x => mayLand(db, x.r.id) || ((urgentTicket(ticket.id) ? urgentRun(x.r) : older(x)) && goesNow(x)));
       // A waiting run that may use a free Railway cell goes there: it keeps no remote slot from a ticket that cannot use Railway.
       const onRailway = x => !!freeCell(db) && burstOk(db, db.ticket(x.r.ticket), far, longestFor(db.ticket(x.r.ticket) ?? ticket));
       const keep = where === 'local' ? ahead.filter(x => hereOk(x.r) && (x.at === 'local' || seatNow.needed(db.ticket(x.r.ticket) ?? { id: x.r.ticket }, longestOf(x.r)))).length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far && !(!burstOk(db, ticket, far, longestMs) && onRailway(x))).length : 0;
