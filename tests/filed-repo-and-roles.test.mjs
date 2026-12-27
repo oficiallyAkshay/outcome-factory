@@ -112,3 +112,14 @@ test('a ticket filed for a repository named by its GitHub name carries the known
   }
   assert.deepEqual(seen.map(t => t.repo), ['engine-key', 'engine-key']);
 });
+
+test('a review plan cannot give a ticket the revert role, and a child under an owner-review parent keeps owner-review', async () => {
+  const { db, seen, code } = world();
+  await code['outcome.apply']({ db, run: 'G#1', ticket: db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Undo it', roles: ['revert'] }] } } });
+  assert.equal(seen[0].roles.includes('revert'), false);
+  const w = world();
+  w.db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', repo: 'unpoll', roles: ['owner-review'] });
+  await w.code['outcome.apply']({ db: w.db, run: 'G#2', ticket: w.db.ticket('G'), step: {}, outputs: { review: { verdict: 'more', tickets: [{ title: 'Child', roles: ['revert'] }] } } });
+  assert.ok(w.seen[0].roles.includes('owner-review'));
+  assert.equal(w.seen[0].roles.includes('revert'), false);
+});
