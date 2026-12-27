@@ -307,7 +307,7 @@ const FORMS = {
   phone: ['phone on|off|status [--https n] [--json]'],
   restart: ['restart <id>'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
-  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]'],
+  questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check pages [--why]', 'questions check presses'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
   slots: ['slots set <total|other-mac|railway> <n>', 'slots check --counts|--sheets|--unnamed|--old-marks|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
