@@ -1,8 +1,10 @@
 // Keeps the front process up. When it dies, the engine starts it again within 2 seconds. When it dies 3 times in a minute, the engine
 // stops starting it, answers on the port itself (the old way) and raises one alarm that says why.
+import { sleep } from './time.mjs';
+
 const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500;
 
-export function watchFront({ start, ownPort, alarm, now = Date.now, wait = ms => new Promise(r => setTimeout(r, ms)), stopped = () => false }) {
+export function watchFront({ start, ownPort, alarm, now = Date.now, wait = sleep, stopped = () => false }) {
   const deaths = [];
   let given = false;
   const state = { front: null, gaveUp: () => given };
