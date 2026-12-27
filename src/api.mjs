@@ -44,7 +44,8 @@ import { goalDate } from './proof-panel.mjs';
 import { DAY } from './time.mjs';
 import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
-import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
+import { isDocument, DOCUMENT_TYPE, withReplaced, documentsOf, textOf } from './documents.mjs';
+import { markRead, lastReadBefore, changesBetween, changedParts } from './file-changes.mjs';
 import { MODEL_MS } from './policy.mjs';
 import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
@@ -89,10 +90,20 @@ const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
 const API_VERSION = '0.18.0';
 
+// What changed in a versioned document since the version the owner read: `since` is { whole: 'first' | 'most' } for the whole file, or
+// { from, changes, removed } against the last read version older than this one (src/file-changes.mjs).
+function sinceRead(db, ticket, a) {
+  if (!a?.version || a.notes || !a.hash) return a;
+  const read = lastReadBefore(db, ticket, a), was = read && db.blob(read.hash), now = db.blob(a.hash);
+  if (!now) return a;
+  const r = changesBetween(was ? textOf(db, read) : null, textOf(db, a));
+  return { ...a, since: r.whole ? { whole: r.whole } : { from: read.version, changes: changedParts(r), removed: r.removed } };
+}
+
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
 function dressQuestion(db, ticket, b, port) {
-  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments) } : b;
+  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments).map(a => sinceRead(db, ticket, a)) } : b;
   return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
 }
 
@@ -984,10 +995,21 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const ev = { key: `ui:answer:${params.id}:${round}`, source: 'ui', type: 'answer', ticket: params.id, payload: { round, choice, text, ...(by === 'owner' ? { by } : {}), ...(typeof card === 'string' ? { card } : {}) } };
       const a = db.entries(params.id, 'answer').find(e => e.round === round);
       const stored = a?.body ?? (db.addEvent(ev) ? null : db.event(ev.key).payload);
-      if (!stored) return json(res, 201, { round, added: true });
+      const read = () => { for (const d of documentsOf(q.body)) markRead(db, params.id, d); }; // his answer is a read of what the question held (owner only: ownerOnly above)
+      if (!stored) { read(); return json(res, 201, { round, added: true }); }
       const shown = { choice: stored.choice ?? null, text: stored.text ?? '' };
       if (shown.choice !== choice || shown.text !== text) throw httpError(409, 'the round already has a different answer', { code: 'answer_conflict', details: { round, answer: shown } });
+      read();
       json(res, 200, { round, added: false, answer: { ...shown, at: a?.at ?? db.event(ev.key).at } });
+    } },
+    // The app reports that the owner closed the card of a document after he opened its text: { round, name }. That version is read.
+    { method: 'POST', path: '/api/tickets/:id/files/read', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'reads a file');
+      if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
+      const { round, name } = await body(req);
+      const a = documentsOf(db.entries(params.id, 'question').find(e => e.round === round)?.body).find(d => d.name === name);
+      if (!a) throw httpError(409, 'no such file in that round');
+      json(res, 200, { name, version: a.version ?? null, added: markRead(db, params.id, a) });
     } },
     { method: 'GET', path: '/api/blobs/:hash', handler: ({ params, url, res }) => {
       const b = db.blob(params.hash);
