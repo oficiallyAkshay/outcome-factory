@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { exec, gitEnv } from '../exec.mjs';
 import { writeGuards } from '../../cell/receiver/outgoing.mjs';
+import { repoSlug } from '../../src/roots.mjs';
 import { heldFile } from '../../src/landing-step.mjs';
 
 const HOOK = fileURLToPath(new URL('../../src/agent-push.mjs', import.meta.url));
@@ -39,7 +40,7 @@ export async function pushGuard(dir, settings) {
   mkdirSync(hooks, { recursive: true });
   const write = (name, body) => { writeFileSync(join(hooks, name), `#!/bin/sh\n${body}\n`); chmodSync(join(hooks, name), 0o755); };
   for (const n of OTHERS) write(n, `${theirs(n)}\n[ -x "$h" ] && exec "$h" "$@"\nexit 0`);
-  writeFileSync(join(hooks, 'settings.json'), JSON.stringify({ ...settings, common, url }));
+  writeFileSync(join(hooks, 'settings.json'), JSON.stringify({ ...settings, common, url, slug: repoSlug(url) }));
   // The repository's hook runs first (it may change what is staged or the message), then the screen reads the result.
   const node = `${quoted(process.execPath)} --no-warnings ${quoted(COMMIT)} ${quoted(join(hooks, 'settings.json'))}`;
   for (const n of ['pre-commit', 'commit-msg']) write(n, `${theirs(n)}\nif [ -x "$h" ]; then "$h" "$@" || exit 1; fi\nexec ${node} ${n} "$@"`);

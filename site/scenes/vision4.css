@@ -10,5 +10,5 @@
 .v4-dot{fill:#7a6f5c;transition:fill .6s cubic-bezier(.3,0,.1,1)}
 .v4-halo{fill:#7a6f5c;opacity:.15;transition:fill .6s cubic-bezier(.3,0,.1,1),opacity .6s}
 .v4-wp.go .v4-dot{fill:#8fd08e}.v4-wp.go .v4-halo{fill:#8fd08e;opacity:.3}
-.v4-wp.warn .v4-dot{fill:#E0A458}.v4-wp.warn .v4-halo{fill:#E0A458;opacity:.4}
+.v4-wp.warn .v4-dot{fill:var(--of-amber)}.v4-wp.warn .v4-halo{fill:var(--of-amber);opacity:.4}
 .v4-lights{filter:drop-shadow(0 0 5px rgba(255,170,60,.95))}

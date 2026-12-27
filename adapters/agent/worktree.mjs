@@ -128,7 +128,9 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // The saved head goes to the run's own branch before the save counts as whole, so a whole entry's branch holds the edit. A
     // repository with no remote has no branch to push to. A branch that moved apart is not forced: the save is not whole and is tried again.
     const at = String(await run('git', ['-C', path, 'branch', '--show-current']).catch(() => '')).trim();
-    if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
+    // Only the run's own branch is saved to: a worktree left on main or another branch is never pushed from here.
+    if (at && made.commits.length && at !== (infos.get(name(id ?? basename(path)))?.branch ?? branch(id ?? basename(path), ticket))) made.whole = false, made.files.push({ path: `branch ${at}`, where: 'failed', why: 'not the run branch: the save is not pushed' });
+    else if (at && made.commits.length && await ok(run('git', ['-C', path, 'remote', 'get-url', remote]))) {
       const send = (...extra) => pushed(limiter, `${path}:${at}`, () => run('git', ['-C', path, 'push', '-q', ...extra, remote, `HEAD:refs/heads/${at}`], { timeout: policy.pushTimeout }));
       // The engine's own pace is a turn to wait for, never a refused push: the save is tried again at its time, with no alarm.
       let paced = null, refused = null;
@@ -254,7 +256,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     async open(id, ticket, note, saved = null) {
       const path = join(root, name(id));
       const b = branch(id, ticket);
-      const info = { head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null, dropped: [] };
+      const info = { branch: b, head: null, brought: [], conflicts: [], parted: [], reachedMain: false, rewritten: null, dropped: [] };
       infos.set(name(id), info);
       if (existsSync(path)) {
         await dropIndexLock(path, 0);
