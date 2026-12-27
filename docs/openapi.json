@@ -1052,8 +1052,8 @@
           "paused": { "type": "boolean" },
           "cards": {
             "type": "object",
-            "description": "Cards of the app. commands is off until the command cards pass; the engine reads it live.",
-            "properties": { "commands": { "type": "boolean" } }
+            "description": "Cards the app may show. npm and commands are false until their cards pass; both are read live.",
+            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" } }
           },
           "companions": {
             "type": "object",
@@ -5639,7 +5639,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, cards?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
+        "summary": "Change some settings: { paused?, companions?, cards? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5648,6 +5648,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
+                  "cards": { "type": "object" },
                   "companions": { "type": "object" }
                 }
               }
