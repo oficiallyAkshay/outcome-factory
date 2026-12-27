@@ -96,3 +96,10 @@ test('the run record of a connect timeout on port 443 ends transient, with no fa
   assert.equal(e.faultCause, undefined);
   assert.match(e.message, /remote main cannot be read/);
 });
+
+test('the run record of a remote main that cannot be found yet waits and tries again, with no fault and no question', () => {
+  const e = mainUnread('of/b-sample', new Error('git exited 128: fatal: couldn\'t find remote ref refs/heads/main'));
+  assert.equal(e.kind, 'transient');
+  assert.equal(e.faultCause, undefined);
+  assert.match(e.message, /remote main cannot be read/);
+});
