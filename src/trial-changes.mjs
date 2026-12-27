@@ -75,10 +75,10 @@ function seed(db) {
 }
 
 // Every ticket, page by page, as a window reads the list.
-export const readAll = async base => {
+export const readAll = async (base, token = 'trial') => {
   const out = [];
   for (;;) {
-    const page = await (await fetch(`${base}/api/tickets?limit=${PAGE}&offset=${out.length}`, { headers: { authorization: 'Bearer trial' } })).json();
+    const page = await (await fetch(`${base}/api/tickets?limit=${PAGE}&offset=${out.length}`, { headers: { authorization: `Bearer ${token}` } })).json();
     out.push(...page);
     if (page.length < PAGE) return out;
   }
@@ -123,7 +123,7 @@ export async function differences(w, full, wait = 30_000) {
 }
 
 // `serve(copyFile, lanes)` returns { db, srv, base, close } for the copy; the default serves the real API on it.
-async function serveCopy(file, lanes) {
+export async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
   seed(db);
   const srv = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, changes: { on: () => true }, token: 'trial' }).listen(0, '127.0.0.1');
