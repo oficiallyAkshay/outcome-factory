@@ -64,7 +64,7 @@ async function joinFault(db, adapters, f) {
 
 // An alarm fix ticket's title, either form: a plain fix, or the redesign filed after two finished fixes. Group 1 is the cause.
 const ALARM_FIX = 'Fix the recurring alarm', ALARM_REDESIGN = 'Redesign at the cause of the recurring alarm';
-export const FIX_TITLE = new RegExp(`^(?:${ALARM_FIX}|${ALARM_REDESIGN}) (\\S+)$`);
+export const FIX_TITLE = new RegExp(`^(?:${ALARM_FIX}|${ALARM_REDESIGN}) (\\S+)(?: \\[[^\\]]+\\])?$`);
 
 export const FIXES = {
   // A breaking step diagnosed as an engine cause (src/diagnose.mjs). Filed under the outcome of the ticket that broke, on that ticket's
