@@ -35,6 +35,8 @@ import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-c
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
 import { plantedPress, browserDrive } from '../src/chat-plant.mjs';
+import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
+import { chromeLoad, findChrome } from '../src/page-chrome.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
 import { openBurst, stopBurst, startBurst, burstStopped, burstOf, burstDone } from '../src/burst.mjs';
 import { railwayCells } from '../adapters/agent/railway.mjs';
@@ -627,6 +629,13 @@ const commands = {
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
       // The planted chat press (src/chat-plant.mjs): off until chatPlant.url names the app.
       chatPlant: { hours: () => (b.cfg.chatPlant?.url ? 1 : 0), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { await plantedPress(b.db, browserDrive(b.cfg.chatPlant)); return true; })) },
+      // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
+      pageLoads: { hours: () => 1 / 60, first: 20_000, run: work.track('pageLoads', serial(e => console.error(`page loads: ${e.message}`))(async () => {
+        const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
+        plantPages(b.db);
+        await loadKept(b.db, { port: b.cfg.port, load: chromeLoad(chrome) });
+        return true;
+      })) },
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
@@ -961,14 +970,15 @@ const commands = {
     const hours = o.hours === undefined ? 24 : Number(o.hours);
     if (sub === undefined) return listQuestions();
     if (sub === 'check') {
-      // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
-      if (what !== 'chat-opens') return usageError('usage: questions check chat-opens [--why]');
+      // `questions check chat-opens|pages`: one number and nothing else; --why adds one line for each missing case and each failed record. An unreadable store, or no Chrome for `pages`, exits 1.
+      if (what !== 'chat-opens' && what !== 'pages') return usageError('usage: questions check chat-opens|pages [--why]');
       let db;
       try {
         const cfg = loadConfig(o.config);
         if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
         db = open(cfg.db);
-        const r = chatOpens(db);
+        if (what === 'pages' && !findChrome()) { console.error('questions check: no Chrome found: set CHROME'); process.exitCode = 1; return; }
+        const r = what === 'pages' ? pageOpens(db) : chatOpens(db);
         console.log(o.why ? [r.count, ...r.why].join('\n') : r.count);
       } catch (e) { console.error(`questions check: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; } finally { db?.close(); }
       return;
