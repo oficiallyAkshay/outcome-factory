@@ -1,0 +1,1 @@
+Every five minutes the engine looks at open pull requests of its own branches that have sat for an hour with no run on their ticket. It merges one that is green and clean, and starts its ticket again when it is red, in conflict or behind main.
