@@ -125,13 +125,14 @@ jobs:
           OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: 'range-linux-${{ matrix.i }}', path: out/ }
-  # The macOS legs of the range: at most 2 at a time, so pull requests keep their runners.
+  # The macOS legs of the range: at most 5 at a time. At 2 a range of 15 commits took over 3 hours, so the run could not answer inside
+  # the 90 minutes the red-main proof allows.
   range-macos:
     needs: [plan, decide]
     if: needs.decide.outputs.mac != '[]'
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 5
       matrix:
         include: ${{ fromJSON(needs.decide.outputs.mac) }}
     runs-on: ${{ matrix.os }}
