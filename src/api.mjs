@@ -50,7 +50,7 @@ import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { boardFacts, markPrivate, PREVIEW } from './report.mjs';
 import { chat } from './chat.mjs';
-import { readChat, sendChat } from './question-chat.mjs';
+import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
@@ -939,13 +939,13 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/questions/:ticket/chat', handler: ({ params, res }) => {
       if (isPlanted(params.ticket)) return json(res, 200, { ticket: params.ticket, open: params.ticket === PLANTED_OPEN, messages: [] }); // planted: no ticket, no model
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
-      json(res, 200, { ticket: params.ticket, open: !!db.openQuestion(params.ticket), messages: readChat(db, params.ticket) });
+      try { json(res, 200, { ticket: params.ticket, open: !!db.openQuestion(params.ticket), messages: readChat(db, params.ticket) }); } catch (e) { console.error(chatErrorLine(params.ticket, null, e?.message)); throw e; }
     } },
     { method: 'POST', path: '/api/questions/:ticket/chat', handler: async ({ params, req, res, signal }) => {
       if (isPlanted(params.ticket)) throw httpError(409, 'a planted question takes no message');
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
       const b = await body(req);
-      const r = await sendChat(db, agent, params.ticket, { text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal });
+      const r = await sendChat(db, agent, params.ticket, { text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal }).catch(e => { console.error(chatErrorLine(params.ticket, null, e?.message)); throw e; });
       if (r.status !== 200) return json(res, r.status, { error: r.error, ...(r.id ? { id: r.id, messages: readChat(db, params.ticket) } : {}) });
       json(res, 200, { ticket: params.ticket, messages: r.messages });
     } },
