@@ -91,7 +91,7 @@ export function linear({
       // closed (done or cancelled) in the tracker: one the board never read holds nothing (src/router.mjs)
       const blocks = i.inverseRelations.nodes.filter(r => r.type === 'blocks'), blockers = blocks.map(r => r.issue.identifier);
       const closedBlockers = blocks.filter(r => ['completed', 'canceled'].includes(r.issue.state?.type)).map(r => r.issue.identifier);
-      const gone = !!(i.archivedAt || i.removed), labels = labelsOf(i);
+      const gone = !!(i.archivedAt || i.trashed || i.removed), labels = labelsOf(i);
       const { repo, job, head, tail } = ticketParts({ title: i.title, body: i.description, labels, kids: i.children?.nodes?.length, parent: i.parent,
         teamRepo: teamRepos[teamOfId(i.identifier)], state: i.state, gone, rules, map, repos, repoInfo, parentJob });
       return { id: i.identifier, title: i.title, ...(i.updatedAt ? { seen: i.updatedAt } : {}), ...(Number.isFinite(Date.parse(i.createdAt)) ? { created: Date.parse(i.createdAt) } : {}), team: String(i.identifier).split('-')[0], ...(repo ? { repo } : {}),
@@ -104,11 +104,11 @@ export function linear({
     async pull(db) {
       const at = new Date(now()).toISOString(); scope.start(db, 'linear', at); if (db && db.kv('linear:unpark-from') === null) db.kv('linear:unpark-from', at);
       const missing = scope.missing(db), full = whole.due(db) || scope.whole(missing);
-      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt
-      return pullChanged({ db, name: 'linear', full,
+      let early = null, thin = full && db?.kv('linear:since') != null; // after the first, a whole read covers open tickets only: a closed one moved its updatedAt, and the next pull reads it from the position this read leaves alone
+      return pullChanged({ db, name: 'linear', full, partial: thin,
         async page(since, after, ids) { // ids: the issues whose links changed
           const first = !!since && !after && !ids, from = first ? db?.kv('linear:links-since') ?? since : null, data = await gql(issuesQuery(thin ? 250 : 100, first), { after, ...(first ? { lf: from } : {}), filter: { team: { key: teams.length > 1 ? { in: teams } : { eq: teams[0] } },
-            ...(ids ? { id: { in: ids } } : since ? { updatedAt: { gte: since } } : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
+            ...(ids ? { id: { in: ids } } : since ? { or: [{ updatedAt: { gte: since } }, { archivedAt: { gte: since } }] } /* trashing moves archivedAt, not updatedAt */ : thin ? { state: { type: { nin: ['completed', 'canceled'] } } } : {}) } });
           if (first && data.links && !data.links.pageInfo?.hasNextPage) early = { from, links: data.links.nodes ?? [] };
           return { items: data.issues.nodes, next: data.issues.pageInfo.hasNextPage ? data.issues.pageInfo.endCursor : null };
         },
@@ -122,7 +122,7 @@ export function linear({
         async visit(i, since) {
           for (const was of i.previousIdentifiers ?? []) if (db?.renumber(was, i.identifier)) db.kvDelete(`linear:hash:${was}`); // a team move's new number takes the old ticket (db renumber)
           // A full read leaves out a cancelled or archived issue the engine never held; one it holds is read, so it closes here too.
-          if (!since && (i.archivedAt || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
+          if (!since && (i.archivedAt || i.trashed || ['canceled', 'duplicate'].includes(i.state?.type)) && !scope.known(db, i.identifier)) return null;
           // A scoped install keeps only its own outcomes (listed, held or new) and their tickets: older goals on the team are not its
           // work. An Urgent issue (priority 1) needs no outcome: it always comes in.
           if (i.createdAt) made.set(i.identifier, i.createdAt);

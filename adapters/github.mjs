@@ -129,6 +129,7 @@ export async function visibilities(slugs, { kernel, run = outRun('visibility'), 
 
 const BILLING = /account payments have failed|spending limit|actions budget|budget is preventing/i;
 const TIME_LIMIT = /exceeded the maximum execution time/i;
+const GENERIC_NOTE = /^(Process completed with exit code \d+\.?|The operation was canceled\.?)$/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 // The logs of failed jobs, read once: a job that ended never changes its log, and a rerun gives its job a new id. One read of a log
@@ -902,6 +903,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async openPrs(prefix) {
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref }));
     },
+    // Each open pull request of the engine's branches with its title and body, for src/pull-words.mjs.
+    async openPrTexts(prefix) {
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, title: p.title ?? '', body: p.body ?? '' }));
+    },
+    async editPr(number, { title, body }) { await put('pr.edit', `edit:${number}:${title.length}:${body.length}`, () => gh('pr', 'edit', String(number), '--title', title, '--body', body)); },
     // The same list with the time each pull request was opened (ms), for src/stale-prs.mjs.
     async openPrsAged(prefix) {
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
@@ -942,8 +948,8 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
-      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -1104,8 +1110,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           const id = failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
           if (!id) continue;
           try {
-            const notes = ((await notesOf(id)) ?? []).map(a => String(a?.message ?? '')).filter(m => TIME_LIMIT.test(m));
-            if (notes.length) cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`);
+            const all = ((await notesOf(id)) ?? []).map(a => String(a?.message ?? '').trim()).filter(Boolean);
+            const notes = all.filter(m => TIME_LIMIT.test(m));
+            if (notes.length) { cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`); continue; }
+            // A check with no step log (a gate that prints its refusal as an annotation) is still told its own words: the generic exit line says nothing.
+            const said = [...new Set(all.filter(m => !GENERIC_NOTE.test(m)))];
+            if (said.length) cut.push(`== ${c.name ?? c.context}\n${said.join('\n').slice(0, 1500)}`);
           } catch { /* no annotations: the round goes without them */ }
         }
         text = cut.join('\n');
@@ -1395,6 +1405,8 @@ export const closedEvent = (repo, p, ticketFor) => stored(p.closed_at, { key: `g
   payload: { repo, number: p.number, branch: p.head?.ref, url: p.html_url } });
 // A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
 const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
+// A finished run of the culprit workflow. Its run-name is `culprit of <sha>`, so the run's name is that, never `culprit`; its file is the sure sign.
+export const isCulpritRun = r => /(^|\/)culprit\.yml$/.test(String(r?.path ?? '')) || /^culprit( of |$)/.test(String(r?.name ?? ''));
 export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
@@ -1428,7 +1440,7 @@ export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request) { const ev = closedEvent(repo, body.pull_request, ticketFor); return ev.ticket ? ev : null; }
       if (kind === 'workflow_run' && body.action === 'completed') {
         const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
-        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;
+        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || isCulpritRun(r) || keeps(repo) ? ev : null;
       }
       if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;

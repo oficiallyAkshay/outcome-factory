@@ -129,9 +129,11 @@ function edits(work) {
     proxy: () => ({ logins: ['person@corp'] }),
     filing: c => ({ ...c.filing, compound: 'Fix it all' }),
     webhooks: () => ({ fallbackMinutes: 20 }),
+    limiter: () => ({ farUrl: 'http://engine-mac.tail.invalid:7421' }),
     limits: () => ({ resumes: 4 }),
     api: () => ({ busy: 7 }),
     guard: () => ({ maxLoad: 2000 }),
+    chatPlant: () => ({ url: 'http://localhost:3000' }),
     meters: () => ({ thermal: { file: 'thermal.json' } }),
     adapters: c => ({ ...c.adapters, agent: { ...c.adapters.agent, branchPrefix: 'live/' } }),
   };

@@ -51,7 +51,7 @@ test('a new outcome comes in on the next 10-second pull, not only on a whole rea
   assert.equal(db.kv('linear:outcomes-from'), START, 'the start is set at the first pull');
   at += 10_000;
   const next = await t.pull(db);
-  assert.ok(filters.at(-1).updatedAt, 'an incremental read');
+  assert.ok(filters.at(-1).or?.[0]?.updatedAt, 'an incremental read');
   assert.deepEqual(ids(next), ['T-5']);
 });
 

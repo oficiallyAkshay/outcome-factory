@@ -14,25 +14,30 @@ import { layoutOf } from '../src/lanes.mjs';
 import { explainer, usage } from '../src/router.mjs';
 import { needsNote, remoteOf } from '../adapters/agent/remote.mjs';
 import { readFileSync } from 'node:fs';
+import { hashOf, OTHER } from '../src/sheets.mjs';
+import { liveNeeds } from '../src/live-check.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
 
 const PART = 'Does the board show the new badge on a live card?';
 const LEFT = { leftOut: [{ part: PART, state: 'live' }] };
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }, { id: 'ship', kind: 'code', run: 'ship' }] };
 
 // checks: what each proof check answers, in order (a check-in's fields, or an Error).
-function world({ makes = [LEFT], checks = [{ value: 1, saw: 'the badge is on card 4' }] } = {}) {
+function world({ makes = [LEFT], checks = [{ value: 1, saw: 'the badge is on card 4' }], far = null, sheet = null } = {}) {
   const clock = { now: 1_800_000_000_000 }, db = open(':memory:', { now: () => clock.now });
   db.upsertTicket({ id: 'T', source: 's', job: 'build', intent: 'open', title: 'Add the badge', repo: 'desk', blockers: [], labels: [] });
   const calls = { make: [], check: [], ship: 0 }, adapters = { tracker: local({ db }) };
-  adapters.agent = { run: async a => {
+  if (far) adapters.agent = { remoteSlots: far };
+  if (sheet) { const body = { os: 'mac', repos: ['desk'], minutes: 90, browser: false, board: true, rewrite: false, vault: false, build: 'r1', ...sheet }; db.sheetPut({ machine: OTHER, hash: hashOf(body), body: JSON.stringify(body), sent: true }); }
+  Object.assign(adapters.agent ??= {}, { run: async a => {
     if (a.runbook.id === 'build') { calls.make.push(a); return { ...parseResult(`RESULT: ${JSON.stringify({ status: 'done', result: 'built', ...(makes[calls.make.length - 1] ?? makes.at(-1)) })}`, { build: true }), proof: { sessionId: `m${calls.make.length}`, turns: 1 } }; }
-    calls.check.push(a);
+    calls.check.push(a); (calls.places ??= []).push(a.db.kv(`${PLACE}${a.run}`));
     const c = checks[calls.check.length - 1] ?? checks.at(-1);
     if (c instanceof Error) throw c;
     return { status: 'done', result: 'looked', proof: { sessionId: `c${calls.check.length}`, turns: 1 }, checkIns: a.outputs.due.proofs.map(p => ({ line: p.line, ...c })) };
-  } };
+  } });
   const { code, waits } = builtins(adapters), lanes = [{ id: 'main', catchAll: true, slots: 1 }];
-  const ctl = createController(db, { lanes, slots: 1, minFreeGb: 0, disk: () => 1e12, runbooks: { build: BUILD, [PROOF_JOB]: structuredClone(PROOF_RUNBOOK) }, code: { ...code, ship: async () => `shipped ${++calls.ship}` }, waits, adapters });
+  const ctl = createController(db, { lanes, slots: 1, sideJobs: far ? 1 : undefined, minFreeGb: 0, disk: () => 1e12, runbooks: { build: BUILD, [PROOF_JOB]: structuredClone(PROOF_RUNBOOK) }, code: { ...code, ship: async () => `shipped ${++calls.ship}` }, waits, adapters });
   const pass = async (n = 1) => { for (let i = 0; i < n; i++) { clock.now += 1000; await ctl.tick(); await ctl.settle(); } };
   return { db, clock, calls, pass, L: layoutOf(lanes, 1, []), runs: job => db.runsOf('T').filter(r => r.job === job) };
 }
@@ -178,4 +183,64 @@ test('a check that read 0 because a needed event on another machine has not happ
   assert.equal(w.db.keyed('fault:').length, 0);
   w.clock.now += 7 * 3600_000; await w.pass(6);
   assert.equal(w.db.ticket('T').stage, 'done');
+});
+
+// OSS-6360 and OSS-6501 handed over steps to do on the engine machine as live checks; the proof check only looks, so each run waited
+// 6 hours at a time for a step nobody did.
+const DOING = [
+  { leftOut: [{ part: 'Set the flag in the plist, then run the probe once on the engine machine', state: 'live' }] },
+  { leftOut: [{ part: 'Has the engine machine run schedule-probe.mjs --write', state: 'live' }, { part: PART, state: 'live' }] },
+];
+for (const [i, doing] of DOING.entries()) {
+  test(`a live part that asks for a step to do goes back to the build with the rule, and no wait starts (case ${i + 1})`, async () => {
+    const w = world({ makes: [doing, { leftOut: [] }] });
+    await w.pass(2);
+    assert.equal(w.calls.make.length, 2, 'the build was sent back at once');
+    assert.match(w.calls.make[1].instructions.join('\n'), /Do the step in this run\. When it must run on the engine machine, end blocked with "needs": \["engine"\]/);
+    assert.equal(w.calls.check.length, 0, 'no proof check was asked for the step');
+    const live = w.db.runsOf('T').flatMap(r => w.db.runSteps(r.id)).filter(s => /live-check/.test(s.id) && s.state === 'waiting');
+    assert.equal(live.length, 0, 'no 6 hour wait at the live check');
+    await w.pass(4);
+    assert.equal(w.db.ticket('T').stage, 'done', 'the run ends done with the step done in the build');
+  });
+}
+
+test('a live check that read "not yet" and declares that no event can change it goes back to the build with what was seen', async () => {
+  const stuck = { unread: true, notYet: true, noEvent: true, reason: 'the flag is off and nothing is queued', saw: 'the probe never ran' };
+  const w = world({ checks: [stuck], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 2, 'no 6 hour wait: sent back with what was seen');
+  assert.match(w.calls.make[1].instructions.join('\n'), /nothing is queued/);
+});
+
+test('an instruction of the owner ends the 6 hour hold of a live check at once, and the build reads it', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'not yet', saw: 'nothing yet' };
+  const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 1, 'held');
+  w.db.addEntry({ ticket: 'T', kind: 'instruction', key: 'n:T:said1', body: { text: 'The flag is set now. Go on.' } });
+  await w.pass(4);
+  assert.equal(w.calls.make.length, 2, 'the step ran again with no clock change');
+  assert.match(w.calls.make[1].instructions.join('\n'), /The flag is set now/);
+});
+
+// A side job holds the one side place of the engine machine; the other Mac has a free slot and a sheet.
+const FAR = { cmd: ['runner'], slots: 2, repos: ['desk'], timeoutMin: 90, home: 'desk', has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] } };
+const fullHere = w => { w.db.upsertTicket({ id: 'S', source: 's', job: 'report', intent: 'open', title: 'x', blockers: [], labels: [] }); w.db.startRun({ id: 'R#1', ticket: 'S', job: 'report', lane: 'main', ttl: 1e9, owner: 'o', runbook: { id: 'report', steps: [] } }); w.db.kv('cell:goes:R#1', w.clock.now); };
+
+test('a live check starts on the other Mac when the engine Mac has no free place and its sheet reports what the check needs', async () => {
+  const w = world({ far: FAR, sheet: { board: true } });
+  await w.pass(); fullHere(w);
+  await w.pass(2);
+  assert.equal(w.runs(PROOF_JOB).length, 1, 'the check started');
+  assert.deepEqual(w.calls.places, ['remote'], 'on the other Mac');
+});
+
+test('a live check that declares it needs the engine machine waits for it, and its card says why', async () => {
+  const w = world({ far: FAR, sheet: { board: true }, makes: [{ leftOut: [{ part: PART, state: 'live', needs: ['engine'] }] }] });
+  assert.deepEqual(liveNeeds({ status: 'done', leftOut: [{ part: PART, state: 'live', needs: ['engine'] }] }), ['engine']);
+  await w.pass(); fullHere(w);
+  await w.pass(3);
+  assert.equal(w.runs(PROOF_JOB).length, 0, 'it waits for the engine machine');
+  assert.match(explainer(w.db, w.L)(w.db.ticket('T')), /live check on the engine machine, which has what it needs \(engine\)/);
 });

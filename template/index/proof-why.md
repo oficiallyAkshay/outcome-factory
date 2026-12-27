@@ -5,7 +5,7 @@ You just read the due proofs of this outcome, and the count left one or more of 
 The earlier step output `count.red` lists the red proofs. Each one has:
 
 - `line`: the number of the Done-when line, and `text`: the line.
-- `state`: `not met` (its due date passed), `broke` (this check-in missed the target after the one before it met), `missed` (this check-in missed and its trigger cannot come again), `never met` (a Clock proof whose last 3 check-ins in a row missed, and none ever met), `missed after fix` (a locked line whose check-in missed after a fix under it was done: `fixed` names those fixes and `open` the build tickets still open under the line) or `unread` (this check could not read the source).
+- `state`: `broke` (this check-in missed the target after the one before it met), `missed` (this check-in missed and its trigger cannot come again), `never met` (a Clock proof whose last 3 check-ins in a row missed, and none ever met), `missed after fix` (a locked line whose check-in missed after a fix under it was done: `fixed` names those fixes and `open` the build tickets still open under the line) or `unread` (this check could not read the source).
 - `reason`: what the count found. `source` and `proof`: where the proof is read, and the whole typed proof.
 - `checkIns`: its last check-ins, oldest first.
 - `open`: the build tickets still open under this line, each with `id`, `title`, `stage` and `text` (cut). `fixesDone`: the ids of the fixes already done under it.

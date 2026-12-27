@@ -1,0 +1,1 @@
+Every pull request now runs the repo-checks workflow: zizmor, actionlint, Spillproof, osv-scanner (only a hole the pull request adds), lychee, knip, shellcheck and publint block it, and jscpd and a link check of other sites only warn. Spillproof moved out of the gate's pack job into it, the workflow actions are pinned to full commits, and Dependabot raises the pins.

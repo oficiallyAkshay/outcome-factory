@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { holdReason } from '../src/router.mjs';
-import { watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
+import { watchFix, endFix, earlyReason, confirmation, closedEarly, closedEarlyList, landingFixReturns, LANDING_LOOK_MS, endOf, closeReason, mergeOf, freeKey, reopenAgain } from '../src/fault-watch.mjs';
 import { faultTestFault, parseResult } from '../adapters/agent/result.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -187,4 +187,35 @@ test('faults --closed-early is listed in outcome-factory help and in the faults 
   const usage = spawnSync('node', [bin, 'faults'], { encoding: 'utf8' });
   assert.equal(usage.status, 1);
   assert.match(usage.stderr, /faults --closed-early/);
+});
+
+// A fix for a landing closes only when the pull request is merged or closed (src/fault-watch.mjs landingFixReturns).
+function landing(state = 'open', failing = ['gate']) {
+  const b = board();
+  b.db.addEntry({ ticket: 'B', kind: 'fault', key: 'fault:B-1#1:build/landed:0', body: { ...REC, step: 'build/landed', ticket: 'B', fix: 'F' } });
+  b.db.startRun({ id: 'B#1', ticket: 'B', job: 'build' });
+  b.db.setPr('B#1', 112);
+  b.db.upsertTicket({ id: 'F', source: 's', job: 'build', intent: 'cancelled', parent: 'O', title: 'Fix the fault' });
+  b.reads = 0;
+  b.adapters = { tracker: b.tracker, github: { pr: async n => { b.reads++; return { state, checks: { failing, ran: ['77'] }, number: n }; } } };
+  return b;
+}
+
+test('a landing fix that closes while its pull request is open with a failed check goes back to build, with the check and run named', async () => {
+  const b = landing();
+  assert.equal(await landingFixReturns(b.db, b.adapters), 1);
+  assert.notEqual(b.db.ticket('F').stage, 'stopped', 'the fix is open again');
+  const said = b.db.entries('F', 'instruction').map(e => e.body.text).join('\n');
+  assert.match(said, /pull request 112 of B is still open and its check still fails: gate \(run 77\)/);
+  b.tick(LANDING_LOOK_MS + 1);
+  assert.equal(await landingFixReturns(b.db, b.adapters), 0, 'not sent back twice for one close');
+});
+
+test('a landing fix whose pull request is merged or closed stays closed, and is never read again', async () => {
+  const b = landing('merged');
+  assert.equal(await landingFixReturns(b.db, b.adapters), 0);
+  assert.equal(b.db.ticket('F').stage, 'stopped');
+  b.tick(LANDING_LOOK_MS + 1);
+  await landingFixReturns(b.db, b.adapters);
+  assert.equal(b.reads, 1);
 });

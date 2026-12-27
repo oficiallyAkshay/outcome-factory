@@ -22,7 +22,7 @@ function home(root, { filler = true } = {}) {
   writeFileSync(join(pack, 'sections', 'learning.md'), 'RULE-TWO keep a lesson\n');
   if (filler) {
     mkdirSync(dirname(join(h, 'pins', FILLER_PATH)), { recursive: true });
-    writeFileSync(join(h, 'pins', FILLER_PATH), `const a = process.argv.slice(2); console.log('Rule pack demo: ' + ${JSON.stringify(pack)}); console.log('Vidya commit: 0000 (filled for ' + a[a.indexOf('--repo') + 1] + ')'); console.log('Screened for a public repository: 2 files'); console.log('Warning: the updater failed, so the pack comes from the last updated commit');`);
+    writeFileSync(join(h, 'pins', FILLER_PATH), `const a = process.argv.slice(2); console.log('Rule pack demo: ' + ${JSON.stringify(pack)}); console.log('Pack commit: 0000 (filled for ' + a[a.indexOf('--repo') + 1] + ')'); console.log('Screened for a public repository: 2 files'); console.log('Warning: the updater failed, so the pack comes from the last updated commit');`);
   }
   return h;
 }
@@ -47,7 +47,7 @@ test('the pack: extra files of the settings go along, and a missing pins folder,
   assert.equal(namesPins('run node ~/.outcome-factory/pins/x.mjs'), true);
   assert.equal(namesPins('no pins here'), false);
   // The filler's own output: the folder is on its first line, and a warning may come last.
-  assert.equal(folderOf('Rule pack demo: /tmp/x/runbooks\nVidya commit: 1 (2026)\nWarning: w'), '/tmp/x/runbooks');
+  assert.equal(folderOf('Rule pack demo: /tmp/x/runbooks\nPack commit: 1 (2026)\nWarning: w'), '/tmp/x/runbooks');
   assert.equal(folderOf('Warning: only a warning'), '');
 });
 

@@ -10,7 +10,7 @@ import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
@@ -30,6 +30,7 @@ import { checkRoots, oldHistoryLine } from '../../src/roots.mjs';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { join, resolve, sep, basename, delimiter, dirname } from 'node:path';
 import { homedir, hostname } from 'node:os';
+import { startCheck, REFUSED } from '../../src/start-check.mjs';
 import { isDocument } from '../../src/documents.mjs';
 import { agentFiles } from '../../src/attachment-files.mjs';
 import { secretEnv, grantedEnv, opReader, mask } from '../../src/secrets.mjs';
@@ -134,6 +135,7 @@ export const FOLLOW_MODEL = 'default';
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
@@ -238,9 +240,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     let lease = lifted;
     if (head !== tip) {
       const base = String(await farGit(dir, 'merge-base', 'HEAD', tip).catch(() => '')).trim();
+      const both = String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim();
+      const treeOf = async c => String(await farGit(dir, 'rev-parse', `${c}^{tree}`)).trim(), timeOf = async c => Number(String(await farGit(dir, 'log', '-1', '--format=%ct', c)).trim());
       if (base === head) await farGit(dir, 'merge', '-q', '--ff-only', tip);
       else if (base === tip) { if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`); }
-      else if (String(await farGit(dir, 'merge-tree', '--write-tree', 'HEAD', tip).catch(() => '')).split('\n')[0].trim() === String(await farGit(dir, 'rev-parse', 'HEAD^{tree}')).trim()) {
+      // The remote copy is newer and holds all the work here: the engine made the branch one commit after its checks passed (adapters/github.mjs
+      // oneCommit). The worktree takes it. Pushing the old commits back started every check again, without end (live, 2026-12-27).
+      else if (both === await treeOf(tip) && await timeOf(tip) > await timeOf('HEAD') && !String(await farGit(dir, 'status', '--porcelain', '--untracked-files=no')).trim()) {
+        await farGit(dir, 'reset', '-q', '--hard', tip);
+      } else if (both === await treeOf('HEAD')) {
         if (push) lease = lifted ?? tip;
       } else {
         const merged = await farGit(dir, 'merge', '--no-edit', '-q', tip).then(() => true, () => false);
@@ -254,8 +262,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           // Both hold work of their own (a run here built on fresh main while an earlier run's work sat on the remote): the newer
           // work goes on, as the run that made it started after the other. The other side's tip is kept in this clone under
           // refs/parted/, so no work is lost. Edits no commit holds are the newest work: the worktree keeps them.
-          const time = async c => Number(String(await farGit(dir, 'log', '-1', '--format=%ct', c)).trim());
-          const mine = own && (edits || await time('HEAD') >= await time(tip));
+          const mine = own && (edits || await timeOf('HEAD') >= await timeOf(tip));
           if (own) await farGit(dir, 'update-ref', `refs/parted/${branch}/${(mine ? tip : head).slice(0, 12)}`, mine ? tip : head);
           if (mine) { if (push) lease = lifted ?? tip; } else await farGit(dir, 'reset', '-q', '--hard', tip);
         } else if (push && !lease) await farPush(dir, '-q', at, `HEAD:refs/heads/${branch}`);
@@ -614,9 +621,21 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const unnamed = text => { try { const r = parseResult(text); return r.status === 'done' && !r.noChange && builds(r) && commitOf(r) === undefined; } catch { return false; } };
       if (!away && db && runId) db.kvDelete?.(kept);
       if (away && !away.bare) unguarded.add(runId); else unguarded.delete(runId);
+      // The start check of this machine (adapters.agent.startCheck, docs/reference/start-check.md) for a step the engine starts itself. A refusal
+      // starts nothing, uses no try and fails no ticket: one alarm names the machine and the reason, and the step is asked again in a minute.
+      if (!away && cfg.startCheck?.command) {
+        const got = await startCheck({ command: cfg.startCheck.command, machine: cfg.startCheck.machine || hostname(), version: cfg.startCheck.version ?? null, file: cfg.startCheck.file ?? (db?.file ? join(dirname(db.file), 'start-checks.jsonl') : null) });
+        if (!got.ok) {
+          const name = REFUSED.exec(got.reason)?.[1] ?? 'this machine';
+          if (db) { fault(db, `start-check:${name}`, got.reason); leaveFar(db, runId); }
+          throw Object.assign(new Error(got.reason), { kind: 'transient', remote: true, retryAt: (db?.now?.() ?? Date.now()) + 60_000 });
+        }
+        if (db) for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
+      }
       const tried = db && runId ? openTry(db, { ...tryFacts(), machine: machineOf(away, at.startsWith('burst:') ? at.slice('burst:'.length) : null) }) : null;
       const inTry = async (vars, account) => {
         const temp = runId && !away ? runTmpVars({ dir: makeRunTmp(runId), shims: shimFolder, env: { PATH: limiterVars().PATH ?? process.env.PATH } }) : null;
+        if (db && runId) { try { db.noteRun(runId, { agent: preset }); } catch {} } // the run keeps which agent holds its steps (the ticket's now.holder)
         const opts = { dir: dir ?? own ?? undefined, step, vars: { ...vars, ...temp, ...guard, ...(guard && { PATH: [guardBin(guard), temp?.PATH ?? process.env.PATH].join(delimiter) }), ...granted, ...secrets, ...(runId && { [RUN_VAR]: String(runId) }) }, account, signal, db, ...(away && { away: { ...away, ...(Object.keys({ ...granted, ...farVars() }).length && { secrets: { ...granted, ...farVars() } }) } }), onAct: db && runId ? t => { try { if (away?.via) t = String(t).replace('on the other machine', 'in the job receiver of this machine'); db.noteAct(runId, mask(t)); if (away) { const l = (acts.get(runId) ?? []).concat(mask(t)).slice(-6); acts.set(runId, l); db.kv(`lastacts:${runId}`, l.join('; ')); } } catch {} } : undefined, onText: db && runId ? t => { try { db.kv(`lastmsg:${runId}`, mask(t).slice(0, 1500)); } catch {} } : undefined,
           // The session's id is on record from its first line, so a session killed later can be continued (./resume.mjs cutSession).
           onInit: db && runId && ticket?.id && !away ? ({ sessionId }) => { try { recordSession(db, { ticket: ticket.id, run: runId, step: step.id ?? '', sessionId, machine: hostname(), account: account?.name ?? null, folder: dir ?? own ?? null }); } catch {} } : undefined };
@@ -830,8 +849,10 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             catch (e) {
               // No RESULT line in the final text: an earlier message of the same stream may hold it (the last turn had no words).
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch {} }
-              if (!r) throw e;
+              // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
+              let earlier;
+              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              if (!r) throw earlier ?? e;
             }
             break;
           }
@@ -912,7 +933,15 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const held = new Set((saved?.files ?? []).filter(f => f.why === 'screen').map(f => f.path));
       if (left.length && left.every(p => held.has(p))) throw Object.assign(new Error(`${left.length} edited file(s) hold text the outbound screen stops, so they stay on this machine`), { stays: true });
       if (left.length) throw new Error('the edits of the worktree could not be committed');
-      await farSync(dir, branch, { push: true, db, ticket });
+      // A branch of old history cannot be pushed, now or later: its worktree goes and its branches move out of the way, so the run
+      // starts again from the remote main (restartFromMain). It stays here for that, which is no fault to raise.
+      try { await farSync(dir, branch, { push: true, db, ticket }); }
+      catch (e) {
+        if (!e?.oldHistory) throw e;
+        const moved = await this.restartFromMain({ run: runId, ticket }).catch(() => null);
+        if (moved === null) throw e;
+        throw Object.assign(new Error(`its branch holds old history of the repository, so it starts again from the remote main on this machine${moved.length ? ` (${moved.length} old branch${moved.length > 1 ? 'es' : ''} moved aside)` : ''}`), { stays: true });
+      }
       return true;
     },
     // A run placed on the other machine that goes on here or on a Railway cell (src/controller.mjs placedBack): what it pushed comes

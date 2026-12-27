@@ -1,9 +1,11 @@
 name: cell-image
 # Builds the Railway cell image once and publishes it. Every cell starts from that one image: nothing builds on Railway.
 # It runs only when cell/ changes. The tag is the cell's own number (cell/VERSION). A number is published once and never
-# overwritten (a branch publishes a test tag, dev-<commit>, never a number): a change to cell/ with the same number fails, so the number must go up. Going back is naming the old number.
+# overwritten (a branch publishes a test tag, dev-<commit>, never a number): the gate refuses a change to cell/ with the same number, and a merge that still finds its number taken publishes <number>-<commit>. Going back is naming the old number.
+# The image is built first, started with made-up settings and asked for /health; only an image that answers is pushed under any tag.
 on:
   push: { branches: [main, 'cell/**', claude/cell-receiver], paths: ['cell/**', '.github/workflows/cell-image.yml'] }
+  pull_request: { paths: ['cell/**', '.github/workflows/cell-image.yml'] }
   workflow_dispatch:
 concurrency: { group: 'cell-image-${{ github.ref }}', cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}" }
 permissions:
@@ -14,8 +16,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/setup-buildx-action@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
       - name: Read the versions
         id: v
         run: |
@@ -26,20 +29,28 @@ jobs:
             echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"
             echo "gl=$(j 't.gitleaks.version')"; echo "gls=$(j 't.gitleaks.sha256')"; echo "ru=$(j 't.rustup.version')"; echo "rus=$(j 't.rustup.sha256')"; echo "rust=$(j 't.rust')"
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
-      - name: The number must be new when cell/ changed
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+      # The gate refuses a change to cell/ with the base's number, but two pull requests can pick one number. The second to merge
+      # still publishes an image, as <number>-<commit>, so main is never left without one.
+      - name: Name the tag
+        id: tag
+        if: github.ref == 'refs/heads/main'
+        env: { CELL: '${{ steps.v.outputs.cell }}' }
         run: |
-          if docker manifest inspect "$IMAGE:${{ steps.v.outputs.cell }}" >/dev/null 2>&1; then
-            echo "cell/VERSION ${{ steps.v.outputs.cell }} is already published: raise the number" >&2; exit 1
+          published=0
+          if docker manifest inspect "$IMAGE:$CELL" >/dev/null 2>&1; then
+            published=1
+            echo "::warning::cell/VERSION $CELL is already published: publishing $CELL-${GITHUB_SHA::7}; raise the number"
           fi
-      - uses: docker/build-push-action@v6
+          echo "tag=$(PUBLISHED=$published SHA=$GITHUB_SHA node scripts/cell-version.mjs tag)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: cell/Dockerfile
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.ref == 'refs/heads/main' && steps.v.outputs.cell || format('dev-{0}', github.sha) }}
+          push: false
+          load: true
+          tags: cell-check:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -54,3 +65,28 @@ jobs:
             RUSTUP_VERSION=${{ steps.v.outputs.ru }}
             RUSTUP_SHA256=${{ steps.v.outputs.rus }}
             RUST_VERSION=${{ steps.v.outputs.rust }}
+      # What the tests cannot see: the source tree is not the image. Start the image as a cell starts, with made-up settings (a made-up
+      # token, a made-up login file, a list command that prints one word), and ask /health. The receiver answers 200, or 503 with the
+      # list of what is wrong; an answer that names the cell's number shows it started. No answer fails the run and prints the log.
+      - name: Start the image and ask /health
+        env: { CELL: '${{ steps.v.outputs.cell }}' }
+        run: |
+          login="$(mktemp)"; printf '{"accounts":[{"number":1}]}' > "$login"
+          docker run -d --name cell-check -p 8000:8000 -e CELL_TOKEN=made-up-token -e "CELL_ACCOUNT_EXPORT=$(cat "$login")" \
+            -e CELL_SPILLPROOF_LIST_COMMAND='echo word' cell-check:local >/dev/null
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o health.json -w '%{http_code}' http://127.0.0.1:8000/health || true)
+            if { [ "$code" = 200 ] || [ "$code" = 503 ]; } && grep -q "\"version\":\"$CELL\"" health.json; then echo "health answered $code"; cat health.json; exit 0; fi
+            [ "$(docker inspect -f '{{.State.Running}}' cell-check)" = true ] || break
+            sleep 2
+          done
+          echo "::error::the built image gave no health answer; its last log lines follow"
+          docker logs --tail 80 cell-check 2>&1 || true
+          exit 1
+      - name: Publish the image
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env: { TAG: "${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}" }
+        run: |
+          tag="$IMAGE:$TAG"
+          docker tag cell-check:local "$tag"
+          docker push "$tag"

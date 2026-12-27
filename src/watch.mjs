@@ -1,9 +1,10 @@
 // The outcome watch. A review may answer a Done-when line with `wait`: the value is not there yet, and the line is looked at
-// again later. The line stores its next look, its wake events and its date; between looks the router holds the outcome (no slot,
-// no agent). The look at the date that still finds a line at wait asks the owner once: watch 30 more days, or stop watching.
+// again later. The line stores its next look, its wake events and its date (only when its words give one: src/due.mjs); between looks
+// the router holds the outcome (no slot, no agent). The look at the date that still finds a line at wait asks the owner once: watch 30
+// more days, or stop watching. A line he stopped watching is marked `stopped`, so it cannot wait again.
 import { DEFAULT_POLICY } from './policy.mjs';
 import { ruling, raise, titleBody } from './questions.mjs';
-import { dueOf as dateOf, heldUntil } from './due.mjs';
+import { heldUntil } from './due.mjs';
 import { fileChild } from './child.mjs';
 import { writeFix, rawBelow } from './fixes.mjs';
 import { afterFault } from './after.mjs';
@@ -19,9 +20,6 @@ export const FIX_IT = 'Fix it', SKIP = 'Skip';
 // The role of a revert ticket: it merges without the owner's yes (src/steps.mjs ownerYes; owner, 2026-12-11).
 export const REVERT = 'revert';
 export const lookKey = (outcome, run = '') => `look:${outcome}:${run}`;
-
-// A line's date (ms): see due.mjs; the days past storing default to the policy's watchDays.
-export const dueOf = (text, stored, days = DEFAULT_POLICY.watchDays) => dateOf(text, stored, days);
 
 const wakeOk = w => !!w && typeof w === 'object' && !Array.isArray(w) && Array.isArray(w.events) && w.events.length > 0
   && w.events.every(e => typeof e === 'string' && e) && (w.ticket === undefined || (typeof w.ticket === 'string' && !!w.ticket));
@@ -586,7 +584,7 @@ function closeFindingQuestions(db, watcher, tracker) {
 }
 
 // The rows judgeLines writes. A wait's next look is clamped to the floor and the ceiling and never set past the line's date; a line
-// with no date (the owner stopped watching it) cannot wait: it is not met.
+// the owner stopped watching (`stopped`) cannot wait: it is not met.
 // A line with a proof is never judged by a review: the proof check reads it (src/proof-read.mjs), and its row is
 // the engine's. `states` holds each proof line's state (src/proof-watch.mjs lineStates): met is met, anything else waits, with no next
 // look and no wake (a proof wakes its proof check, never the review). A line no longer watched keeps its stored state (an open one
@@ -607,10 +605,10 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
   return r.lines.map(l => {
     const stored = lines.find(x => x.line === l.line);
     if (stored?.proof) {
-      const state = states.get(l.line)?.state === 'met' ? 'met' : stored.due == null ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
+      const state = states.get(l.line)?.state === 'met' ? 'met' : stored.stopped ? (stored.state === 'open' ? 'wait' : stored.state) : 'wait';
       // Its look clock (lookClock): the review's own next look, kept beside the proof check and never in place of it.
-      const minutes = state === 'wait' && stored.due != null ? lookClock(l.look, stored.next, policy) : null;
-      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, at: stored.at ?? null, next: minutes == null ? null : Math.min(from + minutes, stored.due), wake: null };
+      const minutes = state === 'wait' && !stored.stopped ? lookClock(l.look, stored.next, policy) : null;
+      return { line: l.line, state, value: stored.value ?? null, evidence: stored.evidence ?? null, method: stored.method ?? null, waits: stored.waits ?? null, at: stored.at ?? null, next: minutes == null ? null : Math.min(from + minutes, stored.due ?? Infinity), wake: null };
     }
     if (SETTLED.includes(l.result)) {
       const { ticket, round } = l.answer;
@@ -621,10 +619,10 @@ export function judgedRows(r, lines, now, policy = DEFAULT_POLICY, states = new 
     const state = held ? 'wait' : l.result;
     const row = { line: l.line, state, value: l.value, evidence: l.evidence, method: typeof l.method === 'string' ? l.method : null, waits: l.waits ?? null };
     if (state !== 'wait') return row;
-    if (stored?.due == null) return { ...row, state: 'not met' };
-    if (held) return { ...row, next: Math.min(from + policy.watchCeiling, stored.due), wake: null };
+    if (!stored || stored.stopped) return { ...row, state: 'not met' };
+    if (held) return { ...row, next: Math.min(from + policy.watchCeiling, stored.due ?? Infinity), wake: null };
     const minutes = Math.min(Math.max(l.next * 60_000, policy.watchFloor), policy.watchCeiling);
-    return { ...row, next: Math.min(from + minutes, stored.due), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
+    return { ...row, next: Math.min(from + minutes, stored.due ?? Infinity), wake: l.wakeOn ? JSON.stringify(l.wakeOn) : null };
   });
 }
 
@@ -638,16 +636,17 @@ export function restoreLookClocks(db, now = db.now()) {
   db.tx(() => {
     for (const [id, lines] of db.watched()) {
       if (db.ticket(id)?.intent !== 'open' || !db.keyed(lookKey(id)).length) continue;
-      for (const l of lines) if (l.proof && l.state === 'wait' && l.next == null && l.method != null && l.due != null) { db.lookAt(id, l.line, now); set.push({ outcome: id, line: l.line }); }
+      for (const l of lines) if (l.proof && l.state === 'wait' && l.next == null && l.method != null && !l.stopped) { db.lookAt(id, l.line, now); set.push({ outcome: id, line: l.line }); }
     }
     db.kv(CLOCKS_BACK, String(now));
   });
   return set;
 }
 
-// A line at wait whose proof the owner removed: no proof check reads it and no look is set, so only a review can judge it, and it is due
-// now (live, 2026-12-27: such lines sat until the default date, 30 days out, and held every ticket behind their outcome).
-const unread = l => !!l.removed && !l.proof && !l.wake;
+// A line at wait with no proof, no wake and no next look (its proof was removed, say): no proof check reads it and nothing wakes it, so
+// only a review can judge it, and it is due now: with no date either, nothing else would ever bring it back (live, 2026-12-27: such
+// lines sat for 30 days and held every ticket behind their outcome).
+const unread = l => !l.proof && !l.wake;
 
 // A watched outcome's looks: its last good look, its next look and the gate (the floor since the last look and the day's cap).
 function looksOf(db, id, wait, now, policy) {

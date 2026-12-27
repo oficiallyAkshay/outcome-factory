@@ -11,6 +11,7 @@ import { builtins } from '../src/steps.mjs';
 import { cliAgent } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { LAND, landWait } from '../src/landing.mjs';
+import { recordHandled } from '../src/step-fails.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
 const MIN = 60_000, checks = (more = {}) => ({ failing: [], pending: [], cancelled: [], ...more });
@@ -231,21 +232,19 @@ test('work an older version sent back gets the landing text of today, once, and 
   assert.ok(held.includes(hold) && !held.includes('Land the work yourself'), 'a step that must not land yet is not told to land by an old send-back');
 });
 
-test('a green branch that holds a merge commit, in a repository that merges by rebase only, is made one commit by the engine: no agent is started for it', async () => {
+test('a green branch that holds a merge commit, in a repository that merges by rebase only, is made one commit by the engine as soon as it is seen, before green: no agent is started for it', async () => {
   const w = world({ turns: [push(), merge] });
   const made = [];
   w.hub.oneCommit = async n => { made.push(n); if (w.prs[n].head === 'one') return false; w.prs[n].head = 'one'; w.prs[n].checks = RUNNING; return { head: 'one' }; };
   await w.go();
-  w.prs[7].checks = checks();
-  w.event('check.finished', { conclusion: 'success' });
-  await w.go(MIN);
-  assert.deepEqual(made, [7], 'the engine made the commit, once');
+  assert.deepEqual(made, [7], 'the commit is made while the checks still run, before any green');
+  assert.equal(w.prs[7].head, 'one');
   assert.equal(w.calls.length, 1, 'no agent round for it');
-  assert.equal(w.run().state, 'waiting');
   w.prs[7].checks = checks();
   w.event('check.finished', { conclusion: 'success' });
   await w.go(5 * MIN);
-  assert.deepEqual(made, [7, 7], 'the new head is read once and holds no merge commit');
+  assert.deepEqual(made, [7, 7], 'the new head is read once after green and gets no second commit');
+  assert.equal(w.prs[7].head, 'one', 'no new head after green');
   assert.equal(w.calls.length, 2);
   assert.match(w.told(1), /Go on from step 6/);
   assert.equal(w.run().state, 'done');
@@ -272,4 +271,43 @@ test('a check that only ended cancelled, with no newer run, runs again 20 minute
   await w.go(MIN);
   assert.equal(reruns, 1, 'never a second rerun');
   assert.ok(w.calls.length >= 2, 'the second cancel starts the agent on the ticket');
+});
+
+// After the fix ticket of the landing closed with the check still red (src/landing.mjs afterRounds): the agent hears the failing log again,
+// in rounds counted apart, with a wait between them that doubles.
+const closedFix = w => {
+  w.db.upsertTicket({ id: 'F-1', source: 'linear', job: 'build', intent: 'cancelled', title: 'Fix the landing' });
+  recordHandled(w.db, { ticket: 'A-1', sid: 'build/landed' }, 'fix', { fix: 'F-1' });
+};
+
+test('a check that stays red after the fix ticket closed starts the agent again with the failing log, and the waits between the rounds double', async () => {
+  const red = push({ checks: RED });
+  const w = world({ turns: [red, red, red, red, red, red, red, red, red, red] });
+  closedFix(w);
+  await w.go();
+  assert.equal(w.calls.length, 2, 'the build starts, and the first round after the fix goes at once');
+  assert.match(w.told(1), /expected 4, got 5/, 'with the failing log');
+  await w.go(20 * MIN);
+  assert.equal(w.calls.length, 2, 'the next round waits 30 minutes');
+  await w.go(11 * MIN);
+  assert.equal(w.calls.length, 3);
+  await w.go(40 * MIN);
+  assert.equal(w.calls.length, 3, 'the wait doubled to 60 minutes');
+  await w.go(21 * MIN);
+  assert.equal(w.calls.length, 4);
+  await w.go(24 * 60 * MIN); await w.go(24 * 60 * MIN);
+  assert.equal(w.calls.length, 4, 'three rounds after the fix, then the step only holds');
+});
+
+test('a check that is red on main too starts no agent after the fix ticket closed', async () => {
+  const red = push({ checks: RED });
+  const w = world({ turns: [red, red, red, red, red, red] });
+  w.hub.failedTests = async () => [{ name: 'the sum adds' }];
+  w.db.kv('mainred:o/r', JSON.stringify({ red: true, ticket: null, sha: 'c1', flaky: [], tests: ['the sum adds'] }));
+  closedFix(w);
+  await w.go(); await w.go();
+  const sent = w.calls.length;
+  await w.go(24 * 60 * MIN); await w.go(24 * 60 * MIN);
+  assert.equal(w.calls.length, sent, 'no agent starts while main fails the same test');
+  assert.ok(sent <= 2);
 });

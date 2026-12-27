@@ -8,6 +8,9 @@
 //     mark do not count);
 //   - the drawing leaves room on the dot grid on every edge but at most one, where it may bleed off;
 //   - text in a drawing is at least 10 px on the smallest card;
+//   - no text runs past the edge of the shape it sits in, or of the picture on a side that does not bleed;
+//   - one amber mark: amber shapes and words that touch (within MARK_GAP) are one mark, and a second mark further off fails;
+//   - at most MAX_WORDS words drawn as text: every other word is a grey bar;
 //   - every card in a row is the same height;
 //   - each walkthrough step's control exists in the app (docs/design/app-controls.html);
 //   - each step that asks the user to do something moves on by itself: its until is an action the app reports
@@ -26,6 +29,8 @@ import { chromePath } from './chrome.mjs';
 export const WIDTHS = [1440, 1000, 700];
 export const MIN_TEXT_PX = 10;
 export const ROOM = 16; // clear dot grid, in picture units (one dot cell of the 640 wide benchmark), on each edge that does not bleed
+export const MAX_WORDS = 16; // words drawn as text in one picture: the most any benchmark or kept picture draws (the Chat tab and Statuses, 16)
+export const MARK_GAP = 60; // amber pieces closer than this, in picture units, are one mark: the widest gap inside a kept picture is 54
 const ROOT = new URL('..', import.meta.url);
 const read = p => readFileSync(new URL(p, ROOT), 'utf8');
 
@@ -146,6 +151,33 @@ function measure() {
       if (open && parseFloat(s.strokeWidth) > 0 && lit(stroke ? { ...stroke, a: stroke.a * parseFloat(s.strokeOpacity) } : null)) f.ring = true;
       if (fill && chroma(fill) && !kept(fill) && fill.a * op < 0.6 && fill.a * op > 0) f.ring = true;
     }
+    // Amber marks: every shape or word painted amber, with its box. Cardfaults joins boxes that touch into one mark.
+    const amber = c => c && c.a > 0.2 && chroma(c) && !kept(c) && hsl(c).h >= 12 && hsl(c).h <= 60;
+    f.amber = drawn.filter(({ el }) => {
+      const s = getComputedStyle(el), op = parseFloat(s.opacity);
+      const fill = rgba(s.fill), stroke = rgba(s.stroke);
+      return el.localName !== 'use' && (amber(fill && { ...fill, a: fill.a * op * parseFloat(s.fillOpacity) }) ||
+        (parseFloat(s.strokeWidth) > 0 && amber(stroke && { ...stroke, a: stroke.a * op * parseFloat(s.strokeOpacity) })));
+    }).map(({ el, u }) => ({ what: el.localName === 'text' ? `"${el.textContent.trim().replace(/\s+/g, ' ')}"` : el.localName, ...u }));
+    // Words: the words drawn as text; every other word is a grey bar.
+    f.words = [...svg.querySelectorAll('text')].filter(t => !hidden(t)).reduce((n, t) => n + t.textContent.trim().split(/\s+/).filter(Boolean).length, 0);
+    // Text past the edge of the shape it sits in, or of the picture on a side that does not bleed.
+    const solid = ({ el, u }) => (closed(el) || (el.localName === 'path' && rgba(getComputedStyle(el).fill)?.a > 0)) && u.x1 - u.x0 >= 12 && u.y1 - u.y0 >= 12
+      && !(u.x1 - u.x0 >= W * 0.9 && u.y1 - u.y0 >= H * 0.9);
+    const shapes = drawn.filter(solid);
+    const bleeds = { left: false, top: false, right: false, bottom: false };
+    for (const { u } of shapes) { if (u.x0 <= 0.5) bleeds.left = true; if (u.y0 <= 0.5) bleeds.top = true; if (u.x1 >= W - 0.5) bleeds.right = true; if (u.y1 >= H - 0.5) bleeds.bottom = true; }
+    f.cut = [];
+    for (const { el, u } of drawn) {
+      if (el.localName !== 'text') continue;
+      const name = el.textContent.trim().replace(/\s+/g, ' ');
+      const cy = (u.y0 + u.y1) / 2;
+      // The shape on top that holds the start of the text: the last one drawn.
+      const home = shapes.filter(o => o.u.x0 <= u.x0 + 1 && o.u.x1 >= u.x0 + 1 && o.u.y0 <= cy && o.u.y1 >= cy
+        && (el.compareDocumentPosition(o.el) & Node.DOCUMENT_POSITION_PRECEDING)).pop();
+      if (home && (u.x1 > home.u.x1 + 0.5 || u.x0 < home.u.x0 - 0.5 || u.y1 > home.u.y1 + 0.5 || u.y0 < home.u.y0 - 0.5)) f.cut.push(`"${name}" runs past the edge of the ${home.el.localName} it sits in`);
+      else if ((u.x1 > W + 0.5 && !bleeds.right) || (u.x0 < -0.5 && !bleeds.left) || (u.y1 > H + 0.5 && !bleeds.bottom) || (u.y0 < -0.5 && !bleeds.top)) f.cut.push(`"${name}" runs past the edge of the picture`);
+    }
     // Room on the dot grid: the drawing's bounds, less a background that fills the picture.
     const parts = drawn.filter(({ u }) => !(u.x1 - u.x0 >= W * 0.9 && u.y1 - u.y0 >= H * 0.9)).map(d => d.u);
     if (parts.length) {
@@ -168,6 +200,18 @@ function measure() {
   };
 }
 
+// The amber pieces of a picture joined into marks: pieces within MARK_GAP of one another are one mark. Each mark is the list of what it holds.
+export function amberMarks(pieces) {
+  const marks = [];
+  for (const p of pieces) {
+    const near = marks.filter(m => m.some(q => Math.max(p.x0 - q.x1, q.x0 - p.x1, p.y0 - q.y1, q.y0 - p.y1) <= MARK_GAP));
+    const joined = [p, ...near.flat()];
+    for (const m of near) marks.splice(marks.indexOf(m), 1);
+    marks.push(joined);
+  }
+  return marks.map(m => m.map(p => p.what));
+}
+
 // The faults of one card's facts at one width, as sentences.
 export function cardFaults(f, width) {
   const at = `at ${width} px`, faults = [];
@@ -176,6 +220,10 @@ export function cardFaults(f, width) {
   if (f.ring) faults.push('the picture has an outline, ring or lit box round its focus: draw the focus in the accent colour instead');
   if (f.accents > 1) faults.push(`the picture uses ${f.accents} accent colours: keep one (amber), with the app's greys and status colours`);
   if (f.textPx != null && f.textPx < MIN_TEXT_PX) faults.push(`text in the picture is ${f.textPx} px ${at}: it needs at least ${MIN_TEXT_PX} px on the smallest card`);
+  for (const c of f.cut ?? []) faults.push(`${c}: keep the text inside it, or shorten it`);
+  const marks = amberMarks(f.amber ?? []);
+  if (marks.length > 1) faults.push(`the picture has ${marks.length} amber marks (${marks.map(m => m.join(' and ')).join('; ')}): amber marks the one thing the note is about`);
+  if (f.words > MAX_WORDS) faults.push(`the picture draws ${f.words} words as text: keep ${MAX_WORDS} at most, the real section headings and the few words the note is about, every other word a grey bar`);
   if (f.room) {
     const edges = Object.entries(f.room), bled = edges.filter(([, v]) => v <= 0.5).map(([e]) => e);
     if (bled.length > 1) faults.push(`the drawing bleeds off ${bled.length} edges (${bled.join(', ')}): it may bleed off one edge only`);

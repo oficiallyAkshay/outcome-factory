@@ -1,0 +1,1 @@
+A live check is one yes or no question: a live part that asks for a step to do goes back to its build once with the rule to do the step in the run and name `needs` when it must run on the engine machine, a live check that declares `noEvent` with its "not yet" goes back with what was seen, and an owner instruction ends a look or a live check hold at once.

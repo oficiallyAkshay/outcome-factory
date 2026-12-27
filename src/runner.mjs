@@ -18,7 +18,7 @@ import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED } from './landing.mjs';
+import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -773,7 +773,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     if (e?.landing || e?.sendBack) {
       const to = landerOf(runbook, step)?.id;
       if (!to && e.landing) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
-      const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, rewrites: !!e.rewrites });
+      const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, after: !!e.after, rewrites: !!e.rewrites });
       if (r) return r;
     }
     return failStep(db, run, sid, e, rules.classes);
@@ -1117,20 +1117,20 @@ function failStep(db, run, sid, e, classes) {
 // push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs stayHere): the job service there refuses
 // every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
 // instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, rewrites = false }) {
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, after = false, rewrites = false }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
   // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own. The rounds of the landing
   // are counted by themselves, so what a run spent under an older runbook never holds it back; a round for checks that only still run
   // is not counted.
-  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => (landing ? x.body?.landing && !x.body.free : !x.body?.landing && !x.body?.conflict));
-  const max = step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => (landing ? x.body?.landing && !x.body.free && !!x.body.after === after : !x.body?.landing && !x.body?.conflict));
+  const max = after ? AFTER_ROUNDS : step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
   if (target < 0 || (owner ? db.entrySeq(owner) : !free && (same >= max || since.length >= max * 3))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(after ? { after } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
     if (!scope) { const l = keptLook(db, run, runbook, id => db.step(run, `${runbook.id}/${id}`)?.output); if (l) keepLook(db, run, l.step, { lookAfter: l }); }
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
     if (rewrites) stayHere(db, run, REWRITE_WHY);
@@ -1358,7 +1358,7 @@ export function cancelRun(db, id, { cause = null, person = false } = {}) {
 }
 
 // The engine's key for a repository an agent names: the key itself, or the repository's GitHub name (owner/name or name) or its
-// folder name, so an agent that writes "outcome-factory-web" for the key "outcome-factory-app" still moves the ticket (2026-12-12).
+// folder name, so an agent that writes a repository GitHub name for the key "outcome-factory-app" still moves the ticket (2026-12-12).
 export function repoKey(name, known, info = null) {
   const want = String(name ?? '').trim().toLowerCase().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
   if (!want) return null;

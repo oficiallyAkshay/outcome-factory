@@ -3,7 +3,7 @@
 //   node cell/mac.mjs install|status|back|uninstall|update --root <folder> [--slots n] [--port p] [--host <address>] [--config <file>]
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
-// service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
+// old service stepped aside: it frees the port and finishes its own jobs, and a hold file keeps the new one down until the version is in place. No secret is written to disk.
 //   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps
 //   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
 //   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
@@ -137,7 +137,8 @@ export function createMac({
 		return { name, fresh: true };
 	}
 
-	// Stops the service taking jobs and waits for the running ones. It then stays down until the hold is gone.
+	// Makes the service step aside: it frees the port and finishes its running jobs on its own, so the update never waits for them.
+	// The new service stays down until the hold is gone.
 	async function withDrained(c, work) {
 		stateFolder(p.state);
 		const held = Number(readJson(p.hold));
@@ -145,9 +146,9 @@ export function createMac({
 		writeState(p.hold, `${pid}\n`);
 		try {
 			if (serving() && !serving().drained) {
-				if (!idle()) log('jobs are running: waiting for them to end');
-				await launch('kill', 'SIGTERM', target(c));
-				if (!await until(drainMs, () => !serving() || serving().drained)) throw new Error('the service is not idle: nothing was changed');
+				if (!idle()) log('jobs are running: they finish on the old version while the new one takes new jobs');
+				await launch('kill', 'SIGUSR2', target(c));
+				if (!await until(drainMs, () => !serving() || serving().drained)) throw new Error('the service did not step aside: nothing was changed');
 			}
 			return await work();
 		} finally { fs.rmSync(p.hold, { force: true }); }
@@ -296,7 +297,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
 		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
-		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
 		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), ...(c.keyItems && { CELL_KEY_ITEMS: JSON.stringify(c.keyItems) }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
@@ -327,11 +328,27 @@ export async function serve({ root, version = SOURCE, spawn = nodeSpawn, signals
 	if (held()) return waitOut();
 	const env = await serviceEnv({ root: p.root, version, ...rest });
 	mark(false);
-	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit' });
+	// Its own process group: when this process ends at a change of version, launchd leaves the receiver to finish its jobs.
+	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit', detached: true });
 	const forward = () => child.kill('SIGTERM');
-	signals.on('SIGTERM', forward);
-	signals.on('SIGINT', forward);
-	const code = await new Promise(resolve => { child.on('error', () => resolve(1)); child.on('exit', c => resolve(c ?? 1)); });
+	let look;
+	const sock = path.join(p.state, 'retiring', `${child.pid}.sock`);
+	const code = await new Promise(resolve => {
+		// A change of version: the receiver steps aside, and this process ends once its own socket shows the port is free.
+		const step = () => {
+			child.kill('SIGUSR2');
+			signals.off('SIGTERM', forward);
+			look = setInterval(() => { if (fs.existsSync(sock)) resolve(0); }, pollMs);
+			setTimeout(() => resolve(0), 10_000).unref();
+		};
+		signals.on('SIGTERM', forward);
+		signals.on('SIGINT', forward);
+		signals.on('SIGUSR2', step);
+		child.on('error', () => resolve(1));
+		child.on('exit', c => resolve(c ?? 1));
+	});
+	clearInterval(look);
+	signals.removeAllListeners?.('SIGUSR2');
 	signals.off('SIGTERM', forward);
 	signals.off('SIGINT', forward);
 	return held() ? waitOut() : code;

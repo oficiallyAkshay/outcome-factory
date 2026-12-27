@@ -4,7 +4,7 @@
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
 import { holdNoHost } from './no-host.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
-import { reopenAgain, faultReturns } from './fault-watch.mjs';
+import { reopenAgain, faultReturns, landingFixReturns } from './fault-watch.mjs';
 import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
@@ -18,9 +18,11 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { GOES, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
+import { mayHost, OTHER } from './may-host.mjs';
+import { kindNeeds } from './job-kinds.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, BOUND } from '../adapters/agent/remote.mjs';
 import { cellGone, leaveFar, isAway, staysHere, burstCells } from '../adapters/agent/cells.mjs';
@@ -37,6 +39,7 @@ import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
+import { fromOwner } from './inputs.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -959,7 +962,7 @@ export function createController(db0, cfg) {
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, and the timed look (mainLooks).
-  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, ...more });
+  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, log, ...more });
   // A look at a repository's main the events never told about: once for each repository at start.
   const looked = new Set();
   const look = async (hub, first = false) => { try { return await lookMain(mainCtx(hub, { first })); } catch (e) { log(`main of ${hub?.slug}: ${e.message ?? e}`); return null; } };
@@ -1030,7 +1033,7 @@ export function createController(db0, cfg) {
     try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(readyHold(db, t)?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     await gap('proofs');
-    // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
+    // Each proof line of a watched outcome is marked again: a lock that opened or an until date that passed shows with no check (src/proof-watch.mjs).
     try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
@@ -1263,9 +1266,15 @@ export function createController(db0, cfg) {
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // A fault fix the engine ended unconfirmed opens again when the same fault comes again on a version that holds it (src/fault-watch.mjs).
     try { await faultReturns(db, adapters); } catch (e) { log(`fault returns not read: ${e.message ?? e}`); }
+    try { await landingFixReturns(db, adapters); } catch (e) { log(`landing fixes not read: ${e.message ?? e}`); }
     try { reopenAgain(db, adapters.tracker); } catch (e) { log(`fault fixes not reopened: ${e.message ?? e}`); }
     // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
     try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }
+    // A run only this machine can host that the heat cap holds: one log line when the wait starts (src/router.mjs markHeatWait).
+    try {
+      const tot = layoutOf(lanes, slots, pools).total, far = adapters.agent?.remoteSlots ?? null;
+      markHeatWait(db, heated(layoutOf(lanes, slots, pools)), { seat: () => seats(db, { remote: far, total: tot, held: farWas, caps: caps() }), remote: far, log });
+    } catch (e) { log(`heat waits not marked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
@@ -1438,6 +1447,12 @@ export function createController(db0, cfg) {
   // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
   // holds a check back (live, 2026-12-20: an every-6-hours look waited hours while the cap held the factory at 1 and a build held it).
+  // May the live check go to the other machine now: its sheet reports each need of a proof check and of the check itself, and a remote slot is free.
+  function liveFar(d) {
+    const far = adapters.agent?.remoteSlots ?? null;
+    if (!far || !mayHost(db, OTHER, { id: d.live.run, ticket: d.outcome, needs: [...kindNeeds(PROOF_JOB), ...(d.live.needs ?? [])] }, { remote: far }).ok) return false;
+    return seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps() }).hold('remote') === 'remote';
+  }
   function startProofChecks(busy) {
     if (!runbooks[PROOF_JOB]) return 0;
     const most = Math.max(1, sideJobs - 1);
@@ -1457,7 +1472,9 @@ export function createController(db0, cfg) {
       if (lane != null && cap === 0 && d.live) { db.kv(`${HELD_ON}${d.outcome}`, 'its work stream has no slot'); continue; }
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
-      if (!d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
+      // A live check with no free place here goes to the other machine when its sheet reports what the check declares it needs.
+      const away = !d.manual && !!d.live && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0) && liveFar(d);
+      if (!away && !d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
         db.kv(`${HELD_ON}${d.outcome}`, beside >= most ? `${beside} proof checks run now, the most at once (the setting sideJobs is ${sideJobs})` : `${sideJobs} of ${sideJobs} side jobs run now (the setting sideJobs)`);
         continue;
       }
@@ -1466,12 +1483,13 @@ export function createController(db0, cfg) {
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
+        if (away) { db.kv(`${PLACE}${runId}`, 'remote'); db.kv(`${GOES}${runId}`, db.now()); }
         checkStarted(db, d.outcome, runId, { quiet });
         proofWaited(db, d, runId, heldOn);
         return true;
       });
       if (!began) continue;
-      beside++;
+      if (!away) beside++;
       log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }
@@ -1607,6 +1625,8 @@ export function createController(db0, cfg) {
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     if (liveAnswered(db, held)) return true;
     const u = held.output?.until;
+    // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
+    if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }

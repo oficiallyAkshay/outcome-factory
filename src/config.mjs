@@ -135,8 +135,9 @@ export function loadConfig(file, { job = false } = {}) {
     companions: cfg.companions ?? {},
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
+    chatPlant: cfg.chatPlant ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
-    cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {},
+    cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
     policy: resolvePolicy(cfg.limits),
     apiLimits: apiLimits(cfg.api),
@@ -377,7 +378,7 @@ export function droppedRepos(before, after, open = {}) {
 // A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep
 // and the pull cadence agree with the running jobs until a restart. (The runbooks folder name is a boot key too, but
 // the runbook files in it are live, so it is not pinned.)
-const BOOT_FIELDS = ['adapters', 'webhooks', 'cors', 'proxy', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+const BOOT_FIELDS = ['adapters', 'webhooks', 'limiter', 'cors', 'proxy', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];

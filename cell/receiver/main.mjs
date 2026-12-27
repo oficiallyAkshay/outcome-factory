@@ -3,6 +3,7 @@
 // A cell has no private name: the repositories, the token and the keys' names are all variables.
 //   CELL_TOKEN  CELL_LOGIN_ITEMS, CELL_CLAUDE_TOKENS or CELL_ACCOUNT_EXPORT  CELL_REPOS  CELL_KEYS  CELL_REPO_KEYS  CELL_SPILLPROOF_LIST_COMMAND  CELL_SPILLPROOF_HASHES
 //   CELL_GH_READ_APPS (optional, gh-lend.mjs)
+//   CELL_START_CHECK  CELL_MACHINE (optional: a command that must pass before each job, and the name its records give the machine)
 //   CELL_SLOTS  CELL_CALL_SLOTS  CELL_SCRATCH  CELL_HOST  PORT  CELL_LOGIN_POOL  CELL_POOLSHARK_REPO  CELL_SPILLPROOF_REPO (the image sets both)
 import fs from 'node:fs';
 import path from 'node:path';
@@ -17,7 +18,9 @@ import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
-import { exec, repoList, stateFolder, writeState } from './lib.mjs';
+import os from 'node:os';
+import { startCheck } from '../../src/start-check.mjs';
+import { exec, retiring, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
@@ -79,7 +82,7 @@ async function main(env = process.env) {
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
 	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, env: jobEnv(env) });
-	await checkouts.sweep();
+	if (!retiring(path.join(stateDir, 'retiring')).length) await checkouts.sweep();
 
 	const provider = keyProvider(env);
 	let toolsOk = false; // a passing tool check is kept for the life of the process; the disk and the keys are read each time
@@ -89,9 +92,15 @@ async function main(env = process.env) {
 		const noLogin = !login.ok ? [`the Claude login failed: ${login.why}`] : machine ? (onPath('cswap', env) ? [] : ['no account switcher (cswap)']) : login.accounts ? [] : loginFailures({ env });
 		return [...(poolshark.failed ?? []), ...(spillproof.failed ?? []), ...failed, ...noLogin, ...diskFailures({ dir: scratch, minMb: tools.minFreeDiskMb })];
 	};
+	// The optional start check (CELL_START_CHECK, docs/reference/start-check.md): asked at each job start, never by /health, so a failing
+	// check refuses jobs and does not get the cell replaced. A pass is kept for 10 minutes.
+	const jobPreflight = async () => {
+		const started = await startCheck({ command: env.CELL_START_CHECK, machine: env.CELL_MACHINE || os.hostname(), version: spillproof.version ?? null, file: path.join(stateDir, 'start-checks.jsonl') });
+		return started.ok ? preflight() : [started.reason];
+	};
 	const health = async () => [...await preflight(), ...await keyFailures({ provider, required: config.keys })];
 
-	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight, sheet: () => sheet({ config, env }), secrets: login.secrets, lender, log });
+	const service = createService({ config, token: env.CELL_TOKEN, checkouts, keys: provider, env, cellVersion: cellVersion(), poolshark: poolshark.version, spillproof: spillproof.version, health, preflight: jobPreflight, sheet: () => sheet({ config, env }), secrets: login.secrets, lender, log });
 	const port = Number(env.PORT ?? 8000);
 	await new Promise((resolve, reject) => service.server.once('error', reject).listen(port, env.CELL_HOST || undefined, resolve));
 	log(`job service listening on ${port}${poolshark.version ? `, Pool Shark ${poolshark.version}` : ''}${spillproof.version ? `, Spillproof ${spillproof.version}` : ''}`);
@@ -99,6 +108,8 @@ async function main(env = process.env) {
 	await new Promise(resolve => {
 		let signals = 0;
 		const stop = () => { if (signals++) service.stopAll(); else service.drain().then(resolve); };
+		// A change of version: this receiver steps aside and goes on with its own jobs, and a new one takes the port.
+		process.on('SIGUSR2', () => { service.retire().then(resolve); });
 		process.on('SIGTERM', stop);
 		process.on('SIGINT', stop);
 	});

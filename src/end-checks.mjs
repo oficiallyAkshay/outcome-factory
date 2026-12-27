@@ -17,7 +17,7 @@ import { findingsOf, pickGated, pickRequired, declaresNoFindings, cutFindings, m
 import { giveInstructions, pickedBefore } from './questions.mjs';
 import { keepDocument, textOf, inRunFolder } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { liveParts } from './live-check.mjs';
+import { liveParts, liveDoes, DOES_BACK } from './live-check.mjs';
 import { keyless } from './stage.mjs';
 import { seenAsk, seenFaults, hasMock, SEEN_BACK, SEEN_LAST, SEEN_TRIES, SEEN_ERROR } from './seen-build.mjs';
 import { askBuildFindings, gateFailed, GATE_BACK, GATE_AGREE, NEEDS_BACK, FINDINGS_BACK, questionFaults, QUESTION_BACK, rankFaults, RANK_BACK, needsOwner, undoneEntries, skipAnswer, skippedParts, answerMarks, recordSkips, UNDONE_BACK, sameLine, reviewed, buildFiles, recordMissing, missingPart, missingFinding, unaccountedLines, ACCOUNT_BACK } from './build-findings.mjs';
@@ -25,6 +25,7 @@ import { LOOK_BACK, timeOnly } from './look-again.mjs';
 import { landsLater, onlyLands } from './landing.mjs';
 import { isFaultFix, testAnswer } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
+import { isAudit, auditFaults } from './audit-shape.mjs';
 import { planKey, roundOf, receiptText } from './filing-door.mjs';
 import { owesFiling, unservedLines } from './filing-check.mjs';
 
@@ -184,6 +185,11 @@ async function seenRead(c) {
   c.seen = { ask, lacks, gave };
   return GO;
 }
+// A live part that asks for a step to do is no live check: it goes back once to do the step in this run, then the run ends blocked.
+const liveDoing = c => {
+  const parts = doneAgent(c) ? liveDoes(c.out) : [];
+  return parts.length ? back(`live-does:${c.at}`, DOES_BACK(parts), { otherwise: fatal(`blocked: the result hands over a step to do as a live check: ${parts.join('; ').slice(0, 300)}`) }) : GO;
+};
 // Pictures handed over as a live check are taken on the engine machine after the merge (src/live-check.mjs).
 const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !liveParts(c.out).length;
 
@@ -191,11 +197,21 @@ const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !l
 // machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
 // ends as an engine fault (src/diagnose.mjs), never a question. Each send-back has its own key: a text change or any other
 // send-back in between never uses one up.
+const HAND_OVER = { images: 'Does each screen the change touches show the change, in a screenshot taken from the live app?', mock: 'Does each screen the change touches match the approved mock?' };
+function handOver(c) {
+  const left = Array.isArray(c.out.leftOut) ? c.out.leftOut : [];
+  for (const l of c.seen.lacks) left.push({ part: HAND_OVER[l] ?? HAND_OVER.images, state: 'live' });
+  c.out.leftOut = left;
+  note(c, `seen-handed:${c.at}`, 'The build gave no pictures after every send-back: the screens are checked on the engine machine after the merge.');
+  return GO;
+}
 const seenKeys = c => c.db.entries(c.ticket.id, 'instruction').filter(x => x.key === `seen-build:${c.at}` || x.key.startsWith(`seen-build:${c.at}:`));
 function seenBuild(c) {
   if (!seenLacks(c)) return GO;
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
-  if (n >= SEEN_TRIES) return fail(error);
+  // Every send-back is used: the screens are handed over as a live check, taken on the engine machine after the merge, so the
+  // run goes on to its merge and neither ends as a fault nor asks the owner.
+  if (n >= SEEN_TRIES) return handOver(c);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
     { extra: last ? { session: '' } : undefined, otherwise: error });
 }
@@ -506,6 +522,19 @@ function pickedOnce(c) {
   return GO;
 }
 
+// A done audit lists each part its text names with what was run or what this machine lacks, and names the copy of its skill it read
+// (src/audit-shape.mjs, auditFaults). One without goes back once, a second fails the step. A part only another machine can run ends
+// the step blocked with that need, so a machine that has it runs the audit.
+const AUDIT_WHOLE_BACK = faults => `An audit does not end done on part of its work. Your result lacks: ${faults.join('; ')}. Run each part, or give why this machine cannot, and send the whole RESULT line again.`;
+const AUDIT_NEEDS_BACK = needs => `These parts need a machine this one lacks: ${needs.join('; ')}. Send the RESULT line again with "status": "blocked" and "needs" naming what is lacking, so a machine that has it runs the audit.`;
+async function auditWhole(c) {
+  if (!doneAgent(c) || !isAudit(nowTicket(c), c.db.tickets?.(), c.runbook.id)) return GO;
+  const { faults, needs } = auditFaults(c.out);
+  if (faults.length) return back(`audit-whole:${c.at}`, AUDIT_WHOLE_BACK(faults), { otherwise: fatal(`the audit result lacks: ${faults.join('; ')}`, { shape: true }) });
+  if (needs.length) return back(`audit-needs:${c.at}`, AUDIT_NEEDS_BACK(needs), { otherwise: fatal(`the audit left parts for a machine that has them: ${needs.join('; ')}`, { shape: true }) });
+  return GO;
+}
+
 // An audit result carries ranked findings and each dropped finding with its reason (src/build-findings.mjs, rankFaults). One that
 // lacks them goes back once, a second one fails the step; the ranks and the dropped list are stored on the ticket.
 async function auditRanked(c) {
@@ -580,9 +609,9 @@ async function buildFindings(c) {
   return GO;
 }
 
-export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
+export const END_CHECKS = [news, proof, notMerged, noChangeCommits, noPictureFiles, noRunFolderFiles, faultTest, liveDoing, seenRead, seenBuild, readFindings, cutFinding, noChange, heldList,
   gateFailBack, gateAgree, gateOwner, requiredAsk, requiredEnd, gateNoFindings, noFindingsNote, undoneBack, undoneKeep,
-  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
+  filePlan, filingOwed, capOut, noPickFindings, pickedOnce, auditWhole, auditRanked, questionShape, pickPictures, askPick, findingsBack, buildFindings];
 
 // Walk the list in order. The answer: { again } (a send-back was made: the agent runs again), { fail: error }, { end: result },
 // or { done } with the step's output in c.out.

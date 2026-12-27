@@ -24,7 +24,7 @@
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
-import { ticketOf } from '../adapters/github.mjs';
+import { ticketOf, isCulpritRun } from '../adapters/github.mjs';
 import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
 
@@ -75,8 +75,8 @@ async function closeRepair(ctx, s, res, why, { builtStays }) {
   }
   // A listed close: nothing left to do, because main passes again. The write posts its comment first, once; a tracker with no status write gets the comment alone.
   if (ctx.tracker?.moveTo) {
-    try { await writeStatus({ db, tracker: ctx.tracker, id: t.id, status: 'Canceled', cause: 'nothing left', text: why, ref: res.sha, current: await ctx.tracker.read?.(t.id) }); } catch {}
-  } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch {} }
+    try { await writeStatus({ db, tracker: ctx.tracker, id: t.id, status: 'Canceled', cause: 'nothing left', text: why, ref: res.sha, current: await ctx.tracker.read?.(t.id) }); } catch (e) { faulted(ctx, `close ${t.id}`)(e); }
+  } else { try { await ctx.tracker?.comment?.(t.id, why, `mainred:close:${t.id}:${res.sha}`); } catch (e) { faulted(ctx, `comment on ${t.id}`)(e); } }
   db.kv(`${STOP_WHY}${t.id}`, JSON.stringify({ cause: 'nothing left', text: why }));
   db.upsertTicket({ id: t.id, source: t.source, intent: 'cancelled' });
 }
@@ -92,6 +92,9 @@ function mainPassed({ db, hub, now = Date.now }) {
   for (const r of db.openRuns()) if (db.meta(waitKey(r.id)) === String(hub.slug).toLowerCase()) db.addEvent({ key: `engine:${MAIN_PASSED}:${r.id}:${now()}`, source: 'engine', type: MAIN_PASSED, ticket: r.ticket, payload: { repo: hub.slug } }, { handled: true });
 }
 
+// A fault of the answer or close path is logged, never swallowed; the read gives nothing and the caller goes on.
+const faulted = (ctx, what) => e => { (ctx.log ?? (() => {}))(`main of ${ctx.hub?.slug}: could not ${what}: ${e?.message ?? e}`); return false; };
+
 // ctx: { db, hub, tracker, repoKey, into: cfg.filing.alarms, prefix, now }
 export async function readMain(ctx, ev) {
   const { db, hub } = ctx, p = ev?.payload ?? {};
@@ -100,9 +103,9 @@ export async function readMain(ctx, ev) {
   // The newest finished result on the branch, whether or not newer commits are waiting. An event of any other commit changes nothing:
   // a run of an older commit than that result is no news, and a newer commit's own event reads it.
   // A finished run of the culprit workflow reads no main: it brings the answer for the failed commit the record holds.
-  if (p.name === 'culprit') {
+  if (isCulpritRun(p)) {
     const s = load(db, hub.slug);
-    if (await clearIfNoRepeat(ctx, s).catch(() => false) || await writeAnswer(ctx, s).catch(() => false)) save(db, hub.slug, s);
+    if (await clearIfNoRepeat(ctx, s).catch(faulted(ctx, 'clear on did not repeat')) || await writeAnswer(ctx, s).catch(faulted(ctx, 'write the answer'))) save(db, hub.slug, s);
     return;
   }
   const s = load(db, hub.slug), now = (ctx.now ?? Date.now)();
@@ -161,7 +164,6 @@ function openRepair(db, s, repoKey) {
 
 // The tip of a repository's main the engine saw last; null when it never looked (or there is no database).
 const tipKey = slug => `mainred:tip:${String(slug).toLowerCase()}`;
-export const mainTip = (db, slug) => db?.kv?.(tipKey(slug)) ?? null;
 // Keeps the tip of a repository's main the engine's look saw. True when it moved since the last one.
 export function noteMain(db, slug, tip) {
   const key = tipKey(slug), was = db.kv(key);
@@ -211,7 +213,7 @@ export async function lookMain(ctx) {
     const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
     s.tests = seen.tests;
     await fileRepair(ctx, s, { sha: res.sha, url: res.url, tests: seen.tests, log: seen.log, lead: 'The required check was already failing on main when the engine first looked.' });
-  } else if (!(await clearIfNoRepeat(ctx, s).catch(() => false))) await writeAnswer(ctx, s).catch(() => false); // a look also brings an answer no event told about
+  } else if (!(await clearIfNoRepeat(ctx, s).catch(faulted(ctx, 'clear on did not repeat')))) await writeAnswer(ctx, s).catch(faulted(ctx, 'write the answer')); // a look also brings an answer no event told about
   save(db, hub.slug, s);
   return s.ticket;
 }
@@ -235,7 +237,7 @@ async function clearRed(ctx, s, res) {
 // The repair as today, then the culprit answer when one is there. A read that fails adds nothing and never stops the filing.
 async function fileRepair(ctx, s, info) {
   await fileRepairText(ctx, s, info);
-  if (info.sha === s.sha) await writeAnswer(ctx, s).catch(() => false);
+  if (info.sha === s.sha) await writeAnswer(ctx, s).catch(faulted(ctx, 'write the answer'));
 }
 
 async function fileRepairText(ctx, s, info) {
@@ -288,7 +290,7 @@ async function clearIfNoRepeat(ctx, s) {
   s.red = false; s.since = null; s.sha = null; s.rerun = null; s.last = null; s.tests = [];
   if (often.length) {
     const links = s.flaky.filter(f => often.includes(f.test)).map(f => `- ${f.test}: ${f.url}`);
-    await fileRepair(ctx, s, { sha, url: a.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` }).catch(() => {});
+    await fileRepair(ctx, s, { sha, url: a.url, tests: often, log: '', lead: `These tests failed on main and passed on a rerun ${FLAKY.count} times in ${FLAKY.days} days:\n${links.join('\n')}` }).catch(faulted(ctx, 'file the flaky repair'));
     s.flaky = s.flaky.filter(f => !often.includes(f.test));
   }
   await closeRepair(ctx, s, { sha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });

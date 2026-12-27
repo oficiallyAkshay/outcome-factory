@@ -29,7 +29,7 @@ function setup(...turns) {
   const go = () => runJob(db, { run: 'A#1', runbook: RUNBOOK, ticket: db.ticket('A'), adapters: { agent, tracker: local({ db }) }, code: {} });
   return { db, go, heard };
 }
-const done = (...findings) => ({ status: 'done', result: 'found', findings });
+const done = (...findings) => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found', findings });
 const nameOf = (q, hash) => q.attachments.find(a => a.hash === hash)?.name;
 
 test('a visible finding carries two labeled pictures, Before and After, on its choice and its pick', async () => {
@@ -67,7 +67,7 @@ test('an open pick question asked before the pairs goes back to its agent once a
   // The question as the engine asked it before: one picture on the visible finding, held by the waiting audit step.
   const old = pickQuestion([seenOne({ image: 'a'.repeat(64) }), codeOne]);
   const round = ask(db, 'A', old);
-  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
+  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
   db.moveRun('A#1', ['running'], 'waiting', { keepStage: true });
   assert.equal(reaskForPairs(db), 1);
   assert.equal(db.openQuestion('A'), null, 'the old question is closed');
@@ -85,7 +85,7 @@ test('an open pick question asked before the pairs goes back to its agent once a
 test('the re-asked agent that gives nothing back still has its findings asked', async () => {
   const { db, go } = setup(done());
   const round = ask(db, 'A', pickQuestion([seenOne({ image: 'a'.repeat(64) })]));
-  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
+  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
   db.moveRun('A#1', ['running'], 'waiting', { keepStage: true });
   reaskForPairs(db);
   db.moveRun('A#1', ['waiting'], 'running', { keepStage: true });

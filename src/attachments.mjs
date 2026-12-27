@@ -6,7 +6,7 @@ import { tracked } from './stage.mjs';
 import { httpError } from './http-error.mjs';
 import { safeName } from './attachment-files.mjs';
 
-export { FOLDER, kindOf, safeName, attachmentsOf, agentFiles } from './attachment-files.mjs';
+export { safeName, attachmentsOf, agentFiles } from './attachment-files.mjs';
 export const MAX_BYTES = 20 * 1024 * 1024; // one file
 
 // Keep one file on a ticket. A tracker that refuses it fails the call (502) and nothing is kept, so a retry starts clean.

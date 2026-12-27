@@ -121,18 +121,20 @@ test('ci-gate: the gate has no browser lane; the browser scene tests were remove
   assert.equal(existsSync(new URL('./site-scenes-browser.test.mjs', import.meta.url)), false);
 });
 
-test('ci-gate: Spillproof runs as one step of the pack job, pinned to a full commit id, with no input and no job of its own', () => {
-  const step = block(gate, 'pack').match(/uses: oficiallyAkshay\/spillproof@([0-9a-f]{40})\b.*\n(\s+with:.*)?/);
-  assert.ok(step, 'the pack job has no pinned Spillproof step');
+test('ci-gate: Spillproof runs once, as the spillproof step of the repo-checks job, pinned to a full commit id, with no input and no job of its own', () => {
+  const checks = readFileSync(dir + 'repo-checks.yml', 'utf8');
+  const step = checks.match(/- name: spillproof\n(?:\s+if:.*\n)?\s+uses: oficiallyAkshay\/spillproof@([0-9a-f]{40})\b.*\n(\s+with:.*)?/);
+  assert.ok(step, 'repo-checks has no pinned spillproof step');
   assert.equal(step[2], undefined, 'the action takes no private list, hash or settings file');
-  assert.equal(gate.match(/spillproof@/g).length, 1);
-  assert.match(block(gate, 'pack'), /actions\/checkout@v4\s*\n\s+with: \{ fetch-depth: 0 \}/, 'a shallow checkout makes Spillproof screen the whole tree');
-  assert.ok(!jobsOf(gate).some((j) => /spill/i.test(j)), 'no job of its own');
-  assert.doesNotMatch(gate, /secrets\./, 'no secret, so no private word list in CI');
-  assert.doesNotMatch(gate, /LEAK_WORDS/);
+  assert.equal(checks.match(/spillproof@/g).length, 1);
+  assert.doesNotMatch(gate, /spillproof@/, 'a tool runs once on a pull request: gate.yml no longer runs it');
+  assert.match(checks, /actions\/checkout@[0-9a-f]{40}.*\n\s+with: \{ fetch-depth: 0,/, 'a shallow checkout makes Spillproof screen the whole tree');
+  assert.ok(!jobsOf(checks).some((j) => /spill/i.test(j)), 'no job of its own');
+  assert.doesNotMatch(checks, /secrets\./, 'no secret, so no private word list in CI');
+  assert.doesNotMatch(checks, /LEAK_WORDS/);
 });
 
-test('ci-gate: a pull request starts its macOS legs only after the Linux legs passed; a push to main starts both together', () => {
+test('ci-gate: a pull request starts its macOS shards only after the Linux legs passed, and its one leg of changed test files with them; a push to main starts both together', () => {
   const mac = block(gate, 'test-mac');
   assert.match(mac, /needs: \[scope, test\]/, 'macOS waits for the Linux job');
   assert.match(mac, /if: needs\.test\.result == 'success'/, 'a failed or skipped Linux job leaves macOS unstarted');
@@ -143,7 +145,8 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   const pr = stages('pull_request', true), tests = stages('pull_request', false, ['tests/a.test.mjs']);
   assert.deepEqual(names(pr.first), LINUX);
   assert.deepEqual(names(pr.after), ['macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(tests.after), ['macos-latest 24 1/1']);
+  assert.deepEqual(names(tests.first), [...LINUX, 'macos-latest 24 1/1']);
+  assert.deepEqual(tests.after, []);
   assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
   const push = stages('push', false);
   assert.deepEqual(names(push.first), LINUX);
@@ -161,7 +164,7 @@ test('ci-gate: an older main commit skips its tests and the gate reads that as p
   assert.doesNotMatch(n, /cancel/i);
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
-  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note\]/);
+  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note, cell-version\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
 });
 

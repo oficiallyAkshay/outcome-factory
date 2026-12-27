@@ -59,6 +59,8 @@ RUN git config --system credential.https://github.com.helper '!gh auth git-crede
 WORKDIR /app
 COPY cell/VERSION cell/tools.json ./cell/
 COPY cell/receiver ./cell/receiver
+# The one file of the engine the receiver reads (the start check). tests/cell-image-files.test.mjs fails when the receiver reads a file no line here copies.
+COPY src/start-check.mjs ./src/start-check.mjs
 RUN mkdir -p /scratch /var/lib/poolshark && chown node:node /scratch /var/lib/poolshark && ln -s /opt/rustup /home/node/.rustup
 ENV CELL_VERSION=${CELL_VERSION} CELL_POOLSHARK_REPO=${POOLSHARK_REPO} CELL_SPILLPROOF_REPO=${SPILLPROOF_REPO} DISABLE_AUTOUPDATER=1 POOLSHARK_STATE_DIR=/var/lib/poolshark
 USER node

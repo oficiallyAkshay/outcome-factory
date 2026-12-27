@@ -108,10 +108,11 @@ export async function runTests(files) {
   removeStaleRoots();
   const before = entriesOf(tmpdir());
   const temp = mkdtempSync(join(tmpdir(), `${ROOT_PREFIX}${process.pid}-`));
-  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, OF_RUN_TMP_ROOT: join(temp, 'runs'), // run-tmp.mjs would otherwise use /tmp/of-<uid>, outside the run's root
+  const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp,
      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
   const children = new Set();
+  let started = 0;
   // Each node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
   const endOne = (c, signal) => {
     if (!c?.pid) return;
@@ -125,8 +126,10 @@ export async function runTests(files) {
   };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, stop);
   // quiet: the process's output is held and written whole when it ends, so processes that run at once do not interleave their lines.
+  // Each process has its own root for run folders (run-tmp.mjs would otherwise use /tmp/of-<uid>): an engine a test starts sweeps the
+  // folders of runs it does not know, and with one root for all it took the open run of a test in the process beside it.
   const node = (args, more = {}, quiet = false) => new Promise(done => {
-    const c = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: { ...env, ...more }, detached: process.platform !== 'win32' });
+    const c = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: { ...env, OF_RUN_TMP_ROOT: join(temp, `r${++started}`), ...more }, detached: process.platform !== 'win32' });
     children.add(c);
     const out = [];
     if (quiet) for (const s of [c.stdout, c.stderr]) s.on('data', d => out.push(d));
@@ -135,14 +138,17 @@ export async function runTests(files) {
   // The shared files in several processes at once. The files wait far more than they compute (a poll, a timer, a child), so one process
   // used one core of a runner while the others sat idle: on macOS the whole suite took 17 minutes in one process. The files go in chunks
   // that a few processes take in turn; a process loads its chunk's files one after another, as the one process did.
+  // Each process has its own temp folder, with its own root for run folders: some names in it are fixed (a run's folder is named by its run id,
+  // the stop self-test's by nothing), so with one folder a test removed the files of a test in the process beside it (2026-12-27).
   const sharedRun = async (list, procs) => {
     if (procs <= 1 || list.length < 2) return node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(list) });
     const chunks = chunksOf(list, procs * CHUNKS_PER_PROCESS);
     let next = 0, code = 0;
     await Promise.all(Array.from({ length: Math.min(procs, chunks.length) }, async () => {
       while (next < chunks.length) {
-        const mine = chunks[next++];
-        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine) }, true)) || code;
+        const own = join(temp, String(next)), mine = chunks[next++]; // a short name: a socket path holds at most 104 characters on macOS
+        mkdirSync(own);
+        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine), TMPDIR: own, TMP: own, TEMP: own, OF_RUN_TMP_ROOT: join(own, 'runs') }, true)) || code;
       }
     }));
     return code;

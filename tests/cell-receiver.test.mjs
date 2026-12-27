@@ -50,8 +50,8 @@ async function start(t, over = {}) {
 	};
 	let loads = 0;
 	const keys = { load: async names => { loads++; return Object.fromEntries(names.map(n => [n, `value-of-${n}`])); } };
-	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...SECRETS };
-	const config = { stateDir: path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
+	const env = { PATH: process.env.PATH, CARGO_TARGET_DIR: path.join(dir, 'builds'), HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-value', ...(over.retiring && { CELL_RETIRING_DIR: over.retiring }), ...SECRETS };
+	const config = { stateDir: over.stateDir ?? path.join(dir, 'state'), scratch: path.join(dir, 'scratch'), slots: over.slots ?? 2, callSlots: over.callSlots, keys: ['BUILD_KEY', 'CELL_TOKEN'], repoKeys: over.repoKeys ?? { app: ['APP_KEY'] }, service: { repos: over.repos ?? { app: 'acme/app' } } };
 	const service = createService({ config, token: TOKEN, checkouts, keys, env, command: [process.execPath, fake], cellVersion: '7.2.1', poolshark: '0.10.6', spillproof: '0.3.0', holdMs: over.holdMs ?? 3000, killGraceMs: 200 });
 	await new Promise(r => service.server.listen(0, '127.0.0.1', r));
 	const url = `http://127.0.0.1:${service.server.address().port}`;
@@ -62,7 +62,7 @@ async function start(t, over = {}) {
 	};
 	const run = (prompt, more = {}) => call('/run', { protocol: 1, kind: 'judgment', prompt, detach: true, ...more });
 	const end = async id => { for (;;) { const r = await call(`/jobs/${id}?hold=2`); if (r.status !== 202) return r; } };
-	return { dir, config, service, call, run, end, finished, loads: () => loads };
+	return { dir, url, config, service, call, run, end, finished, loads: () => loads };
 }
 
 test('health and version need no token; every other route does', async t => {
@@ -530,4 +530,28 @@ test('output is capped; key shapes are masked; the pool settings name one login 
 	assert.equal(redact(`a ghp_${'b'.repeat(30)} c`), 'a [redacted] c');
 	assert.equal(poolConfig('/bin/cswap').cswapPath, '/bin/cswap');
 	assert.equal(poolConfig(null).ownLogin, true);
+});
+
+test('a receiver that steps aside frees its port and keeps its job, and the next one answers for that job through it', async t => {
+	const shared = fs.mkdtempSync(path.join(os.tmpdir(), 'cell-aside-'));
+	t.after(() => fs.rmSync(shared, { recursive: true, force: true }));
+	const retiring = path.join(shared, 'retiring');
+	const old = await start(t, { stateDir: shared, retiring, slots: 1 });
+	const id = 'aaaaaaaaaaaa';
+	const first = await old.run('sleep', { repo: 'app', branch: 'of/x', jobId: id });
+	assert.equal(first.status, 202, JSON.stringify(first.json));
+	const ending = old.service.retire();
+	await new Promise(r => setTimeout(r, 100));
+	// The old port answers nothing new; the new receiver takes jobs at once while the old job runs.
+	await assert.rejects(fetch(old.url + '/health'));
+	const fresh = await start(t, { stateDir: shared, retiring, slots: 1 });
+	assert.equal((await fresh.call('/room')).json.room, true);
+	assert.equal((await fresh.run('hello', { repo: 'app', branch: 'of/y' })).status, 202);
+	// The job the old one runs is found, and cancelled, through the new one.
+	assert.equal((await fresh.call(`/jobs/${id}`)).status, 202);
+	assert.equal((await fresh.call(`/jobs/${id}/cancel?hold=3`, {})).json.state, 'cancelled');
+	await ending;
+	assert.deepEqual(fs.readdirSync(retiring), []);
+	assert.equal((await fresh.call(`/jobs/${id}`)).json.jobId, id);
+	assert.equal((await fresh.call('/jobs/bbbbbbbbbbbb')).status, 404);
 });

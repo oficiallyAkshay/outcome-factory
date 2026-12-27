@@ -45,6 +45,8 @@ Each one has a guide under [docs/guides](../docs/guides/).
 | Workflow | What it does |
 | --- | --- |
 | gate | Tests on Linux and macOS, Node 22 and 24, the leak scan, a pack dry run and, on a pull request, its kind and a feature's note (`scripts/pr-kind.mjs`, the note against [docs/plain-writing.md](../docs/plain-writing.md)). One check name for branch rules: the `gate` job needs every other job, always reports, and only the GitHub Actions app can satisfy it. A run on main is never cancelled. `tests/ci-gate.test.mjs` locks these rules. |
+| repo-checks | One job, one step for each tool, named as the tool: zizmor, actionlint, spillproof, osv-scanner (blocks only a hole the pull request adds), lychee (links between our own files), knip, shellcheck and publint block; lychee-outside and jscpd only warn. Every step runs even after a failure. The tools are pinned in `.github/tools` and by commit, and Dependabot raises them. `tests/repo-checks.test.mjs` locks the shape. |
+| codeql | A CodeQL scan of the JavaScript. It warns and never holds a merge. |
 | release | On every merge to main that changes the engine, tags the next version and makes a GitHub release that installed engines pick up. Any feature merged since the newest tag raises the minor, else the patch (`scripts/next-version.mjs`). The release opens with the notes of those features and carries the notes feed, `notes.json`, with them on top (`scripts/release-notes.mjs`). Publishing to npm is a hand step. |
 | pages | Deploys the website in `site/` to GitHub Pages, with the repository numbers beside the page. |
 | clonometer | Counts clones every hour into the `badges` branch. Needs the `TRAFFIC_TOKEN` secret. |

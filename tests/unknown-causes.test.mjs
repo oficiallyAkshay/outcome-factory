@@ -9,6 +9,7 @@ import { open } from '../src/db.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { landingFault } from '../src/landing.mjs';
+import { patchResumed } from '../adapters/agent/resume.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { routedAgent } from '../src/engine.mjs';
 import { local } from '../adapters/tracker/local.mjs';
@@ -29,8 +30,8 @@ function board(code, rb = { id: 'build', steps: [{ id: 'make', kind: 'code', run
 }
 
 test('the four codes are listed and the list names each as an engine fault', () => {
-  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'live-check-failed', 'landing-unfinished'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
-  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'live-check-failed', 'landing-unfinished', 'push-screen-refused']);
+  for (const c of Object.keys(RAISED)) assert.equal(CODES[c]?.engine, !['saved-commit-missing', 'live-check-failed', 'landing-unfinished', 'old-history'].includes(c), c); // main's alarm already carries the lost saved commit, so it files no fix
+  assert.deepEqual(Object.keys(RAISED), ['agent-killed', 'behind-base', 'branch-parted', 'base-moved', 'head-moved', 'diff-unreadable', 'audit-no-findings', 'no-filing-door', 'remote-main-unread', 'worktree-branch', 'note-refused', 'not-a-work-tree', 'branch-unread', 'unknown-repo', 'pr-closed', 'pr-empty', 'unknown-revision', 'engine-file-missing', 'push-key-refused', 'push-screen-unset', 'saved-commit-missing', 'filing-owed', 'gate-no-findings', 'stuck', 'live-check-failed', 'landing-unfinished', 'job-raw-database', 'old-history', 'push-screen-refused']);
 });
 
 test('a process killed by a signal ends as agent-killed, not unknown', async () => {
@@ -194,4 +195,26 @@ test('a green pull request whose branch is behind main is sent back to merge mai
   assert.match(told, /go on from step 3/);
   assert.doesNotMatch(told, /Go on from step 6/);
   assert.match(landingFault({ ...state, p: { ...state.p, behind: false } }, { text: 'land it' }).sendBack, /Go on from step 6/);
+});
+
+test('a job that goes on after a stop patches its resumed record through its handle, and one that reaches for the raw database ends with its own code', async () => {
+  const { db, engine } = board(() => {});
+  db.addEntry({ ticket: 'S-1', kind: 'resumed', key: 'resumed:S-1#1:1', body: { run: 'S-1#1', saved: 'saved:S-1#0:1', start: null, handover: 'h', how: 'handover', holds: true } });
+  const h = db.forRun('S-1#1', db.run('S-1#1').epoch);
+  patchResumed(h, h.entries('S-1', 'resumed')[0], { how: 'session' });
+  assert.equal(db.entries('S-1', 'resumed')[0].body.how, 'session');
+  assert.deepEqual({ ...h }.raw, undefined, 'a copy of the handle does not carry it');
+  await executeRun(db, 'S-1#1', { ...engine, code: { make: () => { h.raw.prepare('SELECT 1'); } } });
+  const [r] = faults(db);
+  assert.equal(r.body.code, 'job-raw-database');
+  assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
+});
+
+test('a green pull request that is a draft or blocked by a rule is told the cause, not only to merge', () => {
+  const base = { on: 'green', pr: 130, branch: 'of/S-1' };
+  const draft = landingFault({ ...base, p: { refused: 'draft', checks: { failing: [], pending: [], missing: [] } } }, { text: 'land it' }).sendBack;
+  assert.match(draft, /still a draft/);
+  assert.match(draft, /gh pr ready 130/);
+  const blocked = landingFault({ ...base, p: { refused: 'blocked', checks: { failing: [], pending: [], missing: [] } } }, { text: 'land it' }).sendBack;
+  assert.match(blocked, /rule of the repository blocks the merge/);
 });
