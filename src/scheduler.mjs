@@ -6,8 +6,14 @@ export function scheduler() {
   const live = fn => (...a) => (closed ? undefined : fn(...a));
   return {
     get closed() { return closed; },
+    get pending() { return undo.length; },
     interval(fn, ms) { const t = setInterval(live(fn), ms); undo.push(() => clearInterval(t)); return t; },
-    timeout(fn, ms) { const t = setTimeout(live(fn), ms); undo.push(() => clearTimeout(t)); return t; },
+    timeout(fn, ms) {
+      const stop = () => clearTimeout(t);
+      const t = setTimeout(() => { const i = undo.indexOf(stop); if (i >= 0) undo.splice(i, 1); live(fn)(); }, ms); // a fired timer keeps no undo entry
+      undo.push(stop);
+      return t;
+    },
     listen(emitter, name, fn) { const h = live(fn); emitter.on(name, h); undo.push(() => emitter.off(name, h)); },
     own(handle) { undo.push(() => handle.close()); return handle; },
     close() {
