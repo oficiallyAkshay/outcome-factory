@@ -892,6 +892,8 @@ const commands = {
     try {
       const cfg = file ? null : loadConfig(o.config);
       const at = file ?? cfg.adapters?.agent?.startCheck?.file ?? join(dirname(resolve(cfg.db)), 'start-checks.jsonl');
+      // The engine's own file does not exist until a job starts with the check set: that is zero starts, not an unreadable file.
+      if (!file && !existsSync(at)) { console.error('no job start is recorded yet (the start check is off, or no job has started since it was set)'); console.log(0); return; }
       console.log(passingStreak(readRecords(at)));
     } catch (e) { console.error(`the start checks cannot be read: ${e.message}`); process.exitCode = 1; }
   },

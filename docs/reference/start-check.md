@@ -27,6 +27,6 @@ Each job start appends one line to `start-checks.jsonl` and nothing is ever remo
 
 ## The command
 
-`outcome-factory start-checks` prints one number: how many of the newest job starts in a row had a passing check. Give the records file to read a receiver's file; with none it reads the engine's. It exits with an error when the file cannot be read or a line is not a record.
+`outcome-factory start-checks` prints one number: how many of the newest job starts in a row had a passing check. Give the records file to read a receiver's file; with none it reads the engine's, and prints 0 when that file does not exist yet (no job has started with the check set). It exits with an error when the file cannot be read or a line is not a record.
 
 Back to the [README](../../README.md) · [all commands](./)
