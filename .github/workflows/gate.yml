@@ -71,11 +71,11 @@ jobs:
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
-    # On main one commit's macOS test runs (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
+    # On main one commit's macOS tests run (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
     # that waited before as cancelled, and the gate job below reads that as replaced. On 2026-12-25 ten main runs waited for a macOS
     # runner at once and releases were 1 h 40 min behind. A pull request's legs each have their own group, so they wait for nobody.
     concurrency:
-      group: test-mac-${{ github.event_name == 'push' && 'main' || format('{0}-{1}', github.run_id, matrix.shard) }}
+      group: test-mac-${{ github.event_name == 'push' && format('main-{0}', matrix.shard) || format('{0}-{1}', github.run_id, matrix.shard) }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -155,7 +155,7 @@ jobs:
       - id: replaced
         if: github.event_name == 'push' && needs.test-mac.result == 'cancelled'
         run: |
-          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | if length > 0 and all(.conclusion == "cancelled" and (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | [.[] | select(.conclusion == "cancelled")] as $c | if length > 0 and ($c | length) > 0 and all($c[]; (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
           echo "the macOS test: $left"
           if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
         env:

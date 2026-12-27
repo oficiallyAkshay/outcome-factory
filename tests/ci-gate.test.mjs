@@ -64,16 +64,16 @@ test('ci-gate: every gate.yml job has a timeout and the token is read-only', () 
 const names = (rows) => rows.map((l) => `${l.os} ${l.node} ${l.shard}`);
 const LINUX = [22, 24].flatMap((node) => [1, 2, 3, 4, 5].map((part) => `ubuntu-latest ${node} ${part}/5`));
 
-test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS whole on the other', () => {
+test('ci-gate: a pull request runs Linux in five shards on both Node versions, and macOS in three on one only for a platform change; push to main runs macOS in the same three on the other', () => {
   assert.deepEqual(names(legs('pull_request', false)), LINUX);
   assert.deepEqual(names(legs('pull_request', true)), [...LINUX, 'macos-latest 24 1/3', 'macos-latest 24 2/3', 'macos-latest 24 3/3']);
-  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/1']);
+  assert.deepEqual(names(legs('push', false)), [...LINUX, 'macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
 });
 
-test('ci-gate: main\'s whole macOS legs get 25 minutes, and the Linux legs keep the limit of the job', () => {
+test('ci-gate: each of main\'s macOS legs gets 15 minutes, and the Linux legs keep the limit of the job', () => {
   const rows = legs('push', false);
-  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT]);
-  assert.equal(MAIN_MAC_LIMIT, 25);
+  assert.deepEqual(rows.filter((r) => r.os === 'macos-latest').map((r) => r.limit), [MAIN_MAC_LIMIT, MAIN_MAC_LIMIT, MAIN_MAC_LIMIT]);
+  assert.equal(MAIN_MAC_LIMIT, 15);
   assert.ok(rows.filter((r) => r.os !== 'macos-latest').every((r) => r.limit === undefined));
 });
 
@@ -147,7 +147,7 @@ test('ci-gate: a pull request starts its macOS legs only after the Linux legs pa
   assert.deepEqual(stages('pull_request', false), { first: legs('pull_request', false), after: [] });
   const push = stages('push', false);
   assert.deepEqual(names(push.first), LINUX);
-  assert.deepEqual(names(push.after), ['macos-latest 22 1/1']);
+  assert.deepEqual(names(push.after), ['macos-latest 22 1/3', 'macos-latest 22 2/3', 'macos-latest 22 3/3']);
 });
 
 test('ci-gate: an older main commit skips its tests and the gate reads that as passed, never cancelled; a pull request always runs it', () => {
@@ -204,7 +204,7 @@ exit 0
 
 test('ci-gate: on main one macOS test runs and only the newest commit waits behind it; a pull request leg waits for nobody', () => {
   const mac = block(gate, 'test-mac');
-  assert.match(mac, /group: test-mac-\$\{\{ github\.event_name == 'push' && 'main' \|\| format\('\{0\}-\{1\}', github\.run_id, matrix\.shard\) \}\}/);
+  assert.match(mac, /group: test-mac-\$\{\{ github\.event_name == 'push' && format\('main-\{0\}', matrix\.shard\) \|\| format\('\{0\}-\{1\}', github\.run_id, matrix\.shard\) \}\}/);
   assert.match(mac, /cancel-in-progress: false/, 'a macOS test that runs always finishes');
   assert.match(block(gate, 'gate'), /steps\.replaced\.outputs\.mac \}\}" = skipped/, 'a replaced macOS test passes the gate');
 });
@@ -225,10 +225,12 @@ test('ci-gate: a macOS test on main counts as replaced only when it never got a 
       execFileSync('bash', ['-eo', 'pipefail', '-c', script], { env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: 'o/r', GITHUB_RUN_ID: '1', GITHUB_RUN_ATTEMPT: '1', JOBS: jobs ? JSON.stringify({ jobs }) : '' } });
       return readFileSync(out, 'utf8').trim();
     };
-    const mac = (runner_id, conclusion = 'cancelled') => ({ name: 'test-mac (macos-latest, 22, 1/1, 25)', conclusion, runner_id });
+    const mac = (runner_id, conclusion = 'cancelled') => ({ name: 'test-mac (macos-latest, 22, 1/3, 15)', conclusion, runner_id });
     assert.equal(run([mac(0)]), 'mac=skipped', 'never got a runner');
     assert.equal(run([mac(null), { name: 'pack', conclusion: 'success', runner_id: 4 }]), 'mac=skipped');
     assert.equal(run([mac(12)]), '', 'stopped while it ran');
+    assert.equal(run([mac(0), mac(7, 'success'), mac(0)]), 'mac=skipped', 'a newer commit replaced the legs that waited');
+    assert.equal(run([mac(0), mac(7)]), '', 'one leg was stopped while it ran');
     assert.equal(run([{ name: 'pack', conclusion: 'success', runner_id: 4 }]), '', 'no macOS job in the answer');
     assert.equal(run(null), '', 'unread');
   } finally { rmSync(dir, { recursive: true, force: true }); }
