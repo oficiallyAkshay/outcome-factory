@@ -44,7 +44,10 @@ import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
-import { chromeLoad, findChrome } from '../src/page-chrome.mjs';
+import { chromeLoad, chromeShot, findChrome } from '../src/page-chrome.mjs';
+import { followLive } from '../src/live-follow.mjs';
+import { fileChild } from '../src/child.mjs';
+import { hubFor } from '../src/pr-home.mjs';
 import { openHome } from '../src/home-opens.mjs';
 import { homeDrive } from '../src/home-chrome.mjs';
 import { watchPins } from '../src/spillproof-pins.mjs';
@@ -87,7 +90,7 @@ import { settleStrays } from '../src/strays.mjs';
 import { landStale } from '../src/stale-prs.mjs';
 import { tidyPulls } from '../src/pull-words.mjs';
 import { fileOffTracker } from '../src/off-tracker.mjs';
-import { checkReleases, RELEASE_READ_MINUTES } from '../src/release-wait.mjs';
+import { checkReleases, RELEASE_READ_MINUTES, readVersion, compareVersions } from '../src/release-wait.mjs';
 import { createFaults } from '../src/faults.mjs';
 import { reportsLines } from '../src/posthog-watch.mjs';
 import { restartEngine, stopEngine } from '../src/restart.mjs';
@@ -657,6 +660,17 @@ const commands = {
     // The same hourly job: a public repository whose Spillproof step pins an older release gets a pin pull request (src/spillproof-pins.mjs).
     const clonometerJob = async () => { await clonometerOne(); await watchPins(b.db, { kernel: b.kernel, limiter: writeLimiter(b.db) }).catch(e => console.error(`spillproof pins: ${e.message}`)); return clonometerUnread === 0; };
     const releasesOne = serial(e => console.error(`release wait: ${e.message}`))(() => checkReleases(b.db, b.cfg.updaters));
+    // The live page of each answered page change is pictured once its pull request is merged and its release is live (src/live-follow.mjs).
+    const liveOne = serial(e => console.error(`live page check: ${e.message}`))(async () => {
+      const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
+      const shoot = chromeShot(chrome), pageOf = (c, p) => (/^https?:\/\//.test(c.page) ? c.page : null);
+      await followLive(b.db, { on: () => b.rules.cards?.reviews === true,
+        merged: async rec => { const t = b.db.ticket(rec.ticket); for (const r of b.db.runsOf(rec.ticket)) { const n = b.db.pr(r.id); if (n !== null && n !== undefined && await hubFor(b.adapters, t, r.id)?.prState?.(n) === 'merged') return true; } return false; },
+        released: async (rec, c) => { if (!c.release) return true; const row = (b.cfg.updaters ?? []).find(u => u.tool === c.release.tool && u.machine === c.release.machine); const got = row && await readVersion(row.version).catch(() => null); return !!got && compareVersions(got, c.release.version) >= 0; },
+        bytesOf: ref => b.db.blob(ref)?.data ?? null, shoot: (c, p) => shoot(pageOf(c, p), p.size),
+        file: async (rec, c, why) => fileChild(b.db, b.adapters, b.db.ticket(rec.ticket)?.parent ?? rec.ticket, { key: `livefix:${rec.ticket}:${rec.round}:${c.name}`, title: `Fix the live look of "${c.name}"`, body: `The live page does not look like the approved picture of this change: ${why}.`, job: b.adapters.tracker?.defaultJob ?? 'build', repo: b.db.ticket(rec.ticket)?.repo ?? undefined }) });
+      return true;
+    });
     const screensOne = serial(e => console.error(`screen status: ${e.message}`))(() => b.adapters.screenOpen?.());
     // Pull requests, CI runs and releases of repositories a proof waits on are read from GitHub: a slow backup where its webhooks reach us.
     const polled = githubPoll(b.db, { repos: () => b.cfg.adapters?.repos, prefix: b.cfg.adapters?.agent?.branchPrefix, log: m => console.log(new Date().toISOString(), m), kernel: b.kernel,
@@ -710,6 +724,7 @@ const commands = {
         return true;
       })) },
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
+      live: { hours: () => 10 / 60, first: 90_000, run: work.track('live', liveOne) },
       releases: { hours: () => RELEASE_READ_MINUTES / 60, first: 60_000, run: work.track('releases', releasesOne) },
       // A planted refusal through the live guard twice: the second try must be stopped (src/outbound-check.mjs). Logged only; no alarm.
       planted: { hours: () => PLANTED_EVERY_HOURS, first: 60_000, run: work.track('planted', serial(e => console.error(`planted refusal: ${e.message}`))(async () => { const ok = await plantedRefusal(b.db); settleRefused(b.db); return ok; })) },
