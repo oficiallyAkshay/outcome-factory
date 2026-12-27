@@ -455,6 +455,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
   return {
     name: preset,
     branchPrefix,
+    base,
+    remote,
     limitMs,
     get remoteSlots() { return far; },
     // The repositories the job service holds now (null: not read), for a mark kept because it did not know one (src/controller.mjs).
