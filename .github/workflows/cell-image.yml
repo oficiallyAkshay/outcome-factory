@@ -27,7 +27,7 @@ jobs:
             echo "claude=$(j 't.claudeCode')"; echo "swap=$(j 't.claudeSwap')"; echo "playwright=$(j 't.playwright')"
             echo "gl=$(j 't.gitleaks.version')"; echo "gls=$(j 't.gitleaks.sha256')"; echo "ru=$(j 't.rustup.version')"; echo "rus=$(j 't.rustup.sha256')"; echo "rust=$(j 't.rust')"
           } >> "$GITHUB_OUTPUT"
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
       # The gate refuses a change to cell/ with the base's number, but two pull requests can pick one number. The second to merge
       # still publishes an image, as <number>-<commit>, so main is never left without one.
