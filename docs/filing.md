@@ -432,3 +432,7 @@ An audit whose text rules that the owner gets no pick ("The owner gets no pick f
 not carry the `owner-review` role, whatever its role record says. A round filed under it, by a schedule or by the engine, does not
 take the role either, unless its own text asks the owner. Its pull request merges with no question when it names no picture, and
 the ticket gets a note that says why. A change that names a picture of a new look still asks him, with the pictures.
+
+## A ticket's browser object
+
+A plan ticket may carry `browser`: `{ "apps": ["repo"], "changes": [{ "app": "repo", "method": "POST", "path": "/api/x", "times": 3 }] }`. The filing door writes it into the ticket's text as one fenced `browser` block, which the engine reads to place the ticket on the machine that has the signed-in browser. A name that `adapters.agent.browser.apps` lacks (`repo` is always known), or a change with no method or path, is refused, and the fault lists the known names. See [reference/browser.md](reference/browser.md).
