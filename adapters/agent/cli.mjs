@@ -7,7 +7,7 @@ import { denyArgs } from './deny.mjs';
 import { findClaude, putOnPath, sideKeys, authLost } from './claude-env.mjs';
 import { CLAUDE_AUTH_TEXT, CLAUDE_CREDIT_TEXT, ARCHIVED_TEXT, mainUnread, isPassingFault } from '../../src/error-kind.mjs';
 import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
-import { parseResult, CONTRACT } from './result.mjs';
+import { parseResult, replyJson, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
@@ -1001,7 +1001,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const prompt = `A person wrote a note on a ticket. Open question: ${JSON.stringify(q)}.\nNote: ${JSON.stringify(note.text)}\n` +
         'Say what the note does. Reply with JSON only: {"kind":"answer"|"question"|"instruction","text":"<what it says, in plain words>"}';
       const { text: out } = await env((vars, account) => call(prompt, { vars, account, purpose: 'interpret', step: { maxTurns: 1, timeout: policy.callTimeout / 1000 } }));
-      try { return JSON.parse(out.slice(out.indexOf('{'), out.lastIndexOf('}') + 1)); } catch { return { kind: 'answer', text: note.text }; }
+      try { return replyJson(out, 'interpret'); } catch { return { kind: 'answer', text: note.text }; }
     },
   };
 }

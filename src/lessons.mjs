@@ -1,5 +1,6 @@
 // The learning pass over finished runs.
 import { readChat } from './question-chat.mjs';
+import { replyJson } from '../adapters/agent/result.mjs';
 
 function checkLesson(db, text) {
   const id = db.lessonId(text);
@@ -24,7 +25,7 @@ export async function learn(db, agent, { max = 30 } = {}) {
     'Propose at most 3 lessons, only ones the runs show. Each names the runs it comes from. Use plain English: one short sentence each.',
     'Reply with JSON only: {"lessons":[{"text":"<rule>","runs":["<run id>"]}]}',
   ].join('\n')));
-  const raw = JSON.parse(reply.slice(reply.indexOf('{'), reply.lastIndexOf('}') + 1)).lessons;
+  const raw = replyJson(reply, 'lessons').lessons;
   const ids = new Set(runs.map(r => r.id));
   let proposed = 0;
   const refused = [];

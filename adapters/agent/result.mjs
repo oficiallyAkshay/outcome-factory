@@ -4,7 +4,7 @@
 // A line that does not start with { is a shape fault ("RESULT line is not JSON"): the agent is asked to send it again, never read as done. A line that starts with { must parse. The last RESULT line counts.
 // A long nested line (a done report) sometimes ends with one or two closing brackets too many: the object before them is read when
 // nothing but those brackets follows it. Any other fault still refuses the line.
-import { SCHEMAS, assertValid } from '../../src/schema.mjs';
+import { SCHEMAS, assertValid, validate } from '../../src/schema.mjs';
 
 export const CONTRACT = 'End with one line: RESULT: {"status":"done"|"blocked"|"failed"|"waiting","result":"<short result>"} ' +
   '(add the fields the index file asks for). A build that fixes an engine fault also gives "faultTest": {"file","name"}, the test of this change that reproduces the cause and passes. A build that ends done always gives "leftOut": one entry {"part","state":"running"|"own"|"new"|"live","repo"} for each part of the ticket still open ("repo" is required for new; live is a last check on the live system, which the engine makes after the merge on any machine that has what it needs; a check that needs the engine machine alone (the live engine, an app installed there, a file on its disk) names it in "needs", such as ["engine"] or ["desktop-app"]), or [] when nothing is left. It also gives a word on each Done-when item of the ticket, by its number from 1: "met": [{"line":1,"evidence":"<what you read back>"}] for each item it met, and "line" on the "leftOut" entry of each item still open; in "leftOut", new is work you could not finish: the engine reports it to the review of the outcome and files no ticket for it; a part the owner told this ticket to skip carries \"skipped\":{\"ticket\",\"round\"}, the answer that said so (the engine checks it is his, then reports nothing); the engine decides from these fields and never from the words of "result". When the ticket asks for it, push this run\'s own branch or a review branch (review/<ticket id>) to the repository yourself, and post what the ticket asks: never ask the owner to allow it or to do it. A push that is refused says why: fix that and push again, never skip the check. Never push the default branch. Open and merge the pull request of this run\'s branch only when your prompt says to land the work yourself; otherwise open none and merge none. Use "blocked" when you need something you cannot get or a call only the owner can make: "result" is then your question to the owner: its title, one whole short question of at most 120 characters that is never cut, and "body" its detail in plain words (what you ask, why, and what each answer changes; what you found and did goes in "evidence"), with a "suggestion" (your recommendation) and "evidence" (what you found that backs it; a question without both is refused), its "class" (money, client data, brand, security, accounts, deletion, release, owner for a call that is his by its kind such as a plan approval or a hand step, or other), "choices" and "attachments" (paths of files in your worktree, such as screenshots) when you have them. A question of class other is not posted: the engine takes the choice you mark "undoable": true (and not "needsOwner": true), the suggestion first, records why and goes on; with no such choice it asks the owner. A question of class other with no choices is sent back once: take your suggestion and record the call, or give the choices marked; asked again with none, the engine takes the suggestion only when you mark the question itself "undoable": true and not "needsOwner": true. ' +
@@ -98,6 +98,16 @@ function lastResultObject(text) {
     }
   }
   return found;
+}
+
+// A model reply that is one JSON object (the first { to the last } of the text), checked against a schema of schemas/reply.json
+// ("question-chat", "lessons", ...): a reply of another shape is refused, never stored. Throws SyntaxError or the schema's error.
+export function replyJson(text, schemaId) {
+  const s = String(text ?? '');
+  const value = JSON.parse(s.slice(s.indexOf('{'), s.lastIndexOf('}') + 1));
+  const errors = validate({ $ref: `reply#/$defs/${schemaId}` }, value);
+  if (errors.length) throw new Error(`invalid ${schemaId} reply: ${errors.map(e => `${e.path}: ${e.message}`).join('; ')}`);
+  return value;
 }
 
 export function parseResult(text, opts = {}) {
