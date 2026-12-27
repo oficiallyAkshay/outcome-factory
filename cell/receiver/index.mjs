@@ -239,8 +239,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			hideLent(job);
 			let words = [];
 			try { words = fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean); } catch { /* no read */ }
-			const fell = words.filter(w => w === 'fallback').length;
-			if (fell) say(job, `github read: ${fell} of ${words.length} reads were not answered for the lent token and used GH_TOKEN`);
+			const fell = words.filter(w => w.startsWith('fallback'));
+			if (fell.length) say(job, `github read: ${fell.length} of ${words.length} reads were not answered for the lent token and used GH_TOKEN; the last: ${fell.at(-1).slice(9)}`);
 			return { githubRead: lent ? 'lent token' : 'GH_TOKEN' };
 		};
 	}
