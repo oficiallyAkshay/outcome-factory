@@ -638,8 +638,9 @@ and in `question` of an outcome review. The engine keeps the page and every loca
 also those reached with `../`) in the blob store before the worktree goes; a page made on a remote machine comes back with its branch (commit it, or put
 it under `.report/`). A file the page names that is missing, a path outside the worktree, or a page over 100 MB sends the question back to the agent once,
 with the names. The question holds `page: { title, id, entry, files, count, bytes }`, `files` mapping each kept path to its blob hash, so the page stays as
-long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own,
-`<id>.page.localhost:<port>`, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
+long as the question does. `GET /api/questions/:ticket/:round/page` (token as every route) returns its `url`: a host of its own that names the page,
+`<ticket id>-<page title>.page.localhost:<port>` (lower case; letters, digits and hyphens; at most 63 characters before `.page`, which a browser needs; a second page of one ticket, or a title that shortens to the same text, gets `-2`, `-3` at the end; a title with no Latin letter gives the ticket id and the page's file name, or `page`). The engine keeps the map from each name to its page and names a page kept earlier at start, so a page has the same address for good. A name that maps to no page answers `404`. The old 64 character host still answers but no read gives it out. The host is
+another origin than the engine's, which is another origin than the engine's, so a script in the page cannot read the token or call the API (its policy also allows
 only its own files). Only a request from the engine machine with no proxy header opens it; it is never public and its address holds no secret. Videos answer
 range requests with 206. `GET /api/blobs/:hash` is as before: HTML downloads and never shows.
 
