@@ -31,6 +31,9 @@ export function faultSoon(db, what, e, now = Date.now()) {
   fault(db, what, e);
 }
 export function healed(db, what) { streaks.delete(what); try { db.clearAlarm(`engine:${what}`); } catch {} }
+// A periodic job that throws leaves a log line through serial(); this makes it an alarm too, once it keeps failing, and a
+// good pass clears it. The throw goes on to the caller's log.
+export const alarmed = (db, what, fn) => async (...a) => { try { const r = await fn(...a); healed(db, what); return r; } catch (e) { faultSoon(db, what, e); throw e; } };
 export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapshot alarm whose second copy failed (src/db.mjs)
 // The hourly copy of the work database (bin/of.mjs). One that cannot be taken or fails its damage check is the alarm engine:snapshot.
 // False for such a one, so it is tried again (periodic's retry). An alarm of the second copy stands: that copy is made after this
