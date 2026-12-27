@@ -1,0 +1,1 @@
+The engine's periodic sweep now removes the kept folder of every ticket that is done, cancelled or gone, so stopped runs no longer leave their saved files on disk for good; a ticket that can still start keeps its folder.
