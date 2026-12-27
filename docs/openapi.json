@@ -462,6 +462,13 @@
               "null"
             ]
           },
+          "agent": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The agent preset the run's agent steps use; null until the first starts."
+          },
           "account": {
             "type": [
               "string",
