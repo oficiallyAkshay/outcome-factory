@@ -38,7 +38,8 @@ export function reshape(text) {
 }
 
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
-export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '');
+// A title that ends in a findings line key ("[name-findings]") is a ticket filed from findings: a fix, never an audit.
+export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '') && !/\[[\w.-]+-findings\]\s*$/i.test(t?.title ?? '');
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
@@ -69,6 +70,9 @@ export function fixShape(db) {
 
 // Is this ticket an audit? A scheduled round or audit ticket (scheduledAudits above), or a run of the audit runbook. Pure.
 export const isAudit = (ticket, tickets, runbookId) => runbookId === 'audit' || scheduledAudits(tickets ?? []).some(t => t.id === ticket?.id);
+
+// The words of the first prompt of an audit, so its done result names the two fields the end check reads (auditFaults) the first time.
+export const AUDIT_RESULT = 'This ticket is an audit. Your done RESULT line also gives "skill": the path or pinned commit of the copy of the skill you read, and "parts": one entry for each part the ticket text names, { "part", "ran" } with what was run, or { "part", "notRun", "lacks" } with the thing this machine lacks. An audit result without both is sent back.\n';
 
 // What a done audit result owes: `skill` (the copy of the skill it read) and `parts` (each part its text names: { part, ran } with what
 // was run, or { part, notRun, lacks } with what this machine lacks). A part left out for any reason but a lack, or a missing list or
