@@ -181,6 +181,7 @@ if (e.FAKE_MODE === 'settled') { process.stderr.write('[poolshark] lane=none acc
   return [process.execPath, file];
 }
 
+import { readBrowser } from '../src/browser-field.mjs';
 function world() {
   const root = tmp(), origin = join(root, 'origin.git'), repo = join(root, 'repo'), log = join(root, 'log');
   writeFileSync(log, '');
@@ -384,7 +385,7 @@ setTimeout(() => process.kill(process.pid, 'SIGKILL'), 1500);`);
   assert.ok(await until(() => w.said().includes('cancel abc12345'), 10_000), w.said().join('\n'));
 });
 
-function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n', body = 'Add made-there.txt', remote = {}) {
+function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here"}\n', body = 'Add made-there.txt', remote = {}, extra = {}) {
   let t = 1e12;
   const db = open(':memory:', { now: () => t });
   db.upsertTicket({ id: 'T-1', source: 'test', job: 'build', repo: 'r', title: 'Add a file', body });
@@ -399,7 +400,7 @@ function agentRig(w, mode, answer = 'RESULT: {"status":"done","result":"ran here
   };
   const saved = { ...process.env };
   Object.assign(process.env, w.env(mode));
-  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote } });
+  const agent = cliAgent({ repo: w.repo, worktrees: join(w.root, 'wt'), base: 'origin/main', run: local, git: local, output: 'text', permissionMode: 'bypassPermissions', timeout: 600, remoteSlots: { cmd: w.cmd, slots: 1, repos: ['r'], ...remote }, ...extra });
   const done = () => { for (const k of Object.keys(process.env)) if (!(k in saved)) delete process.env[k]; Object.assign(process.env, saved); };
   const go = (run = 'T-1#1') => agent.run({ db, run, step: { id: 's1' }, ticket: db.ticket('T-1'), outputs: {} });
   const again = run => { db.moveRun('T-1#1', ['running'], 'cancelled'); assert.ok(db.startRun({ id: run, ticket: 'T-1', job: 'build', lane: 'x', owner: 'me' })); db.kv(`${PLACE}${run}`, 'remote'); };
@@ -1794,4 +1795,27 @@ test('a need name that is not on the list of needs is refused with its name', as
     assert.match(e.message, /"made-up-lab" is not on the list of needs/);
     assert.equal(needRow(rig.db, 'T-1'), null);
   } finally { rig.done(); }
+});
+
+test('a step that needs an app its block lacks: the app is added and the step starts again with no question; an app the settings lack is one question that names it', async () => {
+  const ask = app => ({ status: 'blocked', needs: { app }, result: `It needs the app ${app}.` });
+  const run = async (answer, body) => {
+    const w = world(), rig = agentRig(w, 'say', undefined, body, {}, { browser: { apps: { shop: { address: 'https://shop.example.com' } } } });
+    process.env.FAKE_SAY = JSON.stringify(answer);
+    return { rig, e: await rig.go().catch(x => x) };
+  };
+  const a = await run(ask('shop'), 'Add a file');
+  try {
+    assert.equal(a.e.kind, 'transient', a.e.message);
+    assert.notEqual(a.e.lacks, true);
+    assert.deepEqual(readBrowser(a.rig.db.ticket('T-1').body).value.apps, ['shop'], 'the block holds the app now');
+    assert.equal(a.rig.db.triesSince(0).filter(t => t.ended === 'lacked').length, 0, 'no lacked try: the step is not sent elsewhere');
+    assert.equal(a.rig.db.openQuestion('T-1'), null, 'no question');
+  } finally { a.rig.done(); }
+  const odd = await run(ask('moon'), 'Add a file');
+  try {
+    assert.equal(odd.e.blocked, true);
+    assert.match(odd.e.question.text, /moon/);
+    assert.equal(readBrowser(odd.rig.db.ticket('T-1').body).found, false, 'the text is unchanged');
+  } finally { odd.rig.done(); }
 });
