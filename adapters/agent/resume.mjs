@@ -92,7 +92,7 @@ export const handoverWhole = text => typeof text === 'string' && HANDOVER_PARTS.
 // A session of the stopped run is cut off on the machine of its stop: the start that writes its record before the agent call says so until the
 // call goes on in that session (adapters/agent/cli.mjs), so a start stopped on the way (a shutdown, a kill) still gives its reason.
 export const UNBEGUN = 'the start was stopped before the session began';
-export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { machine: saved.machine, runs: [saved.run] }).length ? UNBEGUN : undefined);
+export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.entries(ticket, 'session'), db.entries(ticket, 'proof'), { machine: saved.machine, runs: [saved.run], before: saved.at }).length ? UNBEGUN : undefined);
 
 // Opens the worktree through the real resume path. db: when given, the entry is written and the alarm is raised. Returns
 // { path, handover, entry } (handover and entry are null when the ticket has no saved entry, or this start was already written).
@@ -146,8 +146,10 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   const before = db?.entries?.(ticket.id, 'resumed').filter(e => e.body.run === run) ?? [];
   const again = before.some(e => e.body.saved === saved.key);
   const handover = handoverText({ saved, info, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last, start: info.head });
-  const holds = restored.missing.length === 0 && (!saved.head || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
-  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }) };
+  // A save with no commit of its own has only the branch base as its head: nothing of the run rides on that head, so it need not be an ancestor.
+  const bare = Array.isArray(saved.commits) && saved.commits.length === 0;
+  const holds = restored.missing.length === 0 && (!saved.head || bare || info.reachedMain === true || (!!info.head && await wt.ancestor(run, saved.head, info.head)) || !!info.rewritten?.from.includes(saved.head));
+  const body = { run, saved: saved.key, start: info.head, handover, how: 'handover', holds, notes: notesHow(saved), ...(db && { why: unbegunWhy(db, ticket.id, saved) }), ...(!holds && { heldNot: restored.missing.length ? `kept files could not be put back: ${list(restored.missing, 5)}` : 'the saved head is not part of the start' }) };
   let entry = null;
   if (db && !again) {
     entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
@@ -173,7 +175,7 @@ export async function resumeFolder({ db, run, ticket, folder, saved = newestSave
   const restored = restoreKept(folder, saved, copy ? { copy } : {});
   const before = db.entries(ticket.id, 'resumed').filter(e => e.body.run === run);
   const handover = handoverText({ saved, info: {}, restored, changed: { instructions, ticket, ticketChanged: !!(saved.at && ticket.updated && ticket.updated > saved.at) }, last });
-  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved) };
+  const body = { run, saved: saved.key, start: null, handover, how: 'handover', holds: restored.missing.length === 0, notes: notesHow(saved), why: unbegunWhy(db, ticket.id, saved), ...(restored.missing.length && { heldNot: `kept files could not be put back: ${list(restored.missing, 5)}` }) };
   if (before.some(e => e.body.saved === saved.key)) return { handover: null, entry: null, restored };
   const entry = { ticket: ticket.id, kind: 'resumed', key: `resumed:${run}:${before.length + 1}`, body };
   db.addEntry(entry);
@@ -204,10 +206,11 @@ export function cutSession(db, { ticket, step, run, machine, saved = null }) {
 
 // The one test for a cut-off session, used by the start (cutSession, with its step) and by `stops --cold` (src/stops-cold.mjs, any step of
 // the stopped run on the machine of its stop): the session entries on that machine, of one of `runs`, of `step` when given, that no answer
-// or fatal stop of the session ended. sessions, proofs: entries of one ticket ({ body }).
-export function cutSessionOf(sessions, proofs, { step, machine, runs }) {
+// or fatal stop of the session ended. before: only sessions begun by then (a session a start of the same run began after the stop is not the
+// stopped one). sessions, proofs: entries of one ticket ({ body, at }).
+export function cutSessionOf(sessions, proofs, { step, machine, runs, before = null }) {
   const answered = new Map(proofs.filter(e => e.body?.sessionId).map(e => [e.body.sessionId, e.body]));
-  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r)
+  return sessions.filter(e => (step === undefined || e.body.step === step) && e.body.machine === machine && runs.some(r => r && e.body.run === r) && (before == null || e.at <= before)
     && !(answered.has(e.body.sessionId) && ended(answered.get(e.body.sessionId))));
 }
 

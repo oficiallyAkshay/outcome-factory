@@ -1,0 +1,1 @@
+A start after a stop now counts as whole when the handover is complete and the saved work is held or the reason is written, and a proof run or a later session of the same run no longer reads as a cold start.

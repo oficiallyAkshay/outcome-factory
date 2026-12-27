@@ -200,3 +200,37 @@ test('a newest saved commit that is gone falls back to an older saved entry, and
   assert.equal(readFileSync(join(got.path, 'work.txt'), 'utf8'), 'edit\n');
   assert.equal(r.db.alarms().some(a => a.key.startsWith('saved:missing:')), false);
 });
+
+test('a save with no commit of its own holds whatever its head; a save that holds nothing whole gives its reason and is not cold', async () => {
+  const { coldList, savedStarts } = await import('../src/stops-cold.mjs');
+  const r = rig();
+  await stop(r, 'R-1', {});
+  r.db.rewriteEntry('saved:R-1:1', { ...r.db.entries('T-1', 'saved')[0].body, head: 'f'.repeat(40) });
+  const got = await resumeStart({ db: r.db, wt: r.wt, run: 'R-2', ticket });
+  assert.equal(got.entry.body.holds, true, 'a head with no commit behind it is only a base');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'x' });
+  const whole = HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: none`).join('\n');
+  const save = k => db.addEntry({ ticket: 'T-1', kind: 'saved', key: k, body: { run: k, cause: 'heat', head: 'a', files: [], leftOut: [], kept: null, commits: ['c'], machine: 'm', whole: true } });
+  save('saved:R-1:1'); save('saved:R-2:1');
+  db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:R-3:1', body: { run: 'R-3', saved: 'saved:R-1:1', start: null, handover: whole, how: 'handover', holds: false, heldNot: 'kept files could not be put back: a' } });
+  db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:R-3:2', body: { run: 'R-3', saved: 'saved:R-2:1', start: null, handover: whole, how: 'handover', holds: false } });
+  assert.deepEqual(savedStarts(db, 24).map(s => s.how), ['handover', 'cold']);
+  assert.deepEqual(coldList(db, 24).map(x => x.missing), ['saved work not held, no reason']);
+});
+
+test('a proof run is no start, and a session the same run began after the stop is no cut session of it', async () => {
+  const { savedStarts } = await import('../src/stops-cold.mjs');
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'T-1', source: 's', job: 'review', intent: 'open', title: 'Goal', body: 'x' });
+  db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:T-1#proof-1:1', body: { run: 'T-1#proof-1', cause: 'engine-killed', head: null, files: [], leftOut: [], kept: null, commits: [], machine: 'm', whole: true } });
+  db.raw.prepare('INSERT INTO runs (id, ticket, job, state, started) VALUES (?,?,?,?,?)').run('T-1#proof-2', 'T-1', 'review', 'running', db.now() + 1000);
+  db.raw.prepare('INSERT INTO steps (id, run, state, at) VALUES (?, ?, ?, ?)').run('S-1', 'T-1#proof-2', 'done', db.now());
+  assert.equal(savedStarts(db, 24)[0].how, 'pending', 'a proof check carries no work, so a later proof run is no start');
+  const whole = HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: none`).join('\n');
+  db.addEntry({ ticket: 'T-1', kind: 'saved', key: 'saved:R-1:1', body: { run: 'R-1', cause: 'moot-wait', head: null, files: [], leftOut: [], kept: null, commits: [], machine: 'm', whole: true } });
+  db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:R-1:1', body: { run: 'R-1', saved: 'saved:R-1:1', start: null, handover: whole, how: 'handover', holds: true } });
+  db.addEntry({ ticket: 'T-1', kind: 'session', key: 'session:R-1:land:1', body: { run: 'R-1', step: 'land', sessionId: 's1', machine: 'm' } });
+  db.raw.prepare("UPDATE entries SET at=at+5000 WHERE kind='session'").run(); // begun after the stop, by the start of the same run
+  assert.equal(savedStarts(db, 24).find(s => s.key === 'saved:R-1:1').how, 'handover');
+});

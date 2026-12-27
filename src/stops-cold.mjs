@@ -7,7 +7,7 @@ import { HOUR } from './time.mjs';
 
 
 // Whether the stopped run of a saved entry left a session on the machine of its stop that no answer ended (adapters/agent/resume.mjs cutSession).
-const cutOnMachine = (sessions, proofs, s) => cutSessionOf(sessions.filter(x => x.ticket === s.ticket), proofs.filter(p => p.ticket === s.ticket), { machine: s.body.machine, runs: [s.body.run] }).length > 0;
+const cutOnMachine = (sessions, proofs, s) => cutSessionOf(sessions.filter(x => x.ticket === s.ticket), proofs.filter(p => p.ticket === s.ticket), { machine: s.body.machine, runs: [s.body.run], before: s.at }).length > 0;
 
 // The saved entries of the last `hours`, each with how its next start went: 'session', 'handover', 'cold' (started, not resumed whole) or
 // 'pending' (the ticket has not started again).
@@ -17,8 +17,8 @@ export function savedStarts(db, hours = 24) {
   const resumed = rows('resumed'), sessions = rows('session'), proofs = rows('proof');
   return rows('saved').filter(s => s.at >= from).map(s => {
     const mine = resumed.filter(r => r.body.saved === s.key);
-    const good = mine.find(r => r.body.holds === true && handoverWhole(r.body.handover));
-    const started = mine.length > 0 || db.raw.prepare('SELECT 1 FROM runs r WHERE r.ticket=? AND r.started>? AND EXISTS (SELECT 1 FROM steps x WHERE x.run=r.id) LIMIT 1').get(s.ticket, s.at);
+    const good = mine.find(r => (r.body.holds === true || r.body.heldNot) && handoverWhole(r.body.handover));
+    const started = mine.length > 0 || db.raw.prepare('SELECT 1 FROM runs r WHERE r.ticket=? AND r.started>? AND EXISTS (SELECT 1 FROM steps x WHERE x.run=r.id) AND r.id NOT LIKE \'%#proof-%\' LIMIT 1').get(s.ticket, s.at);
     // A session of the stopped run was cut off on its machine, and the start did not continue it and gave no reason: cold as well.
     const lost = good && good.body.how !== 'session' && !good.body.why && cutOnMachine(sessions, proofs, s);
     return { ...s, how: lost ? 'cold' : good ? good.body.how : started ? 'cold' : 'pending' };
@@ -32,7 +32,8 @@ export const FIX_MERGED_AT = Date.parse('2026-12-24T18:16:53Z');
 function missing(db, s) {
   const mine = db.entries(s.ticket, 'resumed').filter(r => r.body.saved === s.key);
   if (!mine.length) return 'no resumed record';
-  if (mine.some(r => r.body.holds !== true || !handoverWhole(r.body.handover))) return 'handover part missing';
+  if (mine.some(r => !handoverWhole(r.body.handover))) return 'handover part missing';
+  if (mine.some(r => r.body.holds !== true && !r.body.heldNot)) return 'saved work not held, no reason';
   return 'session dropped with no reason';
 }
 
