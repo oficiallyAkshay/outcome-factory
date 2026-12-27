@@ -564,3 +564,16 @@ test('a landing held for a green pull request that would not merge is freed once
   hold('pull request 49 is open and not merged');
   assert.equal(releaseOldLandingHolds(db), 0, 'a second hold of the same ticket stays');
 });
+
+test('an instruction of the owner ends a wait on a clock at once: the step runs again and reads it', async () => {
+  const s = world([RUNS, RUNS, 'The export job ended and its output is in the new store. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.ok(s.held(), 'it waits for its next look');
+  const before = s.starts['W-1'];
+  await s.turn();
+  assert.equal(s.starts['W-1'], before, 'nothing ends the wait while the clock has not run');
+  db.addEntry({ ticket: 'W-1', kind: 'instruction', key: 'n:W-1:said1', body: { text: 'The job was stopped on purpose. Finish now.' } });
+  await s.turn();
+  assert.ok(s.starts['W-1'] > before, 'the step ran again with no time passed');
+  assert.match(s.told.at(-1), /The job was stopped on purpose/);
+});

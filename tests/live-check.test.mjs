@@ -185,6 +185,45 @@ test('a check that read 0 because a needed event on another machine has not happ
   assert.equal(w.db.ticket('T').stage, 'done');
 });
 
+// OSS-6360 and OSS-6501 handed over steps to do on the engine machine as live checks; the proof check only looks, so each run waited
+// 6 hours at a time for a step nobody did.
+const DOING = [
+  { leftOut: [{ part: 'Set the flag in the plist, then run the probe once on the engine machine', state: 'live' }] },
+  { leftOut: [{ part: 'Has the engine machine run schedule-probe.mjs --write', state: 'live' }, { part: PART, state: 'live' }] },
+];
+for (const [i, doing] of DOING.entries()) {
+  test(`a live part that asks for a step to do goes back to the build with the rule, and no wait starts (case ${i + 1})`, async () => {
+    const w = world({ makes: [doing, { leftOut: [] }] });
+    await w.pass(2);
+    assert.equal(w.calls.make.length, 2, 'the build was sent back at once');
+    assert.match(w.calls.make[1].instructions.join('\n'), /Do the step in this run\. When it must run on the engine machine, end blocked with "needs": \["engine"\]/);
+    assert.equal(w.calls.check.length, 0, 'no proof check was asked for the step');
+    const live = w.db.runsOf('T').flatMap(r => w.db.runSteps(r.id)).filter(s => /live-check/.test(s.id) && s.state === 'waiting');
+    assert.equal(live.length, 0, 'no 6 hour wait at the live check');
+    await w.pass(4);
+    assert.equal(w.db.ticket('T').stage, 'done', 'the run ends done with the step done in the build');
+  });
+}
+
+test('a live check that read "not yet" and declares that no event can change it goes back to the build with what was seen', async () => {
+  const stuck = { unread: true, notYet: true, noEvent: true, reason: 'the flag is off and nothing is queued', saw: 'the probe never ran' };
+  const w = world({ checks: [stuck], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 2, 'no 6 hour wait: sent back with what was seen');
+  assert.match(w.calls.make[1].instructions.join('\n'), /nothing is queued/);
+});
+
+test('an instruction of the owner ends the 6 hour hold of a live check at once, and the build reads it', async () => {
+  const notYet = { unread: true, notYet: true, reason: 'not yet', saw: 'nothing yet' };
+  const w = world({ checks: [notYet], makes: [LEFT, { leftOut: [] }] });
+  await w.pass(5);
+  assert.equal(w.calls.make.length, 1, 'held');
+  w.db.addEntry({ ticket: 'T', kind: 'instruction', key: 'n:T:said1', body: { text: 'The flag is set now. Go on.' } });
+  await w.pass(4);
+  assert.equal(w.calls.make.length, 2, 'the step ran again with no clock change');
+  assert.match(w.calls.make[1].instructions.join('\n'), /The flag is set now/);
+});
+
 // A side job holds the one side place of the engine machine; the other Mac has a free slot and a sheet.
 const FAR = { cmd: ['runner'], slots: 2, repos: ['desk'], timeoutMin: 90, home: 'desk', has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] } };
 const fullHere = w => { w.db.upsertTicket({ id: 'S', source: 's', job: 'report', intent: 'open', title: 'x', blockers: [], labels: [] }); w.db.startRun({ id: 'R#1', ticket: 'S', job: 'report', lane: 'main', ttl: 1e9, owner: 'o', runbook: { id: 'report', steps: [] } }); w.db.kv('cell:goes:R#1', w.clock.now); };
