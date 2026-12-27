@@ -55,7 +55,7 @@ test('the open pull requests, their heads and the one of a branch are read over 
   const { g, calls } = hub(path => (/pulls\?state=open&head=o:of%2Fx/.test(path) ? [open[0]] : /pulls\?state=open&head=/.test(path) ? [] : /pulls\?state=open/.test(path) ? open
     : /\/status\?/.test(path) ? { statuses: [{ context: 'screen', state: 'success' }] } : ''));
   assert.deepEqual(await g.openPrs('of/'), [{ number: 7, head: 'of/x' }]);
-  assert.deepEqual((await g.prHeads())[0], { number: 7, branch: 'of/x', commit: SHA, base: 'main', contexts: ['screen'] });
+  assert.deepEqual((await g.prHeads())[0], { number: 7, branch: 'of/x', commit: SHA, base: 'main', title: 'T', contexts: ['screen'] });
   assert.deepEqual(await g.findPr('of/x'), { number: 7, url: 'u7', body: '' });
   assert.equal(await g.findPr('none'), null);
   assert.ok(calls.every(c => c.startsWith('api repos/o/r/')), calls.join('\n'));
