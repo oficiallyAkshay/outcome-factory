@@ -1050,6 +1050,11 @@
         "required": ["paused", "companions"],
         "properties": {
           "paused": { "type": "boolean" },
+          "cards": {
+            "type": "object",
+            "description": "cards.reviews, false by default: when false every question is raised, stored, shown and answered in its plain form. Read live, with no restart.",
+            "properties": { "reviews": { "type": "boolean" } }
+          },
           "companions": {
             "type": "object",
             "description": "The helper program chosen for each role; null when none is set.",
