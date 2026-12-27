@@ -1,0 +1,1 @@
+A kept page now opens at a readable address, named from its ticket and title, that a browser accepts; the old 64-character address was refused by Chrome, so no Open page press worked, and pages kept before get their address at engine start.
