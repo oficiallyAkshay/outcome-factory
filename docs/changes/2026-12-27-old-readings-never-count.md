@@ -1,1 +1,1 @@
-A line whose proof changed from a yes-or-no question to a count no longer takes the old "no" (stored as 0) for "none left", also after the line is reworded, so the checker files the work that is missing instead of staying quiet.
+A goal that keeps missing no longer goes quiet: a line checked on a clock that misses 3 checks in a row with no fix open is now looked into, also when it met its goal once before, and an old "no" (stored as 0) no longer counts as "none left" after the question became a count.
