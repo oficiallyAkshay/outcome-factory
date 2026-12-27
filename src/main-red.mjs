@@ -16,6 +16,8 @@
 //  - The culprit answer (OSS-4736): the workflow culprit.yml names the commit that broke main in an annotation of its run. The repair is
 //    filed at once and never waits for it. When the answer is there (at filing, at the run's event, or at a look) its paragraph becomes
 //    the first paragraph of the ticket's text, once; a newer failed commit's answer replaces it (hub.culpritAnswer, writeAnswer).
+//    The record keeps the failed commit of an open repair (repairSha) after a pass ends the red mark, so a late answer is still read
+//    and written, and a late "did not repeat" closes the ticket (clearLate).
 //  - A red main holds no merge: a pull request whose own checks passed merges. The repair is the next pull request, first in line.
 //  - A pull request that fails as main does goes to its agent once. When it still fails that way, its run waits with no agent (waitMain,
 //    src/steps.mjs), and when main passes its agent is started again, to merge main in (mainPassed).
@@ -135,7 +137,7 @@ export async function readMain(ctx, ev) {
   const second = !!s.rerun;
   const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
   if (!s.red) { s.red = true; s.since = now; }
-  s.sha = res.sha;
+  s.sha = s.repairSha = res.sha;
   s.failId = res.id ?? null;
   s.last = key;
   if (seen.tests.length) s.tests = seen.tests;
@@ -203,7 +205,7 @@ export async function lookMain(ctx) {
   }
   if (s.cleared && res.sha === s.cleared.sha) { s.cleared = null; hub.setCleared?.(null); }
   if (!s.red) { s.red = true; s.since = now; }
-  s.sha = res.sha;
+  s.sha = s.repairSha = res.sha;
   s.failId = res.id ?? null;
   if (!openRepair(db, s, ctx.repoKey)) {
     const seen = res.run ? await hub.runFailures(res.run, res.id) : { tests: [], log: '' };
@@ -269,6 +271,7 @@ async function fileRepairText(ctx, s, info) {
 // request). An answer for another commit, or one read twice, changes nothing. A release still needs a passed gate. True when it cleared.
 async function clearIfNoRepeat(ctx, s) {
   const { db, hub } = ctx;
+  if (!s.red && !s.sha && s.repairSha) return clearLate(ctx, s);
   if (!s.red || !s.sha || s.cleared?.sha === s.sha || !hub.culpritAnswer) return false;
   const a = await hub.culpritAnswer(s.sha);
   if (!a || a.none || a.failed !== s.sha || a.culprit !== 'did not repeat') return false;
@@ -291,6 +294,20 @@ async function clearIfNoRepeat(ctx, s) {
   await closeRepair(ctx, s, { sha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });
   save(db, hub.slug, s);
   mainPassed(ctx);
+  return true;
+}
+
+// Main passed again and cleared the red mark, but the repair ticket is open and keeps the failed commit (s.repairSha): a late answer
+// "did not repeat" for it closes the ticket as the answer does before the pass.
+async function clearLate(ctx, s) {
+  const { db, hub } = ctx, t = s.ticket && db.ticket(s.ticket);
+  if (!t || ended(t)) { s.repairSha = null; return false; }
+  if (!hub.culpritAnswer) return false;
+  const a = await hub.culpritAnswer(s.repairSha);
+  if (!a || a.none || a.failed !== s.repairSha || a.culprit !== 'did not repeat') return false;
+  await closeRepair(ctx, s, { sha: s.repairSha }, `The failure did not repeat: the failed check passed when run again on the failed commit. Culprit run: ${a.url}`, { builtStays: false });
+  if (ended(db.ticket(t.id))) s.repairSha = null;
+  save(db, hub.slug, s);
   return true;
 }
 
@@ -317,17 +334,18 @@ export const withLead = (body, lead) => {
 // it wrote. The record (`s.answer`, { sha, key }) is saved by the caller; an answer already written, or one with nothing new, writes nothing.
 export async function writeAnswer(ctx, s) {
   const { db, hub, tracker } = ctx;
-  if (!hub.culpritAnswer || !s.sha || !s.ticket) return false;
+  const sha = s.sha ?? s.repairSha;
+  if (!hub.culpritAnswer || !sha || !s.ticket) return false;
   const t = db.ticket(s.ticket);
   if (!t || ended(t)) return false;
-  const a = await hub.culpritAnswer(s.sha);
+  const a = await hub.culpritAnswer(sha);
   if (!a) return false;
   const { key, text } = answerText(a, ctx.prefix ?? 'of/', ctx.db, ctx.hub?.slug);
-  if (s.answer?.sha === s.sha && s.answer.key === key) return false;
+  if (s.answer?.sha === sha && s.answer.key === key) return false;
   const body = withLead(t.body, text);
   if (tracker?.updateBody) await tracker.updateBody(t.id, body);
   if (db.ticket(t.id)?.body !== body) db.upsertTicket({ id: t.id, source: t.source, body });
-  s.answer = { sha: s.sha, key };
+  s.answer = { sha, key };
   return true;
 }
 
