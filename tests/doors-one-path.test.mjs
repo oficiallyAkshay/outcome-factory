@@ -40,8 +40,8 @@ test('a paused engine applies the owner commands and reads nothing else', async 
 test('a door that refuses a request appends no event', async () => {
   const db = open();
   db.upsertTicket({ id: 'D-1', source: 't', job: 'build' });
-  db.setIntent('D-1', 'closed');
   db.startRun({ id: 'D-1#1', ticket: 'D-1', job: 'build' }); db.moveRun('D-1#1', ['running'], 'done');
+  db.setIntent('D-1', 'closed');
   const { srv, base } = await serve(db);
   const post = path => fetch(`${base}${path}`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: '{}' });
   assert.equal((await post('/api/runs/D-1%231/cancel')).status, 409, 'an ended run');
