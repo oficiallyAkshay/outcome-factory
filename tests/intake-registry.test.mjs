@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open, INTAKE_FAMILIES, checkFamilies, ownerOfKey } from '../src/db.mjs';
+import { hold, settle, release } from '../src/limiter.mjs';
 
 test('every declared family has an owner and a shape, and no two overlap', () => {
   assert.ok(INTAKE_FAMILIES.length >= 100);
@@ -33,4 +34,13 @@ test('a strict database refuses a write under an undeclared name; a plain one ke
   const plain = open(':memory:');
   plain.kv('made-up:one', '1');
   assert.equal(plain.kv('made-up:one'), '1');
+});
+
+test('the limiter writes its state on a strict database: a turn, its settling and its release throw nothing', () => {
+  const strict = open(':memory:', { families: true });
+  assert.equal(ownerOfKey('limiter:github').owner, 'src/limiter.mjs');
+  assert.equal(hold(strict, 'github', 'pr.new', 'run-1'), null);
+  settle(strict, 'github', 'pr.new', 'run-1', 'pass');
+  assert.doesNotThrow(() => release(strict, 'github', 'run-1'));
+  assert.ok(JSON.parse(strict.kv('limiter:github')));
 });
