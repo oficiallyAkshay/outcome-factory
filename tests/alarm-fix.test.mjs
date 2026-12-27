@@ -273,3 +273,27 @@ test('after a finished fix, recoveries of alarms raised before the restart file 
   for (const k of ['leak:a', 'leak:b', 'leak:c']) { raise(b, k); b.tick(10); b.db.clearAlarm(k); b.tick(10); }
   assert.equal((await b.run()).length, 1, 'three episodes raised and recovered after the restart count');
 });
+
+test('a cause that returns after two finished fixes files one redesign ticket naming both, never a third fix', async () => {
+  const b = board();
+  const cycle = async () => {
+    b.db.clearAlarm('stuck:a'); b.tick(1000);
+    for (let i = 0; i < 3; i++) raise(b);
+    await b.run();
+    b.boot = b.at() + 10; b.tick(100);
+    b.db.clearAlarm('stuck:a'); for (let i = 0; i < 3; i++) raise(b);
+    return b.run();
+  };
+  for (let i = 0; i < 3; i++) raise(b);
+  const [first] = await b.run();
+  b.db.setIntent(first, 'closed');
+  const [second] = await cycle();
+  assert.match(b.db.ticket(second).title, /^Fix the recurring alarm/);
+  b.db.setIntent(second, 'closed');
+  const [third] = await cycle();
+  const t = b.db.ticket(third);
+  assert.doesNotMatch(t.title, /^Fix the recurring alarm/);
+  assert.match(t.title, /^Redesign at the cause/);
+  assert.match(t.body, new RegExp(first)); assert.match(t.body, new RegExp(second));
+  assert.equal(b.fixes().filter(x => !['closed', 'cancelled'].includes(x.intent)).length, 0);
+});
