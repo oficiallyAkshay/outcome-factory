@@ -135,7 +135,7 @@ test('the answer is one line of JSON in an error annotation titled broken-by', (
 
 test('the workflow runs after the gate on main, names the failed commit and has no job named gate, test or pack', () => {
   assert.match(workflow, /workflow_run: \{ workflows: \[gate\], types: \[completed\], branches: \[main\] \}/);
-  assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \}\}$/m);
+  assert.match(workflow, /^run-name: culprit of \$\{\{ github\.event\.workflow_run\.head_sha \|\| inputs\.sha \}\}$/m);
   assert.match(workflow, /workflow_run\.event == 'push' && github\.event\.workflow_run\.conclusion == 'failure'/);
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
   assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
