@@ -123,6 +123,9 @@ export const branchOf = (ticket, outputs = {}, step = {}, prefix) => step.branch
 // The pull requests of a ticket the engine recorded as merged, by number (src/steps.mjs noteMerge writes each once).
 export const mergesOf = (db, id) => db.runsOf(id).flatMap(r => db.eventsKeyed(`engine:merged:${r.id}:`)).map(e => Number(e.key.split(':').at(-1)));
 
+// A merged pull request stays merged, and its head and branch stay: once a run has seen one, no later read of the run asks for it again.
+export const SEEN_MERGED = 'seenmerged:';
+
 // Where the work of a run is: { on, pr?, p?, branch }.
 //   merged   its pull request is merged and the branch holds nothing newer
 //   nothing  no pull request is open and the branch adds nothing to main
@@ -136,7 +139,14 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   if (adapters.githubFor && !ticket.repo && had === null) return { on: 'nothing', branch };
   const hub = hubFor(adapters, ticket), at = { branch, base: step?.base, cwd: step?.cwd, ticket: ticket.id };
   const differs = async () => (await hub?.changed?.(at)) !== false;
-  const read = n => (n === had ? hubFor(adapters, ticket, run) : hub).pr(n);
+  const read = async n => {
+    const from = n === had ? hubFor(adapters, ticket, run) : hub, slug = from.slug ?? null;
+    const seen = JSON.parse(db.meta(`${SEEN_MERGED}${run}`) ?? 'null');
+    if (seen && seen.pr === n && seen.slug === slug) return seen.p;
+    const p = await from.pr(n);
+    if (p?.state === 'merged') db.meta(`${SEEN_MERGED}${run}`, JSON.stringify({ pr: n, slug, p: { state: p.state, head: p.head, branch: p.branch } }));
+    return p;
+  };
   let p = known === null ? null : await read(known), pr = known;
   if (p?.state !== 'open') {
     pr = (await hub?.findPr?.(branch))?.number ?? had;
