@@ -56,7 +56,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
 
 - **The outcome.** Title it `Parent: <what is true when it is done>`. The goal is one or two sentences.
 - **Its lines.** Each line is a step on the card. Its title is the proof in words, and its detail is the full sentence. A line only a
-  later outcome's ticket could meet belongs on that later outcome. Six rules:
+  later outcome's ticket could meet belongs on that later outcome. Seven rules:
   1. **The title is the proof.** It names the claim and its target, in 2 to 16 words: "Blocks nothing wrong on 100 real pushes". The card adds only the count.
   2. **One finish.** The lines of an outcome lead to one finish and stand in the order they happen, each with an After row for the lines it
      waits for. Outcomes that wait on each other for the same finish are one outcome. Work that does not hold that finish is another outcome.
@@ -64,6 +64,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   4. **What a miss does.** The detail says it. A real fault, such as a wrong block, sets the count back to 0. A weaker result, such as a
      slow push, adds nothing and resets nothing.
   5. **Every ticket moves the count.** A ticket that cannot move the count of its line gets its own line.
+  7. **What the line does not check.** The detail names what the line covers and, for a neighbour that covers the rest, the line that does. "Old jobs start from the new folder" does not say the old code is gone; another line says that. Put a line where the thing it needs exists: a check on a copy of a system comes after the copy is made.
   6. **A new reader understands it.** No insider word, command, path or ticket id. Write "a fresh Mac", not "a clean machine". Your pick or approval
      says so: "You approved the site".
 - **Its sections.** `outcome.sections` is a list of `{ "title", "text" }`, such as `Rulings` (what the owner decided, in their words)
@@ -144,7 +145,7 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   | One real pilot round worked | A yes or no question, once a day |
 - **Proofs.** A line that merged code alone cannot prove gets a typed proof in `outcome.proofs`: one `{ "line": <its number>,
   "proof": {...} }` each; nothing in the line's text is read as a proof. The engine writes it on the line
-  through its one proof writer, the same one the planner and a review use. A proof is `{ target, window, trigger, source, readOn }`:
+  through its one proof writer, the same one the planner and a review use. Store it on the outcome, never on a work ticket: a proof sent to a work ticket stores nothing. A proof is `{ target, window, trigger, source, readOn }`:
   `target` is `"yes"` or `{ comparison, number, unit }`; `window` is `null` (one check-in meets it, the default) or
   `{ count, unit, reason }`, and a window always gives its reason; `trigger` is a clock (every 15 minutes or faster for a source
   code reads, every hour when it calls GitHub) or, for a judged-text source, an event the engine hears (`{ "type": "event", "event": "pr-merged" }`); `source` is a type with
@@ -169,6 +170,10 @@ text gave one timing, taken in a hidden browser, and put most of the wait in the
   - The source keeps each case: before you ask for a number of cases in a row, check that the source keeps every case and not only the latest one.
   - Count cases, not time. Give a window only when no case can be counted, and never beside a command that already looks back over hours.
   - A proof measures from the day it is filed. It never waits for a merge, a ticket or a release.
+  - A span the count already implies is not a second condition. N checks that run every H hours take N times H hours, so do not also ask for that many days. Work out the arithmetic before you write both.
+  - A total that grows counts from a named start ("N items since the fix"). A window such as "this week" resets and hides the progress.
+  - Replay before you wait. When past cases exist, replay them instead of waiting for new ones, for example the last four weekly picks run through the new code and compared with the old answers. Say how many past cases exist and which are skipped, with the reason for each. If fewer than the target can be replayed, the proof stops and says so; it never pads the count.
+  - Never ask for a part whose own proof needs a second proof layer, such as a release that must itself be tested before the part that uses it. Merge the two, or drop the part.
 
   | Poor | Good |
   |---|---|
