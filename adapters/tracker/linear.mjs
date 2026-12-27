@@ -4,6 +4,7 @@
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
+import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -157,16 +158,7 @@ export function linear({
         return null; // a comment, or anything else: never read
       },
     },
-    // One webhook per team and address: a repeat updates the one that is there (new secret) and makes none twice. A team that fails does not stop the others.
-    async webhook(url, secret) {
-      const there = (await gql(`query{webhooks(first:250){nodes{id url team{id}}}}`))?.webhooks?.nodes ?? [], failed = [];
-      for (const key of teams) try {
-        const teamId = await teamIdOf(key), old = there.find(w => w.url === url && w.team?.id === teamId);
-        if (old) await gql(`mutation($id:String!,$input:WebhookUpdateInput!){webhookUpdate(id:$id,input:$input){success}}`, { id: old.id, input: { secret, enabled: true } });
-        else await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId, resourceTypes: ['Issue'] } });
-      } catch (e) { failed.push(`${key}: ${String(e?.message ?? e).split('\n')[0].slice(0, 200)}`); }
-      if (failed.length) throw new Error(`linear webhooks not made for ${failed.join('; ')}`);
-    },
+    webhook: (url, secret) => registerWebhooks({ gql, teams, teamIdOf, url, secret }),
     async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [], priority = 0 }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.
