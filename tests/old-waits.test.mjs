@@ -116,6 +116,19 @@ test('a look-again wait gets one question that names the thing, and no open run'
   assert.equal(db.entries('W-1', 'question').length, 1);
 });
 
+test('a wait for a time only asks nothing: the ticket starts again from its saved work', async () => {
+  const w = world(), { db } = w;
+  w.wait({ look: 1, until: far(db) });
+  w.add(50 * HOUR);
+  const out = await w.check();
+  assert.deepEqual([out.ended, out.asked, out.closed.length], [['W-1#1'], [], 1]);
+  assert.equal(db.openQuestion('W-1'), null);
+  assert.equal(restartCheck(db, db.ticket('W-1'), {}).ok, true, 'it may start again');
+  assert.equal(oldWaitParts(db).unfinished, 0, 'and it counts as let go whole');
+  await w.check();
+  assert.equal(db.entries('W-1', 'note').filter(e => String(e.key).startsWith('oldwait:closed:')).length, 1, 'once');
+});
+
 test('when the thing named changes so the question is moot, the engine closes it with a note and the ticket starts again', async () => {
   const w = world(), { db } = w;
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'Other', job: 'build', intent: 'open', repo: 'app' });
@@ -178,7 +191,8 @@ test('stops --old-waits: each part from stored rows', async () => {
   assert.equal(oldWaitParts(db).unfinished, 0);
   // a run ended by age with no whole save
   const x = world();
-  x.wait({ look: 1, until: far(x.db) });
+  x.db.upsertTicket({ id: 'B-1', source: 'local', title: 'Other', job: 'build', intent: 'open', repo: 'app' });
+  x.wait({ look: 1, thing: { type: 'ticket', id: 'B-1' }, until: far(x.db) });
   await x.check();
   x.add(LIMIT_MS + HOUR);
   await x.check();
