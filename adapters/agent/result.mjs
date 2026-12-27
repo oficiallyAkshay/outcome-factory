@@ -80,6 +80,7 @@ function parseRaw(body) {
   try { return JSON.parse(out); } catch {}
 }
 
+const TOOL_REFUSAL = /\bwithout an allowance for (it|them)\b|\(--allowed-tools\)/i;
 const BARE = new Set(['done', 'blocked', 'failed', 'waiting', 'moved']);
 
 // An audit that ends with its findings list as the bare object ({"findings":[...]}, the shape of the audit runbook's findings file) and
@@ -138,7 +139,11 @@ function parseLines(text, { build = false } = {}) {
     // The last message is the bare result object (no RESULT: before it, perhaps in a code fence): AST-3469 (step build/make) gave "no RESULT line" after every resend.
     const bare = lines.map(l => l.trim()).filter(l => l.startsWith('{') && l.endsWith('}')).at(-1) ?? String(text).replace(/^\s*```\w*\s*|\s*```\s*$/g, '').trim();
     const o = bare.startsWith('{') ? finished(parseObject(bare)) : undefined;
-    if (!BARE.has(o?.status)) throw new Error('agent gave no RESULT line');
+    if (!BARE.has(o?.status)) {
+      // A brief that says "if the probe is refused, answer with one line" gets that line and no RESULT: it is a blocked answer, not a wrong shape.
+      if (TOOL_REFUSAL.test(String(text)) && String(text).trim().split('\n').length <= 3) return { status: 'blocked', result: String(text).trim().slice(0, 500) };
+      throw new Error('agent gave no RESULT line');
+    }
     return readAt([`RESULT: ${JSON.stringify(o)}`], 0, 1);
   }
   let got; try { got = readAt(lines, ats.at(-1), lines.length); } catch (e) { if (!/^RESULT line is not JSON/.test(e.message)) throw e; got = {}; }
