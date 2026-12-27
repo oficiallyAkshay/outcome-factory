@@ -1,7 +1,7 @@
 // The real browser of a page load (src/page-loads.mjs): a headless Chrome, started for one page and closed after it, driven over its
 // debugging port with the WebSocket of Node. No package is needed. One load is given LOAD_MS in all.
-import { spawn } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, execFile } from 'node:child_process';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
@@ -64,5 +64,20 @@ export function chromeLoad(chrome, { ms = LOAD_MS } = {}) {
       // A helper process of Chrome may still write into the profile folder: a folder left in the temp area never fails a load.
       try { rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } catch { /* left for the system's temp clean-up */ }
     }
+  };
+}
+
+// A picture of a live page in a headless Chrome: { bytes } of a PNG at the window size, or { error } (src/live-follow.mjs).
+export function chromeShot(chrome, { ms = 60_000 } = {}) {
+  return async (address, size) => {
+    const m = /^(\d+)x(\d+)$/.exec(String(size ?? ''));
+    if (!/^https?:\/\//.test(String(address ?? ''))) return { error: 'the page has no full address to open' };
+    if (!m) return { error: 'the window size is not given as width x height' };
+    const dir = mkdtempSync(join(tmpdir(), 'of-live-shot-')), file = join(dir, 'live.png');
+    try {
+      await new Promise((ok, no) => execFile(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${join(dir, 'p')}`, `--window-size=${m[1]},${m[2]}`, '--virtual-time-budget=5000', `--screenshot=${file}`, address], { timeout: ms }, e => (e ? no(e) : ok())));
+      return { bytes: readFileSync(file), ref: null };
+    } catch (e) { return { error: `Chrome could not picture the page: ${String(e?.message ?? e).split('\n')[0].slice(0, 160)}` }; }
+    finally { rmSync(dir, { recursive: true, force: true }); }
   };
 }
