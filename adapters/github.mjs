@@ -662,7 +662,10 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       for (const f of files.filter(x => /\.ya?ml$/i.test(x.name))) {
         if (!runsCounter(text(await json('api', `${api}/contents/${f.path}?${ref}`)))) continue;
         const run = (await json('api', `${api}/actions/workflows/${encodeURIComponent(f.name)}/runs?status=completed&per_page=2`))?.workflow_runs ?? [];
-        seen.workflows.push({ path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null });
+        const row = { path: f.path, conclusion: run[0]?.conclusion ?? null, before: run[1]?.conclusion ?? null };
+        // No run yet: when the workflow file was added decides whether the counter has had its first turn (src/clonometer-check.mjs).
+        if (!row.conclusion) row.since = (await json('api', `${api}/commits?path=${encodeURIComponent(f.path)}&${ref.replace('ref=', 'sha=')}&per_page=1`).catch(() => null))?.[0]?.commit?.committer?.date ?? null;
+        seen.workflows.push(row);
       }
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
