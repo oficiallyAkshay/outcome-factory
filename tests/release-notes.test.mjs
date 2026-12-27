@@ -415,3 +415,20 @@ test('the carried receiver note is dropped from the feed, so no card has no pict
   const e = { version: '0.149.0', date: '2026-12-26', title: 'Run local jobs through the receiver', sentence: 'Jobs in your local slots can now run in the job receiver on the same Mac, set in the settings file.' };
   assert.equal(rewritten(e, REWRITES), null);
 });
+
+test('a Linear key refused for every outcome exits non-zero after the files are written, and no key does the same', async () => {
+  const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path');
+  const { writeRelease } = await import('../scripts/release-notes.mjs');
+  const here = process.cwd(), dir = mkdtempSync(join(tmpdir(), 'rn-'));
+  const body = 'Kind: feature\nTitle: Drop a board\nNote: Drop a board from its menu\nPicture: https://example.com/a.svg\nOutcome: ZED-1';
+  const input = { repo: 'o/r', version: '1.0.0', pulls: [{ number: 5, merged_at: '2026-12-11T05:00:00Z', body }], appPulls: [], feed: null, held: [] };
+  const fetch = async () => ({ ok: false, status: 401, json: async () => ({}) });
+  const quiet = console.error; console.error = () => {};
+  process.chdir(dir);
+  try {
+    assert.equal(await writeRelease(input, { key: 'bad', fetch }), 1);
+    assert.ok(existsSync('notes.json') && existsSync('held.json') && existsSync('release-notes.md'));
+    assert.equal(await writeRelease(input, { fetch }), 1);
+    assert.equal(await writeRelease({ ...input, pulls: [] }, { fetch }), 0);
+  } finally { process.chdir(here); console.error = quiet; }
+});
