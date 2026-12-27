@@ -43,7 +43,7 @@ import { FULL_MS } from '../src/pass-gate.mjs';
 import { githubPoll, watched } from '../src/github-poll.mjs';
 import { culpritCount } from '../src/culprit-count.mjs';
 import { github } from '../adapters/github.mjs';
-import { runnerFallback, unreadRunnerCount } from '../src/runner-fallback.mjs';
+import { retireRunnerWatch } from '../src/retired-runner-watch.mjs';
 import { unactedCount } from '../src/alarm-fix.mjs';
 import { guarded, SKIPPED } from '../src/refused-call.mjs';
 import { attach as attachOutbound } from '../adapters/outbound.mjs';
@@ -444,6 +444,7 @@ const commands = {
     prunePins(o.config, [b.proc.config]); // only the serving engine prunes old pinned copies, never its own
     try { // the edited copies and unreadable files of the board's index folder (src/instructions.mjs); the old sync's alarm is gone
       retired(b.db, 'instructions'); // the old sync's alarm key: its standing row is cleared
+      retireRunnerWatch(b.db); // the runner watch is gone: its alarms end and what it kept is dropped
       raiseInstructionAlarms(b.db, join(b.cfg.base, 'index'), { fault, healed });
     } catch (e) { console.error(`instructions: ${e.message}`); }
     // A session in any repository the engine runs files only through the ticket door: each clone gets the hook that refuses a direct
@@ -586,18 +587,11 @@ const commands = {
       door.listen(b.cfg.webhooks.port, '127.0.0.1', () => healed(b.db, 'webhook-door'));
       door.unref();
     }
-    // A CI job that waits more than 3 minutes for a Railway runner moves to GitHub (src/runner-fallback.mjs), read on the same timer.
-    const runners = runnerFallback(b.db, { repos: () => b.cfg.adapters?.repos, kernel: b.kernel, limiter: writeLimiter(b.db), log: m => console.log(new Date().toISOString(), m),
-      health: b.adapters.heard ?? null, backupMs: (b.cfg.webhooks?.fallbackMinutes ?? SCHEMAS.config.properties.webhooks.properties.fallbackMinutes.default) * 60_000 });
     const pollOne = serial(e => console.error(`github poll: ${e.message}`))(work.track('github-poll', async () => {
       try { await polled.pass(); healed(b.db, 'github-poll'); } catch (e) { faultSoon(b.db, 'github-poll', e); }
     }));
-    // The runner watch has its own chain: a slow GitHub poll never holds its reads back, and its first pass is 30 seconds after start.
-    const runnerOne = serial(e => console.error(`runner watch: ${e.message}`))(work.track('runner-watch', async () => {
-      try { await runners.pass(); healed(b.db, 'ci-runner'); } catch (e) { faultSoon(b.db, 'ci-runner', e); }
-    }));
     const pollEvery = b.cfg.githubPollSeconds ?? SCHEMAS.config.properties.githubPollSeconds.default;
-    if (pollEvery > 0) { sched.interval(pollOne, pollEvery * 1000).unref(); sched.interval(runnerOne, pollEvery * 1000).unref(); sched.timeout(runnerOne, 30_000).unref(); }
+    if (pollEvery > 0) sched.interval(pollOne, pollEvery * 1000).unref();
     // The proof canary is gone: an alarm of its key that an older engine left open is cleared.
     b.db.clearAlarm('proof-canary');
     // Tailscale Funnel on the engine's port makes the phone address public: an alarm that names it, every 5 minutes (src/phone.mjs).
@@ -893,15 +887,15 @@ const commands = {
   },
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
-  // One number: the repositories whose CI_RUNNER variable was not read back lately (docs/reference/alarms.md). Read only.
+  // One number of an alarm check (docs/reference/alarms.md). Read only.
   async alarms([sub, what]) {
-    if (sub !== 'check' || !['runner', 'unacted', 'retries', 'messages'].includes(what)) return console.log('usage: alarms check runner|unacted|retries|messages');
+    if (sub !== 'check' || !['unacted', 'retries', 'messages'].includes(what)) return console.log('usage: alarms check unacted|retries|messages');
     let n;
     try {
       const cfg = loadConfig(o.config);
       if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
       const db = open(cfg.db);
-      try { n = what === 'retries' ? retriesCount(db, { paused: !!cfg.paused }) : what === 'unacted' ? unactedCount(db) : what === 'messages' ? messagesCount(db) : unreadRunnerCount(db, cfg.adapters?.repos); } finally { db.close(); }
+      try { n = what === 'retries' ? retriesCount(db, { paused: !!cfg.paused }) : what === 'unacted' ? unactedCount(db) : messagesCount(db); } finally { db.close(); }
     } catch (e) { console.error(`alarms check ${what}: ${e.message}`); process.exitCode = 1; return; }
     console.log(n);
   },

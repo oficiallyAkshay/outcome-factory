@@ -28,7 +28,7 @@ One page per command of the `outcome-factory` CLI.
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
-| [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
+| [alarms](alarms.md) | Prints one number for an alarm check: what the alarm pass left undone, refused calls asked again, or alarms not told. |
 | [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |

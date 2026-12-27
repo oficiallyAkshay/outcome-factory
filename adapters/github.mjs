@@ -1337,23 +1337,14 @@ export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:$
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
 // The messages the engine asks GitHub for (src/webhooks.mjs). A check run is asked for other apps' checks: an Actions job shows in its run.
-// A workflow job is asked for the runner watch only (src/runner-fallback.mjs): it says which label a job waits on and when it starts.
-export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_job', 'workflow_run'];
-// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed. ci: a CI job or
-// run that may wait for a runner (done: it waits no more), for the runner watch.
+export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'];
+// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed.
 export function hookTold(kind, body) {
   const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
   if (!repo) return null;
   const say = more => ({ repo, main: false, ...more });
   if (kind === 'push') return say({ main: !!base && body.ref === `refs/heads/${base}` });
-  if (kind === 'workflow_run') {
-    const run = body.workflow_run, ci = run?.id && { key: `run:${run.id}`, done: body.action === 'completed' };
-    return ['in_progress', 'completed', 'requested'].includes(body.action) ? say({ main: body.action !== 'in_progress' && !!base && run?.head_branch === base, ci }) : say();
-  }
-  if (kind === 'workflow_job') {
-    const job = body.workflow_job;
-    return job?.id && ['queued', 'in_progress', 'completed'].includes(body.action) ? say({ ci: { key: `job:${job.id}`, done: body.action !== 'queued', at: Date.parse(job.created_at) || undefined, labels: job.labels ?? [] } }) : say();
-  }
+  if (kind === 'workflow_run') return say({ main: ['completed', 'requested'].includes(body.action) && !!base && body.workflow_run?.head_branch === base });
   return say();
 }
 

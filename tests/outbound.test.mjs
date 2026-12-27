@@ -172,7 +172,7 @@ test('a refusal with no alarm raises one when the call is still held, and is clo
   db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
   db.outboundLog({ call: 'required-checks', target: 'o/held', event: 'refused', answer: '403' });
   db.kv('refusal:required-checks:o/held', 'x');
-  db.outboundLog({ call: 'runner-watch', target: 'o/gone', event: 'refused', answer: '403' });
+  db.outboundLog({ call: 'clonometer', target: 'o/gone', event: 'refused', answer: '403' });
   db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'refused', answer: '404' });
   db.outboundLog({ call: 'github-poll', target: 'o/ok', event: 'good', answer: '200' });
   assert.equal(retriesCount(db), 2, 'two refusals with no alarm');
@@ -187,9 +187,9 @@ test('a refusal with no alarm raises one when the call is still held, and is clo
 test('a target left out of the settings gets a closing row and an alarm that stands is left alone', () => {
   const db = open(':memory:');
   db.outboundLog({ call: 'planted-refusal', target: 'self-check', event: 'planted', answer: 'stopped' });
-  db.outboundLog({ call: 'runner-watch', target: 'o/a', event: 'refused', answer: '403' });
-  db.kv('refusal:runner-watch:o/a', 'x');
-  pruneRefused(db, 'runner-watch', []);
+  db.outboundLog({ call: 'clonometer', target: 'o/a', event: 'refused', answer: '403' });
+  db.kv('refusal:clonometer:o/a', 'x');
+  pruneRefused(db, 'clonometer', []);
   assert.deepEqual(db.outboundLogs().at(-1).event, 'good');
   assert.equal(retriesCount(db), 0);
   db.outboundLog({ call: 'strays', target: 'o/b', event: 'refused', answer: '403' });
