@@ -29,7 +29,7 @@ export function viaPrView(run) {
     }
     if ((m = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)\/files$/.exec(path))) return JSON.stringify(((await view(m[1], 'files'))?.files ?? []).map(f => ({ filename: f.path })));
     if ((m = /\/commits\/([^/]+)\/check-runs$/.exec(path)) && heads.has(m[1]) && query === 'per_page=100')
-      return JSON.stringify({ check_runs: heads.get(m[1]).filter(c => c.__typename !== 'StatusContext' && !c.context).map(c => ({ name: c.name, status: low(c.status), conclusion: low(c.conclusion), details_url: c.detailsUrl, started_at: c.startedAt })) });
+      return JSON.stringify({ check_runs: heads.get(m[1]).filter(c => c.__typename !== 'StatusContext' && !c.context).map(c => ({ name: c.name, status: low(c.status), conclusion: low(c.conclusion), details_url: c.detailsUrl, started_at: c.startedAt, completed_at: c.completedAt })) });
     if ((m = /\/commits\/([^/]+)\/status$/.exec(path)) && heads.has(m[1]))
       return JSON.stringify({ statuses: heads.get(m[1]).filter(c => c.context).map(c => ({ context: c.context, state: low(c.state) })) });
     if (/\/actions\/runs$/.test(path) && query.startsWith('head_sha=')) {

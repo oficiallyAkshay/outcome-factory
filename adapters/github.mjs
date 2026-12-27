@@ -191,6 +191,11 @@ function newest(rollup) {
 // The runs that hold a cancelled job. A required check that failed beside them (the aggregate of a run a newer push cut off) is no verdict
 // on the branch, though the cancelled jobs are not required checks themselves: the run is named so it runs again (OSS-4707, pull request 876).
 const cancelledOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
+// The jobs of the newest runs that were cancelled, with the minutes each ran before the cut: the time limit they hit.
+const cutOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && (c.name ?? c.context)).map(c => {
+  const ms = Date.parse(c.completedAt ?? '') - Date.parse(c.startedAt ?? '');
+  return { name: c.name ?? c.context, ...(ms > 0 && { minutes: Math.round(ms / 60000) }) };
+});
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -313,7 +318,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
-        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, workflowName: flow(runNumber(r)) })),
+        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, completedAt: r.completed_at, workflowName: flow(runNumber(r)) })),
         ...statuses.map(x => ({ __typename: 'StatusContext', context: x.context, state: up(x.state), ...(x.target_url && { targetUrl: x.target_url }) })),
       ],
     };
@@ -868,7 +873,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
       // Only the statuses are read for each head (free while unchanged): the screen posts its context as a status.
-      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref,
+      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref, ...(p.title && { title: p.title }),
         contexts: (await paged(`${api}/commits/${p.head?.sha}/status?per_page=100`, 'statuses')).map(c => c.context) }));
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
@@ -899,7 +904,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -1104,13 +1109,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // main as its only parent, the pull request's title and the author of that head. When main moved, it is merged in first. A branch that
     // moved since the read is never overwritten, and a conflict with main is the build's. Returns { head } (the new head), or false when
     // nothing was to be done or it could not be done.
-    async oneCommit(number) {
+    // opts.force: the branch holds no merge commit but the engine's screen refused an earlier commit (src/engine.mjs squashRefused): the same
+    // commit is made, as the engine's own author and with opts.message. opts.head: the head the screen read; a branch that moved is left alone.
+    async oneCommit(number, opts = {}) {
       const m = await allowed();
       if (!(m.length === 1 && m[0] === 'rebase')) return false;
       const p = await get(`${api}/pulls/${number}`);
       if (p?.state !== 'open' || !p.head?.sha || !p.head.ref || !p.base?.ref) return false;
       const branch = p.head.ref, ref = `${api}/git/refs/heads/${branch}`;
-      if (!(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
+      if (opts.head && p.head.sha !== opts.head) return false;
+      if (!opts.force && !(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
       const there = async () => (await get(`${api}/git/ref/heads/${branch}`))?.object?.sha;
       if (await there() !== p.head.sha) return false;
       const main = (await get(`${api}/git/ref/heads/${p.base.ref}`))?.object?.sha;
@@ -1120,11 +1128,21 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { tip = (await put('api.post', `merge:${number}:${tip}`, () => json('api', `${api}/merges`, '-f', `base=${branch}`, '-f', `head=${main}`)))?.sha ?? tip; } catch { return false; }
         tree = (await get(`${api}/git/commits/${tip}`))?.tree?.sha;
       }
-      const who = (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
-      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
+      const who = opts.author ?? (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
+      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${opts.message ?? p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
       if (!made?.sha || await there() !== tip) return false;
       await put('api.patch', `one:${branch}:${made.sha}`, () => gh('api', '-X', 'PATCH', ref, '-f', `sha=${made.sha}`, '-F', 'force=true'));
       return { head: made.sha };
+    },
+    // The diff text the outbound screen reads for the one commit oneCommit would make: the tree of `commit` on the merge base, with the
+    // given message and author, in the format of diff(). Nothing leaves this machine; the commit object stays in the local object store.
+    async oneDiff({ commit, base = baseName ?? 'HEAD', message, author, cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const at = dir ? { cwd: dir } : undefined, git = a => run('git', a, at), up = `refs/remotes/${remote}/${base}`;
+      const parent = String(await git(['merge-base', up, commit])).trim();
+      const made = String(await git(['-c', `user.name=${author.name}`, '-c', `user.email=${author.email}`, 'commit-tree', `${commit}^{tree}`, '-p', parent, '-m', message])).trim();
+      return String(await run('git', [...logArgs(), '-M', '-1', made], { ...(dir && { cwd: dir }), whole: true }));
     },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
     directPaths: directPaths?.length ? directPaths : null,
