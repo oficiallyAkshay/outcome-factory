@@ -4,7 +4,7 @@
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
 // old service stepped aside: it frees the port and finishes its own jobs, and a hold file keeps the new one down until the version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps
+//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps startCheck
 //   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
 //   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -21,7 +21,7 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps'];
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps', 'startCheck'];
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
 export function checkSettings(config) {
@@ -36,6 +36,8 @@ export function checkSettings(config) {
 	for (const k of ['connectHost', 'vault']) if (!out[k]) throw new Error(`the settings name no ${k}`);
 	// The key store's sign-in: an item of the login Keychain, or a file only this user reads that is already on the Mac.
 	if (!out.keychainService === !out.connectTokenFile) throw new Error('the settings name keychainService or connectTokenFile, one of the two');
+	const check = out.startCheck;
+	if (check !== undefined && !(typeof check?.command === 'string' && check.command.trim() && (check.machine === undefined || (typeof check.machine === 'string' && check.machine.trim())) && Object.keys(check).every(k => ['command', 'machine'].includes(k)))) throw new Error('startCheck must be { "command": "..." }, with an optional "machine" name');
 	if (!/^[A-Za-z0-9.-]+$/.test(out.label)) throw new Error('label must be a launchd label');
 	return out;
 }
@@ -307,6 +309,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
 		...(c.listCommand ? { CELL_SPILLPROOF_LIST_COMMAND: c.listCommand } : {}),
 		...(c.ghReadApps ? { CELL_GH_READ_APPS: JSON.stringify(c.ghReadApps) } : {}),
+		...(c.startCheck ? { CELL_START_CHECK: c.startCheck.command, ...(c.startCheck.machine && { CELL_MACHINE: c.startCheck.machine }) } : {}),
 		CELL_LOGIN_POOL: 'machine', // the login is the machine's own account pool
 		GIT_CONFIG_COUNT: String(git.length), ...Object.fromEntries(git.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])),
 	};
