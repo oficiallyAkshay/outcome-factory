@@ -85,7 +85,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.17.0';
+const API_VERSION = '0.18.0';
 
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
