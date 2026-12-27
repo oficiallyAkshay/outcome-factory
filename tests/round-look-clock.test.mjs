@@ -13,7 +13,7 @@ import { DEFAULT_POLICY } from '../src/policy.mjs';
 
 const MIN = 60_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 12, 8);
 const PROOF = { target: { comparison: '<=', number: 0, unit: 'count' }, window: null, trigger: { type: 'clock', at: '09:00' }, source: { type: 'command', command: 'echo 0', select: 'number' }, readOn: 'anywhere' };
-const BODY = '## Done when\n- No round is overdue [rounds]\n';
+const BODY = '## Done when\n- No round is overdue by 2027-01-31 [rounds]\n';
 
 test('a ticket synced again after its creation keeps its creation time', () => {
   let now = T0;
@@ -117,7 +117,7 @@ test('a proof line the review watched before its proof gets one look, once', () 
   assert.equal(db.lines('S')[0].next, null);
 });
 
-test('a line at wait whose proof the owner removed is due for a review now, not at its default date', () => {
+test('a line at wait whose proof the owner removed is due for a review now, not at its date', () => {
   let now = T0;
   const db = series(() => now);
   now = T0 + 10 * DAY;

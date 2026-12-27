@@ -192,7 +192,7 @@ test('a why answer read through the real RESULT reader files one ticket under th
   assert.equal(filed[0].line, 8);
 });
 
-test('red is not met, a check-in that misses after the one before met, or unread; a first miss is not yet red', async () => {
+test('red is a check-in that misses after the one before met, or unread; a first miss is not yet red', async () => {
   const { redOf } = await import('../src/proof-why.mjs');
   const db = open(':memory:', { now: () => T0 });
   db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
@@ -204,7 +204,7 @@ test('red is not met, a check-in that misses after the one before met, or unread
   assert.deepEqual(redOf(db, 'G', got({ value: 2 })).map(r => [r.line, r.state]), [[1, 'broke']], 'a miss after a met check-in breaks the window');
   assert.deepEqual(redOf(db, 'G', got({ unread: true, reason: 'down' })).map(r => [r.state, r.reason]), [['unread', 'down']]);
   db.markLine('G', 1, { state: 'not met', reason: 'the due date passed' });
-  assert.deepEqual(redOf(db, 'G', got({ value: 2 })).map(r => r.state), ['not met']);
+  assert.deepEqual(redOf(db, 'G', got({ value: 2 })).map(r => r.state), ['broke'], 'a mark of the old state "not met" is no red of its own');
   db.markLine('G', 1, { state: 'locked', reason: 'waits', lock: 1 });
   assert.deepEqual(redOf(db, 'G', got({ unread: true })), [], 'a locked proof is never red');
 });
@@ -387,4 +387,15 @@ test('the why prompt and the ticket body carry one shared sentence and never say
 test('the why step source never says the proof is locked', async () => {
   const { readFileSync } = await import('node:fs');
   assert.doesNotMatch(readFileSync(new URL('../src/proof-why.mjs', import.meta.url), 'utf8'), /locked until|locks until/);
+});
+
+test('an event proof that never met and has not moved for 14 days is red, so it does not wait for ever', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const DAY = 24 * HOUR, clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 1, { ...typed(3), trigger: { type: 'event', event: 'pr-merged' } });
+  const at = (value, day) => { clock.now = T0 + day * DAY; db.addCheckIns('G', 1, [{ value, made: clock.now }]); return redOf(db, 'G', new Map([[1, { value }]])).map(r => r.state); };
+  assert.deepEqual([at(0, 0), at(1, 1), at(1, 5), at(1, 14)], [[], [], [], []], 'the same value for 13 days is not yet stuck');
+  assert.deepEqual(at(1, 15), ['never met']);
+  assert.deepEqual(at(2, 16), [], 'a value that moves is progress');
 });

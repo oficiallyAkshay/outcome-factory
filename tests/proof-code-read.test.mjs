@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { readDue, checkNow } from '../src/proof-read.mjs';
 import { scheduleProofs } from '../src/proof-schedule.mjs';
-import { selectFault, selectValue } from '../src/proof-select.mjs';
+import { selectFault, selectValue, selectItems } from '../src/proof-select.mjs';
 import { proofFaults, loosenings } from '../src/proof-typed.mjs';
 import { proofsFaults, writeProofs } from '../src/proof-write.mjs';
 import { shapeFaults } from '../src/watch.mjs';
@@ -404,4 +404,47 @@ test('a command source gets five minutes to read, not the one minute of a web or
   assert.ok(COMMAND_TIMEOUT >= 5 * 60_000 && COMMAND_TIMEOUT > CODE_TIMEOUT);
   await assert.rejects(defaultContext({ commandTimeout: 300 }).shell('sleep 3'), /timed out after 300 ms/);
   assert.equal((await defaultContext({ commandTimeout: 5000 }).shell('sleep 1; echo 7')).trim(), '7');
+});
+
+const SPEC = { path: 'rows', name: 'title', ok: 'state', is: 'closed', url: 'link' };
+const ROWS = { total: 2, rows: [{ title: 'First', state: 'closed', link: 'https://example.com/1' }, { title: 'x'.repeat(200), state: 'open', link: 'javascript:alert(1)' }] };
+
+test('selectItems names each item: ok by true or by the text, a link only when it is http(s), a long name cut', () => {
+  const got = selectItems(SPEC, JSON.stringify(ROWS));
+  assert.deepEqual(got, { items: [{ name: 'First', ok: true, url: 'https://example.com/1' }, { name: 'x'.repeat(120), ok: false }] });
+  const long = selectItems(SPEC, JSON.stringify({ rows: [{ title: 'A', state: 'closed', link: `https://example.com/${'a'.repeat(4000)}` }] }));
+  assert.deepEqual(long, { items: [{ name: 'A', ok: true }] }, 'a very long link is left out: a list read carries it');
+  const left = selectItems(SPEC, JSON.stringify({ rows: Array.from({ length: 60 }, (_, i) => ({ title: `Row ${i}`, state: i === 59 ? 'open' : 'closed' })) }));
+  assert.deepEqual([left.items[0], left.items.length, left.itemsCut], [{ name: 'Row 59', ok: false }, 50, 10], 'a cut list keeps what is still left');
+  assert.deepEqual(selectItems({ path: '', name: 'n', ok: 'ok' }, '[{"n":7,"ok":true},{"n":"b","ok":1},{"ok":true}]'), { items: [{ name: '7', ok: true }, { name: 'b', ok: false }], itemsCut: 1 });
+  const many = selectItems({ path: '', name: 'n', ok: 'ok' }, JSON.stringify(Array.from({ length: 60 }, (_, i) => ({ n: `i${i}`, ok: true }))));
+  assert.deepEqual([many.items.length, many.itemsCut], [50, 10]);
+  assert.deepEqual(selectItems(SPEC, '{"rows":[]}'), { items: [] }, 'nothing left is an answer');
+  for (const bad of ['plain words', '{"rows":5}', '{}', '{"rows":[{"other":1}]}']) assert.equal(selectItems(SPEC, bad), null, bad);
+});
+
+test('one read of the source gives the value and its items; a fault in the items never touches the value', async () => {
+  for (const [spec, items] of [[SPEC, 2], [{ ...SPEC, path: 'gone' }, undefined]]) {
+    const db = world({ type: 'metric', provider: 'ph', name: 'x', select: 'field:total' }, 'anywhere', undefined, false);
+    db.setTypedProof('G', 1, { ...db.lines('G')[0].proof, items: spec });
+    // The line as it was written, items and all, whatever the store keeps of them.
+    const lines = db.lines.bind(db);
+    db.lines = id => lines(id).map(l => ({ ...l, proof: { ...l.proof, items: spec } }));
+    let reads = 0;
+    const stored = [], add = db.addCheckIns.bind(db);
+    db.addCheckIns = (o, n, list) => { stored.push(...list); return add(o, n, list); };
+    await checkNow(db, 'G', db.lines('G')[0], { ctx: { ...ctxFor('metric', ROWS), metric: async () => { reads += 1; return JSON.stringify(ROWS); } } });
+    assert.equal(reads, 1);
+    assert.equal(stored[0].unread, undefined);
+    assert.equal(stored[0].value, 2);
+    assert.equal(stored[0].items?.length, items);
+  }
+});
+
+test('a due proof hands its items to the code read', async () => {
+  const db = world({ type: 'metric', provider: 'ph', name: 'x', select: 'field:total' });
+  const lines = db.lines.bind(db);
+  db.lines = id => lines(id).map(l => ({ ...l, proof: { ...l.proof, items: SPEC } }));
+  const out = await readDue(db, db.ticket('G'), { sync: async () => null, ctx: ctxFor('metric', ROWS) });
+  assert.equal(out.coded[0].checkIn.items.length, 2);
 });

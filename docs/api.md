@@ -169,9 +169,9 @@ carries `after` (the keys of the lines it follows, or `{ reason }`), null with n
 due proof, `{ value, made }` or `{ unread: true, reason }`; each is kept as one `sample` entry on the outcome, dated by `made` (the time
 the proof was made), and a check-in given again is kept once. A paused work stream stores `{ skipped: "stream paused" }`.
 After each check and on each engine tick, a proof line carries `mark` (src/proof-watch.mjs): `{ state, reason, since, from, lock? }`,
-its state (`locked`, `waiting`, `met` or `not met`, from `proofState`), when counting began, and the check-in its count restarted after.
+its state (`locked`, `waiting` or `met`, from `proofState`), when counting began, and the check-in its count restarted after.
 A line already met is never checked again. Neither the mark nor the tick files a ticket or asks the owner: a proof the count leaves red
-(not met, a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row and never met, or an unread check-in of this check) gets the proof check's why
+(a check-in that misses after the one before it met the target, a Clock proof that missed 3 check-ins in a row and never met, or an unread check-in of this check) gets the proof check's why
 step (src/proof-why.mjs), in the same session, on the work stream's build model (`models.build`, else `model`, else Claude's default:
 the CLI names it, so the resumed session does not keep the read step's small model). It answers `why: [{ line, pick, reason, ticket?,
 proof? }]`, one pick for each red proof: `not-yet` files nothing; `work` files one build ticket under the line (`ticket`: its title and
@@ -226,14 +226,17 @@ that fails the filing check also carries `filing`: `{ text: "Not fully filed", l
 fault; null when it passes. A ticket that is not an outcome has neither field.
 `GET /api/tickets` gives each line with a proof what its card draws: `typedProof` (its state and reason, its lock with the ticket
 count, its newest 7 check-ins with their reasons, and `next`) and `nextCheck`, the same as `GET /api/tickets/:id` gives; it reads the
-check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. A line
+check-ins and the scheduler's records of the whole list at once, so its store reads do not grow with the count of proof lines. It keeps a
+check-in's `items` and `itemsCut` only on the newest check-in that has them; `GET /api/tickets/:id` sends them on every check-in. A line
 with no proof keeps the plain line record. The list has no `parents`, `locked`, `waitsFor` or `reason` (the lock is in `typedProof`).
 `typedProof.next` is the line's next check by the proof scheduler's own rule (src/proof-schedule.mjs `nextCheckOf`), the one both routes
 use: null for a met or locked proof, else `{ kind, at, event?, line? }`. `kind` is `running` (its outcome's check holds the line now;
 `at` is when it was taken), `due` (due now and waiting for its outcome's check; `at` is the clock time it fell due, else now), `clock`
 (`at` is the next clock time, counted from the unlock and the last check, so every read gives the same time: a proof on every 60
 minutes checked 20 minutes ago is next checked in 40 minutes), `daily` (an event that cannot come again: `at` is a day after the last
-check) or `event` (`at` null; `event` is the event it waits for, and `line` the line a `proof-met` event names).
+check) or `event` (`at` null; `event` is the event it waits for, and `line` the line a `proof-met` event names). A `running` next
+check also has `phase`: `queued` (no run has started), `held` (the engine could not start it; `holds` says on what) or `running`
+(`started`: when its run began, ms).
 Each ticket in the list also carries `heldBy`: `[{ id, lane, by }]`, the tickets that hold it with the work stream each sits in, so
 a graph draws a holder from another stream as a node and the hold as an edge (`by`: `blocker` for an open blocker, `question` for the
 ticket whose question a waiting run of it joined). Its `explain` is built from the engine's own fields: a held start names the pause
@@ -276,10 +279,20 @@ read), `file` (path, read), `command` (command, read), `board-query` (query), `m
 `anywhere` or a named machine: `engine Mac` (`ENGINE_MACHINE`, the Mac the engine runs on, always one) or a machine of `filing.machines`; a file or command source needs a machine. `proofFaults(proof, { machines, repos, select })` (`select: true` at the doors)
 returns each missing or wrong field by name (with `repos` given, a bare repository name not among them is refused), `[{ field, reason }]`. A check-in is `{ value, made }` (yes, no or a number; a stored 1
 or 0 of a `"yes"` proof reads as yes or no), `{ skipped: <reason>, made }` or `{ unread: <reason>, made }`; `checkInOf` also reads a
-stored sample row. `proofState(proof, checkIns, now, { locked, due })` gives `locked`, `waiting`, `met` or `not met`: with no window
+stored sample row. `proofState(proof, checkIns, now, { locked })` gives `locked`, `waiting` or `met`: with no window
 one value that meets the target meets it; with a window the values that meet it must run, with no miss between them, from the first
-to one made a window later, and a miss starts the run again, also after the run was long enough: the run that stands now is judged. Skipped and unread check-ins never count for or against the target. Not
-met means the line's due date passed.
+to one made a window later, and a miss starts the run again, also after the run was long enough: the run that stands now is judged. Skipped and unread check-ins never count for or against the target. A proof has no `not met` state and no due date: it
+waits for as long as it takes (a line's `not met` is a review's verdict only).
+
+**What a reader draws.** A proof may also carry `kind` (`count`, `streak`, `list` or `before-after`: how the number is drawn; with none
+the app chooses from the target) and `items` (`{ path, name, ok, is?, url? }`: where the named things behind the number are in the JSON
+text the source already gives; `path` is a dotted path to a list, `""` the whole text; `name`, `ok` and `url` are dotted paths inside
+one item; an item passes when `ok` is true, or, with `is`, when the value equals that text). `items` is refused for `judged-text` and
+with the `number` and `match` selectors, whose text is no JSON: print JSON and use `field:` or `count:`. No count reads `kind` or
+`items`, a change of one is no edit and restarts no count, and a save that sends none keeps the line's while the target and source
+stay. The read that gives the value also gives the items: a value check-in may carry `items` (`[{ name, ok, url? }]`, at most 50,
+each name at most 120 characters, `url` http or https only) and `itemsCut` (how many were left out; what does not pass is kept first). A fault in reading items never
+changes the value and never makes the check unread: the check-in is stored without them.
 
 The proof scheduler (src/proof-schedule.mjs) decides on each tick when a proof is due; it starts nothing, and its output is the list
 of outcomes with due proofs (`dueProofs(db)`: `[{ outcome, at, lines }]`). It reads only unlocked proofs of open outcomes, from their
@@ -295,7 +308,7 @@ outcome with no pending check. No webhook or public address is needed; webhooks 
 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
-(src/proof-write.mjs). Both answer `{ line, key, proof, state, reason, lock, checkIns, edits, next }` (`TypedProofView` in docs/openapi.json).
+(src/proof-write.mjs). Both answer `{ line, key, proof, state, waitsOn, reason, lock, checkIns, edits, baseline, stalled, goalDate, next }` (`TypedProofView` in docs/openapi.json).
 A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
 loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
 only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
@@ -303,9 +316,33 @@ is ever deleted. A new target judges the stored check-ins again (those since the
 every earlier check-in as history (`counts: false`) and the count starts again from the save; any other change keeps the count. Right
 after a save the engine counts the line again from the stored check-ins, so a shorter window or an easier target can meet it then.
 Each edit is kept on the line in `edits`: `[{ by, at, changes: [{ field, from, to }] }]`, oldest first; a first proof is no edit.
-`typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting`, `met` or `not met` from the
+`typedProof` on each line of `GET /api/tickets/:id` is the same view: `state` is `locked`, `waiting` or `met` from the
 engine's live count, `lock` is `{ locked, waitsFor }`, and each check-in is `{ kind, value?, reason?, made, source?, counts }`,
 `reason` naming why a check-in was `skipped` or `unread`. A look stores a skipped check-in as `{ skipped: <reason> }`.
+These fields are facts for a reader. None sets a state, files anything or asks the owner:
+- `waitsOn`: null unless the proof is waiting, else one of `first-check` (no value yet), `target` (the newest value misses), `window`
+  (good so far, the window is not complete), `tickets` (the count is complete and build tickets are open), `last-check` (the count is
+  complete and needs one good check after the last merge) or `date` (the line runs until a date in its words).
+- `baseline`: `{ value, made, beforeWork }`, the oldest value of the present source, when there are 2 or more values, else null.
+  `beforeWork` is true when it was read before the first build ticket under the line was done, or none is done.
+- `stalled`: `{ since, days }` when the proof waits on `target` and its value has not moved for 14 days or more, over at least 2
+  value check-ins (`since`: when the present value was first read), else null.
+- `goalDate`: a date the line's own words hold (an ISO date, "within N days" or "weeks", "until <date>"), in ms, else null. A "within"
+  date is the line's stored `due`, and null once the owner answered "Watch 30 more days", which moves it.
+
+**Try an edit.** `POST /api/tickets/:id/lines/:line/proof/trial` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }`
+writes nothing and answers what `PUT` would: 200 with `{ ok, faults: [{ field, reason }], loosens: [text], restarts, kept, dropped,
+view }`. `view` is the typed proof as it would be right after the save, with `next`: the trial runs the save and its count and takes
+both back, so the two cannot differ. `loosens` names each loosening (from the owner they are no fault). `restarts` is true when the
+source or `readOn` changes, so the count starts again; `kept` and `dropped` count the readings that count now and still would, or no
+longer would. A draft the save would refuse is 200 with `ok: false`, its `faults`, `view: null`, `restarts: false` and both counts 0.
+A trial makes the next list read slower, so call it when the person stops editing or asks, never on each key.
+It is 400 `no_by` with no `by`, 404 for no such line, and 409 for a line with no proof (`no_proof`) or a closed outcome (`closed`).
+
+**The answer that settled a line.** Each line of both reads may carry `pick`: `{ ticket, round, at }` or null, on a met line that an
+answer of the owner settled: the ticket and round its `settled` names (a waived line), else, for a proof with target `yes` and trigger
+`ticket-done`, his newest answer on a done ticket under the line (never one the engine decided for him). The question and its options
+are in that ticket's entries. `GET /api/tickets` leaves `pick` out on a line with no proof and no pick.
 
 **Remove a line's proof.** `DELETE /api/tickets/:id/lines/:line/proof` with `{ by: "owner", reason, pick? }` takes the proof off a line that needs none, with a reason of at most 200 characters (the reason a new outcome's line gives in place of a proof). The line keeps the reason (`removed: { by, at, reason, pick }`), its check-ins stay as history, and no check is scheduled. With `pick` true (the default) the last recorded answer of his on a done ticket under the line meets it as a waived line; an answer on a ticket that is still open or was cancelled (a round turned down, a side question) does not, and neither does a done ticket with no answer. With `pick: false` the line review, or the outcome's review, judges it once its tickets are done, also when they were done before the removal. A met line stays met (409 `met`). A build session gets 403 `owner_only`, as does any `by` but `owner`; no reason is 400 `no_reason`, one over 200 characters 400 `reason_long`; no proof, a met line or a closed outcome is 409.
 

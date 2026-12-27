@@ -58,7 +58,7 @@ To stop every cell at once, run `outcome-factory burst stop`; `outcome-factory b
 
 ## The version rule
 
-- The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: a change with the same number fails.
+- The `cell-image` workflow builds the image once and publishes it as `outcome-factory-cell:<VERSION>`. A published number is never replaced: the pull request gate refuses a change to `cell/` that leaves `VERSION` as the base has it, and a merge that finds its number taken publishes `<VERSION>-<commit>`.
 - The engine names the cell version it needs (`burst.railway.image.version`, else `cell/VERSION` of the installed engine). A change outside `cell/` moves no number, so a release of the engine alone makes no cell outdated.
 - The number has three parts, such as `5.1.0`:
 

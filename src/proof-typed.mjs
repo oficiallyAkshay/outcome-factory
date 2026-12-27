@@ -1,7 +1,7 @@
 // The proof of a Done-when line, its check-ins and its state: a leaf like after.mjs (no engine file is imported here), and pure.
 // One writer stores it on the engine's line (src/proof-write.mjs); the proof scheduler (src/proof-schedule.mjs) reads its trigger, and
 // the watcher (src/proof-watch.mjs) sets the line's state from proofState.
-//   proof:    { target, window, trigger, source, readOn, measure? }
+//   proof:    { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? }
 //   target:   'yes', or { comparison, number, unit }                    (UNITS)
 //   window:   null (one check-in meets it), or { count, unit, reason } (minutes, hours or days)
 //   trigger:  { type: 'clock', every, unit } | { type: 'clock', at: 'HH:MM', day? } | { type: 'event', event, line? }   (EVENTS)
@@ -9,12 +9,16 @@
 //   measure:  optional plain words for what the target counts or what is true: a reader sees "Goal: 3 <measure>"
 //   watchOnly: optional true: no work of ours can make the line true (another person's merge, a round that keeps it true), so the
 //             line is watched and needs no session ticket (src/filing-check.mjs watchedLine)
+//   kind:     optional: how a reader draws the number (KINDS); words for the reader like measure
+//   items:    optional { path, name, ok, is?, url? }: where the named items are in the JSON text of the source (src/proof-select.mjs
+//             selectItems); for the reader too
 //   readOn:   'anywhere', or a machine from the engine's settings; a file or command source needs a machine
-//   check-in: { value: true | false | <number>, made } | { skipped: <reason>, made } | { unread: <reason>, made }
-//   state:    locked, waiting, met or not met                          (STATES)
+//   check-in: { value: true | false | <number>, made, items?, itemsCut? } | { skipped: <reason>, made } | { unread: <reason>, made }
+//   state:    locked, waiting or met                                   (STATES)
 //   lock:     { locked, waitsFor, open }: waitsFor and open count the open build tickets under the line (lockOf), which hold its close;
 //             locked is true only while they stop the proof from being read (locksReads); a proof holds no tickets
 import { ticketOver } from './stage.mjs';
+import { waitsOn, baseline, stalled } from './proof-panel.mjs';
 
 
 export const SELECT_HELP = 'give "select", a selector code can run: number (a command that prints one number), field:<path> (a JSON field; field:<path>=<text> is 1 when it equals the text), count:<path> (the length of a JSON list) or match:<regex> (the number of lines that match)';
@@ -56,10 +60,13 @@ export const SOURCES = {
 // The evidence a judged-text proof reads: 1 to EVIDENCE_MAX typed sources, each with a selector, that code reads and
 // fingerprints (src/proof-print.mjs), so an agent read starts only when the fingerprint changed. A file or command is read on the engine Mac only.
 export const EVIDENCE_MAX = 5;
-export const STATES = ['locked', 'waiting', 'met', 'not met'];
+export const STATES = ['locked', 'waiting', 'met'];
 const FIELDS = ['target', 'window', 'trigger', 'source', 'readOn'];
-// measure is words for the reader: no count, lock or bar reads it, so it is not in FIELDS and a change of it is no edit.
+// measure, kind and items are for the reader: no count, lock or bar reads them, so they are not in FIELDS and a change of one is no edit.
 export const MEASURE_MAX = 120;
+export const KINDS = ['count', 'streak', 'list', 'before-after'];
+const OPTIONAL = ['measure', 'watchOnly', 'kind', 'items'];
+const ITEM_FIELDS = ['path', 'name', 'ok', 'is', 'url'];
 const MS = { minutes: 60_000, hours: 3_600_000, days: 86_400_000 };
 const TEST = { '=': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b, '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b };
 
@@ -79,9 +86,11 @@ export const withEngine = machines => [ENGINE_MACHINE, ...new Set((machines ?? [
 export function proofFaults(proof, { machines, repos, select = false } = {}) {
   const out = [], bad = (field, reason) => out.push({ field, reason });
   if (!isObj(proof)) return [{ field: 'proof', reason: 'a proof is an object with target, window, trigger, source and readOn' }];
-  for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && !['measure', 'watchOnly'].includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional measure and watchOnly`);
+  for (const k of Object.keys(proof)) if (!FIELDS.includes(k) && !OPTIONAL.includes(k)) bad(k, `not a proof field: the fields are ${list(FIELDS)}, and an optional ${list(OPTIONAL)}`);
   if ('watchOnly' in proof && proof.watchOnly !== true) bad('watchOnly', 'true, or left out');
   if ('measure' in proof && !(text(proof.measure) && proof.measure.length <= MEASURE_MAX)) bad('measure', `not words of at most ${MEASURE_MAX} characters`);
+  if ('kind' in proof && !KINDS.includes(proof.kind)) bad('kind', `"${proof.kind}" is not one of ${list(KINDS)}`);
+  if ('items' in proof) itemSpec(proof.items, proof.source, bad);
   for (const k of FIELDS) if (!(k in proof)) bad(k, k === 'window' ? 'missing: give null for no window' : 'missing');
   if ('target' in proof) target(proof.target, bad);
   if (select && neverMissed(proof.target)) bad('target', 'always true: no reading can miss it, so it proves nothing; give the number that shows the line is done');
@@ -91,6 +100,18 @@ export function proofFaults(proof, { machines, repos, select = false } = {}) {
   if ('readOn' in proof) readOn(proof.readOn, type, machines, bad);
   if (type === 'judged-text' && (select || 'evidence' in proof.source)) evidence(proof.source.evidence, proof.readOn, repos, bad);
   return out;
+}
+
+// Where the items are in the source's text. Only JSON holds them: a number or match selector reads other text, and a judged-text
+// source gives none.
+function itemSpec(items, source, bad) {
+  if (!isObj(items)) return bad('items', 'not { path, name, ok, is, url }');
+  const select = source?.select ?? (source?.type === 'command' ? 'number' : '');
+  if (source?.type === 'judged-text' || /^(number|match)(:|$)/.test(select)) bad('items', 'this source gives no JSON to name items from: print JSON and use field:<path> or count:<path>');
+  for (const k of Object.keys(items)) if (!ITEM_FIELDS.includes(k)) bad(`items.${k}`, 'not an items field');
+  if (typeof items.path !== 'string') bad('items.path', 'missing: the dotted path to the list, "" for the whole text');
+  for (const k of ['name', 'ok']) if (!text(items[k])) bad(`items.${k}`, 'missing: the dotted path inside one item');
+  for (const k of ['is', 'url']) if (k in items && !text(items[k])) bad(`items.${k}`, 'empty: give words, or leave it out');
 }
 
 // The evidence list of a judged-text source: each item a typed source code can read and fingerprint. A new or changed proof names it.
@@ -221,7 +242,8 @@ export function checkInOf(row) {
   if (typeof row.unread === 'string') return { kind: 'unread', reason: row.unread, made: row.made };
   if (row.unread === true) return { kind: 'unread', reason: String(row.reason ?? ''), made: row.made };
   const v = row.value;
-  if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return { kind: 'value', value: v, made: row.made };
+  const named = Array.isArray(row.items) ? { items: row.items, ...(row.itemsCut > 0 ? { itemsCut: row.itemsCut } : {}) } : {};
+  if (typeof v === 'boolean' || (typeof v === 'number' && Number.isFinite(v))) return { kind: 'value', value: v, made: row.made, ...named };
   return null;
 }
 
@@ -287,13 +309,14 @@ export function countedOf(l, checkIns) {
   return checkIns.filter(x => x.made > from || fresh.has(x));
 }
 
-// The proof's state from its check-ins and the time now. Pure. Options: locked (the build tickets under the line are not done) and
-// due (ms, the line's due date). Returns { state, reason, at? }: at is the check-in that met it, or that started the run that holds.
+// The proof's state from its check-ins and the time now. Pure. Option: locked (the build tickets under the line are not done).
+// Returns { state, reason, at?, waitsOn? }: at is the check-in that met it, or that started the run that holds; waitsOn, on a waiting
+// result, is first-check, target or window, so no caller reads the sentence.
 //   No window: met by one value that meets the target.
 //   A window: met when values that meet the target, with no miss between them, run from the first to one made a window later.
 //     A value that misses breaks the run, and the next value that meets starts it again.
-//   Skipped and unread check-ins never count for or against the target. Not met: the due date passed and the proof is not met.
-export function proofState(proof, checkIns, now, { locked = false, due = null } = {}) {
+//   Skipped and unread check-ins never count for or against the target.
+export function proofState(proof, checkIns, now, { locked = false } = {}) {
   if (locked) return { state: 'locked', reason: 'the build tickets under its line are not done' };
   const values = (checkIns ?? []).map(checkInOf).filter(c => c?.kind === 'value' && c.made <= now).sort((a, b) => a.made - b.made);
   const span = windowMs(proof.window);
@@ -306,9 +329,8 @@ export function proofState(proof, checkIns, now, { locked = false, due = null } 
     if (!done && c.made - start.made >= span) done = { state: 'met', at: start.made, reason: span ? `held from ${iso(start.made)} to ${iso(c.made)}` : `met by the check-in made ${iso(c.made)}` };
   }
   if (done) return done;
-  if (Number.isFinite(due) && now > due) return { state: 'not met', reason: `the due date ${iso(due)} passed` };
-  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}` };
-  return { state: 'waiting', reason: values.length ? 'no check-in has met the target yet' : 'no check-in yet' };
+  if (span && start) return { state: 'waiting', at: start.made, reason: `held since ${iso(start.made)}, until ${iso(start.made + span)}`, waitsOn: 'window' };
+  return values.length ? { state: 'waiting', reason: 'no check-in has met the target yet', waitsOn: 'target' } : { state: 'waiting', reason: 'no check-in yet', waitsOn: 'first-check' };
 }
 const iso = ms => new Date(ms).toISOString().slice(0, 16).replace('T', ' ');
 
@@ -328,6 +350,8 @@ export const PROOF_ASK = 'Every line has a proof or a reason; a line with neithe
   + 'A person reads it on a card: "Goal: <number> <measure>", then one cell for each check with the number it read. So the number each check reads is the very thing "measure" names. Count one kind of thing: never add different faults into one number, and never print 0 or 1 for a yes or no. '
   + 'Prefer a count that moves (files left, machines ready, steps that work) to "yes", which shows no progress. Never set a target that is always true, such as 0 or more. '
   + 'Use the smallest count that would show the fault, at the rate the case really happens, and name in the line\'s detail the kinds of case it must include (100 pushes, merges among them). When live cases are few, replay recorded ones. '
+  + 'Name the kind of every new proof with "kind", how its number is drawn: "count" (a number that moves to its goal), "streak" (good cases in a row), "list" (named things, each done or left) or "before-after" (the value now beside the value at filing). '
+  + 'For a list or a streak, also give "items": {"path":"<dotted path to the list, empty for the whole text>","name":"<path inside one item>","ok":"<path inside one item>","is":"<the text of ok that passes; leave out when ok is true or false>","url":"<path inside one item to a link; optional>"}, so the card names each one. Items are read from JSON: the source gives JSON and its "select" is field:<path> or count:<path>, never number or match, and judged-text has none. '
   + 'Say in the line\'s detail what a miss does. A real fault (a leak, a wrong block) sets the count back to 0: the command prints how many of the newest cases in a row were clean, and "measure" says "in a row". A weaker result (one slow push) adds nothing and resets nothing: the command prints the total of good cases, and the text of "read" says that misses are left out. '
   + 'Count cases, not time. One check-in meets it by default: give "window":null. Give a window, {"count":<n>,"unit":"<minutes|hours|days>","reason":"<why no case can be counted>"}, '
   + 'only when no case can be counted, as short as the claim allows, and never beside a command that already looks back over hours or days. '
@@ -378,17 +402,25 @@ export function loosenings(was, now) {
   return out;
 }
 
-// A line's proof as the API gives it (GET /api/tickets/:id): { proof, state, reason, lock: { locked, waitsFor }, checkIns, edits }, or
-// null with no proof. l: the line with its live state (`live`, src/proof-watch.mjs stateOf, else its mark), its lock (locked,
-// waitsFor) and its stored check-ins (samples). The state is one of STATES: locked while a build ticket under the line is open, met
-// when its proof or a review met it, not met when its due date passed, else waiting. Each check-in is checkInOf of a stored row with its source, `got` (when the engine last stored it) and `counts`: false for one made at or
-// before the count restarted (a new source, or the lock opening) that no later read confirms (countedOf), and for a manual one (`manual: true`, a check the owner asked for).
+// A line's proof as the API gives it (GET /api/tickets/:id): { proof, state, waitsOn, reason, lock: { locked, waitsFor }, checkIns,
+// edits, baseline, stalled, goalDate }, or null with no proof. l: the line with its live state (`live`, src/proof-watch.mjs stateOf,
+// else its mark), its lock (locked, waitsFor), its stored check-ins (samples) and, each optional, waitsOn (what the close gate holds it
+// on), firstDone (ms the first build ticket under it was done, or null) and goalDate (ms). The state is one of STATES: locked while a
+// build ticket under the line is open, met when its proof or a review met it, else waiting. waitsOn, baseline and stalled are
+// src/proof-panel.mjs; the last two read the values of the source as it is now. Each check-in is checkInOf of a stored row with its
+// source, `got` (when the engine last stored it) and `counts`: false for one made at or before the count restarted (a new source, or
+// the lock opening) that no later read confirms (countedOf), and for a manual one (`manual: true`, a check the owner asked for).
 export function typedView(l, now) {
   if (!l.proof) return null;
   const counted = new Set(countedOf(l, l.samples ?? [])), s = l.live ?? l.mark;
-  const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : Number.isFinite(l.due) && now > l.due ? 'not met' : 'waiting';
+  const state = l.locked && l.state !== 'met' ? 'locked' : l.state === 'met' || s?.state === 'met' ? 'met' : 'waiting';
   const checkIns = (l.samples ?? []).map(r => ({ row: r, c: checkInOf(r) })).filter(x => x.c)
     .map(({ row, c }) => ({ ...c, ...(row.source != null ? { source: row.source } : {}), ...(Number.isFinite(row.got) ? { got: row.got } : {}), ...(row.manual ? { manual: true } : {}),
       counts: !row.manual && counted.has(row) }));
-  return { proof: l.proof, state, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [] };
+  const source = sourceText(l.proof);
+  const values = checkIns.filter(c => c.kind === 'value' && !c.manual && (c.source ?? source) === source && c.made <= now).sort((a, b) => a.made - b.made);
+  const proven = proofState(l.proof, (l.samples ?? []).filter(r => counted.has(r) && !r.manual), now);
+  const waits = waitsOn(state, { given: l.waitsOn ?? l.live?.waitsOn, proven, waitsFor: l.waitsFor ?? 0 });
+  return { proof: l.proof, state, waitsOn: waits, reason: s?.reason ?? null, lock: { locked: !!l.locked, waitsFor: l.waitsFor ?? 0 }, checkIns, edits: l.edits ?? [],
+    baseline: baseline(values, l.firstDone), stalled: stalled(values, waits, now), goalDate: l.goalDate ?? null };
 }
