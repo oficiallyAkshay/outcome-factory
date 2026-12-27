@@ -1381,6 +1381,8 @@ export function createController(db0, cfg) {
       if (hold.quiet || db.kv(key) !== null) continue; // a hold that names what it waits for (order, heat) is a wait, no fault
       db.kv(key, '1');
       const found = { where: 'engine', kind: 'restart-unchanged', cause: `The ticket was tried again with nothing changed since its last run ended (${hold.cause}). The engine refused the start. Whatever stops a run must also leave the ticket changed, or say what it waits for.` };
+      // A fix ticket is never filed without a fault record (src/fixes.mjs): the refused start gets its own.
+      recordFault(db, { code: 'restart-unchanged', ticket: id, run: hold.run, sid: 'start', error: hold.text, from: { thrown: false, noPlace: 'verdict' } });
       let fix = null;
       try { fix = await fileFix(db, { ticket: id, run: hold.run, sid: 'start', error: hold.text, found }, adapters, rules); } catch (e) { log(`${id}: no fix filed for the refused start: ${e.message ?? e}`); }
       if (!fix) db.alarm({ key, ticket: id, text: `${id} was tried again with nothing changed: ${hold.text}. No fix ticket could be filed for it.` });
