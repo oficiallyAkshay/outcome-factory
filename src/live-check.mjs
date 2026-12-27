@@ -13,6 +13,11 @@ const ANSWER = 'livecheck:'; // livecheck:<run>:<round> = [{ part, seen, saw }]
 // The live checks a done result hands over.
 export const liveParts = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).map(e => String(e.part ?? '').replace(/\s+/g, ' ').trim()).filter(Boolean))] : []);
 
+// What the live checks declare they need of a machine, by the names of src/places.json (a field of the leftOut entry, never its words):
+// "needs": ["engine"] for a check that reads the live engine, ["desktop-app"] for an app installed there. A check that declares none is
+// made on any machine whose sheet reports what a proof check needs.
+export const liveNeeds = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).flatMap(e => (Array.isArray(e.needs) ? e.needs : [])).filter(n => typeof n === 'string' && n.trim()).map(n => n.trim()))] : []);
+
 const pendingOf = (db, id) => { try { return JSON.parse(db.kv(PENDING + id) ?? 'null'); } catch { return null; } };
 const answerOf = (db, run, round) => { try { return JSON.parse(db.kv(`${ANSWER}${run}:${round}`) ?? 'null'); } catch { return null; } };
 
@@ -66,7 +71,7 @@ export function liveCheck(db, { run, runbook, ticket, outputs, scope = '' }) {
     db.setStep(run, sid, 'waiting', { live, until: time(db.now() + (askLive(db, ticket, live) ? SAFETY_MS : AGAIN_MS)) });
     return { state: 'waiting', step: sid };
   });
-  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]), since: db.now() });
+  if (prior?.state !== 'waiting' || !was) return waits({ run, round: Number(db.kv(`${ANSWER}${run}`) ?? 0) + 1, parts: liveParts(outputs[step.id]), needs: liveNeeds(outputs[step.id]), since: db.now() });
   // A check told that the thing it looks for has not happened yet is looked at again later: the build has nothing to fix.
   if (was.hold > db.now()) return db.tx(() => { db.setStep(run, sid, 'waiting', { live: was, until: time(was.hold) }); return { state: 'waiting', step: sid }; });
   const rows = answerOf(db, run, was.round);
