@@ -415,6 +415,10 @@ ordered list of short rules, each a string or `{ rule, source, workstream, lane,
 A runbook step may carry `label`: a short line in plain present tense (`Writing the change`, `Waiting for the merge`). A ticket's
 `now` and every step row (`GET /api/runs/:id`, the stream's `step` messages) carry the label from the runbook the run started
 with, or null.
+A ticket's `now` also carries `holder`, one word for who holds the step now: `owner` (the step waits on an open question), `github` (a wait or
+code step on GitHub: checks, merge, deploy, release), `spillproof` (the agent's newest call is a push, which the leak screen reads), `agent`
+(an agent step; `agent` then names the agent preset of the run, such as `claude-code`, `codex` or `gemini-cli`, as the run recorded it) or `engine`
+(every other step, and a step with no clear holder).
 
 A run carries `epoch`, which a takeover (a claim, or a move to running from another state) adds one to; a job renews its claim only at the epoch
 it started under, so a job that lost its run stops. A run that ends carries `end_reason`: `keep_open` (a review that wrote more work or asked, so
