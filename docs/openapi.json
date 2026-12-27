@@ -2608,6 +2608,22 @@
         }
       }
     },
+    "/api/tickets/{id}/files/read": {
+      "post": {
+        "summary": "Report that the owner closed the card of a plan or report after he opened its text: that version is read, and the next version is compared with it.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round", "name"], "properties": {
+          "round": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "description": "The file name of the attachment." } } } } } },
+        "responses": {
+          "200": { "description": "Recorded; `added` is false when that version was already read.", "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "version": { "type": ["integer", "null"] }, "added": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session may not report a read (code owner_only).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No such file in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/blobs/{hash}": {
       "get": {
         "security": [],
