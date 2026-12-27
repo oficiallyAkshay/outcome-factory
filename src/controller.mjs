@@ -959,7 +959,7 @@ export function createController(db0, cfg) {
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, and the timed look (mainLooks).
-  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, ...more });
+  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, log, ...more });
   // A look at a repository's main the events never told about: once for each repository at start.
   const looked = new Set();
   const look = async (hub, first = false) => { try { return await lookMain(mainCtx(hub, { first })); } catch (e) { log(`main of ${hub?.slug}: ${e.message ?? e}`); return null; } };

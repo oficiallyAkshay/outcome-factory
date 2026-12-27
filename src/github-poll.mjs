@@ -6,7 +6,7 @@
 // seen the answer before: another reader of the same list may have seen a change first.
 import { createHash } from 'node:crypto';
 import { ticketOfPull } from './pull-record.mjs';
-import { prEvent, runEvent, releaseEvent } from '../adapters/github.mjs';
+import { prEvent, runEvent, releaseEvent, isCulpritRun } from '../adapters/github.mjs';
 import { wantsCulprit } from './main-red.mjs';
 import { guarded, pruneRefused, SKIPPED } from './refused-call.mjs';
 import { processKernel } from './github-process.mjs';
@@ -37,14 +37,14 @@ const PATHS = {
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
 // Whether a message would have brought this event: the hook stores a finished run only for a ticket, the default branch or the culprit
 // workflow (adapters/github.mjs githubHook), so the poll finding any other run is no lost message.
-const hookSends = e => e.type !== 'check.finished' || !!e.ticket || e.payload.name === 'culprit' || /^(main|master)$/.test(e.payload.branch ?? '');
+const hookSends = e => e.type !== 'check.finished' || !!e.ticket || isCulpritRun(e.payload) || /^(main|master)$/.test(e.payload.branch ?? '');
 
 const READ = {
   'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
   'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
   'release-published': (body, repo) => body.filter(r => !r.draft && r.published_at).map(r => releaseEvent(repo, r)),
   'main-checked': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
-  'culprit-runs': (body, repo, ticket) => (body.workflow_runs ?? []).filter(r => r.name === 'culprit').map(r => runEvent(repo, r, ticket)),
+  'culprit-runs': (body, repo, ticket) => (body.workflow_runs ?? []).filter(isCulpritRun).map(r => runEvent(repo, r, ticket)),
 };
 const ONE_PAGE = new Set(['main-checked', 'culprit-runs']);
 const SEEN = {
