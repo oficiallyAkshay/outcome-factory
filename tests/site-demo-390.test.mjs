@@ -15,7 +15,7 @@ const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascrip
 
 async function measure(chrome, port, width) {
   const dir = mkdtempSync(join(tmpdir(), 'of-demo-390-'));
-  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', '--remote-debugging-port=0', `--user-data-dir=${dir}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'], detached: true });
   try {
     const url = await new Promise((ok, no) => {
       let seen = ''; const t = setTimeout(() => no(new Error('Chrome did not start')), 20000);
@@ -58,9 +58,11 @@ async function measure(chrome, port, width) {
     const after = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
     return { ...picker, board, after };
   } finally {
-    // Chrome writes to its profile folder until it has exited: remove the folder only after it has, or macOS fails with ENOTEMPTY.
-    if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); child.kill(); await gone; }
-    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+    // Chrome and its helper processes write to the profile folder until they exit: stop the whole group, then remove the folder.
+    // A folder that stays is a temp-folder leftover, never a test failure.
+    if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } await gone; }
+    await new Promise(ok => setTimeout(ok, 500));
+    try { rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 300 }); } catch { /* left in the temp folder */ }
   }
 }
 
