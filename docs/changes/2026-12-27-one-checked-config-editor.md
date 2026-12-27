@@ -1,0 +1,1 @@
+Every config write now goes through one checked editor that re-reads the file first, so a pause saved while a stream opens or slot counts change is no longer undone and each write is checked against the schema.
