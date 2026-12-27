@@ -89,3 +89,10 @@ test('checkNow: a checkout that cannot be synced stores a manual unread check-in
   assert.equal(row.unread, true);
   assert.match(row.reason, /tools checkout/);
 });
+
+test('a checkout on a detached head is fast-forwarded to the remote default branch', async () => {
+  const w = world();
+  g(w.dir, 'checkout', '-q', '--detach');
+  assert.equal(await syncCheckouts(cmd, { home: w.home }), null);
+  assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), true);
+});
