@@ -248,3 +248,6 @@ export function linear({
   };
   return api;
 }
+
+// The descriptor adapters/tracker/index.mjs lists: how the engine, setup and the fault counts know this tracker.
+export const descriptor = { kind: 'linear', connector: 'linear', keyEnv: 'LINEAR_API_KEY', labels: true, make: (config, { scope, designJob }) => linear({ ...scope, ...config, designJob }) };

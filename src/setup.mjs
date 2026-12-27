@@ -10,6 +10,7 @@ import { checkBrowser, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
 import { ghToken, READY_LABEL } from '../adapters/tracker/github-issues.mjs';
+import { trackerOf } from '../adapters/tracker/index.mjs';
 import { claudeStatus } from '../adapters/agent/claude-env.mjs';
 import * as platform from '../adapters/platform/index.mjs';
 import { loadConfig, DEFAULTS } from './config.mjs';
@@ -118,9 +119,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   const tracker = cfg?.adapters.tracker;
   if (!tracker || tracker.kind === 'local') line('tracker key', true, 'local board: tickets live in the work database');
   else {
-    const name = tracker.kind === 'github-issues' ? 'GITHUB_TOKEN' : `${tracker.kind.toUpperCase()}_API_KEY`;
+    const found = trackerOf(tracker.kind), name = found?.keyEnv ?? `${tracker.kind.toUpperCase()}_API_KEY`;
     const key = tracker.apiKey || env[name];
-    if (tracker.kind !== 'github-issues') line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
+    if (!found?.signIn) line('tracker key', !!key, key ? `${name} found` : `${name} not found`, `export ${name}`);
     else {
       // GitHub Issues: with no key the adapter uses the gh sign-in. The issues hold the work, so the repository must be private.
       const gh = key ? '' : tokenOf();

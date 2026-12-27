@@ -14,10 +14,8 @@ import { loadConfig } from './config.mjs';
 import { resolvePolicy, MODEL_MS } from './policy.mjs';
 import { builtins } from './steps.mjs';
 import { loadCodeSteps, workflowSteps } from './workflows.mjs';
-import { linear } from '../adapters/tracker/linear.mjs';
+import { trackerOf } from '../adapters/tracker/index.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { githubIssues } from '../adapters/tracker/github-issues.mjs';
-import { jira } from '../adapters/tracker/jira.mjs';
 import { github, visibilities, lender } from '../adapters/github.mjs';
 import { writeLimiter } from './pr-limit.mjs';
 import { createKernel } from './github-kernel.mjs';
@@ -112,10 +110,8 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
   onLimit(x => db?.alarm?.(x)); // one alarm when 1Password's read limit is used up (src/secrets.mjs)
   const designJob = designJobFor(a.tracker, cfg.runbooks); // a look ticket takes the design job when the install holds its runbook
   const adapters = {
-    tracker: a.tracker?.kind === 'linear' ? linear({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker, designJob })
-      : a.tracker?.kind === 'github-issues' ? githubIssues({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...(db && { limiter: writeLimiter(db) }), ...a.tracker, designJob })
-      : a.tracker?.kind === 'jira' ? jira({ ...(a.repos && { repos: names, repoInfo: repoMap }), ...a.tracker, designJob })
-      : (!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null,
+    tracker: trackerOf(a.tracker?.kind)?.make(a.tracker, { scope: a.repos ? { repos: names, repoInfo: repoMap } : {}, limiter: db && writeLimiter(db), designJob })
+      ?? ((!a.tracker || a.tracker.kind === 'local') && db ? local({ db, gateTitles: a.tracker?.gateTitles ?? [], ...(a.tracker?.parentJob && { parentJob: a.tracker.parentJob }), ...(a.tracker?.defaultJob && { defaultJob: a.tracker.defaultJob }) }) : null),
     github: github({ ...(a.github ?? {}), ...where, limits: lim }),
     // adapters.agent.burst is checked here, at start: a bad value stops the start and names its field (src/burst.mjs).
     // With burst.railway, the burst's cells are Railway instances (adapters/agent/railway.mjs); the token is read from the vault.
@@ -153,7 +149,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     guard.repos.splice(0, Infinity, ...Object.values(next).map(r => r.github).filter(Boolean));
     adapters.githubs.splice(0, Infinity, ...Object.values(next).map(r => gh(r.github, r.path, r.requiredCheck, a.github?.minuteCost, lim, { ...where, deploy: r.deploy, releaseWorkflow: r.releaseWorkflow, directPaths: r.directPaths, ownRootBranches: r.ownRootBranches })));
     adapters.agent.forget?.(changed);
-    if (['linear', 'github-issues', 'jira'].includes(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
+    if (trackerOf(adapters.tracker?.name)) db?.kvDelete?.(`${adapters.tracker.name}:since`);
     return true;
   };
   return { runbooks: cfg.runbooks, adapters: out, rules, code, waits, policy: pol, repos: repoMap, setRepos, lend, kernel };

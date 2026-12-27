@@ -13,13 +13,14 @@ import { recordWatched, openStep } from './fault-record.mjs';
 import { schedule, workingRuns } from './router.mjs';
 import { layoutOf } from './lanes.mjs';
 import { isTrackerLimit } from './error-kind.mjs';
+import { TRACKERS } from '../adapters/tracker/index.mjs';
 
 export const THRESHOLDS = JSON.parse(readFileSync(new URL('./fault-thresholds.json', import.meta.url), 'utf8'));
 export { codePlace, errorKind, ROOT };
 const SELF = fileURLToPath(import.meta.url);
 export const crashMarker = (home = engineHome()) => join(home, 'crash-marker.json');
 
-const CONNECTORS = { linear: 'linear', 'github-issues': 'github', github: 'github', jira: 'jira', local: 'local', slack: 'slack', claude: 'claude' };
+const CONNECTORS = { github: 'github', local: 'local', slack: 'slack', claude: 'claude', ...Object.fromEntries(TRACKERS.map(d => [d.kind, d.connector])) };
 export const connectorOf = name => CONNECTORS[name] ?? 'other';
 const STEP_KINDS = ['code', 'agent', 'wait', 'workflow'];
 const LOOP_WHY = ['send-back', 'retry', 'redo'];

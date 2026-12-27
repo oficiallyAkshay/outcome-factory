@@ -70,7 +70,7 @@ export const isAgentTimeout = e => !!e?.agentTimeout || AGENT_TIMEOUT_TEXT.test(
 
 // A tracker's rate limit (adapters/tracker/core.mjs limitedClient: "<tracker>: rate limit, retry at ..."): it holds the steps
 // that wait on the tracker, never the machine (live, 2026-12-22: one review's Linear limit held every start for an hour).
-const TRACKER_LIMIT_TEXT = /^(linear|jira|github-issues): rate limit\b/i;
+const TRACKER_LIMIT_TEXT = /^[a-z][\w-]*: rate limit\b/i;
 export const isTrackerLimit = e => !!e?.tracker || TRACKER_LIMIT_TEXT.test(msg(e));
 
 // GitHub's rate limit (primary or secondary): like a tracker's, it holds the steps that wait on GitHub, never the machine

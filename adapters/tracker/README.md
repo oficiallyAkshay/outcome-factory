@@ -22,6 +22,8 @@ only what is its tracker's own.
 
 ## How to write an adapter
 
+Each adapter also exports a `descriptor`, and `index.mjs` lists them: the one place the engine, setup and the fault counts learn a tracker's kind, connector word, key variable and factory. Add your file's descriptor to that list with one line.
+
 1. Make `adapters/tracker/<name>.mjs` with a factory, `<name>(options) -> adapter`. Keep in it only what is your
    tracker's own: sign-in (the key and the team), the status defaults, the poll timing (`pollSeconds`), the API calls,
    and `toTicket` (one tracker item to one engine ticket).
