@@ -1,0 +1,1 @@
+A new setting, cards.npm, ships off and keeps the npm setup card hidden until it passes. The engine gives it to the app with the other settings and reads it live, so a test copy of the board can turn it on with no restart and without touching another board's file.
