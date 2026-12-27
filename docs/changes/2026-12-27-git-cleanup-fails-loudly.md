@@ -1,0 +1,1 @@
+The git clean-up pass now fails when a repository's maintenance fails, after it has tried every repository, and its error names the failed paths, so the engine raises `engine:gitCleanup` when the failure keeps coming back.
