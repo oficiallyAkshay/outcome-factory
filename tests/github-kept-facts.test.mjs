@@ -215,3 +215,18 @@ test('the hourly look at whether a pull request is still open reads the pull req
   assert.equal(await readers.pr('o/r', 5), 'merged');
   assert.deepEqual(k.asked, ['repos/o/r/pulls/5']);
 });
+
+test('a read charged again after a token change is counted, and how many were about finished work', async () => {
+  const done = JSON.stringify({ check_runs: [{ status: 'completed' }] }), open = JSON.stringify({ check_runs: [{ status: 'in_progress' }] }), list = JSON.stringify([1]);
+  for (const [path, body, again, finished] of [['repos/o/r/commits/abc/check-runs', done, 1, 1], ['repos/o/r/commits/abd/check-runs', open, 1, 0], ['repos/o/r/labels', list, 1, 0]]) {
+    const w = twoSigns((_, token) => `"${token}"`, body);
+    await w.kernel.get(path); await w.kernel.get(path);
+    const c = w.kernel.counts();
+    assert.deepEqual([c.counted, c.again, c.againDone], [2, again, finished], path);
+    w.kernel.close();
+  }
+  const changed = twoSigns((_, token) => `"${token}"`, list); // one read is no read charged again
+  await changed.kernel.get('repos/o/r/labels');
+  changed.kernel.close();
+  assert.equal(changed.kernel.counts().again, 0);
+});

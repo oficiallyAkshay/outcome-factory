@@ -33,6 +33,14 @@ export function mergedAnswer(entry) {
   }
   return null;
 }
+// An answer about finished work: a merged pull request, or a list of checks that all ended. Its body never changes again.
+export function isFinished(body) {
+  try {
+    const p = JSON.parse(body);
+    if (p?.merged_at && p.state === 'closed') return true;
+    return Array.isArray(p?.check_runs) && p.check_runs.length > 0 && p.check_runs.every(c => c.status === 'completed');
+  } catch { return false; }
+}
 const SIGNS = 4; // the newest sign-ins kept for one read: a lent token changes every hour or so
 
 // dir: none keeps the answers in memory only. The folder holds at most `count` answers, none unused for longer than `age` ms.
