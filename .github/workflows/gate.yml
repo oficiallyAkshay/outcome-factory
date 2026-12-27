@@ -62,13 +62,16 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
-      # npm test, in this leg's shard: the files share one Node process, except tests/isolated.txt. The run leaves one core free
+      # npm test, in this leg's shard: the files share a few Node processes, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
       # tests/tick-live-board-budget.test.mjs).
+      # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 4 cores, as the macOS legs do. In one process a leg
+      # that got many slow files took 9.7 minutes while the others ended in 4 (2026-12-27), and the gate waits for the slowest leg.
       # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
-  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner.
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
+  # A pull request's macOS shards start only after every Linux leg passed: one that fails on Linux takes no macOS shard. Its one short leg of
+  # changed test files is in the test job, beside Linux (scripts/gate-legs.mjs, stages).
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
