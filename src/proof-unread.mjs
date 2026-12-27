@@ -10,6 +10,7 @@ import { recheckOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { DAY } from './time.mjs';
 import { sourceText } from './proof-typed.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const UNREAD_FIX_AFTER = 2;
 // The reason codes of the causes in the machine and its checkouts, not in a repository.
@@ -84,7 +85,7 @@ export function stayReason(db, outcome, l, p = l.proof) {
   return reason && p?.source && names(reason, p) ? reason : null;
 }
 // The lines one board-wide fix covers: [{ outcome, line, text }], kept with the ticket.
-export const coversOf = (db, id) => JSON.parse(db.kv(COVERS(id)) ?? '[]');
+export const coversOf = (db, id) => kvJson(db, COVERS(id), []);
 const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
 
 // A pending measurement ("only N of M yet") is stalled when its N did not rise over the last PENDING_STALL_READS reads in a row.

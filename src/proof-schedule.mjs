@@ -28,6 +28,7 @@ import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './pro
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
 import { DAY } from './time.mjs';
+import { kvJson } from './kv-json.mjs';
 const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 // The last check at the proof's own clock time: the extra readings between (MAX_GAP) never move that clock.
 const FULL = 'proofsched:full:';
@@ -122,7 +123,7 @@ export function proofRepos(db, outcome, l) {
 }
 
 // The GitHub repositories' names to their owner/name, as the poller last read them from the config (src/github-poll.mjs).
-export const repoNames = db => { try { return JSON.parse(db.kv(REPOS) ?? '{}'); } catch { return {}; } };
+export const repoNames = db => kvJson(db, REPOS, {});
 export const keepRepoNames = (db, names) => { const next = JSON.stringify(names); if (db.kv(REPOS) !== next) db.kv(REPOS, next); };
 function sameRepo(names, want, slug) {
   if (!slug) return false;
@@ -169,7 +170,7 @@ function silent(db, outcome, l, event) {
   const source = l.proof?.source ?? {};
   if (event !== 'release-published' && !(event === 'ci-finished' && source.type === 'ci-check')) return false;
   const names = repoNames(db);
-  const lists = proofRepos(db, outcome, l).map(want => JSON.parse(db.kv(`ghpoll:${want.includes('/') ? want : names[want]} ${event}`) ?? 'null')?.seen);
+  const lists = proofRepos(db, outcome, l).map(want => kvJson(db, `ghpoll:${want.includes('/') ? want : names[want]} ${event}`, null)?.seen);
   return lists.length > 0 && lists.every(seen => seen && (event === 'release-published' ? !seen.length : !seen.includes(source.workflow)));
 }
 
@@ -209,10 +210,10 @@ const WAIT = 'proofwait:', WAIT_KEEP = 200;
 export function proofWaited(db, d, run, heldOn = null) {
   const started = db.now();
   db.kv(WAIT + run, JSON.stringify({ run, outcome: d.outcome, at: d.at, started, waited_ms: Math.max(0, started - d.at), ...(heldOn ? { held: heldOn } : {}), ...(d.manual ? { manual: true } : {}) }));
-  for (const k of db.kvKeys(WAIT).map(k => [k, JSON.parse(db.kv(k)).started]).sort((a, b) => b[1] - a[1]).slice(WAIT_KEEP).map(x => x[0])) db.kvDelete(k);
+  for (const k of db.kvKeys(WAIT).map(k => [k, kvJson(db, k, {}).started ?? 0]).sort((a, b) => b[1] - a[1]).slice(WAIT_KEEP).map(x => x[0])) db.kvDelete(k);
 }
 // The newest `n` waits, newest first: [{ run, outcome, at, started, waited_ms, held?, manual? }].
-export const proofWaits = (db, n = 10) => db.kvKeys(WAIT).map(k => JSON.parse(db.kv(k))).sort((a, b) => b.started - a.started).slice(0, n);
+export const proofWaits = (db, n = 10) => db.kvKeys(WAIT).map(k => kvJson(db, k, { started: 0 })).sort((a, b) => b.started - a.started).slice(0, n);
 export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now = db.now() } = {}) {
   const t = triggerOf(l);
   if (!t || (met(l) && !recheckDue(db, outcome, l)) || lock.locked || !open(db, outcome)) return null;
@@ -347,7 +348,7 @@ export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}
 // The owner asked to check line `line` of `outcome` now (POST /api/tickets/:id/lines/:line/check): it waits here for the next tick.
 // A line its outcome's pending check already holds is read by that check, and counts as usual.
 const ASKED = 'proofsched:asked:';
-const askedLines = (db, outcome) => { try { return JSON.parse(db.kv(ASKED + outcome) ?? '[]'); } catch { return []; } };
+const askedLines = (db, outcome) => kvJson(db, ASKED + outcome, []);
 export function askCheck(db, outcome, line) {
   const p = db.kv(PENDING + outcome);
   if (p && JSON.parse(p).lines?.includes(line)) return;
@@ -387,7 +388,7 @@ export function tellStuckProofs(db, now = db.now(), { paused = () => false } = {
 
 // The scheduler's output: each outcome with a pending check, [{ outcome, at, lines }], oldest first.
 export function dueProofs(db) {
-  return db.kvKeys(PENDING).map(k => ({ outcome: k.slice(PENDING.length), ...JSON.parse(db.kv(k)) })).sort((a, b) => a.at - b.at);
+  return db.kvKeys(PENDING).map(k => ({ outcome: k.slice(PENDING.length), ...kvJson(db, k, null) })).sort((a, b) => a.at - b.at);
 }
 
 // The check of an outcome ended: its proofs may fall due again.

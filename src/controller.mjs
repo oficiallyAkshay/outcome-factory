@@ -89,6 +89,7 @@ import { urgentTicket as urgentByTree } from './board-facts.mjs';
 import { spreadAt, SPREAD_MS } from './spread.mjs';
 import { auditWrites } from './write-audit.mjs';
 import { sleep } from './time.mjs';
+import { kvJson } from './kv-json.mjs';
 // A run that only looks at its wait again holds no slot, but each look is a job process of about 60 MB. After an engine start, or when main
 // moved, every waiting run is due at once: 38 looks started in 20 seconds took a Mac to load 73, and the engine gave no answer for 25
 // seconds (live, 2026-12-25). So this many looks go at once, and the others follow as each ends. A look older than LOOK_LONG_MS
@@ -478,7 +479,7 @@ export function createController(db0, cfg) {
   function recordSaved(r, saved, cause) {
     if (saved === null && r.state !== 'done') {
       // The run's own end already saved and removed the folder: its result stands in for the sweep's empty one.
-      try { saved = JSON.parse(db.kv(`finished:${r.id}`) ?? 'null'); } catch { saved = null; }
+      saved = kvJson(db, `finished:${r.id}`, null);
       saved ??= NOTHING;
     }
     // A stop on another machine whose work is not known to be kept writes its entry too, marked `whole: false` (saved.record).
@@ -1581,7 +1582,7 @@ export function createController(db0, cfg) {
     for (const k of db.kvKeys(RESTART)) if (!over.some(x => x.r.id === k.slice(RESTART.length))) db.kvDelete(k);
     if (over.length <= LOOKS_AT_ONCE) return;
     for (const { r, held } of over) {
-      let had = null; try { had = JSON.parse(db.kv(`${RESTART}${r.id}`) ?? 'null'); } catch { /* given anew */ }
+      let had = null; had = kvJson(db, `${RESTART}${r.id}`, null);
       const set = had?.at === held.at && had.from > db.now() - SPREAD_MS ? had : { at: held.at, from: spreadAt(db.now(), r.id) };
       restartAt.set(r.id, set);
       db.kv(`${RESTART}${r.id}`, JSON.stringify(set));

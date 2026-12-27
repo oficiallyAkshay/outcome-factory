@@ -10,6 +10,7 @@ import { AFTER_FORM, afterFault, readAfterRow } from './after.mjs';
 import { withAfterRow } from './stage.mjs';
 import { ringOf, ringText } from './ring.mjs';
 import { replyJson } from '../adapters/agent/result.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const LINKS_KEY = 'line-links';
 const outcomeKey = id => `line-links:${id}`;
@@ -152,7 +153,7 @@ export async function lineLinksStep(db, { agent, tracker } = {}, { signal, paren
   const todo = linkOutcomes(db, { parentJob, now });
   const next = todo.find(t => !String(db.kv(outcomeKey(t.id)) ?? '').startsWith('{'));
   if (!next) {
-    const results = todo.map(t => { try { return JSON.parse(db.kv(outcomeKey(t.id))); } catch { return null; } }).filter(Boolean);
+    const results = todo.map(t => kvJson(db, outcomeKey(t.id), null)).filter(Boolean);
     db.kv(LINKS_KEY, linksReport(results));
     return null;
   }

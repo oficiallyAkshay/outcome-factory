@@ -7,6 +7,7 @@
 import { MINUTE, HOUR } from './time.mjs';
 import { madeAway } from './pull-record.mjs';
 import { branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
+import { kvJson } from './kv-json.mjs';
 export const EVERY = HOUR;
 // A write is judged only after this long (its turn is recorded just after it goes out), and a turn may come this long after the write.
 export const GRACE = 5 * MINUTE;
@@ -63,7 +64,7 @@ const words = w => `${w.type} ${w.id} at ${new Date(w.at).toISOString().slice(11
 // The pass: at most once an hour (kept in the database). Reads each hub, compares, keeps the record, raises one alarm or clears it.
 // Returns the record, or null when it is not yet time.
 export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EVERY }) {
-  let last; try { last = JSON.parse(db.kv(STATE)); } catch { /* none yet */ }
+  let last; last = kvJson(db, STATE, null);
   const upto = now - GRACE, since = last?.upto ?? now - every;
   if (last && now - last.at < every) return null;
   const record = { at: now, upto, people: 0, factory: 0, away: 0, held: 0, bypass: [], failed: [] };
@@ -93,7 +94,7 @@ export async function auditWrites({ db, hubs, prefix, now = db.now(), every = EV
   // A hub that could not be read keeps its own cursor: the next pass reads it again from the same time.
   const reached = Math.min(upto, ...Object.values(cursors).filter(c => c >= since));
   db.kv(STATE, JSON.stringify({ ...record, upto: reached, cursors }));
-  let log = []; try { log = JSON.parse(db.kv(LOG) ?? '[]'); } catch { /* none yet */ }
+  let log = []; log = kvJson(db, LOG, []);
   db.kv(LOG, JSON.stringify([...log, { at: now, since, upto: reached, bypass: record.bypass.length }].slice(-LOG_KEEP)));
   if (record.bypass.length) {
     const made = [...new Set(record.bypass.map(w => w.mark))];

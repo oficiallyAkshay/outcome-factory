@@ -6,6 +6,7 @@
 import { time } from './until.mjs';
 import { ENGINE_MACHINE } from './proof-typed.mjs';
 import { fromOwner } from './inputs.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const LIVE = 'live-check', LIVE_ROUNDS = 3;
 const LIVE_TRIES = 3, UNREAD_WAIT_MS = 30 * 60_000, UNREAD_ROUNDS = 48, NOT_YET_MS = 6 * 3600_000, NOT_YET_MAX_MS = 72 * 3600_000, SAFETY_MS = 60 * 60_000, AGAIN_MS = 60_000, PENDING = 'proofsched:pending:'; // PENDING: src/proof-schedule.mjs
@@ -26,8 +27,8 @@ export const DOES_BACK = parts => `Your result hands over a step to do as a live
 // made on any machine whose sheet reports what a proof check needs.
 export const liveNeeds = out => (out?.status === 'done' && Array.isArray(out.leftOut) ? [...new Set(out.leftOut.filter(e => e?.state === 'live' && !e.ticket).flatMap(e => (Array.isArray(e.needs) ? e.needs : [])).filter(n => typeof n === 'string' && n.trim()).map(n => n.trim()))] : []);
 
-const pendingOf = (db, id) => { try { return JSON.parse(db.kv(PENDING + id) ?? 'null'); } catch { return null; } };
-const answerOf = (db, run, round) => { try { return JSON.parse(db.kv(`${ANSWER}${run}:${round}`) ?? 'null'); } catch { return null; } };
+const pendingOf = (db, id) => kvJson(db, PENDING + id, null);
+const answerOf = (db, run, round) => kvJson(db, `${ANSWER}${run}:${round}`, null);
 
 // The due proofs of a check of live parts, in the shape of a judged proof (src/proof-read.mjs proofsDue).
 export const liveDue = (ticket, live) => live.parts.map((part, i) => ({ line: i + 1, text: part, live: true, target: 'yes', readOn: ENGINE_MACHINE, method: null,

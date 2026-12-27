@@ -8,6 +8,7 @@
 import { causeOf } from './ask-cause.mjs';
 import { question } from './until.mjs';
 import { holdsOf, HOLDS } from './holds.mjs';
+import { kvJson } from './kv-json.mjs';
 export { holdsOf };
 
 export const SINCE = 'causes-since';
@@ -24,7 +25,7 @@ const classOfBody = body => body?.class ?? 'other';
 // The cause a question was stored with (in its body, or in the kv row the first start wrote for an older question).
 export function storedCause(db, ticket, q) {
   if (q?.body?.cause) return q.body.cause;
-  try { return JSON.parse(db.kv(`cause:${ticket}:${q?.round}`) ?? 'null'); } catch { return null; }
+  return kvJson(db, `cause:${ticket}:${q?.round}`, null);
 }
 
 // The cause of an agent's blocked question, from what code can read in it: a browser (or machine fact), else the commands it hands

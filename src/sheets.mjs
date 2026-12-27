@@ -7,6 +7,7 @@ import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -135,7 +136,7 @@ export async function askSheets(db, ctx, ask) {
 // A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway
 // gave no answer) is not a running cell, and no sheet is expected of it.
 export const isUp = (c, now) => !!c && c.state === 'up' && ((c.checkedAt ?? c.upAt) === undefined || now - (c.checkedAt ?? c.upAt) <= UP_STALE_MS);
-export const upCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(c => isUp(c, db.now()));
+export const upCells = db => db.kvKeys(CELL).map(k => kvJson(db, k, null)).filter(c => isUp(c, db.now()));
 
 // `slots check --counts`'s sibling: the expected machines (the engine Mac, the other Mac when its count is over 0, each cell that is up)
 // with no sheet of their own sent in the last hour, plus 1 when the counts or the cell records cannot be read.

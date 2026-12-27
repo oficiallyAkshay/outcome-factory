@@ -8,13 +8,14 @@ import { familyOf, todoOf, cleanCause } from './alarm-classes.mjs';
 import { billingHold } from './router.mjs';
 import { FIX_TITLE } from './alarm-fix.mjs';
 import { ended } from './board-facts.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const CAUSE = 'push:cause:', RAN = 'push:alarms-ran', ACCEPTED = 'push:accepted', ACCEPTED_QUESTIONS = 'push:accepted:questions';
 export const CAPACITY_KEY = 'capacity', RETRY_MS = 5 * 60_000, ON_TIME_MS = 5 * 60_000, LATE_MS = 10 * 60_000;
 const ASKS = new Set(['budget', 'billing']); // a cause whose own question already sends its alert
 
 const num = v => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : null; };
-const read = (db, cause) => { try { return JSON.parse(db.kv(CAUSE + cause) ?? 'null'); } catch { return null; } };
+const read = (db, cause) => kvJson(db, CAUSE + cause, null);
 const owners = db => db.alarmRows().filter(r => r.class === 'owner');
 const causeOfRow = r => r.cause ?? r.key;
 

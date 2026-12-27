@@ -2,6 +2,7 @@
 // (src/proof-read.mjs) is the only reader of a proof; this file keeps, per line (kv), the record of its last check and the method
 // note of its last good check-in.
 import { lockOf, locksReads } from './proof-typed.mjs';
+import { kvJson } from './kv-json.mjs';
 export { locksReads };
 
 const METHOD = 'prooflook:method:', LAST = 'prooflook:last:';
@@ -42,7 +43,7 @@ export const ownFixes = db => {
 };
 
 // The record of a line's last proof check: { at, result, refusals, error? }, or null before the first.
-export function lastLook(db, outcome, l) { try { return JSON.parse(db.kv(LAST + lid(outcome, l))); } catch { return null; } }
+export function lastLook(db, outcome, l) { return kvJson(db, LAST + lid(outcome, l), null); }
 // A method that names a versioned engine folder (engine/0.59.7/...) runs that old engine in place of the proof's own command, so it
 // is never kept nor handed on: the proof's command is read as written (template/index/proof-check.md).
 export const staleMethod = m => typeof m === 'string' && /\bengine[\\/]v?\d+\.\d+\.\d+([\\/]|$)/.test(m);

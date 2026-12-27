@@ -6,6 +6,7 @@
 import { readFileSync } from 'node:fs';
 import { exec } from '../adapters/exec.mjs';
 import { RUN_VAR } from './run-var.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export { RUN_VAR };
 export const RUNNER_CHANGES = 'runner-changes'; // kv: the last changes of the job runner setting and the cell limits, newest first
@@ -48,7 +49,7 @@ export function noteRunnerChange(db, change, log = () => {}) {
 }
 
 export function runnerChanges(db) {
-  try { const l = JSON.parse(db.kv(RUNNER_CHANGES) ?? '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+  const l = kvJson(db, RUNNER_CHANGES, []); return Array.isArray(l) ? l : [];
 }
 
 // A config reload: a job runner setting (adapters.agent.remoteSlots) the API did not write is a change by the settings file.

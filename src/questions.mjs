@@ -13,6 +13,7 @@ import { pageUrl, pageName } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
+import { kvJson } from './kv-json.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
 // 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
@@ -477,7 +478,7 @@ const NEED_KEY = (ticket, round) => `need:${ticket}:${round}`;
 // The need of an open question: the one it was asked with, or the one the first start gave it (kv, since an entry is never rewritten).
 export function needOfQuestion(db, ticket, q) {
   if (q?.body?.need) return q.body.need;
-  try { return JSON.parse(db.kv(NEED_KEY(ticket, q.round)) ?? 'null'); } catch { return null; }
+  return kvJson(db, NEED_KEY(ticket, q.round), null);
 }
 
 const PROOF_MISS = /the line review did not judge lines? ([\d, ]+)/;
@@ -535,8 +536,7 @@ function endedFor(db, t, q, need, view) {
       return s ? `the outcome is in the ${s} work stream now` : t.repo ? `the ticket now has the repo:${t.repo} label` : null;
     }
     case 'budget': {
-      let s = null;
-      try { s = JSON.parse(db.kv('budget:actions') ?? 'null'); } catch { /* an unreadable state holds nothing */ }
+      const s = kvJson(db, 'budget:actions', null);
       return (s?.waiting ?? []).length ? null : 'the Actions budget holds no pull request now';
     }
     default: return null;

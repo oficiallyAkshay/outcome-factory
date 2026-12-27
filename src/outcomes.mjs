@@ -10,6 +10,7 @@ import { nextId } from '../adapters/tracker/local.mjs';
 import { stampKeys, withKey } from './stage.mjs';
 import { writeProofs } from './proof-write.mjs';
 import { randomUUID } from 'node:crypto';
+import { kvJson } from './kv-json.mjs';
 
 export const REVIEW_JOB = 'review';
 export const REVIEW_ROUNDS = DEFAULT_POLICY.reviewRounds; // the policy default, not a second literal
@@ -107,7 +108,7 @@ export async function sendKeys(db, tracker) {
     if (t && fn && t.source === tracker.name) {
       try {
         if (tracker.read) {
-          const now = await tracker.read(id), was = (() => { try { return JSON.parse(db.kv(name)).was; } catch { return undefined; } })();
+          const now = await tracker.read(id), was = kvJson(db, name, null)?.was;
           if (!now || (now[what] ?? null) !== was) {
             if (now && now[what] !== undefined) db.upsertTicket({ id, source: t.source, [what]: now[what] });
             db.kvDelete(name); db.clearAlarm(`keys:${id}`); continue;

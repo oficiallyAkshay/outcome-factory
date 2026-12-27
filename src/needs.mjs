@@ -8,6 +8,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { kindNeeds } from './job-kinds.mjs';
+import { kvJson } from './kv-json.mjs';
 
 export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
 const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
@@ -51,11 +52,11 @@ export function jobNeedsOf(runbooks = {}) {
 // knows what counted at a time (src/old-marks.mjs). The note below is written once for each list, so it cannot say that.
 export const NEED = 'need:', NEED_LOG = 'needlog:';
 const LOG_ROWS = 20, LOG_KEPT_MS = 2 * 86_400_000;
-export function needLog(db, id) { try { return JSON.parse(db.kv(`${NEED_LOG}${id}`) ?? 'null'); } catch { return null; } }
+export function needLog(db, id) { return kvJson(db, `${NEED_LOG}${id}`, null); }
 const logNeed = (db, id, needs) => db.kv(`${NEED_LOG}${id}`, JSON.stringify([...(needLog(db, id) ?? []), { at: db.now(), needs }].slice(-LOG_ROWS)));
 const textOf = t => (t ? createHash('sha1').update(`${t.title}\n${t.body ?? ''}`).digest('hex').slice(0, 12) : null);
 const answersOf = (db, id) => db.entries(id, 'answer').length;
-export function needRow(db, id) { try { return JSON.parse(db.kv(`${NEED}${id}`) ?? 'null'); } catch { return null; } }
+export function needRow(db, id) { return kvJson(db, `${NEED}${id}`, null); }
 export function recordNeed(db, id, names, { why = '', step = null } = {}) {
   const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
   db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));

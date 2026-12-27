@@ -6,6 +6,7 @@
 import { createCipheriv, createECDH, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, hkdfSync, randomBytes, sign } from 'node:crypto';
 import { isIP } from 'node:net';
 import { ownerPass, ACCEPTED, ACCEPTED_QUESTIONS } from './owner-alerts.mjs';
+import { kvJson } from './kv-json.mjs';
 
 const KEYS = 'push:keys';
 const SUB = 'push:sub:';
@@ -106,7 +107,7 @@ export async function send(db, alert, { fetch = globalThis.fetch, subject = 'mai
 }
 
 const openKeys = db => new Set(db.openQuestionIds().map(t => `${t}:${db.openQuestion(t)?.round}`));
-const toldSet = db => { try { return new Set(JSON.parse(db.kv(TOLD) ?? 'null')); } catch { return null; } };
+const toldSet = db => { const l = kvJson(db, TOLD, null); return Array.isArray(l) ? new Set(l) : null; };
 
 /**
  * The alerts of one engine: `look()` runs every few seconds and `stopping()` once, as the engine stops. `idle()` says whether the

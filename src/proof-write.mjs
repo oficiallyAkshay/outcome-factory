@@ -3,6 +3,7 @@
 // the engine's line (src/db.mjs setTypedProof); no proof text goes into the outcome's description.
 import { repoKeyOf } from './child.mjs';
 import { alwaysTrue, proofFaults, faultText, loosenings, judgedTargetFault, proofChanges } from './proof-typed.mjs';
+import { kvJson } from './kv-json.mjs';
 
 // Each fault of proofs ([{ line, proof }], line the 1-based number or the key of a line), one sentence each: a line that is not one of
 // `lines` ([{ line, key }], or a count), a line given twice, and each fault proofFaults names. machines: the engine's settings
@@ -78,7 +79,7 @@ export function writeReasons(db, outcome, reasons, titles) {
   for (const r of Array.isArray(reasons) ? reasons : []) if (Number.isInteger(r?.line) && titles[r.line - 1] !== undefined && String(r.reason ?? '').trim()) next[titleKey(titles[r.line - 1])] = String(r.reason).trim();
   if (Object.keys(next).length) db.kv(`lineReasons:${outcome}`, JSON.stringify({ ...Object.fromEntries(have), ...next }));
 }
-export const reasonsOf = (db, outcome) => new Map(Object.entries(JSON.parse(db.kv(`lineReasons:${outcome}`) ?? '{}')));
+export const reasonsOf = (db, outcome) => new Map(Object.entries(kvJson(db, `lineReasons:${outcome}`, {})));
 export const reasonKey = titleKey;
 
 // The faults of a new outcome's lines: its proofs, its reasons, and each line with neither.

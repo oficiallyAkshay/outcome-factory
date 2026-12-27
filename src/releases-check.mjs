@@ -10,6 +10,7 @@ export const KEY = 'releases:shipped';
 export const KEEP_MS = 30 * 60_000;
 export const REPO = 'oficiallyAkshay/outcome-factory';
 import { DAY } from './time.mjs';
+import { kvJson } from './kv-json.mjs';
 const SETTLE = 27e5, LAG = 12e5;
 export const ENGINE = /^(src|bin|adapters|template|schemas)\/|^package\.json$/;
 const SEMVER = /^v\d+\.\d+\.\d+$/;
@@ -46,7 +47,7 @@ export async function shippedCount({ repo = REPO, read, text, now = Date.now() }
 
 // The kept number, or a fresh read that is kept. db: { kv }. A failed read throws and keeps nothing.
 export async function shipped({ db, now = Date.now(), ...rest }) {
-  const kept = JSON.parse(db.kv(KEY) ?? 'null');
+  const kept = kvJson(db, KEY, null);
   if (kept && Number.isFinite(kept.at) && now - kept.at >= 0 && now - kept.at < KEEP_MS) return kept.count;
   const count = await shippedCount({ ...rest, now });
   db.kv(KEY, JSON.stringify({ at: now, count }));
