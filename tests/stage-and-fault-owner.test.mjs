@@ -18,5 +18,5 @@ test('the stage lists are defined once, in stage.mjs', () => {
 test('the outage hold reads faults through faultOf, as the alarm does', () => {
   assert.doesNotMatch(read('src/controller.mjs'), /const faultKey = o => String/);
   assert.match(read('src/controller.mjs'), /faultKey = o => faultOf\(o\.error\)/);
-  assert.equal(faultOf('OSS-12: 3 runs are stuck'), faultOf('ABC-9: 40 runs are stuck'));
+  assert.equal(faultOf('TKT-12: 3 runs are stuck'), faultOf('KEY-9: 40 runs are stuck'));
 });
