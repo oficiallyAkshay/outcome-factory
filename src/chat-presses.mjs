@@ -36,7 +36,7 @@ export function pressEnd(db, id, b, now = db.now()) {
   if (!db.kv(`${PREFIX}${id}:start`)) throw new PressError(404, 'no such press');
   if (!OUTCOMES.includes(b?.outcome)) throw new PressError(400, `outcome is one of ${OUTCOMES.join(', ')}`);
   if (db.kv(`${PREFIX}${id}:end`)) throw new PressError(409, 'the press already has its end');
-  db.kv(`${PREFIX}${id}:end`, JSON.stringify({ outcome: b.outcome, at: now }));
+  db.kv(`${PREFIX}${id}:end`, JSON.stringify({ outcome: b.outcome, at: now, ...(typeof b.reason === 'string' && b.reason ? { reason: b.reason.slice(0, 200) } : {}) }));
   return { id, at: now };
 }
 
@@ -56,7 +56,7 @@ export function readPresses(db) {
 // or no end after WAIT_MS), 'wait' (no end yet, still inside WAIT_MS) or 'skip' (the closed note on a question that is closed).
 export function judgePress(p, now) {
   if (!p.end) return now - p.at > WAIT_MS ? ['bad', 'no end within 10 seconds'] : ['wait', ''];
-  if (p.end.outcome === 'failed') return ['bad', 'the press failed'];
+  if (p.end.outcome === 'failed') return ['bad', p.end.reason ? `the press failed: ${p.end.reason}` : 'the press failed'];
   if (p.end.outcome === 'closed') return p.open ? ['bad', 'the closed note showed on an open question'] : ['skip', ''];
   return p.end.at - p.at <= FAST_MS ? ['good', ''] : ['slow', ''];
 }
