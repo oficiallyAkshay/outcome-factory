@@ -7,17 +7,22 @@ name: culprit
 # any fail again), range and range-macos (the same checks on each commit between), culprit (the answer, as the broken-by annotation).
 on:
   workflow_run: { workflows: [gate], types: [completed], branches: [main] } # zizmor: ignore[dangerous-triggers] reads a finished gate run of main; no pull request code runs
-run-name: culprit of ${{ github.event.workflow_run.head_sha }}
+  # By hand, or from culprit-heal.yml: a failed gate run of main that has no culprit run. Inputs: the failed commit and its gate run.
+  workflow_dispatch:
+    inputs:
+      sha: { description: the failed commit of main, required: true }
+      run_id: { description: the failed gate run of that commit, required: true }
+run-name: culprit of ${{ github.event.workflow_run.head_sha || inputs.sha }}
 permissions:
   contents: read
   actions: read
   checks: read
   pull-requests: read
 env:
-  FAILED_SHA: ${{ github.event.workflow_run.head_sha }}
+  FAILED_SHA: ${{ github.event.workflow_run.head_sha || inputs.sha }}
 jobs:
   plan:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure'
+    if: github.event_name == 'workflow_dispatch' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -35,7 +40,7 @@ jobs:
         run: node scripts/culprit.mjs plan
         env:
           GH_TOKEN: ${{ github.token }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
   # A plan with no checks is a stale one: a newer commit of main passed, so the red is repaired. Then only the culprit job runs, and it answers "repaired".
   again:
