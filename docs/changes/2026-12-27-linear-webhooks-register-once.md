@@ -1,0 +1,1 @@
+`webhooks register` now updates the Linear webhook that is there instead of making a second one each run, and keeps the new secret under a pending key until every team has its webhook, so a failure on one team no longer loses the secret the others sign with.
