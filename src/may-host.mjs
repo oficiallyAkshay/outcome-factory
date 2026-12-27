@@ -16,7 +16,9 @@ export { ENGINE, OTHER, RAILWAY };
 export const placeOfMachine = machine => (machine === ENGINE ? 'here' : machine === OTHER ? 'other' : 'cells');
 
 // The hash of the sheet that counts for the slot's machine, or null when none counts (a sheet places nothing: no sheet is no refusal).
+// ctx.hashes (a Map of machine to hash) holds answers already read for this call: a pass over many tickets reads each sheet once.
 export function sheetHash(db, machine, ctx = {}) {
+  if (ctx.hashes?.has(machine)) return ctx.hashes.get(machine);
   try { const got = sheetFor(db, machine, ctx.sheet ?? {}, ctx.now ?? db.now()); return got.ok ? hashOf(got.sheet) : null; } catch { return null; }
 }
 
@@ -65,6 +67,8 @@ export const lackWhy = (db, ticket, machine = OTHER, ctx = {}) => (ticket?.id ? 
 export function pinnedOf(db, remote, ctx = {}) {
   const by = {};
   if (!remote) return by;
+  ctx = { ...ctx, hashes: new Map() };
+  for (const m of [ENGINE, OTHER, RAILWAY]) ctx.hashes.set(m, sheetHash(db, m, { ...ctx, remote, hashes: null }));
   for (const t of db.tickets()) {
     if (!['new', 'ready', 'waiting', 'running'].includes(t.stage) || !t.job || SIDE_JOBS.has(t.job)) continue;
     const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, c = { ...ctx, remote };

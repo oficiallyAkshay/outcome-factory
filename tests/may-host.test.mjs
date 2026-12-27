@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { mayHost, noHost, lackOn, mayTake } from '../src/may-host.mjs';
+import { mayHost, noHost, lackOn, mayTake, pinnedOf } from '../src/may-host.mjs';
 import { placeRun, burstOk } from '../src/place.mjs';
 import { ENGINE, OTHER, RAILWAY, cellName, hashOf } from '../src/sheets.mjs';
 import { inputsHash } from '../src/tries.mjs';
@@ -105,4 +105,12 @@ test('a refusal is kept once for each ticket, machine and reason, and its last t
   rows = db.refusalRows();
   assert.equal(rows.length, 1); assert.equal(rows[0].last, clock.t); assert.equal(rows[0].first, first);
   assert.equal(mayTake(db, OTHER, { ...ticket, body: 'changed' }, remote), true, 'a changed ticket is no refusal');
+});
+
+test('pinnedOf reads the machine sheets once for all tickets', () => {
+  const db = mk(); sent(db, OTHER);
+  for (let i = 0; i < 50; i++) db.upsertTicket({ id: `T-${i}`, source: 's', title: 't', intent: 'open', job: 'build', repo: 'alpha', body: 'Goal.' });
+  let reads = 0; const rows = db.sheetRows; db.sheetRows = () => { reads++; return rows(); };
+  pinnedOf(db, far, { sheet: ctx().sheet });
+  assert.ok(reads <= 6, `sheetRows read ${reads} times`);
 });
