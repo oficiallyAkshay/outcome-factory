@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
-import { findingsOf, watcherOf, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
+import { findingsOf, watcherOf, posthogLook, POSTHOG_RUNBOOK, JOB } from '../src/posthog-watch.mjs';
 
 const HOUR = 3_600_000, MIN = 60_000, T0 = Date.UTC(2026, 11, 12, 12);
 const at = ms => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000');
@@ -146,7 +146,7 @@ function install() {
     calls.push({ url, auth: opts.headers.authorization, query: JSON.parse(opts.body).query.query });
     if (clock.down) throw new Error('offline');
     const q = JSON.parse(opts.body).query.query;
-    return { ok: true, status: 200, json: async () => (q.includes("'engine_fault'") ? answer(FAULT_COLS, FAULTS) : answer(USAGE_COLS, USAGE)) };
+    return { ok: true, status: 200, json: async () => (q.includes("'engine_fault'") ? answer(FAULT_COLS, clock.faultRows ?? FAULTS) : answer(USAGE_COLS, USAGE)) };
   };
   let n = 0;
   const tracker = { name: 'fake', create: async t => ({ id: `N-${++n}`, title: t.title, body: t.body, parent: t.parent, blockers: [], job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}) }) };
@@ -173,6 +173,18 @@ test('the watcher looks on the engine, keeps one finding per kind, names its fix
   assert.equal(db.lines('W')[0].state, 'wait');
   assert.equal(db.lines('W')[0].next, T0 + 240 * MIN, 'the next look is 4 hours out');
   assert.equal(db.children('F').filter(t => t.kind === 'gate').length, Object.keys(EXPECTED).length, 'each new finding is asked under the fix outcome');
+});
+
+test('both queries read newest first, and a read that fills the cap says so in the look', async () => {
+  for (const q of Object.values(queries())) assert.match(q, /ORDER BY timestamp DESC LIMIT 50000$/, 'the cap cuts the oldest rows, not the newest');
+  const { db } = install();
+  const rows = Array.from({ length: 50000 }, (_, i) => fault('engine_fault', 3 + (i % 5) / 10, 'i1', 'crash', 'src/engine.mjs', 'tick'));
+  const fetchFn = async (url, opts) => ({ ok: true, status: 200, json: async () => (JSON.parse(opts.body).query.query.includes("'engine_fault'") ? answer(FAULT_COLS, rows) : answer(USAGE_COLS, USAGE)) });
+  const adapters = { agent: { secrets: async () => ({ POSTHOG_READ_KEY: 'made-up-read-key', POSTHOG_PROJECT_ID: '424242' }) } };
+  const out = await posthogLook({ db, ticket: db.ticket('W'), adapters, fetchFn, now: T0 });
+  assert.match(out.lines[0].value, /capped read: a query returned 50000 rows/, 'the look names a capped read');
+  const small = await posthogLook({ db, ticket: db.ticket('W'), adapters, fetchFn: async (u, o) => fetchFn(u, o).then(r => ({ ...r, json: async () => answer(FAULT_COLS, FAULTS) })), now: T0 });
+  assert.doesNotMatch(small.lines[0].value, /capped/, 'a read under the cap says nothing');
 });
 
 test('a look missed while the engine was down raises one board question naming the watcher, 4 hours past the missed look', async () => {
