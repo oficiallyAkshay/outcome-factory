@@ -7,6 +7,7 @@ import { DEFAULT_POLICY } from './policy.mjs';
 import { readFileSync } from 'node:fs';
 import { basename, dirname, extname } from 'node:path';
 import { isDesign, designFaults, hashesOf, stepsLine, ASK_DESIGN } from './design-gate.mjs';
+import { changeFaults, ASK_CHANGES, keptChanges, pairsOf } from './page-changes.mjs';
 import { pictured, unpictured, unpaired, stitched, doubtful, dropCode, lookFaults, ASK_AGAIN, ASK_PAIR, ASK_SHOWS, ASK_SPLIT, ASK_ALIKE, ASK_ALIKE_ONE } from './pictures.mjs';
 import { findingsOf, pickQuestion, filePicks, picksOf, pickGated, pickRequired, declaresNoFindings, cutFindings, mendFindings, CUT_BACK, backList, heldWord, withdrawnOf, keepHeld, CHOICES } from './picks.mjs';
 import { aboutLook, pushAnswer, takeInstructions, giveInstructions, raise, classOf, answerInstruction, titled, titleFaults, readingFaults, ASK_TITLE, sendBack, answeredAsks, pickedBefore, asksWhichFixes, pickClosed } from './questions.mjs';
@@ -982,6 +983,26 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     if (sent < 2 && refuse(`ask-alike:${at}:${sent}`, `${ASK_ALIKE(look)}${tail}`)) return AGAIN;
     if (refuse(`ask-alike-one:${at}`, `${ASK_ALIKE_ONE(look)}${tail}`)) return AGAIN;
   }
+  // A question about a page's look gives a list of changes, each with its own before and after pair (src/page-changes.mjs). Switched
+  // off (`cards.reviews`), the list is dropped and no question is refused for it.
+  const changePics = [];
+  if (q.changes && !(step.kind === 'agent' && rules.cards?.reviews === true)) delete q.changes;
+  else if (q.changes) {
+    const [cdir, taken] = [await dirOf(), new Map()];
+    const one = ref => {
+      if (typeof ref !== 'string') return undefined;
+      if (!taken.has(ref)) { const got = pictured(db, cdir, { image: ref }, names); if (got.picture) changePics.push(got.picture); taken.set(ref, got.image); }
+      return taken.get(ref);
+    };
+    const resolved = q.changes.filter(c => c && typeof c === 'object').map(c => ({ ...c, pairs: pairsOf(c).map(p => ({ ...p, before: one(p.before), after: one(p.after) })) }));
+    const bad = changeFaults(resolved, ref => db.blob(ref)?.data ?? null);
+    if (bad.length) {
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key?.startsWith(`ask-changes:${at}:`)).length;
+      if (sent < 2 && refuse(`ask-changes:${at}:${sent}`, ASK_CHANGES(bad, q.text))) return AGAIN;
+      return failStep(db, run, sid, Object.assign(new Error(`the page changes were refused twice: ${bad.join('; ')}`), { kind: 'fatal', shape: true }), rules.classes);
+    }
+    q.changes = keptChanges(resolved, ref => ref);
+  }
   // A design run puts a look to the owner only after its method ran: the brief, the reference board and a passed review of exactly
   // these pictures (src/design-gate.mjs). The engine holds the gate; the refusal names what is missing. A picture changed after
   // the review has another hash, so the question is refused until a new review. The ask goes back twice; then the step fails.
@@ -1020,7 +1041,7 @@ async function askBlocked(db, e, { run, sid, at, step, ticket, adapters, rules, 
     return j;
   });
   if (joins) return { state: 'waiting', step: sid, joins };
-  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments, ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
+  const round = await raise(db, ticket.id, { need: { kind: 'step', step: sid }, ...(step.kind === 'agent' ? titled(q) : q), attachments: [...attachments, ...changePics.filter(a => !attachments.some(x => x.hash === a.hash && x.name === a.name))], ...(kept_page ? { page: kept_page } : {}), ...(bk ? { cause: bk } : {}) }, adapters, rules);
   if (cause) db.kv(causeKey(ticket.id, round), cause);
   db.setStep(run, sid, 'waiting', { asked: round, question: e.question.text, error: String(e.message ?? e), ...(bk?.kind === 'browser' ? { browser: bk.key } : {}), until: question(ticket.id, round) });
   return { state: 'waiting', step: sid, asked: round };
