@@ -16,7 +16,7 @@ on:
   push:
     branches: [main]
     paths: ['site/**']
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] follows the footfall and release runs of main; no pull request code runs
     workflows: [footfall, release]
     types: [completed]
 

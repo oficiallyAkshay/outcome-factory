@@ -8,7 +8,7 @@
 // A proof's `items` (src/proof-typed.mjs) name what stands behind that number, from the same JSON text (selectItems).
 // Pure. The selector's fault check lives in proof-typed.mjs (a leaf, which the database loads) and is re-exported here. The readers of each source type are in src/proof-code-read.mjs.
 
-export { SELECT_HELP, NO_SELECT, selectFault } from './proof-typed.mjs';
+export { selectFault } from './proof-typed.mjs';
 
 const pathOf = (json, path) => path.split('.').filter(Boolean).reduce((v, k) => (v == null ? undefined : v[k]), json);
 const toNumber = v => (typeof v === 'boolean' ? Number(v) : typeof v === 'number' && Number.isFinite(v) ? v

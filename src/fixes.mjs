@@ -184,7 +184,6 @@ export async function writeFix(db, adapters, kind, facts, index = FIXES) {
 // under another line (seen 2026-12-22: two such pairs were filed and all four built).
 // The words of a title that say what it is about: no line key, no small word; a number always counts.
 export const titleWords = title => wordsOf(withKey(title, null));
-export { NEAR, MIN_WORDS } from './instructions.mjs';
 // At least NEAR of the words of two titles together is in both, and each has at least MIN_WORDS: one is a near-copy of the other (src/instructions.mjs).
 export const nearCopy = (a, b) => nearWords(titleWords(a), titleWords(b));
 
