@@ -2613,6 +2613,22 @@
         }
       }
     },
+    "/api/tickets/{id}/files/read": {
+      "post": {
+        "summary": "Report that the owner closed the card of a plan or report after he opened its text: that version is read, and the next version is compared with it.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["round", "name"], "properties": {
+          "round": { "type": "integer", "minimum": 1 },
+          "name": { "type": "string", "description": "The file name of the attachment." } } } } } },
+        "responses": {
+          "200": { "description": "Recorded; `added` is false when that version was already read.", "content": { "application/json": { "schema": { "type": "object", "properties": { "name": { "type": "string" }, "version": { "type": ["integer", "null"] }, "added": { "type": "boolean" } } } } } },
+          "403": { "description": "A build session may not report a read (code owner_only).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No such file in that round.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/blobs/{hash}": {
       "get": {
         "security": [],
@@ -2660,7 +2676,7 @@
     "/api/chat-presses": {
       "post": {
         "summary": "Record the start of a press on Chat about this question: the ticket and the place (needs, graph or mac). A ticket of the planted questions needs no stored ticket. It changes no work.",
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["ticket", "place"], "properties": { "ticket": { "type": "string" }, "place": { "type": "string", "enum": ["needs", "graph", "mac"] }, "held": { "type": "boolean", "description": "The earlier messages are held back for this press (a planted press only)." } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["place"], "properties": { "ticket": { "type": "string", "description": "The question's ticket. Send it, or kind and id." }, "kind": { "type": "string", "description": "The kind of the object that has the chat (a question or a proof). A question when left out." }, "id": { "type": "string", "description": "The object's id: a ticket for a question, <outcome>:<line key> for a proof." }, "version": { "type": "string", "description": "The version of the panel that was pressed (kept to 40 characters)." }, "place": { "type": "string", "enum": ["needs", "graph", "mac", "outcome"] }, "held": { "type": "boolean", "description": "The earlier messages are held back for this press (a planted press only)." } } } } } },
         "responses": {
           "201": { "description": "The press id and its start time.", "content": { "application/json": { "schema": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } } } } },
           "400": { "description": "No ticket, or a place that is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -2678,6 +2694,35 @@
           "400": { "description": "An outcome that is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "409": { "description": "The press already has its end.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/chats/contracts": {
+      "get": {
+        "summary": "The contract of every kind of object that has a chat: its noun, example message, files it takes and actions a reply may propose. The app reads this one list.",
+        "responses": {
+          "200": { "description": "One contract for each kind, without the functions the engine keeps.", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["kind", "noun", "example", "files", "acts"], "properties": { "kind": { "type": "string" }, "noun": { "type": "string" }, "example": { "type": "string" }, "files": { "type": "object", "properties": { "accepts": { "type": "array", "items": { "type": "string" } }, "max": { "type": "integer" } } }, "acts": { "type": "array", "items": { "type": "object", "required": ["id", "label", "needsReason", "quick"], "properties": { "id": { "type": "string" }, "label": { "type": "string" }, "route": { "type": "string" }, "form": { "type": "string" }, "needsReason": { "type": "boolean" }, "quick": { "type": "boolean" } } } } } } } } } }
+        }
+      }
+    },
+    "/api/chats/{kind}/{id}": {
+      "get": {
+        "summary": "The one chat of an object, oldest message first. A closed object's chat reads the same, with the words that say it is read only.",
+        "parameters": [{ "name": "kind", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "responses": {
+          "200": { "description": "The messages, whether the chat is open, and the actions with their routes filled in.", "content": { "application/json": { "schema": { "type": "object", "properties": { "kind": { "type": "string" }, "id": { "type": "string" }, "open": { "type": "boolean" }, "closed": { "type": "string" }, "messages": { "type": "array", "items": { "type": "object" } }, "acts": { "type": "array", "items": { "type": "object" } } } } } } },
+          "404": { "description": "No such kind or object.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      },
+      "post": {
+        "summary": "Send the owner's message, or send a failed one again with retry. The reply streams as an AI SDK UI message stream (protocol v1). A reply may propose an action as a tool call; the engine runs none.",
+        "parameters": [{ "name": "kind", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "properties": { "text": { "type": "string" }, "retry": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "A stream of start, text-start, text-delta, text-end, tool-input-available, finish or error chunks, then [DONE].", "content": { "text/event-stream": { "schema": { "type": "string" } } } },
+          "400": { "description": "No text.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such kind, object or message to send again.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The chat is closed, or the message already has its reply.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

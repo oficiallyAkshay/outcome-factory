@@ -160,9 +160,10 @@ test('a run that still runs beats a finished run of its workflow that holds canc
   assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'test 1/5' }] });
 });
 
-test('failed checks go back for a fix once every check has finished', async () => {
+test('a failed check goes back for a fix at once, also while another check still runs', async () => {
   const w = (failing, pending = []) => builtins({ github: fakeHub({ pr: async () => view({ checks: { failing, pending, cancelled: [] } }) }) }).waits['github.pr.merged'](ctx());
-  await assert.rejects(w(['gate'], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w([], ['shard 2']), e => e.landing === 'checks' && e.free && !e.checksFailed);
+  await assert.rejects(w(['gate'], ['shard 2']), e => e.checksFailed && /checks failed on pull request 9: gate/.test(e.message));
   await assert.rejects(w(['gate', 'shard 4']), e => e.checksFailed && /checks failed on pull request 9: gate, shard 4/.test(e.message));
 });
 
