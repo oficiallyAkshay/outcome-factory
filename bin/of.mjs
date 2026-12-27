@@ -45,6 +45,7 @@ import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
 import { chromeLoad, chromeShot, findChrome } from '../src/page-chrome.mjs';
+import { liveShooter } from '../src/live-shot.mjs';
 import { followLive } from '../src/live-follow.mjs';
 import { fileChild } from '../src/child.mjs';
 import { hubFor } from '../src/pr-home.mjs';
@@ -663,11 +664,12 @@ const commands = {
     // The live page of each answered page change is pictured once its pull request is merged and its release is live (src/live-follow.mjs).
     const liveOne = serial(e => console.error(`live page check: ${e.message}`))(async () => {
       const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
-      const shoot = chromeShot(chrome), pageOf = (c, p) => (/^https?:\/\//.test(c.page) ? c.page : null);
+      const plain = chromeShot(chrome), load = chromeLoad(chrome);
+      const shoot = liveShooter({ plain, landing: async a => (await load(a, {})).title, browser: () => b.cfg.adapters?.agent?.browser, check: checkBrowser });
       await followLive(b.db, { on: () => b.rules.cards?.reviews === true,
         merged: async rec => { const t = b.db.ticket(rec.ticket); for (const r of b.db.runsOf(rec.ticket)) { const n = b.db.pr(r.id); if (n !== null && n !== undefined && await hubFor(b.adapters, t, r.id)?.prState?.(n) === 'merged') return true; } return false; },
         released: async (rec, c) => { if (!c.release) return true; const row = (b.cfg.updaters ?? []).find(u => u.tool === c.release.tool && u.machine === c.release.machine); const got = row && await readVersion(row.version).catch(() => null); return !!got && compareVersions(got, c.release.version) >= 0; },
-        bytesOf: ref => b.db.blob(ref)?.data ?? null, shoot: (c, p) => shoot(pageOf(c, p), p.size),
+        bytesOf: ref => b.db.blob(ref)?.data ?? null, shoot,
         file: async (rec, c, why) => fileChild(b.db, b.adapters, b.db.ticket(rec.ticket)?.parent ?? rec.ticket, { key: `livefix:${rec.ticket}:${rec.round}:${c.name}`, title: `Fix the live look of "${c.name}"`, body: `The live page does not look like the approved picture of this change: ${why}.`, job: b.adapters.tracker?.defaultJob ?? 'build', repo: b.db.ticket(rec.ticket)?.repo ?? undefined }) });
       return true;
     });
