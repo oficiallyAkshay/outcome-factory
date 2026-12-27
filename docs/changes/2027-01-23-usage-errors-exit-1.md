@@ -1,0 +1,1 @@
+A command run with a missing argument now prints its usage on stderr and exits 1, so a script sees the failure: `restart`, `report`, `open-stream`, `install`, `burst` and the other commands that printed it on stdout with exit 0 now match `file`.
