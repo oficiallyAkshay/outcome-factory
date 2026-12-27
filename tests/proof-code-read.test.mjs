@@ -469,3 +469,11 @@ test('a due proof hands its items to the code read', async () => {
   const out = await readDue(db, db.ticket('G'), { sync: async () => null, ctx: ctxFor('metric', ROWS) });
   assert.equal(out.coded[0].checkIn.items.length, 2);
 });
+
+test('a ci-check proof asks only for finished runs, so a run still going never leaves its conclusion empty', async () => {
+  const asked = [];
+  const db = world({ type: 'ci-check', ...CASES['ci-check'].source });
+  const ctx = { ...ctxFor('ci-check', CASES['ci-check'].gives), gh: async p => { asked.push(p); return JSON.stringify(CASES['ci-check'].gives); } };
+  await readDue(db, db.ticket('G'), { sync: async () => null, ctx });
+  assert.match(asked[0], /[?&]status=completed(&|$)/);
+});

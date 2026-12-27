@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
-import { checkSheet, SHEET_FIELDS } from './needs.mjs';
+import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
 import { sleep } from './time.mjs';
 
@@ -18,7 +18,7 @@ export const UP_STALE_MS = 900_000; // a cell record that says up, whose health 
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
-export const hashOf = s => createHash('sha1').update(JSON.stringify({ os: s.os, repos: [...s.repos].sort(), minutes: s.minutes, browser: s.browser, board: s.board, rewrite: s.rewrite, vault: s.vault, build: s.build })).digest('hex').slice(0, 16);
+export const hashOf = s => createHash('sha1').update(JSON.stringify({ os: s.os, repos: [...s.repos].sort(), minutes: s.minutes, browser: s.browser, board: s.board, rewrite: s.rewrite, vault: s.vault, build: s.build, engine: s.engine, app: s.app, lacks: s.lacks })).digest('hex').slice(0, 16);
 const keysOf = ctx => [...(ctx.repoKeys ?? []), 'none'];
 
 // The names a job runner may use for a repository key: the key, the last part of its remote address and of its folder.
@@ -34,7 +34,7 @@ const anyRepo = (machine, far) => !!far.byAddress?.[machine === OTHER ? 'other' 
 const keyOfName = (name, list, names) => list.find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
 
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
-export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
+export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, engine: true, app: true, build: String(ctx.version || 'unknown') });
 
 // The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin; a cell never holds `none`.
 function shape(sheet, machine, far) {
@@ -53,7 +53,7 @@ export function fromRunner(body, machine, ctx, build = null) {
   const far = ctx.far;
   if (build && body && typeof body === 'object' && !Array.isArray(body) && typeof body.build === 'string' && !body.build.trim()) body = { ...body, build }; // a cell runner that does not know its build: the cell's own commit stands for it
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('sheet is not an object');
-  const known = Object.fromEntries(Object.entries(body).filter(([k]) => !SHEET_FIELDS.includes(k)));
+  const known = Object.fromEntries(Object.entries(body).filter(([k]) => !SHEET_FIELDS.includes(k) && !SHEET_EXTRA.includes(k)));
   if (Object.keys(known).length) throw new Error(`sheet field "${Object.keys(known)[0]}" is not a known field`);
   const list = reposOf(machine, far), any = anyRepo(machine, far);
   if (!any && Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
