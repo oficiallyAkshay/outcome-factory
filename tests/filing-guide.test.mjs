@@ -10,6 +10,7 @@ import { doneWhenDetail } from '../src/stage.mjs';
 import { statusMap } from '../adapters/tracker/core.mjs';
 import { draftProblems } from '../scripts/check-filing.mjs';
 import { checkFiling } from '../src/filing-check.mjs';
+import { lineFault } from '../src/filing.mjs';
 import { checkPlan, shapePlan } from '../src/filing-door.mjs';
 import { open } from '../src/db.mjs';
 
@@ -81,12 +82,22 @@ test('a clean draft prints ok with no engine or tracker call', () => {
   assert.equal(r.stdout.trim(), 'draft: ok');
 });
 
-test('a draft with a 6-word line title exits non-zero and names the line, with no engine or tracker call', () => {
-  const body = example('outcome').replace(/^(\s*[-*]\s*)(.+)$/m, '$1One two three four five six');
+test('a draft with a 17-word line title exits non-zero and names the line, with no engine or tracker call', () => {
+  const long = Array.from({ length: 17 }, (_, i) => `word${i + 1}`).join(' ');
+  const body = example('outcome').replace(/^(\s*[-*]\s*)(.+)$/m, `$1${long}`);
   const r = draftRun(body);
   assert.equal(r.status, 1, r.stderr);
-  assert.match(r.stdout, /line 1 title is over 5 words: "One two three four five six"/);
+  assert.ok(r.stdout.includes(`line 1 title is over 16 words: "${long}"`), r.stdout);
   assert.doesNotMatch(r.stderr, /network call|engine\.json/);
+});
+
+test('a line title that names its claim and its target passes the draft check and a review plan', () => {
+  const title = 'The approved setup catches a first leak on a fresh Mac and a fresh Linux machine';
+  const r = draftRun(example('outcome').replace(/^(\s*[-*]\s*)(.+)$/m, `$1${title}`));
+  assert.equal(r.status, 0, r.stdout);
+  assert.equal(lineFault(`${title}\nOne miss sets the count back to 0.`), null);
+  assert.equal(lineFault('Blocks nothing wrong on 100 real pushes\nThe 100 include merges.'), null);
+  assert.match(lineFault(`${title} and then two more`), /at most 16 words/);
 });
 
 const draft7 = `Every filed ticket is found again.
@@ -106,7 +117,6 @@ test('a 7-line requirement draft is refused by the draft check', () => {
   const found = draftProblems(draft7);
   assert.equal(found.filter(f => f.includes('no description under it')).length, 7);
   assert.ok(found.some(f => f.includes('line 3 title is under 2 words')));
-  assert.ok(found.some(f => f.includes('line 1 title is over 5 words')));
   const run = spawnSync(process.execPath, [script, '--draft', '-'], { input: draft7, encoding: 'utf8' });
   assert.equal(run.status, 1);
   assert.match(run.stdout, /draft: line 7 has no description under it/);
