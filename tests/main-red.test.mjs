@@ -647,3 +647,30 @@ test('a green main that turns red on the same tip after a look is seen by the ne
   t += 60_000; await lookMain(ctx);
   assert.equal(JSON.parse(db.kv('mainred:o/late')).red, true);
 });
+
+// Replays the live culprit run (runs 52073808583, 52079877127, 52081782504): its name is the run-name `culprit of <failed sha>`, its path the
+// workflow file, its head the failed commit. The answer read gave "did not repeat" and none of the three reached a ticket.
+const LIVE = sha => ({ type: 'check.finished', payload: { repo: 'o/r', name: `culprit of ${sha}`, path: '.github/workflows/culprit.yml', run: 900, attempt: 1, conclusion: 'success', sha, branch: 'main', prs: [], url: 'https://example.invalid/o/r/actions/runs/900' } });
+
+test('a live culprit run (named culprit of <sha>) writes the answer on the open repair ticket', async () => {
+  const { db, h, ctx } = rig();
+  let given = null;
+  h.culpritAnswer = async sha => (given && given.failed === sha ? given : null);
+  await fail2(ctx, h);
+  given = answer();
+  await readMain(ctx, LIVE('c1'));
+  assert.ok(repairs(db)[0].body.startsWith('Broken by: pull request 42'));
+});
+
+test('a live culprit run closes an open repair on did not repeat, and a fault of the answer read is logged', async () => {
+  const { db, h, ctx } = rig();
+  const logs = [];
+  ctx.log = m => logs.push(m);
+  h.culpritAnswer = async () => { throw new Error('answer read refused'); };
+  await fail2(ctx, h);
+  await readMain(ctx, LIVE('c1'));
+  assert.ok(logs.some(m => /answer read refused/.test(m)), 'the fault is logged, not swallowed');
+  h.culpritAnswer = async sha => answer({ failed: sha, culprit: 'did not repeat', pull: null, pr: null });
+  await readMain(ctx, LIVE('c1'));
+  assert.equal(db.ticket(repairs(db)[0].id).intent, 'cancelled');
+});
