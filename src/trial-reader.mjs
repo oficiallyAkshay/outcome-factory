@@ -15,7 +15,7 @@ import { withCopy } from './trial-changes.mjs';
 import { DatabaseSync } from 'node:sqlite';
 import { request } from 'node:http';
 import { spawnSync } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, statfsSync, statSync, writeSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { setPriority } from 'node:os';
 import { sleep } from './time.mjs';
@@ -102,12 +102,13 @@ const get = (opts, path) => new Promise((ok, no) => {
 async function serveCopy(file, lanes) {
   const db = open(file, { log: () => {} });
   seed(db);
-  const sock = join(dirname(file), 'engine.sock'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
+  // a socket path must stay under 104 bytes on a Mac, so it sits in a short folder
+  const sockDir = mkdtempSync('/tmp/oftr-'), sock = join(sockDir, 's'), api = createApi(db, { lanes, slots: 2, stream: { catchupMs: 50 }, token: 'trial' });
   await new Promise(r => api.listen(sock, r));
   const front = createFront({ socket: sock, token: 'trial', db: file, everyMs: 20, minGapMs: 0, sampleMs: 0, log: () => {} });
   await new Promise(r => front.listen(0, '127.0.0.1', r));
   front.start();
-  return { db, lanes, sock, port: front.address().port, close: async () => { await new Promise(r => front.close(r)); await new Promise(r => api.close(r)); try { db.close(); } catch { /* the server closed it */ } } };
+  return { db, lanes, sock, port: front.address().port, close: async () => { await new Promise(r => front.close(r)); await new Promise(r => api.close(r)); rmSync(sockDir, { recursive: true, force: true }); try { db.close(); } catch { /* the server closed it */ } } };
 }
 
 // The stamp of the moment an answer was made is no part of what it says.
