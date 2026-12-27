@@ -138,7 +138,7 @@ test('the runbook check takes a step with needs and refuses an item in an unlist
   const code = { code: { shell: 1 } };
   assert.deepEqual(checkConfig(step({}), code), []);
   assert.deepEqual(checkConfig(step({ secrets: [{ vault: 'ok', item: 'i', field: 'f', env: 'X' }] }), code), []);
-  assert.deepEqual(checkConfig(step({ needs: ['gpu'] }), code), []);
+  assert.deepEqual(checkConfig(step({ needs: ['mac'] }), code), []);
   assert.match(checkConfig(step({ secrets: [{ vault: 'other', item: 'i', field: 'f', env: 'X' }] }), code)[0], /a\/x: .*vault "other".*secretVaults/);
 });
 
