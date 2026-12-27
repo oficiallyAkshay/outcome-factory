@@ -23,6 +23,8 @@ const refusalOf = e => {
   if (['push-screen-refused', 'push-key-refused'].includes(e?.faultCause)) return e.faultCause;
   const said = `${e?.message ?? ''}\n${e?.err ?? ''}\n${e?.out ?? ''}`;
   if (/(?:^|\n|exited \d+: )spillproof pre-push: refused:/.test(said)) return 'push-screen-refused';
+  // An archived repository is read-only for good: every try is refused the same way.
+  if (/This repository was archived so it is read-only/.test(said)) return 'archived';
   return /(?:^|\n|exited \d+: )push guard: refused: \d+ keys? found/.test(said) ? 'push-key-refused' : null;
 };
 const pushed = (limiter, key, fn) => write(limiter, 'git.push', `push:${key}`, fn);
