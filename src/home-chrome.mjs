@@ -4,8 +4,8 @@ import { spawn } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { sleep } from './time.mjs';
-import { chromeDrive, MINUTE } from './home-opens.mjs';
+import { sleep, MINUTE } from './time.mjs';
+import { chromeDrive } from './home-opens.mjs';
 
 async function connect({ chrome, dir }) {
   const child = spawn(chrome, ['--headless=new', '--no-sandbox', '--disable-gpu', '--no-first-run', `--user-data-dir=${dir}`, '--remote-debugging-port=0', 'about:blank'], { stdio: 'ignore' });
