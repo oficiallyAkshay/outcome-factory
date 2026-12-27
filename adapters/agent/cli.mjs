@@ -422,7 +422,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
     const deny = !denyOn || denyOn();
     // Pictures go only to a preset that reads them (spec.images), as image blocks beside the prompt in one user message; any other preset gets the text alone.
     const pictured = !!(images?.length && spec.images && !away);
-    const input = pictured ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }, ...images.map(i => ({ type: 'image', source: { type: 'base64', media_type: i.type, data: i.data } }))] } })}\n` : prompt;
+    const input = pictured ? `${JSON.stringify({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: prompt }, ...images.map(i => ({ type: i.type === 'application/pdf' ? 'document' : 'image', source: { type: 'base64', media_type: i.type, data: i.data } }))] } })}\n` : prompt;
     const args = argv({ maxTurns: set('maxTurns'), permissionMode: set('permissionMode'), model: step.model ?? cfg.models?.[purpose] ?? cfg.model, resume, denyServers: deny ? set('denyServers') : undefined, images: pictured });
     let raw;
     // Claude exits 1 on a stopped run (max turns, for one) and says why in its result line on stdout, not stderr.
