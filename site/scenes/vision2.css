@@ -8,11 +8,11 @@
 .v2-pop.in { transform: none; opacity: 1; }
 .v2-drop { transform: scale(1.7); opacity: 0; transition: transform .38s cubic-bezier(.3,0,.1,1), opacity .3s ease; }
 .v2-drop.in { transform: none; opacity: 1; }
-.v2-hole { fill: none; stroke: #E0A458; stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0; transition: opacity .5s; }
+.v2-hole { fill: none; stroke: var(--of-amber); stroke-width: 1.5; stroke-dasharray: 4 3; opacity: 0; transition: opacity .5s; }
 .v2-hole.in { opacity: .6; }
 .v2-hole.pulse { animation: v2pulse .9s ease-in-out infinite; }
 @keyframes v2pulse { 0%, 100% { opacity: .3; } 50% { opacity: 1; } }
-.v2-glowdot { fill: #E0A458; opacity: 0; }
+.v2-glowdot { fill: var(--of-amber); opacity: 0; }
 .v2-glowdot.on { animation: v2glow .9s ease-in-out infinite; }
 @keyframes v2glow { 0%, 100% { opacity: .25; } 50% { opacity: .6; } }
 .v2-flagcloth { transform-origin: 0 -36px; transition: fill .6s; }

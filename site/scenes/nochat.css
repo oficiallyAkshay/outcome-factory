@@ -46,8 +46,8 @@
 .nochat .ncstage .ncwin.sm .ncbox { height: 26px; font-size: 11px; padding: 0 10px; }
 .nochat .ncstage .ncwin.pre { opacity: 0; transform: scale(.92); }
 .nochat .ncstage .ncwin.comp .ncfoot { opacity: 0; transition: opacity .3s; }
-.nochat .ncstage .ncflag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 4px; border: 1px solid #4a3a22; background: #16140f; color: #e0a458; font-size: 11px; font-weight: 600; }
-.nochat .ncstage .ncflag i { width: 7px; height: 7px; border-radius: 50%; background: #e0a458; }
+.nochat .ncstage .ncflag { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border-radius: 4px; border: 1px solid #4a3a22; background: #16140f; color: var(--of-amber); font-size: 11px; font-weight: 600; }
+.nochat .ncstage .ncflag i { width: 7px; height: 7px; border-radius: 50%; background: var(--of-amber); }
 .nochat .ncstage .ncwait { position: absolute; left: 0; right: 0; bottom: 0; padding: 40px 18px 14px; background: linear-gradient(rgba(32,32,34,0), #202022 38%); }
 .nochat .ncstage .ncwait p { color: #e2e2e5; font-size: 14px; margin-bottom: 10px; }
 .nochat .ncstage .ncopts { display: flex; gap: 8px; }
