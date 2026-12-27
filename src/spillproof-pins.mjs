@@ -57,7 +57,15 @@ export async function pinOne(slug, rel, kernel, limiter, failed = () => {}) {
   const method = info.allow_rebase_merge === false ? (info.allow_squash_merge === false ? '--merge' : '--squash') : '--rebase';
   const arm = async number => {
     if (!Number.isInteger(number)) return;
-    const merge = extra => send(['pr', 'merge', String(number), '-R', slug, method, ...extra], `merge:${number}:${extra.length}`);
+    // A repository whose settings the token cannot read shows no allowed method: a refusal of the method names the next one to try.
+    const refused = e => /(rebase|squash) merges are not allowed|merge commits are not allowed/i.test(String(e?.message ?? e));
+    const merge = async extra => {
+      const order = [method, ...['--rebase', '--squash', '--merge'].filter(m => m !== method)];
+      for (const [i, m] of order.entries()) {
+        try { return await send(['pr', 'merge', String(number), '-R', slug, m, ...extra], `merge:${number}:${extra.length}:${m}`); }
+        catch (e) { if (!refused(e) || i === order.length - 1) throw e; }
+      }
+    };
     // A repository that refuses auto-merge (no required check: "clean status"; or the setting is off: "not allowed") merges the pull request now,
     // but only when GitHub reads it as clean, so a red or pending one is never merged here.
     try { await merge(['--auto']); } catch (e) {
