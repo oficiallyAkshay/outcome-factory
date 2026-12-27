@@ -112,3 +112,21 @@ export function clearOldMergeAlarms(db) {
   // The rows go with their history: a clear would count as a recovery, and three of them file the fix ticket of a cause nothing raises.
   for (const a of db.alarmRows()) if (OLD_MERGE_ALARM.test(a.key)) db.dropAlarms(a.key);
 }
+
+// A landing held for a pull request that was open, green and not merged (a branch with a merge commit in a repository that merges only by
+// rebase, before the engine made its own one commit) ran up to a day before it looked again, past the fix. Each ticket is freed once, so
+// the step runs under the current code; a step that fails the same way afterwards keeps its hold.
+const OLD_LANDING_HOLD = /is open and not merged/;
+const FREED_LANDING = 'landing-hold-freed:';
+export function releaseOldLandingHolds(db) {
+  let n = 0;
+  for (const r of db.runsIn('waiting')) {
+    const held = db.waitingStep(r.id), u = held?.output?.until;
+    if (!held || u?.kind !== 'time' || u.at <= db.now() || !OLD_LANDING_HOLD.test(String(held.output?.failure?.error ?? ''))) continue;
+    if (db.kv(`${FREED_LANDING}${r.ticket}`)) continue;
+    db.kv(`${FREED_LANDING}${r.ticket}`, String(db.now()));
+    db.setStep(r.id, held.id, 'waiting', { ...held.output, until: { ...u, at: db.now() } });
+    n++;
+  }
+  return n;
+}
