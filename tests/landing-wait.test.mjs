@@ -231,21 +231,19 @@ test('work an older version sent back gets the landing text of today, once, and 
   assert.ok(held.includes(hold) && !held.includes('Land the work yourself'), 'a step that must not land yet is not told to land by an old send-back');
 });
 
-test('a green branch that holds a merge commit, in a repository that merges by rebase only, is made one commit by the engine: no agent is started for it', async () => {
+test('a green branch that holds a merge commit, in a repository that merges by rebase only, is made one commit by the engine as soon as it is seen, before green: no agent is started for it', async () => {
   const w = world({ turns: [push(), merge] });
   const made = [];
   w.hub.oneCommit = async n => { made.push(n); if (w.prs[n].head === 'one') return false; w.prs[n].head = 'one'; w.prs[n].checks = RUNNING; return { head: 'one' }; };
   await w.go();
-  w.prs[7].checks = checks();
-  w.event('check.finished', { conclusion: 'success' });
-  await w.go(MIN);
-  assert.deepEqual(made, [7], 'the engine made the commit, once');
+  assert.deepEqual(made, [7], 'the commit is made while the checks still run, before any green');
+  assert.equal(w.prs[7].head, 'one');
   assert.equal(w.calls.length, 1, 'no agent round for it');
-  assert.equal(w.run().state, 'waiting');
   w.prs[7].checks = checks();
   w.event('check.finished', { conclusion: 'success' });
   await w.go(5 * MIN);
-  assert.deepEqual(made, [7, 7], 'the new head is read once and holds no merge commit');
+  assert.deepEqual(made, [7, 7], 'the new head is read once after green and gets no second commit');
+  assert.equal(w.prs[7].head, 'one', 'no new head after green');
   assert.equal(w.calls.length, 2);
   assert.match(w.told(1), /Go on from step 6/);
   assert.equal(w.run().state, 'done');
