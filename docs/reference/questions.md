@@ -5,6 +5,7 @@ outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
 outcome-factory questions check presses [--config <file>]
 outcome-factory questions check chat-opens [--why] [--config <file>]
+outcome-factory questions check chat-replies [--why] [--log <file>] [--config <file>]
 outcome-factory questions check pages [--why] [--config <file>]
 ```
 
@@ -139,6 +140,23 @@ It prints 0 until the good presses hold all four: a planted press from the Needs
 ### The planted press
 
 Each hour the engine drives a headless browser on the app (`chatPlant.url` in the config is optional and defaults to the engine's own page server; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` is an optional dependency that install and update bring in; Chrome is found as the other browser jobs find it). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When Chrome or `puppeteer-core` is missing, the engine log says which, the press is recorded as failed, so the number stays 0 and `--why` shows it.
+
+## Chat replies
+
+Every message in a question's chat ends in a reply or a named failure. A message with no reply 90 seconds after it was stored is marked failed with the reason "no reply came within 90 seconds", so the app shows "The reply failed. Send again" for it. Send again (`{ "retry": id }` on `POST /api/questions/:ticket/chat`) sends the same text. A reply is stored only when it is non-empty text from the reply agent: an empty reply, or text that opens as an error, is a failure and never a reply.
+
+`questions check chat-replies` prints one number and nothing else: the newest real messages in a row that got a reply. It reads the chat entries and the engine log and changes nothing. Planted questions are left out.
+
+| A message | Effect |
+| --- | --- |
+| A reply within 30 seconds | Adds 1. |
+| A reply after 30 seconds | Adds nothing. |
+| One failure among the newest 10 messages | Adds nothing and resets nothing. |
+| A second failure among the newest 10 messages | Resets to 0. |
+| No reply and no failure mark after 90 seconds | Resets to 0. A younger message waits. |
+| A reply stored on another question than its message | Resets to 0. |
+
+The engine writes one log line for each fault of the reply agent or of a chat route: `<time> question-chat error <ticket> <message id, or - for a route> <text>`. The command reads the log (`--log <file>`, default `engine.log` beside the database). A line newer than the oldest counted message that no message shows as a named failure resets the count to 0. `--why` prints the number, then one line for each reset cause and each such log line. A store or a log it cannot read prints no number and exits 1, never 0.
 
 ## Kept pages open
 
