@@ -315,6 +315,7 @@ const commands = {
     console.log(`start it: cd ${target} && outcome-factory serve; then type a goal: outcome-factory goal "<what and when it is done>"`);
   },
   async goal([text]) {
+    if (!text) return usageError('usage: outcome-factory goal "<text>" [--repo <name>]');
     const cfg = loadConfig(o.config);
     try {
       const sent = await toEngine('/api/goals', { text, repo: o.repo?.[0] ?? null });
@@ -367,7 +368,7 @@ const commands = {
     process.exitCode = r.ok && d.ok ? 0 : 1;
   },
   async webhooks([sub]) {
-    if (sub !== 'register') return commands.help();
+    if (sub !== 'register') return usageError(USAGE);
     const cfg = loadConfig(o.config);
     const { adapters, kernel } = await buildEngine(cfg);
     const db = open(cfg.db);
@@ -771,7 +772,7 @@ const commands = {
     if (left.length) process.exitCode = 1;
   },
   schema([sub, ...files]) {
-    if (sub !== 'check' || !files.length) return console.log('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
+    if (sub !== 'check' || !files.length) return usageError('outcome-factory schema check <file...> [--schema config|runbook|workflow|lane|ticket|entry|event]');
     let bad = 0;
     for (const f of files) {
       const { id, errors } = checkFile(f, o.schema);
@@ -811,20 +812,20 @@ const commands = {
       } catch (e) { console.error(e.message); process.exit(1); }
       return;
     }
-    if (sub !== 'check' || (!change && !o.unproved)) return commands.help();
+    if (sub !== 'check' || (!change && !o.unproved)) return usageError(USAGE);
     const cfg = loadConfig(o.config);
     const g = trialGuard({ file: trialFile(cfg.db), root });
     try { console.log(String(o.unproved ? g.unproved() : g.check(change))); } catch (e) { console.error(e.message); process.exit(1); }
   },
   async runbook([sub]) {
-    if (sub !== 'check') return commands.help();
+    if (sub !== 'check') return usageError(USAGE);
     const cfg = loadConfig(o.config);
     const problems = checkConfig(cfg, await allSteps(cfg, {}));
     if (problems.length) { console.error(problems.join('\n')); process.exit(1); }
     console.log(`runbooks ok: ${Object.keys(cfg.runbooks).length} runbooks, ${Object.keys(cfg.workflows).length} workflows`);
   },
   workflow([sub, id]) {
-    if (sub !== 'plan' || !id) return commands.help();
+    if (sub !== 'plan' || !id) return usageError(USAGE);
     const cfg = loadConfig(o.config);
     const params = Object.fromEntries((o.param ?? []).map(kv => [kv.slice(0, kv.indexOf('=')), kv.slice(kv.indexOf('=') + 1)]));
     const p = planWorkflow(id, { runbooks: cfg.runbooks, workflows: cfg.workflows, params });
@@ -1030,7 +1031,7 @@ const commands = {
   },
   // The phone address (src/phone.mjs): the engine's page on the owner's private Tailscale network. Never Funnel.
   async phone([sub]) {
-    if (!['on', 'off', 'status'].includes(sub)) return commands.help();
+    if (!['on', 'off', 'status'].includes(sub)) return usageError(USAGE);
     const cfg = loadConfig(o.config), args = { run: phone.tailscale(), file: o.config, enginePort: cfg.port };
     const https = o.https == null ? undefined : Number(o.https);
     if (https !== undefined && !Number.isInteger(https)) { console.error('--https takes a port number'); process.exitCode = 1; return; }

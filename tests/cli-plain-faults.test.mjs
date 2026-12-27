@@ -92,3 +92,13 @@ test('each command run with a missing argument prints its usage on stderr and ex
     assert.equal(r.stdout, '', args.join(' '));
   }
 });
+
+test('webhooks, phone, schema, runbook, workflow, trial and goal with no argument print usage on stderr and exit 1', () => {
+  for (const args of [['webhooks'], ['phone'], ['schema'], ['runbook'], ['workflow'], ['trial'], ['goal']]) {
+    const r = cli(...args);
+    assert.equal(r.status, 1, args.join(' '));
+    assert.match(r.stderr, /usage|outcome-factory/i, args.join(' '));
+    assert.doesNotMatch(r.stderr, /not found/, args.join(' '));
+    assert.equal(r.stdout, '', args.join(' '));
+  }
+});
