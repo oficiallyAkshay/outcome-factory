@@ -33,7 +33,14 @@ const same = (a, b) => { const x = Buffer.from(a), y = Buffer.from(b); return x.
 
 export function createFront({ socket, token, db = null, web = null, everyMs = 250, minGapMs = 250, sampleMs = 60_000, onReading = () => {}, on = () => true, log = console.error } = {}) {
   const kept = new Map(); // key -> { path, status, headers, body, change, used } (ready answers, swapped in whole)
-  let helper = null, saved = 0, root = null;
+  let helper = null, saved = 0, root = null, away = 0, lastFail = 0; // away: since when the engine has not answered (0: it answers)
+  const awayHeaders = () => (away ? { 'x-engine-away': 'true', 'x-engine-away-since': new Date(away).toISOString() } : {});
+  const gone = e => { lastFail = Date.now(); if (!away) away = lastFail; return e; };
+  const refuseAway = (res, req) => {
+    const body = Buffer.from(JSON.stringify({ error: 'engine away', engineAway: true, since: new Date(away || Date.now()).toISOString() }));
+    res.writeHead(503, { 'content-type': 'application/json', 'content-length': body.length, 'retry-after': '1', ...awayHeaders() });
+    res.end(body);
+  };
   const startHelper = () => {
     if (!db) return;
     helper = new Worker(fileURLToPath(new URL('./front-helper.mjs', import.meta.url)), { workerData: { db, socket, token, everyMs, minGapMs, sampleMs } });
@@ -52,13 +59,14 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   const pass = (req, res, { onAnswer } = {}) => {
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: socket, path: req.url, method: req.method, headers }, answer => {
+      away = 0;
       const out = Object.fromEntries(Object.entries(answer.headers).filter(([k]) => !HOP.has(k)));
       res.writeHead(answer.statusCode, out);
       onAnswer?.(answer);
       answer.pipe(res);
       answer.on('error', () => res.destroy());
     });
-    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); else res.destroy(); });
+    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); else res.destroy(); });
     res.on('close', () => up.destroy());
     req.pipe(up);
   };
@@ -67,6 +75,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
     // Passed on and kept: the answer comes whole to the front, and is also the next ready answer of this key.
     const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !HOP.has(k)));
     const up = request({ socketPath: socket, path: req.url, method: 'GET', headers }, answer => {
+      away = 0;
       const parts = [];
       answer.on('data', c => parts.push(c));
       answer.on('end', () => {
@@ -79,7 +88,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
         }
       });
     });
-    up.on('error', e => { if (!res.headersSent) refuse(res, 502, `the engine does not answer: ${e.code ?? e.message}`); });
+    up.on('error', e => { gone(e); if (!res.headersSent) refuseAway(res, req); });
     up.end();
   };
 
@@ -116,12 +125,14 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
           const key = req.url, k = kept.get(key);
           if (k) { // ready: send the bytes now, however busy the engine is
             k.used = Date.now();
-            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front' });
+            res.writeHead(k.status, { ...k.headers, 'content-length': k.body.length, 'x-answered-by': 'front', ...awayHeaders() });
             return void res.end(k.body);
           }
           return remember(req, res, key, req.url);
         }
         if (req.method !== 'GET' && req.method !== 'HEAD') {
+          // The engine is away: a save gets the answer at once, so the window can hold it and send it again.
+          if (away && Date.now() - lastFail < 1000) return refuseAway(res, req);
           // A save: passed on; its answer carries the change number, and the helper is woken as the answer passes.
           return pass(req, res, { onAnswer: a => { const c = Number(a.headers['x-change']); if (c > saved) saved = c; helper?.postMessage({ type: 'wake' }); } });
         }
@@ -135,6 +146,7 @@ export function createFront({ socket, token, db = null, web = null, everyMs = 25
   server.start = () => startHelper();
   server.savedChange = () => saved;
   server.keptCount = () => kept.size;
+  server.engineAway = () => away;
   const close = server.close.bind(server);
   server.close = cb => { clearInterval(sweep); helper?.postMessage({ type: 'stop' }); return close(cb); };
   return server;
