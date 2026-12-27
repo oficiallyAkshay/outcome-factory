@@ -1,0 +1,1 @@
+An optional start check, a command that must pass on a machine before a job starts there: a failing check starts no job, fails no ticket and raises one alarm that names the machine, each start leaves a record, and `outcome-factory start-checks` prints how many of the newest starts in a row passed.
