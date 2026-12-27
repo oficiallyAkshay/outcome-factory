@@ -5,7 +5,7 @@ import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { github as realGithub, useKernel } from '../adapters/github.mjs';
-import { readMain, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
+import { readMain, ruledOn, answerText, withLead, wantsCulprit, isRepair, REPAIR_ROLE, FLAKY, watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { builtins } from '../src/steps.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
@@ -217,6 +217,36 @@ test('the state of a pull request counts all the required checks and no other', 
   assert.deepEqual((await f.g.pr(3)).checks.failing, ['scan'], 'a failed required check holds the merge');
   const g = noSetting([ruleOf('ci'), pr, ...tail]);
   assert.equal((await g.g.checks(3)).state, 'pass', 'a check GitHub does not require is not read');
+});
+
+test('a pull request counts the checks GitHub requires beside the one the setting names; main reads the setting alone', async () => {
+  const roll = [{ __typename: 'CheckRun', name: 'gate', status: 'IN_PROGRESS', conclusion: '' }, { __typename: 'CheckRun', name: 'scan', status: 'COMPLETED', conclusion: 'FAILURE' }, { __typename: 'CheckRun', name: 'extra', status: 'COMPLETED', conclusion: 'FAILURE' }];
+  const f = fake([ruleOf('gate', 'scan'), ['pr view', { title: 't', headRefName: 'b', headRefOid: 'abc', baseRefName: 'main', isCrossRepository: false, statusCheckRollup: roll }], ...tail]);
+  const g = github({ repo: 'o/r', run: f.run, requiredCheck: 'gate', base: 'main' });
+  const { checks } = await g.pr(3);
+  assert.deepEqual([checks.failing, checks.pending], [['scan'], ['gate']]);
+  assert.deepEqual(await g.requiredChecks(), ['gate']);
+});
+
+test('the repair ticket holds the answers the owner already gave about a repository the log names, and no other', async () => {
+  const { db, h, ctx } = rig();
+  const answer = (ticket, text, choice) => { db.upsertTicket({ id: ticket, source: 'local', job: 'build', title: ticket, body: '' }); db.addEntry({ ticket, kind: 'question', round: 1, key: `q:${ticket}:1`, body: { text } }); db.addEntry({ ticket, kind: 'answer', round: 1, key: `a:${ticket}:1`, body: { choice, text: choice } }); };
+  answer('S-1', 'May I make the scanner repository again?', 'Yes, make it and pin that');
+  answer('S-2', 'Which colour?', 'Blue');
+  answer('T-41', 'Keep the old name?', 'No');
+  ctx.now = () => Date.now();
+  h.runFailures = async () => ({ tests: [], log: 'Unable to resolve action `O/scanner@abc`' });
+  h.main = result('c1', 'failure');
+  await readMain(ctx, event('c1'));
+  h.main = result('c1', 'failure', 200);
+  await readMain(ctx, event('c1', 2));
+  const [t] = repairs(db);
+  assert.match(t.body, /S-1 round 1: "May I make the scanner repository again\?" He answered: "Yes, make it and pin that"/);
+  assert.match(t.body, /T-41 round 1/, 'an answer on the ticket of a merge counts');
+  assert.match(t.body, /Never ask what one of them settles/);
+  assert.match(t.body, /was for that ticket alone/, 'an earlier yes is no standing permission');
+  assert.doesNotMatch(t.body, /Which colour/);
+  assert.deepEqual(ruledOn(db, { slug: 'o/r', log: 'o/scanner', now: Date.now() + 4 * DAY }), [], 'an old answer is left out');
 });
 
 test('the status names each repository where the repair is off', async () => {
