@@ -1,0 +1,1 @@
+`outcome-factory proof convert --apply` now posts one comment on the report ticket that lists each judged proof that stays an exception, with what code lacks to read it. It lists lines an earlier pass already reasoned, so a rerun fills a comment that is missing.

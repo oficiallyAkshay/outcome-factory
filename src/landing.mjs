@@ -223,7 +223,7 @@ const shown = (s, failure) => {
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
     case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
-    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.p?.refused === 'draft'
+    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.mergeError && `The engine tried to merge pull request ${n} itself and GitHub refused: ${s.mergeError} Read that cause, clear it and merge; merging again with no change does nothing.`, s.p?.refused === 'draft'
       ? `Pull request ${n} is still a draft, so GitHub refuses the merge. Run gh pr ready ${n}, then go on from step 6. Merging again while it is a draft changes nothing.`
       : s.p?.refused === 'blocked'
       ? `Pull request ${n} is open and no check of it failed, but a rule of the repository blocks the merge. Read why (gh pr view ${n} --json reviewDecision,mergeStateStatus and the pull request page), clear that cause, push if you changed the branch, and go on from step 3. Merging again with no change does nothing.`

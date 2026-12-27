@@ -74,8 +74,22 @@ function reasonFor(db, outcome, title, reason) {
   db.kv(`lineReasons:${outcome}`, JSON.stringify(Object.fromEntries(have)));
 }
 
-// The pass. opts: apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
-export async function convertOldProofs(db, { apply = false, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
+const LACKS = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+export const REPORT_TICKET = 'OSS-4660';
+
+// The open lines whose recorded reason is the no-evidence one, in board order. A line an earlier pass reasoned is listed too.
+export function lackingLines(db) {
+  const out = [];
+  for (const t of db.tickets()) {
+    const why = reasonsOf(db, t.id);
+    for (const l of db.lines(t.id)) if (l.state !== 'met' && why.get(reasonKey(l.text)) === LACKS) out.push({ outcome: t.id, line: l.line, title: String(l.text ?? '').split('\n')[0] });
+  }
+  return out;
+}
+
+// The pass. opts: comment (async (ticket, text, key): the tracker's comment, called once on `reportTo` with every line that stays an
+// exception, whether this pass or an earlier one reasoned it), apply (write), ctx and run/sync (passed to codeRead), parentJob, log (one line each). Returns the counts and the lines.
+export async function convertOldProofs(db, { apply = false, comment, reportTo = REPORT_TICKET, run, sync = syncCheckouts, ctx, parentJob, log = () => {} } = {}) {
   const before = judgedNumbers(db, { parentJob }), out = { stored: 0, rewritten: 0, reasoned: 0, measured: 0, locked: 0, before: before.total, lines: [] };
   const note = (r, what) => { out.lines.push({ outcome: r.outcome, line: r.line, what }); log(`${r.outcome}\tline ${r.line}\t${what}`); };
   for (const r of before.rows) {
@@ -125,9 +139,18 @@ export async function convertOldProofs(db, { apply = false, run, sync = syncChec
     const fine = items.length && !proofFaults(proof, { select: true }).length;
     const readable = fine && (await Promise.all(items.map(async e => { try { selectValue(e.select, await READERS[e.type](e, ctxOf({ run, ctx }))); return true; } catch { return false; } }))).every(Boolean);
     if (readable) { if (apply) db.setTypedProof(r.outcome, r.line, proof, 'engine'); out.evidenced++; note(r, `evidence ${items.map(e => e.type).join(', ')}`); continue; }
-    const why = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
+    const why = LACKS;
     if (apply) reasonFor(db, r.outcome, title, why);
     out.lacking++; note(r, `reason: ${why}`);
+  }
+  // The exceptions are named on the report ticket: each line, and what code lacks to read it.
+  out.commented = 0;
+  if (apply && comment) {
+    const rows = lackingLines(db);
+    if (rows.length) {
+      await comment(reportTo, `Judged proofs that stay with an agent, because code lacks evidence to read (${rows.length}):\n${rows.map(x => `- ${x.outcome} line ${x.line}: ${x.title.slice(0, 120)}. Code lacks: a pull request, file, page or ticket query named in the line to fingerprint.`).join('\n')}`, `convert-lacking:${reportTo}`);
+      out.commented = rows.length;
+    }
   }
   out.noEvidenceAfter = apply ? noEvidence(db, { parentJob }).total : null;
   out.after = apply ? judgedNumbers(db, { parentJob }).total : null;
