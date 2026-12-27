@@ -3,6 +3,8 @@
 // the ticket holds as any landing holds (the checks wake it), and one alarm per ability names every ticket that waits for it.
 import { PLACES, lacking, hasOpenPull } from './needs.mjs';
 
+// The condition a held ticket waits on: src/landing.mjs MERGE_WAIT (a test pins them equal; an adapter may import only leaves).
+export const HOLD_ON = 'merge';
 export const ASKED = 'noability-asked:', WAITERS = 'no-ability:';
 // The names of `names` that no place has.
 export const unknownOf = (remote, names) => names.filter(n => Object.keys(PLACES).every(p => lacking(remote, p, [n]).length));

@@ -16,8 +16,7 @@ import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/scr
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
 import { needsOf, needRow, lacking, placeKind, recordNeed, hasOpenPull } from '../../src/needs.mjs';
-import { unknownOf, meetUnknown } from '../../src/no-ability.mjs';
-import { MERGE_WAIT } from '../../src/landing.mjs';
+import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
 import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
@@ -826,7 +825,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           const gone = unknownOf(seen, lacked);
           if (gone.length === lacked.length && hasOpenPull(db, ticket.id)) {
             const got = meetUnknown(db, ticket.id, seen, gone, why);
-            throw Object.assign(new Error(`the step needs ${gone.join(', ')}, which no machine has`), { kind: 'fatal', proof, ...(got.send ? { sendBack: got.send } : { waiting: { on: [], reason: why, condition: MERGE_WAIT } }) });
+            throw Object.assign(new Error(`the step needs ${gone.join(', ')}, which no machine has`), { kind: 'fatal', proof, ...(got.send ? { sendBack: got.send } : { waiting: { on: [], reason: why, condition: HOLD_ON } }) });
           }
           recordNeed(db, ticket.id, lacked, { why, step: step.id ?? null });
           leaveFar(db, runId);

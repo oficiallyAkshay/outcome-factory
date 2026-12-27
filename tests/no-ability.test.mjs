@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { needsOf, mayRun, recordNeed } from '../src/needs.mjs';
-import { unknownOf, meetUnknown } from '../src/no-ability.mjs';
+import { unknownOf, meetUnknown, HOLD_ON } from '../src/no-ability.mjs';
+import { MERGE_WAIT } from '../src/landing.mjs';
 import { placeRun } from '../src/place.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
 
@@ -60,3 +61,5 @@ test('an ability a busy machine has keeps its placement, with no alarm', () => {
   assert.equal(mayRun(db, t, remote, 'here'), true);
   assert.equal(db.alarms().length, 0);
 });
+
+test('a held ticket waits on the same condition as a landing', () => { assert.equal(HOLD_ON, MERGE_WAIT); });
