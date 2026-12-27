@@ -5,11 +5,13 @@ outcome-factory trial check <change>
 outcome-factory trial check --unproved
 outcome-factory trial run jobs
 outcome-factory trial run changes [--json]
+outcome-factory trial run light-window [--json]
+outcome-factory trial run sleep [--json]
 ```
 
 Each memory change ships off. The engine keeps one trial record for each change: the version (a hash of the change's own files), the checks run, the mismatches and the result. A change turns on only with a passed record that is still valid. An engine or app update that leaves the change's own files as they were keeps the record valid. An update that touches them runs the quick trial again before the new way takes over, and the old way runs while that trial runs or fails. The engine starts that trial by itself at its start, for the `jobs` and `changes` changes when they are on. When the trial fails, the change stays off until you run its trial again (`trial run jobs` or `trial run changes`). The version is a hash of the files' bytes and their paths inside the engine folder, so it is the same from any root path. A fault after the switch puts the old way back with no restart and raises one alarm. An owner override can turn a change off, never on. The trial runs on a copy of the board and never writes the live one.
 
-The changes are `jobs`, `watcher` and `changes`. An unknown name prints an error and no number.
+The changes are `jobs`, `watcher`, `changes`, `reader`, `light-window` and `sleep`. An unknown name prints an error and no number.
 
 `trial check <change>` prints `1` only when the change is on, its record is valid and every live reading of the last 24 hours is clean. Else it prints `0`. With no live reading in that time it prints an error and no number.
 
@@ -22,6 +24,8 @@ The changes are `jobs`, `watcher` and `changes`. An unknown name prints an error
 The copy lies in a folder beside the database, and the trial removes it at its end; the next trial removes what a killed one left. Where the disk can share blocks (APFS, Btrfs, XFS), the copy takes almost no room. Elsewhere it needs as much free disk as the database. The copy is never held in memory. When an update makes the engine run this trial at its start, the trial runs in a process of its own at low priority.
 
 With `changes` on, the engine compares the rows it sent with the list they came from, after each change it sends, and gives the result as a live reading that stays for a day (every change adds one; none is merged with another). A difference sends one `board` signal and turns `changes` off by itself, and the old way returns with no restart.
+
+`trial run light-window` serves the real API on a copy of the board with closed tickets and compares the short list (`?closed=short`) with a full read: equal counts, the same tickets in order, equal stage, waits and times, and no text on a closed ticket. `trial run sleep` opens a window's stream, ends it as a hidden window does, and reads again: nothing is read while it sleeps and the board reads the same on waking. A pass switches the change on. Every entry of the trial file (`light-window`, `sleep` too) has `on`, `record`, `override` and `readings`; with the change on, the engine adds one live reading about every minute. An owner override `off` stops either one.
 
 Each other command prints the number alone. Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
