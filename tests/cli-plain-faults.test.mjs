@@ -102,3 +102,46 @@ test('webhooks, phone, schema, runbook, workflow, trial and goal with no argumen
     assert.equal(r.stdout, '', args.join(' '));
   }
 });
+
+test('no help line is longer than 100 bytes, for help, --help, serve --help and an unknown command', () => {
+  for (const args of [['--help'], ['help'], ['serve', '--help'], ['stauts']]) {
+    const r = cli(...args);
+    const text = args[0] === 'stauts' ? r.stderr : r.stdout;
+    const longest = Math.max(...text.split('\n').map(l => Buffer.byteLength(l)));
+    assert.ok(longest <= 100, `${args.join(' ')}: longest line ${longest} bytes`);
+  }
+});
+
+test('serve --help shows only the serve usage, and slots --help lists every slots check option', () => {
+  assert.equal(cli('serve', '--help').stdout.trim(), 'outcome-factory serve [--port n]');
+  assert.match(cli('slots', '--help').stdout, /--unnamed/);
+  assert.match(cli('--help').stdout, /slots check .*--unnamed/);
+});
+
+test('an unknown command prints the help once', () => {
+  const r = cli('stauts');
+  assert.equal(r.stderr.split('\n').filter(l => l.startsWith('outcome-factory init ')).length, 1);
+});
+
+test('bad input to six commands ends in one plain line, exit 1, no stack trace', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-bad-'));
+  try {
+    const env = { ...process.env, OF_HOME: join(dir, 'home'), NODE_OPTIONS: '' };
+    assert.equal(spawnSync(process.execPath, [bin, 'init', '.'], { cwd: dir, encoding: 'utf8', env }).status, 0);
+    const cases = [
+      [['lane', 'nope', 'live'], /no lane or pool nope/],
+      [['workflow', 'plan', 'nope'], /no workflow: nope/],
+      [['trial', 'check', 'nope'], /unknown change "nope"/],
+      [['restart'], /usage/],
+      [['slots', 'set', 'bogus', '3'], /usage/],
+      [['lane', 'nope'], /usage/]
+    ];
+    for (const [args, re] of cases) {
+      const r = spawnSync(process.execPath, [bin, ...args], { cwd: dir, encoding: 'utf8', env });
+      assert.equal(r.status, 1, args.join(' '));
+      assert.equal(r.stderr.trim().split('\n').length, 1, `${args.join(' ')}: ${r.stderr}`);
+      assert.match(r.stderr, re);
+      assert.doesNotMatch(r.stderr, /\n\s+at |node:internal|\^/);
+    }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
