@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { exec } from '../adapters/exec.mjs';
 import { worktrees } from '../adapters/agent/worktree.mjs';
 import { repoSlug } from '../src/roots.mjs';
@@ -46,7 +47,7 @@ test('the push hook still guards a second clone whose address is spelled another
   g(clone, 'init', '-q', '-b', 'main');
   const settings = join(root, 'settings.json');
   writeFileSync(settings, JSON.stringify({ remote: 'origin', common: join(root, 'elsewhere'), url: 'https://github.com/acme/widget.git', slug: 'acme/widget', branches: ['of/b-x'] }));
-  const hook = new URL('../src/agent-push.mjs', import.meta.url).pathname;
+  const hook = fileURLToPath(new URL('../src/agent-push.mjs', import.meta.url));
   const go = url => { try { execFileSync(process.execPath, ['--no-warnings', hook, settings, 'upstream', url], { cwd: clone, input: `HEAD ${'a'.repeat(40)} refs/heads/main ${'0'.repeat(40)}\n`, encoding: 'utf8', stdio: 'pipe' }); return 0; } catch (e) { return e.status; } };
   assert.equal(go('ssh://github.com/acme/widget.git'), 1, 'the other address form is guarded');
   assert.equal(go('https://github.com/acme/unrelated.git'), 0, 'another repository is left alone');
