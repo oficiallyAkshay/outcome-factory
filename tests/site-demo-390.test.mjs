@@ -42,10 +42,21 @@ async function measure(chrome, port, width) {
       const c = canvas.getBoundingClientRect();
       const text = [...story.querySelectorAll('.pick h2, .pick .ph, .pick .psub, .pick *')].filter(e => e.children.length === 0 && e.textContent.trim());
       const out = text.filter(e => { const r = e.getBoundingClientRect(); return r.right > win.right + 1 || r.left < win.left - 1; }).length;
-      ok({ panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
+      const leaves = [...story.querySelectorAll('.win *')].filter(e => e.children.length === 0 && e.textContent.trim() && vis(e) && getComputedStyle(e).visibility !== 'hidden');
+      const strays = leaves.filter(e => { const r = e.getBoundingClientRect(); return r.width && (r.right > win.right + 1 || r.left < win.left - 1 || r.bottom > win.bottom + 1); }).map(e => e.textContent.trim().slice(0, 30));
+      window.__strays = () => strays;
+      ok({ strays, panel: vis(panel), canvasWidth: Math.round(c.width), winWidth: Math.round(win.width), textOutside: out, pageOverflow: document.documentElement.scrollWidth > innerWidth + 20 });
     }; go(); })`;
-    const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, sessionId);
-    return r.result.value;
+    const run = async e => (await send('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true }, sessionId)).result.value;
+    const picker = await run(expr);
+    // The visitor picks the first story, then presses the demo's own Start.
+    await run(`document.querySelector('#story .pcard').click()`);
+    await run(`new Promise(ok => setTimeout(ok, 2500))`);
+    const board = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
+    await run(`document.querySelector('#story .composer .btn, #story .composer button:not([disabled])')?.click(); 0`);
+    await run(`new Promise(ok => setTimeout(ok, 4000))`);
+    const after = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
+    return { ...picker, board, after };
   } finally { child.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 }
 
@@ -62,5 +73,7 @@ test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas
     assert.equal(m.panel, false, 'the side list is hidden');
     assert.ok(m.canvasWidth > m.winWidth * 0.9, `the canvas fills the window (${m.canvasWidth} of ${m.winWidth})`);
     assert.equal(m.textOutside, 0, 'no picker text leaves the window');
+    assert.deepEqual(m.board.strays, [], 'after a story is picked, nothing leaves the window');
+    assert.deepEqual(m.after.strays, [], 'after the demo Start is pressed, nothing leaves the window');
   } finally { server.close(); }
 });
