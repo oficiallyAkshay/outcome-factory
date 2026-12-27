@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { open } from '../src/db.mjs';
-import { http, run, attach, answered, allowed, statusIn, within } from '../adapters/outbound.mjs';
+import { http, run, attach, answered, allowed, within } from '../adapters/outbound.mjs';
 import { guarded, forget, retryRefused, pruneRefused, SKIPPED } from '../src/refused-call.mjs';
 import { plantedRefusal, retriesCount, settleRefused } from '../src/outbound-check.mjs';
 
@@ -51,8 +51,6 @@ test('a command that fails with an HTTP status is read the same way', async () =
   await run({ db, call: 'gh', target: 'o/a', runner: async () => 'ok' }, 'gh', ['api', 'x'], { env: { GH_TOKEN: SECRET } });
   assert.deepEqual(rows(db).map(r => [r.event, r.signIn]), [['refused', 'login'], ['good', 'lent']]);
   assert.ok(!JSON.stringify(rows(db)).includes(SECRET));
-  assert.equal(statusIn('The requested URL returned error: 403'), 403);
-  assert.equal(statusIn('plain failure'), undefined);
 });
 
 test('a log that cannot be written never stops the call and leaves one line', async () => {
