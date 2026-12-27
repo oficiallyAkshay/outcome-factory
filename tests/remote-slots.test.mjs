@@ -75,7 +75,7 @@ else if (e.FAKE_MODE === 'browser') process.stdout.write('RESULT: {"status":"blo
 else if (e.FAKE_MODE === 'other') process.stdout.write('RESULT: {"status":"blocked","result":"Which colour should the badge be?","class":"brand","suggestion":"Blue","evidence":"The ticket does not say"}\\n');
 else if (e.FAKE_MODE === 'say') process.stdout.write('RESULT: ' + e.FAKE_SAY + '\\n');
 else if (e.FAKE_MODE === 'mac') process.stdout.write('RESULT: {"status":"blocked","needs":"desktop-app","result":"it needs a Mac to build the Mac app"}\\n');
-else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":["mac"],"result":"it needs the 1Password sign-in"}\\n');
+else if (e.FAKE_MODE === 'needs') process.stdout.write('No 1Password sign-in here.\\nRESULT: {"status":"blocked","needs":["engine"],"result":"it needs the 1Password sign-in"}\\n');
 else {
   const g = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
   const work = mkdtempSync(join(e.FAKE_TMP, 'far-'));
@@ -199,7 +199,7 @@ test('remote slots are off without a command or a count, 0 slots are not off, an
   assert.equal(remoteOf({ cmd: ['x'] }), null);
   assert.equal(remoteOf({ cmd: ['x'], slots: 0 }).slots, 0, '0 slots keep the placement rules on');
   assert.equal(remoteOf({ cmd: [], slots: 2 }), null);
-  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: [], cells: [] }, repoNeeds: {} });
+  assert.deepEqual(remoteOf({ cmd: ['x', 'y'], slots: 2 }), { cmd: ['x', 'y'], slots: 2, repos: [], timeoutMin: 120, downSec: 300, steps: true, guard: { loadPerCore: 1.5, freeRatio: 0.1 }, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] }, repoNeeds: {} });
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1 }).steps, true, 'a job runner gets live steps with no setting');
   assert.equal(remoteOf({ cmd: ['/opt/bin/runner'], slots: 1, steps: false }).steps, undefined, 'steps: false turns them off');
   assert.equal(remoteOf({ cmd: ['/opt/bin/poolshark', 'x'], slots: 1 }).steps, undefined, 'poolshark does not take --steps: off by default');
@@ -1750,11 +1750,11 @@ test('a blocked answer that names a passing fault leaves no need and no lacked t
       assert.equal(rig.db.triesSince(0).filter(t => t.ended === 'lacked').length, 0, `${i} ${needs}: no lacked try`);
     } finally { rig.done(); }
   }
-  const w = world(), rig = say(w, { status: 'blocked', needs: ['mac'], result: 'It needs a Mac to build the app.' });
+  const w = world(), rig = say(w, { status: 'blocked', needs: ['desktop-app'], result: 'It needs a desktop app to open.' });
   try {
     const e = await rig.go().catch(x => x);
     assert.equal(e.lacks, true, e.message);
-    assert.deepEqual(needRow(rig.db, 'T-1').needs, ['mac']);
+    assert.deepEqual(needRow(rig.db, 'T-1').needs, ['desktop-app']);
   } finally { rig.done(); }
 });
 
