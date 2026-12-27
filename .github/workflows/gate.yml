@@ -131,8 +131,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
-      - uses: actions/checkout@v4
-        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}' }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}', persist-credentials: false }
       - run: git show "${{ github.event.pull_request.base.sha }}:scripts/cell-version.mjs" > "$RUNNER_TEMP/cell-version.mjs" || echo "the base has no cell version check yet"
       - run: if [ -s "$RUNNER_TEMP/cell-version.mjs" ]; then node "$RUNNER_TEMP/cell-version.mjs"; fi
         env:
