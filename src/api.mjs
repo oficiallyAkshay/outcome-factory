@@ -1,4 +1,5 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
 import { startPress, endPress } from './page-press.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
@@ -919,11 +920,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // The chat of a question: one for the ticket across its rounds. GET reads it, open or closed. POST sends the owner's message (or
     // sends a failed one again with { retry: id }) to a read-only reply agent; it records no answer and starts no round (src/question-chat.mjs).
+    // A press on "Chat about this question": its start and its end, one record each (src/chat-presses.mjs). They change no work.
+    { method: 'POST', path: '/api/chat-presses', handler: async ({ req, res }) => {
+      try { json(res, 201, pressStart(db, await body(req))); } catch (e) { if (e instanceof PressError) throw httpError(e.status, e.message); throw e; }
+    } },
+    { method: 'POST', path: '/api/chat-presses/:id/end', handler: async ({ params, req, res }) => {
+      try { json(res, 200, pressEnd(db, params.id, await body(req))); } catch (e) { if (e instanceof PressError) throw httpError(e.status, e.message); throw e; }
+    } },
     { method: 'GET', path: '/api/questions/:ticket/chat', handler: ({ params, res }) => {
+      if (isPlanted(params.ticket)) return json(res, 200, { ticket: params.ticket, open: params.ticket === PLANTED_OPEN, messages: [] }); // planted: no ticket, no model
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
       json(res, 200, { ticket: params.ticket, open: !!db.openQuestion(params.ticket), messages: readChat(db, params.ticket) });
     } },
     { method: 'POST', path: '/api/questions/:ticket/chat', handler: async ({ params, req, res, signal }) => {
+      if (isPlanted(params.ticket)) throw httpError(409, 'a planted question takes no message');
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
       const b = await body(req);
       const r = await sendChat(db, agent, params.ticket, { text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal });

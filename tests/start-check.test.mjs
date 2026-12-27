@@ -79,3 +79,14 @@ test('a job refused for a failed check places the ticket again and raises one al
   farLost(db, 'T-1#1', e, 60);
   assert.equal(db.alarms().filter(a => a.key.startsWith('engine:start-check:')).length, 1);
 });
+
+test('the command prints 0 and exits 0 when no job has started with the check set, and reads the engine file once there is one', () => {
+  const dir = folder(), config = join(dir, 'outcome-factory.json');
+  writeFileSync(config, JSON.stringify({ db: 'work.db', lanes: [{ id: 'main', catchAll: true, slots: 1 }], port: 1 }));
+  const cli = () => spawnSync(process.execPath, ['--no-warnings', 'bin/of.mjs', 'start-checks', '--config', config], { encoding: 'utf8', env: { ...process.env, OF_HOME: dir, OF_PORT: '' } });
+  const none = cli();
+  assert.equal(none.status, 0);
+  assert.equal(none.stdout.trim(), '0');
+  writeFileSync(join(dir, 'start-checks.jsonl'), `${JSON.stringify({ at: 1, machine: 'm', version: null, passed: true })}\n`);
+  assert.equal(cli().stdout.trim(), '1');
+});

@@ -4,6 +4,7 @@
 outcome-factory questions [--json] [--config <file>]
 outcome-factory questions count --duplicates [--hours <n>] [--config <file>]
 outcome-factory questions check presses [--config <file>]
+outcome-factory questions check chat-opens [--why] [--config <file>]
 ```
 
 ## The open questions
@@ -119,3 +120,21 @@ It prints 0 until the records hold one loaded press made while the page server w
 ## The planted press
 
 Each hour the engine presses Open page on a real card of its own planted test question, in a headless browser, by turns on the Needs page, in the graph and on the answer sheet. Once a day it stops the page server first. It runs one press at a time and never touches a real question: the planted question lives on a ticket of its own (`press-test`).
+
+## Chat opens
+
+`questions check chat-opens` prints one number and nothing else: how many of the newest presses on Chat about this question, in a row, ended within 2 seconds with a working field (it takes text and Send can be pressed). It reads the records of `POST /api/chat-presses` and `POST /api/chat-presses/:id/end` and changes nothing. A store it cannot read prints no number and exits 1.
+
+| A press | Effect |
+| --- | --- |
+| Ready within 2 seconds | Adds 1. |
+| Ready after 2 seconds | Adds nothing. |
+| Failed, or no working field | Resets to 0. |
+| The closed note on an open question | Resets to 0. A closed note on a question that is closed adds nothing. |
+| A start with no end after 10 seconds | Resets to 0. A start younger than 10 seconds waits. |
+
+It prints 0 until the good presses hold all four: a planted press from the Needs page, a planted press from the graph, a planted press with the earlier messages held back 5 seconds, and a real press from the Mac app. `--why` prints the number, then one line for each missing case (`missing: no ...`) and one for each failed press.
+
+### The planted press
+
+Each hour the engine drives a headless browser on the app (it needs `chatPlant.url` in the config; `chatPlant.chrome` and `chatPlant.selectors` are optional, and `puppeteer-core` must be installed beside the engine). It opens the closed planted question, moves to the open planted one with no reload, presses the chat button, types text and checks that Send turns on. It never sends. By turns it runs on the Needs page and in the graph, and one run in four holds the earlier messages back 5 seconds. The planted questions are no tickets, show nowhere in the app lists and never reach a model. When the browser or `puppeteer-core` is missing, the press is recorded as failed, so the number stays 0 and `--why` shows it.

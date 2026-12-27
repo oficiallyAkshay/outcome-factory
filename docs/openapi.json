@@ -2633,6 +2633,30 @@
         }
       }
     },
+    "/api/chat-presses": {
+      "post": {
+        "summary": "Record the start of a press on Chat about this question: the ticket and the place (needs, graph or mac). A ticket of the planted questions needs no stored ticket. It changes no work.",
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["ticket", "place"], "properties": { "ticket": { "type": "string" }, "place": { "type": "string", "enum": ["needs", "graph", "mac"] }, "held": { "type": "boolean", "description": "The earlier messages are held back for this press (a planted press only)." } } } } } },
+        "responses": {
+          "201": { "description": "The press id and its start time.", "content": { "application/json": { "schema": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } } } } },
+          "400": { "description": "No ticket, or a place that is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such ticket.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/chat-presses/{id}/end": {
+      "post": {
+        "summary": "Record the end of a press: ready (the field takes text and Send can be pressed), closed (the closed note showed) or failed.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["outcome"], "properties": { "outcome": { "type": "string", "enum": ["ready", "closed", "failed"] } } } } } },
+        "responses": {
+          "200": { "description": "The press id and its end time.", "content": { "application/json": { "schema": { "type": "object", "required": ["id", "at"], "properties": { "id": { "type": "string" }, "at": { "type": "integer" } } } } } },
+          "400": { "description": "An outcome that is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "The press already has its end.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/questions/{ticket}/chat": {
       "get": {
         "summary": "The chat of a ticket's questions, oldest message first, across its rounds. A closed question's chat reads the same.",

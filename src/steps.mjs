@@ -405,6 +405,12 @@ export function builtins(adapters, rules = {}) {
         const last = db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`) && x.body?.free)?.at ?? -Infinity;
         if (db.now() < last + STILL_RUNS_MS) { ctx.soon = last + STILL_RUNS_MS - db.now(); return false; }
       }
+      // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
+      if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
+        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; return false; });
+        if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+      }
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
