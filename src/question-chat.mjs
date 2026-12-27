@@ -8,11 +8,20 @@ import { pageOf } from './pages.mjs';
 import { replyJson } from '../adapters/agent/result.mjs';
 
 export const CHAT_CHARS = 2000, SESSION_CHARS = 12_000, DOC_CHARS = 12_000;
+// A message with no reply this long after it was stored is marked failed, so the app shows "The reply failed. Send again".
+export const REPLY_MS = 90_000;
+// What the reply agent says when its call failed is no reply: text that opens as an error is a failure, never stored as a reply.
+export const isErrorText = t => /^\s*(api |http |agent |request )?(error|failed|failure|exception|timed out)\b\s*[:(\-\d]/i.test(String(t ?? ''));
+// One engine log line for each reply or route fault: `<iso time> question-chat error <ticket> <message id, or - for a route> <text>`.
+// `questions check chat-replies` reads these lines (src/chat-replies.mjs).
+export const chatErrorLine = (ticket, id, error, at = Date.now()) => `${new Date(at).toISOString()} question-chat error ${ticket} ${id ?? '-'} ${String(error ?? '').replace(/\s+/g, ' ').slice(0, 300)}`;
+const sending = new Map(); // message id -> start of the send in this process: its own timer ends it, so the sweep leaves it alone
 const clip = (s, n) => String(s ?? '').trim().slice(0, n);
 
 // The chat of a ticket, oldest first: { id, from, text, at, round, status } each. An owner message is `failed` when its newest
 // reply entry failed, `sent` once an agent message answers it, else `waiting`.
 export function readChat(db, ticket) {
+  failStale(db, ticket);
   const all = db.entries(ticket, 'chat');
   const replies = new Map();
   for (const e of all) if (e.body.from === 'agent') replies.set(e.body.to, e);
@@ -20,6 +29,16 @@ export function readChat(db, ticket) {
     id: e.key, from: e.body.from, text: e.body.text, at: e.at, round: e.round ?? null,
     ...(e.body.from === 'owner' ? { status: replies.get(e.key) ? (replies.get(e.key).body.failed ? 'failed' : 'sent') : 'waiting' } : {}),
   }));
+}
+
+// Each owner message that has no agent entry at all REPLY_MS after it was stored (the engine stopped, or the reply run never ended) is
+// marked failed with a plain reason. A message being sent in this process has its own timer; one already marked is not marked again.
+export function failStale(db, ticket) {
+  const all = db.entries(ticket, 'chat'), now = db.now?.() ?? Date.now();
+  for (const m of all) {
+    if (m.body.from !== 'owner' || sending.has(m.key) || now - m.at < REPLY_MS || all.some(e => e.body.from === 'agent' && e.body.to === m.key)) continue;
+    db.addEntry({ ticket, kind: 'chat', round: m.round ?? null, key: `${m.key}:fail:stale`, body: { from: 'agent', to: m.key, text: '', failed: true, error: 'no reply came within 90 seconds' } });
+  }
 }
 
 // The words an answer sends to the cell agent: only the owner's words carry intent.
@@ -139,7 +158,7 @@ export function chatPrompt(db, ticket, q, history) {
 const answered = (db, ticket, id) => db.entries(ticket, 'chat').some(e => e.body.from === 'agent' && e.body.to === id && !e.body.failed);
 
 // Store the owner's message (or find the failed one to send again), ask the reply agent, store the reply.
-export async function sendChat(db, agent, ticket, { text, retry = null, signal } = {}) {
+export async function sendChat(db, agent, ticket, { text, retry = null, signal, replyMs = REPLY_MS, log = m => console.error(m) } = {}) {
   const q = db.openQuestion(ticket);
   if (!q) return { status: 409, error: 'the question is closed: its chat can be read and takes no new message' };
   let id = retry;
@@ -153,14 +172,19 @@ export async function sendChat(db, agent, ticket, { text, retry = null, signal }
     id = `chat:${ticket}:${db.entries(ticket, 'chat').length + 1}`;
     db.addEntry({ ticket, kind: 'chat', round: q.round, key: id, body: { from: 'owner', text: t } });
   }
-  const fail = error => { db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:fail:${db.entries(ticket, 'chat').length + 1}`, body: { from: 'agent', to: id, text: '', failed: true, error: clip(error, 300) } }); return { status: 502, error: 'the reply failed: send the message again', id }; };
+  const fail = error => { log(chatErrorLine(ticket, id, error?.message ?? error)); db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:fail:${db.entries(ticket, 'chat').length + 1}`, body: { from: 'agent', to: id, text: '', failed: true, error: clip(error, 300) } }); return { status: 502, error: 'the reply failed: send the message again', id }; };
   if (!agent?.complete) return fail('no agent configured');
+  sending.set(id, Date.now());
+  let timer;
   try {
     const history = readChat(db, ticket), images = chatImages(db, q.body);
-    const raw = String((await agent.complete(chatPrompt(db, ticket, q, history), { signal, ...(images.length && { images }) })) ?? '');
+    const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error('no reply came within 90 seconds')), replyMs); });
+    const raw = String((await Promise.race([agent.complete(chatPrompt(db, ticket, q, history), { signal, ...(images.length && { images }) }), late])) ?? '');
+    if (isErrorText(raw)) return fail(`the agent sent an error: ${clip(raw, 200)}`);
     const reply = clip(replyJson(raw, 'question-chat').reply, CHAT_CHARS);
     if (!reply) return fail('the agent sent no reply');
+    if (isErrorText(reply)) return fail(`the agent sent an error: ${clip(reply, 200)}`);
     db.addEntry({ ticket, kind: 'chat', round: q.round, key: `${id}:reply`, body: { from: 'agent', to: id, text: reply } });
-  } catch (e) { return fail(e?.message ?? e); }
+  } catch (e) { return fail(e?.message ?? e); } finally { clearTimeout(timer); sending.delete(id); }
   return { status: 200, id, messages: readChat(db, ticket) };
 }

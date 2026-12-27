@@ -1,0 +1,1 @@
+A chat message with no reply after 90 seconds is now marked failed, so the app shows "The reply failed. Send again" for it; an empty or error reply is a failure, never a reply; and `questions check chat-replies` prints how many of the newest messages in a row got a reply, and resets on an unnamed reply or chat route fault in the engine log.
