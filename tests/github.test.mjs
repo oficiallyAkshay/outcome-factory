@@ -473,6 +473,18 @@ test('the store of failed logs shares one read, drops the oldest over its size, 
   assert.deepEqual(asked.slice(4), ['big', 'big', 'bad', 'bad']);
 });
 
+test('recent-merges-on-named-files: 150 merges in the window are all searched, not only the newest 100', async () => {
+  const now = Date.parse('2026-01-20T00:00:00Z');
+  // 150 merges, number 1 the oldest (Jan 7) and the only one that touches the path; the list gives the newest 100 of a range.
+  const all = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: `2026-01-${String(7 + Math.floor(i / 12)).padStart(2, '0')}T10:00:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
+  const { g } = gh([['pr list --state merged', line => {
+    const [, lo, hi] = /merged:(?:>=)?(\d{4}-\d\d-\d\d)(?:\.\.(\d{4}-\d\d-\d\d))?/.exec(line);
+    const day = p => p.mergedAt.slice(0, 10);
+    return JSON.stringify(all.filter(p => day(p) >= lo && (!hi || day(p) <= hi)).sort((a, b) => b.number - a.number).slice(0, 100));
+  }]]);
+  assert.deepEqual(await g.recentMerges(['src/old.mjs'], { now }), [{ number: 1, title: 't1' }]);
+});
+
 test('the merged pull requests of the last days are listed once in five minutes, and a failed list is asked again', async () => {
   let fail = true;
   const { g, calls } = gh([['pr list --state merged', () => { if (fail) throw new Error('boom'); return JSON.stringify([{ number: 4, title: 'one', files: [{ path: 'src/a.mjs' }] }]); }]]);

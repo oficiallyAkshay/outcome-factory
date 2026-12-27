@@ -137,6 +137,7 @@ const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a te
 // at most LOGS_KEPT characters in all. A log that is empty or not there is not kept: GitHub may still be saving it.
 const LOGS_KEPT = 8_000_000;
 const MERGES_MS = 5 * 60_000;
+const MERGES_PAGE = 100;
 export function logStore(read, max = LOGS_KEPT) {
   const kept = new Map(), asked = new Map();
   let size = 0;
@@ -1273,7 +1274,22 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
       // One list costs four requests and every build that starts asks for it: the same one serves for five minutes.
       if (merges?.since !== since || now - merges.at >= MERGES_MS) {
-        const at = merges = { since, at: now, list: json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100') };
+        const page = range => json('pr', 'list', '--state', 'merged', '--search', `merged:${range}`, '--json', 'number,title,files,mergedAt', '--limit', String(MERGES_PAGE));
+        // A full page may hide older merges: ask again for the days up to the oldest one it holds, until a page is not full.
+        const all = async () => {
+          const seen = new Map();
+          let range = `>=${since}`;
+          for (;;) {
+            const got = (await page(range)) ?? [];
+            for (const pr of got) seen.set(pr.number, pr);
+            const oldest = got.map(pr => String(pr.mergedAt ?? '').slice(0, 10)).filter(Boolean).sort()[0];
+            const next = `${since}..${oldest}`;
+            if (got.length < MERGES_PAGE || !oldest || oldest <= since || next === range) break;
+            range = next;
+          }
+          return [...seen.values()];
+        };
+        const at = merges = { since, at: now, list: all() };
         at.list.catch(() => { if (merges === at) merges = null; });
       }
       const prs = await merges.list;
