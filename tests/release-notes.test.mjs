@@ -404,3 +404,14 @@ test('the 0.140.0 note "Run tickets in Docker containers" gets its drawing in th
   assert.equal(e.picture, 'https://github.com/o/r/releases/download/v0.141.0/note-0.140.0-docker-cells.svg');
   assert.deepEqual(r.assets, [{ path: 'docs/design/illustrations/docker-cells.svg', name: 'note-0.140.0-docker-cells.svg' }]);
 });
+
+test('a new note with no picture is listed for the record step to refuse, and one with a picture is not', () => {
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1) }).unpictured, []);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: pulls.slice(0, 1), exists: () => false }).unpictured, [190]);
+  assert.deepEqual(buildRelease({ repo: 'o/r', version: '0.5.0', date: '2026-12-11', pulls: [{ number: 194, merged_at: '2026-12-11T08:00:00Z', body: 'Kind: feature\nTitle: Pick a theme\nNote: Pick a theme' }] }).unpictured, [194]);
+});
+
+test('the carried receiver note is dropped from the feed, so no card has no picture', () => {
+  const e = { version: '0.149.0', date: '2026-12-26', title: 'Run local jobs through the receiver', sentence: 'Jobs in your local slots can now run in the job receiver on the same Mac, set in the settings file.' };
+  assert.equal(rewritten(e, REWRITES), null);
+});
