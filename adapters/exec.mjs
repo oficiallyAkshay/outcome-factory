@@ -6,6 +6,7 @@
 // Each stream keeps at most its last KEEP characters, so a command that prints for ever cannot exhaust the job's memory.
 // whole: a command whose output passes KEEP rejects instead of returning the cut tail (a caller that must read it all).
 import { spawn } from 'node:child_process';
+import { StringDecoder } from 'node:string_decoder';
 import { trackGroup } from './group-track.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
@@ -36,6 +37,7 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     const tag = process.env.OF_JOB_TAG && { OF_JOB_TAG: process.env.OF_JOB_TAG };
     const p = spawn(cmd, args, { cwd, env: { ...(bare ? {} : process.env), ...tag, ...noHooks, ...env }, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
     trackGroup(p); // a kill of the job group, or the job's death, must reach this group too
+    const dec = { out: new StringDecoder('utf8'), err: new StringDecoder('utf8') }; // one decoder for each stream keeps a split multi-byte character whole
     let out = '', err = '', settled = false, cut = false, fault, quiet, hard;
     const group = sig => { try { process.kill(-p.pid, sig); } catch {} };
     const settle = (fn, v) => { if (settled) return; settled = true; clearTimeout(timer); clearTimeout(hard); clearTimeout(quiet); signal?.removeEventListener('abort', onAbort); fn(v); };
@@ -52,10 +54,11 @@ export function runTree(cmd, args, { cwd, env, bare = false, input, timeout = 30
     signal?.addEventListener('abort', onAbort, { once: true });
     heard();
     // The text is cut to its tail only when it passes twice the limit, so the cut copies rarely.
-    p.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) { out = out.slice(-KEEP); cut = true; } heard(); onStdout?.(d); });
-    p.stderr.on('data', d => { err += d; if (err.length > 2 * KEEP) err = err.slice(-KEEP); heard(); });
+    p.stdout.on('data', d => { out += dec.out.write(d); if (out.length > 2 * KEEP) { out = out.slice(-KEEP); cut = true; } heard(); onStdout?.(d); });
+    p.stderr.on('data', d => { err += dec.err.write(d); if (err.length > 2 * KEEP) err = err.slice(-KEEP); heard(); });
     p.on('error', e => settle(reject, e));
     p.on('close', (code, sig) => {
+      out += dec.out.end(); err += dec.err.end();
       if (fault) { group('SIGKILL'); return fail(fault); }
       if (out.length > KEEP) cut = true;
       out = out.slice(-KEEP); err = err.slice(-KEEP);
