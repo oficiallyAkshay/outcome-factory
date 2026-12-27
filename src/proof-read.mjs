@@ -97,7 +97,7 @@ export function readCheckIns(answer, proofs, now) {
     if (!Number.isFinite(made)) throw new Error(`the check-in of line ${p.line} has a "made" that is not a time`);
     // What the reader saw, in its own words: kept with the check-in and on the line it meets, so a yes can be checked later.
     const saw = typeof x.saw === 'string' && x.saw.trim() ? x.saw.trim().replace(/\s+/g, ' ').slice(0, 500) : null;
-    out.set(p.line, { value: raw, made: Math.min(made, now), method, ...(saw ? { saw } : {}) });
+    out.set(p.line, { value: raw, made: Math.min(made, now), method, ...(saw ? { saw } : {}), ...(x.notYet === true && raw !== 1 ? { notYet: true } : {}) });
   }
   const missed = proofs.filter(p => !out.has(p.line)).map(p => p.line);
   if (missed.length) throw new Error(`no check-in for line${missed.length > 1 ? 's' : ''} ${missed.join(', ')}: give one for each due proof`);

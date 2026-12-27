@@ -87,13 +87,21 @@ export function stayReason(db, outcome, l, p = l.proof) {
 export const coversOf = (db, id) => JSON.parse(db.kv(COVERS(id)) ?? '[]');
 const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
 
+// A pending measurement ("only N of M yet") is stalled when its N did not rise over the last PENDING_STALL_READS reads in a row.
+export const PENDING_STALL_READS = 4;
+export function pendingStalled(ins, u = unreadRun(ins)) {
+  if (!u || u.cause !== 'source-pending' || u.n < PENDING_STALL_READS) return false;
+  const shares = readOf(ins).slice(-PENDING_STALL_READS).map(c => Number(/\bonly (\d+) of \d+/i.exec(String(c.reason ?? c.unread))?.[1]));
+  return shares.every(Number.isFinite) && shares.at(-1) <= shares[0];
+}
+
 // After the second unread read of one cause: one open fix ticket for the cause and the machine, filed under the outcome. Returns its id
 // or null (the run is shorter, or the line is not under an open check).
 export async function fileUnreadFix(db, adapters, outcome, l, run, machine, into = null) {
   const ins = ownReads(l, db.checkIns(outcome, l.line)), u = unreadRun(ins);
   if (!u || u.n < UNREAD_FIX_AFTER) return null;
-  // A source that is still being measured is a wait: the read backs off and files no ticket.
-  if (u.cause === 'source-pending') return null;
+  // A source that is still being measured is a wait while its share rises; when it has not risen over the last reads, it is a fault.
+  if (u.cause === 'source-pending' && !pendingStalled(ins, u)) return null;
   const last = readOf(ins).at(-1), machineCause = MACHINE_CODES.has(u.cause);
   // A line whose record says why it stays without a selector waits for its conversion: no fix ticket (its check says so on the line).
   if (u.cause === BOARD_CAUSE && stayReason(db, outcome, l)) return null;

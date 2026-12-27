@@ -28,15 +28,22 @@ export function nextVersion(tags, kinds, first = '0.1.0') {
 // pull request whose merge started this release must count. Sorted by update, newest first: a merge updates the pull request,
 // so the list stops at the first page that reaches back past the time. tagSha: the released commit. Its own pull request is
 // already released, though GitHub can stamp its merge a second after the commit's date (v0.10.0 counted v0.9.0's feature again).
-export function mergedPulls(repo, since, gh, tagSha = null) {
+// within(sha): whether a merge commit is in the commit being released; a pull request merged after that commit, while its gate
+// ran, goes to the next release. Omitted: no such limit. One rule for the version and for the notes.
+export function mergedPulls(repo, since, gh, tagSha = null, within = null) {
   const merged = [];
   for (let page = 1; ; page++) {
     const prs = JSON.parse(gh(['api', `repos/${repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100&page=${page}`]));
-    for (const p of prs) if (p.merged_at && p.merged_at > since && p.merge_commit_sha !== tagSha) merged.push(p);
+    for (const p of prs) if (p.merged_at && p.merged_at > since && p.merge_commit_sha !== tagSha && (!within || within(p.merge_commit_sha))) merged.push(p);
     if (prs.length < 100 || prs.at(-1).updated_at <= since) return merged;
   }
 }
-export const mergedKinds = (repo, since, gh, tagSha) => mergedPulls(repo, since, gh, tagSha).map(p => kindOf(p.body) ?? 'fix');
+// Whether a commit is in HEAD of the checkout (the commit being released); a commit this checkout lacks is not.
+export function inHead(sha) {
+  if (!sha) return false;
+  try { execFileSync('git', ['merge-base', '--is-ancestor', sha, 'HEAD'], { stdio: 'ignore' }); return true; } catch { return false; }
+}
+export const mergedKinds = (repo, since, gh, tagSha, within) => mergedPulls(repo, since, gh, tagSha, within).map(p => kindOf(p.body) ?? 'fix');
 
 // The released commit of a tag and its date (ISO): merges after that date are not in the release yet.
 export function released(repo, tag, gh) {
@@ -65,7 +72,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   let kinds = [];
   if (tag) {
     const { sha, since } = released(repo, tag, gh);
-    kinds = mergedKinds(repo, since, gh, sha);
+    kinds = mergedKinds(repo, since, gh, sha, inHead);
     const app = appKinds(gh(['api', '--paginate', `repos/${repo}/git/matching-refs/app-kinds/`, '--jq', '.[].ref']).split('\n'), since);
     kinds.push(...app);
     const count = (list, k) => list.filter(x => x === k).length;

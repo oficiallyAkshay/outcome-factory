@@ -142,6 +142,13 @@ test('every read of the question gives the app the page address, and the tracker
       assert.equal(rows[0].page.url, `http://${page.id}.page.localhost:${port}/site/index.html`);
     }
   } finally { srv.close(); }
+  const { srv: s2, port: p2 } = await serve(db);
+  try {
+    const t = await (await fetch(`http://127.0.0.1:${p2}/api/tickets/A`, { headers: { authorization: 'Bearer sekret' } })).json();
+    const q = t.entries.find(e => e.kind === 'question');
+    assert.equal(q.body.page.url, `http://${page.id}.page.localhost:${p2}/site/index.html`, 'the ticket read gives the address too');
+    assert.equal(db.openQuestion('A').body.page.url, undefined, 'and still never stores it');
+  } finally { s2.close(); }
   const posted = [];
   const { post, ask } = await import('../src/questions.mjs');
   const db2 = open(':memory:');

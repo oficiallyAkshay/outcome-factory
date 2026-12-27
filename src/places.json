@@ -1,5 +1,5 @@
 {
-  "here": ["signed-in-browser", "board-data"],
+  "here": ["signed-in-browser", "board-data", "engine", "mac", "desktop-app", "long-run"],
   "other": [],
   "cells": []
 }
