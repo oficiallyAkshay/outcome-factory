@@ -3,7 +3,7 @@ name: repo-checks
 # when an earlier one failed, and the job fails when a blocking step fails. A tool that is missing or crashes fails its step.
 #   blocks:  zizmor, actionlint, spillproof, osv-scanner (a hole this pull request adds), lychee (links between our own files),
 #            knip, shellcheck, publint
-#   warns:   lychee-outside (links to other sites), jscpd (copies)
+#   warns:   lychee-outside (links to other sites), jscpd (copies), agnix (the instruction files for agents)
 # Each tool has an exact version that Dependabot raises: the actions by their commit, the pip and npm tools in .github/tools.
 # Read-only token and no secret.
 on:
@@ -28,6 +28,8 @@ jobs:
           "$RUNNER_TEMP/tools/bin/pip" install --quiet --disable-pip-version-check -r .github/tools/requirements.txt
           echo "$RUNNER_TEMP/tools/bin" >> "$GITHUB_PATH"
           npm ci --prefix .github/tools --ignore-scripts --no-audit --no-fund --loglevel=error
+          # The install script of agnix fetches its program, and --ignore-scripts left it out.
+          npm rebuild @avifen/agnix --prefix .github/tools
           echo "$GITHUB_WORKSPACE/.github/tools/node_modules/.bin" >> "$GITHUB_PATH"
       # The online audits of zizmor (impostor commits, known vulnerable actions) read GitHub with the read-only token.
       - name: zizmor
@@ -132,3 +134,9 @@ jobs:
           done > "$RUNNER_TEMP/packages.list"
           test -s "$RUNNER_TEMP/packages.list" || { echo "no package to lint: the list must not be empty" >&2; exit 1; }
           while IFS= read -r dir; do echo "publint $dir"; publint run "$dir" --strict || exit 1; done < "$RUNNER_TEMP/packages.list"
+      # Warns only: AGENTS.md, CLAUDE.md and skills (format, size, what they name), its findings in the run summary. It never fails the job.
+      - name: agnix
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        run: |
+          { echo "### agnix"; echo '```'; agnix validate . 2>&1 || true; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
