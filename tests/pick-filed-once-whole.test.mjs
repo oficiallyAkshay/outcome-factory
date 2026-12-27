@@ -18,7 +18,7 @@ async function picked(findings, rules = { repos: ['widgets', 'gadgets'], filing:
   db.upsertTicket({ id: 'OF-9', source: 'test', title: 'Compound fixes', body: HEAD, job: 'review', intent: 'open' });
   db.upsertTicket({ id: 'OF-2', source: 'test', title: 'Full audit', labels: ['role:audit-pick'], parent: 'OF-1', job: 'build', intent: 'open', line: 1 });
   db.startRun({ id: 'OF-2#1', ticket: 'OF-2', job: 'build' });
-  const adapters = { agent: { run: async () => ({ status: 'done', result: 'x', findings }) }, tracker: local({ db }) };
+  const adapters = { agent: { run: async () => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'x', findings }) }, tracker: local({ db }) };
   const code = { report: () => 'ok' };
   const go = () => runJob(db, { run: 'OF-2#1', runbook: RB, ticket: db.ticket('OF-2'), adapters, code, rules });
   await go();
