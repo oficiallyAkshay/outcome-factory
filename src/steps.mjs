@@ -426,8 +426,10 @@ export function builtins(adapters, rules = {}) {
       // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
       if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
-        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; return false; });
+        let mergeError = null;
+        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
         if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+        throw back({ ...s, mergeError });
       }
       throw back(s);
     })),

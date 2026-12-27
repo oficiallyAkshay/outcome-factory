@@ -44,6 +44,7 @@ import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
+import { isDesign } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
 import { inputsHash, openTry, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
@@ -569,7 +570,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const lackedSend = (reach, why) => { if (db && runId && meant) lackedTry(db, { ...tryFacts(), machine: meant, reach, why }); };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
-      const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
+      const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], design: isDesign(runbook), ...(packRun && { run: packRun }) }) : null;
       // A filler that failed is asked again in 5 minutes, the run placed anew: one failed fill kept three runs in line for this machine for
       // 20 hours while the same fill passed (live, 2026-12-27). After PACK_TRIES the step runs here.
       const packKey = db && runId ? `${PACKTRY}${runId}` : null, packTries = pack?.again && packKey ? Number(db.kv(packKey) ?? 0) + 1 : 0;
@@ -856,7 +857,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
               if (!/^agent gave no RESULT line/.test(e.message) || !stream) throw e;
               // An earlier message whose line had a real shape fault names it: the answer with no words never hides it behind "no RESULT line".
               let earlier;
-              for (const t of earlierTexts.slice(0, 60)) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
+              // Only a message that names RESULT can hold the line, so a long run of watcher notes after it never hides it (a cut at 60 messages did).
+              for (const t of earlierTexts.filter(t => t.includes('RESULT'))) { try { r = parseResult(mask(t), { build: isBuild }); break; } catch (x) { earlier ??= /^agent gave no RESULT line/.test(x.message) ? undefined : x; } }
               if (!r) throw earlier ?? e;
             }
             break;

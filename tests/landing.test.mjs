@@ -89,6 +89,7 @@ for (const [name, pull, says] of [
   ['red', { checks: { failing: ['gate'], pending: [], cancelled: [] } }, /adds two.*expected 4, got 5/s],
   ['in conflict', { conflicting: true }, /conflicts with main/],
   ['green and not merged', {}, /it is not merged/],
+  ['green with a required check that never started', { checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }, /never started: gate.*Close the pull request and open it again/s],
   ['with running checks', { checks: { failing: [], pending: ['gate'], cancelled: [] } }, /checks still run: gate/],
 ]) test(`an old run that waits for its merge with its pull request ${name} reaches its agent at the next look, by itself`, async () => {
   const w = world({ turns: [merges(42)], prs: { 42: PR(pull) } }), { db } = w;
@@ -383,4 +384,13 @@ test('a pull request closed without merging sends the agent back to open a new o
   assert.match(e.sendBack, /gh pr create/, 'it says how to get the work to main again');
   assert.match(e.sendBack, /never reopen|do not reopen/i);
   assert.equal(e.faultCause, 'landing-unfinished');
+});
+
+test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  const last = w.calls.at(-1), told = [].concat(last.instructions, last.landing ?? []).join('\n');
+  assert.match(told, /GitHub refused: Pull request is not mergeable: a review thread is unresolved/);
 });
