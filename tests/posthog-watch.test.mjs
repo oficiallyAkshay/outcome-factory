@@ -309,5 +309,10 @@ test('faults --reports lists each bad group by fingerprint and what is missing, 
   const old = reportsLines(db);
   assert.equal(old[0], '3');
   assert.ok(old.some(l => /^groups not listed:/.test(l)));
+  // Replay of the stopped run: a stored count of 3 with an empty list must never print the bare count alone.
+  db.kv(REPORTS_KEY, JSON.stringify({ count: 3, senders: {}, groups: [], at: db.now() }));
+  const empty = reportsLines(db);
+  assert.equal(empty[0], '3');
+  assert.ok(empty.length > 1 && empty.some(l => /^groups not listed:/.test(l)));
   db.close();
 });
