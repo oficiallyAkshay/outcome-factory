@@ -573,12 +573,25 @@ test('a check with no free file handle says that it could not start, and leaves 
       await new Promise(ok => setTimeout(ok, 50));
       held.forEach(closeSync);
       said.left = process.listenerCount('exit') - before;
-      console.log(JSON.stringify(said));
-      process.exit(0); // the check leaves a handle open that keeps this process alive; the result is printed, so end here, not at the 30 s limit`;
+      console.log(JSON.stringify(said));`;
     const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 30_000 });
     const said = JSON.parse(r.stdout || '{}');
     assert.match(said.message ?? r.stderr, /the damage check of \/none could not start: .*EMFILE/);
     assert.deepEqual([said.code, said.uncaught, said.left], ['EMFILE', [], 0]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a script that awaits a check that could not start ends by itself', () => {
+  if (process.platform === 'win32') return;
+  const dir = tmp();
+  try {
+    const script = `import { openSync } from 'node:fs';
+      import { checkDamage } from ${JSON.stringify(pathToFileURL(join(root, 'src/db.mjs')).href)};
+      try { for (;;) openSync('/dev/null', 'r'); } catch {}
+      await checkDamage('/none').catch(() => {});`;
+    const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.error, undefined, 'the script ended within 5 seconds');
+    assert.equal(r.status, 0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
