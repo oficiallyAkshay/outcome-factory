@@ -819,3 +819,11 @@ test('a not-ok test marked TODO is no failing test in a CI log', async () => {
   ].join('\n');
   assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
 });
+
+test('a pull request whose failed checks are all cancelled jobs carries the time of the last cancel; one failed test hides it', async () => {
+  const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/5/job/1', ...extra });
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3);
+  const cancelled = job('test (24)', 'CANCELLED', { startedAt: '2026-12-26T10:00:00Z', completedAt: '2026-12-26T10:15:30Z' });
+  assert.equal((await pr([cancelled, job('ci', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  assert.equal((await pr([cancelled, job('lint', 'FAILURE', { detailsUrl: 'https://x/runs/6/job/1' })])).checks.cancelledAt, undefined);
+});

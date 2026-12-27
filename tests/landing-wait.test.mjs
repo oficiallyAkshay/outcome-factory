@@ -250,3 +250,26 @@ test('a green branch that holds a merge commit, in a repository that merges by r
   assert.match(w.told(1), /Go on from step 6/);
   assert.equal(w.run().state, 'done');
 });
+
+test('a check that only ended cancelled, with no newer run, runs again 20 minutes after the cancel; a second cancel at the same commit goes back to the agent', async () => {
+  const w = world({ turns: [push(), stay] });
+  let reruns = 0;
+  w.hub.rerunFailed = async () => { reruns++; };
+  await w.go();
+  assert.equal(w.calls.length, 1);
+  w.prs[7].checks = RED;
+  w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() });
+  w.event('check.finished');
+  await w.go(5 * MIN);
+  assert.equal(reruns, 0, 'not before 20 minutes');
+  assert.equal(w.calls.length, 1, 'no agent for a cancel');
+  await w.go(16 * MIN);
+  assert.equal(reruns, 1, 'run again once');
+  assert.equal(w.calls.length, 1);
+  w.prs[7].checks = checks({ failing: ['ci'], cancelled: ['u'], cancelledAt: w.db.now() + 1 });
+  w.later(MIN);
+  w.event('check.finished');
+  await w.go(MIN);
+  assert.equal(reruns, 1, 'never a second rerun');
+  assert.ok(w.calls.length >= 2, 'the second cancel starts the agent on the ticket');
+});

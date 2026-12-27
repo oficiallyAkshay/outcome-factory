@@ -1,0 +1,1 @@
+A cancelled check on an open pull request of an engine branch runs again once, 20 minutes after the cancel, when no newer run follows; a second cancel at the same commit starts the agent on the ticket.
