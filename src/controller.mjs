@@ -1027,7 +1027,7 @@ export function createController(db0, cfg) {
     try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(readyHold(db, t)?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     await gap('proofs');
-    // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
+    // Each proof line of a watched outcome is marked again: a lock that opened or an until date that passed shows with no check (src/proof-watch.mjs).
     try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.

@@ -58,6 +58,8 @@ test("the owner's recorded answer meets such a line, and a closed ticket with no
   assert.equal(l.state, 'met');
   assert.deepEqual({ ...l.settled }, { kind: 'waived', ticket: 'Q', round: 1 });
   assert.equal(w.db.lines('G')[1].state, 'open');
+  const seen = await fetch(`http://127.0.0.1:${w.srv.address().port}/api/tickets/G`).then(x => x.json());
+  assert.deepEqual(seen.lines[0].pick, { ticket: 'Q', round: 1, at: T0 }, 'and the read names that answer');
 });
 
 test("an answer the engine gave is no answer of the owner's", async t => {

@@ -1071,7 +1071,7 @@ function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
 async function watchLook(db, run, ticket, judged, now, adapters, rules) {
   const open = judged.filter(l => l.state === 'open').map(l => l.line);
   if (open.length) throw reask(`the review waits but did not judge line${open.length > 1 ? 's' : ''} ${open.join(', ')}`, `Your answer waits, but it gives no result for line${open.length > 1 ? 's' : ''} ${open.join(', ')}. Give a result for every Done-when line. Send the whole RESULT line again.`);
-  const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due <= now);
+  const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due != null && l.due <= now);
   if (late.length) {
     const n = late.map(l => l.line), s = late.length > 1 ? 's' : '';
     await raise(db, ticket.id, { need: { kind: 'ticket' }, ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),

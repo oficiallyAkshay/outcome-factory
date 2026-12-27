@@ -6,7 +6,9 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
 import { githubHook } from '../adapters/github.mjs';
-import { scheduleProofs, dueProofs, checkEnded, proofClockDue, typedEvent, triggerOf, clockAt, clockDue, FIRST_CLOCK, MAX_GAP } from '../src/proof-schedule.mjs';
+import { scheduleProofs, dueProofs, checkEnded, proofClockDue, nextCheckOf, askCheck, HELD_ON, HELD_AFTER, typedEvent, triggerOf, clockAt, clockDue, FIRST_CLOCK, MAX_GAP } from '../src/proof-schedule.mjs';
+
+import { checkStarted } from '../src/proof-read.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 10, 12);
 // A trigger written short: "Clock every 2 hours", "Event pr-merged" or "Event proof-met:<line key>", as its typed trigger.
@@ -243,4 +245,26 @@ test('one merge wakes a proof once: the engine copy stored after the proof check
   clock.now += MIN;
   assert.deepEqual(pass(), [], 'the engine copy of the same merge is not due again');
   assert.ok(db.event('engine:merged:r:1'), 'the engine copy is still stored for the merge waits');
+});
+
+test('the next check says its phase: queued, held on its reason, then running since its run started', () => {
+  const { db, clock, pass } = install(['Clock every 2 hours']);
+  const next = () => nextCheckOf(db, 'G', db.lines('G')[0]);
+  pass(); clock.now += 3 * HOUR; pass();
+  const at = clock.now;
+  assert.deepEqual(next(), { kind: 'running', at, phase: 'queued' });
+  clock.now += HELD_AFTER + MIN;
+  db.kv(`${HELD_ON}G`, 'its work stream has no slot');
+  assert.deepEqual(next(), { kind: 'running', at, holds: 'waits: its work stream has no slot', phase: 'held' });
+  checkStarted(db, 'G', 'G#proof-1');
+  const started = clock.now;
+  clock.now += MIN;
+  assert.deepEqual(next(), { kind: 'running', at, phase: 'running', started });
+  checkStarted(db, 'G', 'G#proof-1', { quiet: true });
+  assert.equal(next().started, started, 'the same run keeps its start time');
+  checkStarted(db, 'G', 'G#proof-2');
+  assert.equal(next().started, clock.now, 'a new run starts its own');
+  checkEnded(db, 'G');
+  askCheck(db, 'G', 1);
+  assert.equal(next().phase, 'queued', 'a check the owner asked for waits for the next tick');
 });

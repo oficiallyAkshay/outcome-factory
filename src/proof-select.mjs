@@ -5,6 +5,7 @@
 //                    itself, a yes or no is 1 or 0; `field:<path>=<text>` is 1 when the value is that text, else 0
 //   count:<path>     the length of the array at the path ("" or `count:` is the whole text)
 //   match:<regex>    the number of lines of the text the pattern matches
+// A proof's `items` (src/proof-typed.mjs) name what stands behind that number, from the same JSON text (selectItems).
 // Pure. The selector's fault check lives in proof-typed.mjs (a leaf, which the database loads) and is re-exported here. The readers of each source type are in src/proof-code-read.mjs.
 
 export { SELECT_HELP, NO_SELECT, selectFault } from './proof-typed.mjs';
@@ -15,6 +16,28 @@ const toNumber = v => (typeof v === 'boolean' ? Number(v) : typeof v === 'number
 
 // What a command printed, for the reason: its first line (cut), or that it printed nothing.
 const shown = body => { const first = body.split('\n').map(l => l.trim()).find(Boolean); return first ? `"${first.slice(0, 80)}"${body.trim().includes('\n') ? ' and more lines' : ''}` : 'nothing'; };
+
+export const ITEMS_MAX = 50, ITEM_NAME_MAX = 120, ITEM_URL_MAX = 500;
+
+// The named items a proof's `items` find in the text its value came from: { items: [{ name, ok, url? }], itemsCut? }, at most
+// ITEMS_MAX, itemsCut counting those left out (past the limit, or with no name). Null when the text holds no such list: a fault here
+// never touches the value, so it never throws. An item passes when the value at `ok` is true, or, with `is`, equals that text.
+export function selectItems(items, text) {
+  try {
+    const found = pathOf(JSON.parse(String(text ?? '')), items.path);
+    if (!Array.isArray(found)) return null;
+    const named = found.flatMap(item => {
+      const name = pathOf(item, items.name);
+      if (!['string', 'number'].includes(typeof name) || !String(name).trim()) return [];
+      const v = pathOf(item, items.ok), url = items.url ? pathOf(item, items.url) : null;
+      return [{ name: String(name).trim().slice(0, ITEM_NAME_MAX), ok: items.is === undefined ? v === true : v != null && String(v) === items.is,
+        ...(typeof url === 'string' && url.length <= ITEM_URL_MAX && /^https?:\/\//i.test(url) ? { url } : {}) }];
+    });
+    if (found.length && !named.length) return null;
+    const kept = named.slice(0, ITEMS_MAX), cut = found.length - kept.length;
+    return { items: kept, ...(cut ? { itemsCut: cut } : {}) };
+  } catch { return null; }
+}
 
 // The number a selector gives from a source's text; throws with the reason when the text does not hold it.
 export function selectValue(select, text) {
