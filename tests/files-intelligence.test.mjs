@@ -354,7 +354,7 @@ test('the default filing preferences carry the consolidation rules, and the cont
   assert.match(rules, /share a root cause, a file or a fix into one ticket/);
   assert.match(rules, /Never file what an open ticket already covers/);
   assert.match(rules, /open choice of the owner is a question/);
-  assert.match(readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8'), /covers.*skipped.*ask|`covers`/s);
+  assert.match(readFileSync(new URL('../template/index/review-filing.md', import.meta.url), 'utf8'), /covers.*skipped.*ask|`covers`/s);
 });
 
 // ---- One compound fix outcome (owner ruling, 2026-12-09) -------------------------------------------------------------------
