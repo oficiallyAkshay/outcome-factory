@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { trialGuard } from '../src/trial.mjs';
-import { runWatcherTrial } from '../src/trial-watcher.mjs';
+import { runWatcherTrial, watcherTrialAtStart } from '../src/trial-watcher.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 function setup() { const dir = mkdtempSync(join(tmpdir(), 'trial-watcher-')); return { dir, g: trialGuard({ file: join(dir, 'trial.json'), root }) }; }
@@ -31,4 +31,21 @@ test('a process left, a second watcher, no check or a fault keeps it off', async
       assert.equal(record.result, 'failed'); assert.equal(on, false); assert.equal(g.active('watcher'), false);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
+});
+
+test('an engine start with no record runs the trial and switches the watcher on; a failed record of the same files or an owner off stays', async () => {
+  const pass = async () => ({ checks: 20, orphans: 0, watchers: 1, bytes: 1 }), fail = async () => ({ checks: 20, orphans: 1, watchers: 1, bytes: 1 });
+  let { dir, g } = setup();
+  try {
+    assert.equal(await watcherTrialAtStart({ guard: g, root, run: pass }), 'new'); assert.equal(g.active('watcher'), true);
+    assert.equal(await watcherTrialAtStart({ guard: g, root, run: fail }), 'new'); // already on: no second trial
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  ({ dir, g } = setup());
+  try {
+    assert.equal(await watcherTrialAtStart({ guard: g, root, run: fail }), 'old');
+    assert.equal(await watcherTrialAtStart({ guard: g, root, run: pass }), 'old'); // same files, failed: waits for `trial run watcher`
+    assert.equal(g.active('watcher'), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+  ({ dir, g } = setup());
+  try { g.override('watcher', 'off'); assert.equal(await watcherTrialAtStart({ guard: g, root, run: pass }), 'old'); } finally { rmSync(dir, { recursive: true, force: true }); }
 });

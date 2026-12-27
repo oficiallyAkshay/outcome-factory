@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { READERS } from './trial.mjs';
+import { READERS, versionOf } from './trial.mjs';
 import { ensureWatcher, running } from './job-watcher.mjs';
 
 export const TRIAL_JOBS = 20;
@@ -75,4 +75,15 @@ export async function runWatcherTrial({ guard, jobs = TRIAL_JOBS, run = realRun,
   let on = false;
   if (switchOn && record.result === 'passed') { guard.turnOn('watcher'); on = true; }
   return { record, on };
+}
+
+// The engine's start: a change that ships off has no way to switch itself on, so the start runs the trial when the files that run have no
+// record yet (none, or one made for other files) and the owner has not turned it off. A record of the same files that failed, or a switch a
+// fault put off, stays until `trial run watcher` runs again. Returns 'new' or 'old', the way new jobs start.
+export async function watcherTrialAtStart({ guard, root, run }) {
+  if (guard.active('watcher')) return 'new';
+  const e = guard.entry('watcher');
+  if (e.override === 'off' || e.record?.version === versionOf('watcher', root)) return 'old';
+  await runWatcherTrial({ guard, ...(run ? { run } : {}) });
+  return guard.active('watcher') ? 'new' : 'old';
 }
