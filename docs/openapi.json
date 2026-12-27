@@ -266,14 +266,16 @@
           "now": {
             "description": "What the ticket's open run (running or waiting) is doing: its newest running or waiting step, or null when it has none. label is the step's runbook label, or null. The stream's step messages carry the same label; a ticket message is not sent for a step change.",
             "type": ["object", "null"],
-            "required": ["run", "step", "label", "state", "at"],
+            "required": ["run", "step", "label", "state", "at", "holder"],
             "properties": {
               "run": { "type": "string" },
               "step": { "type": "string", "description": "The step row id, such as build/make." },
               "label": { "type": ["string", "null"] },
               "state": { "type": "string", "enum": ["running", "waiting"] },
               "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." },
-              "act": { "type": "string", "description": "What the agent of a running step is doing now, in a few plain words (its newest tool call); absent when none." }
+              "act": { "type": "string", "description": "What the agent of a running step is doing now, in a few plain words (its newest tool call); absent when none." },
+              "holder": { "type": "string", "enum": ["engine", "agent", "github", "spillproof", "owner"], "description": "Who holds the step now: owner (it waits on an open question), github (a wait or code step on GitHub: checks, merge, deploy, release), spillproof (the agent's newest call is a push, which the leak screen reads), agent (an agent step), else engine." },
+              "agent": { "type": "string", "description": "With holder agent: the agent preset the run uses (such as claude-code, codex or gemini-cli), read from the run; absent until the run's agent first starts." }
             }
           },
           "job": {
