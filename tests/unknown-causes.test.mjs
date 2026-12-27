@@ -209,3 +209,12 @@ test('a job that goes on after a stop patches its resumed record through its han
   assert.equal(r.body.code, 'job-raw-database');
   assert.deepEqual(db.keyed('unknown:S-1#1:'), [], 'no timed retry as an unknown fault');
 });
+
+test('a green pull request that is a draft or blocked by a rule is told the cause, not only to merge', () => {
+  const base = { on: 'green', pr: 130, branch: 'of/S-1' };
+  const draft = landingFault({ ...base, p: { refused: 'draft', checks: { failing: [], pending: [], missing: [] } } }, { text: 'land it' }).sendBack;
+  assert.match(draft, /still a draft/);
+  assert.match(draft, /gh pr ready 130/);
+  const blocked = landingFault({ ...base, p: { refused: 'blocked', checks: { failing: [], pending: [], missing: [] } } }, { text: 'land it' }).sendBack;
+  assert.match(blocked, /rule of the repository blocks the merge/);
+});
