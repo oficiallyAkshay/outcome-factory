@@ -82,7 +82,7 @@ test('every file the homepage loads is published', () => {
   assert.deepEqual(missing, []);
 });
 
-test('only the homepage and What's new are published', () => {
+test('only the homepage and the release notes page are published', () => {
   const published = publishedFiles();
   const pages = [...published].filter((f) => f.endsWith('.html'));
   assert.deepEqual(pages.sort(), ['index.html', 'whats-new.html']);
