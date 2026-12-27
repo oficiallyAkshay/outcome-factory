@@ -28,6 +28,9 @@ import { moveStreamLists } from '../src/unstick.mjs';
 import { createController, verdictFiles, freeBytes } from '../src/controller.mjs';
 import { tableGrowth, growthText } from '../src/db-growth.mjs';
 import { createApi } from '../src/api.mjs';
+import { pressCount } from '../src/page-press.mjs';
+import { plantedPress as plantedPagePress } from '../src/page-planted.mjs';
+import { driveBrowser } from '../src/page-planted-drive.mjs';
 import { createMeters } from '../src/meters.mjs';
 import { schedule, noLineStatus } from '../src/router.mjs';
 import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
@@ -271,10 +274,10 @@ async function jobsTrial(cfg, g, switchOn = true) {
 
 // The front process of the `reader` change: forked with the engine's socket, token and database; it answers with the port it holds.
 // Null when the change is off or no front process can run (the engine then binds the port itself).
-async function startFront({ on, db, token, web, port }) {
+async function startFront({ on, db, token, web, port, keepSocket = false }) {
   if (!on) return null;
   const socket = join(dirname(resolve(db)), 'engine.sock');
-  try { rmSync(socket, { force: true }); } catch {}
+  if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
     const child = fork(fileURLToPath(new URL('../src/front-main.mjs', import.meta.url)), [], { stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     const bound = await new Promise((ok, no) => {
@@ -509,7 +512,8 @@ const commands = {
     const token = process.env.OF_TOKEN || newToken(); // the API always has a token: OF_TOKEN, else one made at this boot and kept in the claim file
     const hookOpts = { prefix: b.cfg.adapters.agent?.branchPrefix, tracker: b.adapters.tracker, ...(b.adapters.heard && { onTold: t => b.adapters.heard.heard(t) }), ...b.hooks,
       names: () => Object.values(b.cfg.adapters?.repos ?? {}).map(r => r.github).filter(Boolean), keeps: repo => watched(b.db).has(`${repo} ci-finished`) };
-    const api = createApi(b.db, { token, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
+    const pages = { front: null, args: null }; // the page server is the front process when one holds the port (the press route starts it again when it is down)
+    const api = createApi(b.db, { token, pageServer: { start: async () => { if (!pages.front || (pages.front.child.exitCode === null && pages.front.child.signalCode === null)) return; const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; } }, windowTimes: join(dirname(resolve(b.cfg.db)), 'state', 'window-times.jsonl'), meters: b.cfg.meters, guard: b.cfg.guard, machine: b.machine, lanes: b.cfg.lanes, laneOrder: b.cfg.laneOrder, slots: b.cfg.machineSlots ?? b.cfg.slots, sideJobs: b.cfg.sideJobs, pools: b.cfg.pools, configFile: resolve(o.config), web: b.cfg.web, cors: b.cfg.cors, proxy: b.cfg.proxy, repos: b.repos ?? b.cfg.adapters.repos, agent: b.adapters.agent, rules: b.rules, githubFor: b.adapters.githubFor, reportCommands: b.cfg.adapters.reportCommands, jobs: Object.keys(b.cfg.runbooks), outcomeJob: b.cfg.adapters.tracker?.parentJob, paused: () => b.ctl.isPaused(),
       changes: (g => ({ on: () => g.active('changes'), fault: e => g.fault('changes', e), reading: r => g.reading('changes', r) }))(trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) })), // off until its trial passes
       onSettings: ({ paused }) => { b.cfg = { ...b.cfg, paused }; b.ctl.configure({ paused }); }, // the controller takes the pause even when a full reload then fails on an unrelated file
       hooks: hookOpts, limits: b.cfg.apiLimits,
@@ -520,6 +524,7 @@ const commands = {
     // The `reader` change (src/trial.mjs), off until its trial passes: a front process holds the port and passes on to the engine over a
     // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
     const front = await startFront({ on: trialGuard({ file: trialFile(b.cfg.db), root }).active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port });
+    pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port };
     if (front) { const closeApi = api.close.bind(api); api.close = cb => { front.child.kill(); return closeApi(cb); }; }
     const listening = cb => (front ? api.listen(front.socket, cb) : api.listen(port, '127.0.0.1', cb));
     listening(() => {
@@ -667,6 +672,8 @@ const commands = {
       gitCleanup: { hours: () => 1, first: 10 * 60_000, run: work.track('gitCleanup', cleanOne) },
       phone: { hours: () => 5 / 60, first: 45_000, run: work.track('phone', phoneOne) },
       required: { hours: () => 1, first: 30_000, run: work.track('required', requiredOne) },
+      // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
+      press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null }); return true; })) },
       // The planted chat press (src/chat-plant.mjs): off until chatPlant.url names the app.
       chatPlant: { hours: () => (b.cfg.chatPlant?.url ? 1 : 0), first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { await plantedPress(b.db, browserDrive(b.cfg.chatPlant)); return true; })) },
       clonometer: { hours: () => 1, first: 60_000, retry: 15 * 60_000, run: work.track('clonometer', clonometerJob) },
@@ -1004,7 +1011,16 @@ const commands = {
     if (sub === undefined) return listQuestions();
     if (sub === 'check') {
       // `questions check chat-opens`: one number and nothing else; --why adds one line for each missing case and each failed press. An unreadable store exits 1.
-      if (what !== 'chat-opens') return usageError('usage: questions check chat-opens [--why]');
+      if (what === 'presses') {
+        try {
+          const cfg = loadConfig(o.config);
+          if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
+          const db = open(cfg.db);
+          try { console.log(pressCount(db)); } finally { db.close(); }
+        } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
+        return;
+      }
+      if (what !== 'chat-opens') return usageError('usage: questions check chat-opens [--why] | questions check presses');
       let db;
       try {
         const cfg = loadConfig(o.config);
