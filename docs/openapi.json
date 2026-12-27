@@ -1050,6 +1050,11 @@
         "required": ["paused", "companions"],
         "properties": {
           "paused": { "type": "boolean" },
+          "cards": {
+            "type": "object",
+            "description": "Cards the app may show. npm is false until the npm setup card passes; it is read live.",
+            "properties": { "npm": { "type": "boolean" } }
+          },
           "companions": {
             "type": "object",
             "description": "The helper program chosen for each role; null when none is set.",
@@ -5620,7 +5625,7 @@
         }
       },
       "post": {
-        "summary": "Change some settings: { paused?, companions? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
+        "summary": "Change some settings: { paused?, companions?, cards? }. The file is checked against the config schema and written whole; the engine reloads it without a restart (companions reach job processes only; the controller's own agent keeps its boot preset until a restart).",
         "requestBody": {
           "content": {
             "application/json": {
@@ -5629,6 +5634,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "paused": { "type": "boolean" },
+                  "cards": { "type": "object" },
                   "companions": { "type": "object" }
                 }
               }
