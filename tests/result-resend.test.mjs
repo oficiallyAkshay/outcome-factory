@@ -213,3 +213,18 @@ test('a one-line refusal for a tool the brief did not allow is a blocked answer 
   assert.equal(isPassingFault(r.result), true);
   assert.throws(() => parseResult('Done. Everything is pushed.'), /no RESULT line/);
 });
+
+// A build (step build/make) ended on "agent gave no RESULT line" after 4 attempts: its final answer was one line of commentary on a
+// watcher that timed out, and the RESULT line it sent sat under a long run of later messages, past the 60 the earlier-message read took.
+test('a RESULT line under more than 60 later messages is read when the final answer is commentary with no line', async () => {
+  const stream = (final, ...before) => [{ type: 'system', subtype: 'init', session_id: 's1' },
+    ...before.map(t => ({ type: 'assistant', message: { content: [{ type: 'text', text: t }] } })),
+    { type: 'result', subtype: 'success', result: final, session_id: 's1', total_cost_usd: 0.01, usage: { input_tokens: 1, output_tokens: 1 } }].map(o => JSON.stringify(o)).join('\n') + '\n';
+  const notes = Array.from({ length: 80 }, (_, i) => `Read partial ${i}.`);
+  const commentary = 'The last stale watcher hit its time limit. It changes nothing: I had already read all partials and sent the RESULT line above.';
+  const calls = [];
+  const a = cliAgent({ run: async () => { calls.push(1); return stream(commentary, GOOD, ...notes, commentary); } });
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.result, '19 drafts are ready');
+  assert.equal(calls.length, 1, 'no resend');
+});
