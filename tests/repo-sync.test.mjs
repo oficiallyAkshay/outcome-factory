@@ -38,12 +38,21 @@ test('a stale clean checkout is fast-forwarded: the script appears', async () =>
   assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), true);
 });
 
-test('a dirty checkout is not touched and the reason names it', async () => {
+test('an untracked file or an edit the update does not touch no longer blocks the fast-forward', async () => {
   const w = world();
   writeFileSync(join(w.dir, 'a.txt'), 'edited');
-  const why = await syncCheckouts(cmd, { home: w.home });
-  assert.match(why, /tools checkout has uncommitted changes/);
-  assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), false);
+  writeFileSync(join(w.dir, 'stray.log'), 'x');
+  assert.equal(await syncCheckouts(cmd, { home: w.home }), null);
+  assert.equal(existsSync(join(w.dir, 'scripts', 'check.mjs')), true);
+});
+
+test('an edit the update would overwrite is left alone and the reason names it', async () => {
+  const w = world();
+  writeFileSync(join(w.remote, 'a.txt'), '2'); g(w.remote, 'add', '.'); g(w.remote, 'commit', '-qm', 'three');
+  writeFileSync(join(w.dir, 'a.txt'), 'edited');
+  const fault = {};
+  assert.match(await syncCheckouts(cmd, { home: w.home, fault }), /tools checkout could not be fast-forwarded/);
+  assert.equal(fault.code, 'checkout-dirty');
 });
 
 test('a checkout that cannot fast-forward gives a reason', async () => {
