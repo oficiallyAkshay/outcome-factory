@@ -410,6 +410,8 @@ export function builtins(adapters, rules = {}) {
       const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
       // A required check that never started, after the agent was told at this commit, is one only an outside poster can set (a status posted from another machine): another send-back changes nothing, so the run waits for its message.
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
+      // GitHub has not yet said whether a clean pull request merges (its mergeability is still computed): that is no work of the agent, so the run waits and reads again, for a bounded time.
+      if (s.on === 'green' && n !== null && s.p?.unknown && (!w || looked - w.began < LONG_MS)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + START_MS });
       if (s.on === 'green' && n !== null && sent && (s.p?.checks?.missing?.length || s.p?.refused === 'blocked')) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
         let mergeError = null;

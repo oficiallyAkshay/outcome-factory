@@ -367,3 +367,14 @@ test('jobs that were only cancelled wait for the rest of their run', async () =>
   assert.equal(w.calls.length, 1);
   assert.equal(w.run().state, 'waiting');
 });
+
+test('a clean pull request whose mergeability GitHub has not settled is read again later, and the agent is not sent back for it', async () => {
+  const w = world({ turns: [push({ checks: checks(), unknown: true }), merge] });
+  await w.go(); await w.go(MIN);
+  assert.equal(w.calls.length, 1, 'no send-back while GitHub still computes the merge');
+  assert.notEqual(w.run().state, 'failed');
+  w.prs[7].unknown = false;
+  await w.go(2 * MIN);
+  assert.equal(w.calls.length, 2, 'once settled, the usual landing goes on');
+  assert.equal(w.run().state, 'done');
+});
