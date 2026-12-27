@@ -268,7 +268,7 @@ export function reportsLines(db, { plan = PLAN } = {}) {
   const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
   if (!last) lines.push('no look has read PostHog yet');
   else {
-    if (last.count > 0 && !Array.isArray(last.groups)) lines.push('groups not listed: the stored look came from an engine that kept no list; the next look that reads PostHog lists them');
+    if (last.count > 0 && !(Array.isArray(last.groups) && last.groups.length)) lines.push('groups not listed: the stored look holds a count but no list of groups; the next look that reads PostHog lists them');
     for (const [name, s] of Object.entries(last.senders ?? {})) if (!s?.first) lines.push(`sender:${name} no report with a cause class or a place has arrived yet`);
     if (db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR) lines.push('look: the last look that read PostHog is older than 8 hours');
   }
