@@ -37,6 +37,14 @@ test('a ticket only this machine can run takes a local slot', () => {
   assert.equal(seat().needed(db.ticket('B1')), true);
 });
 
+test('a ticket that needs a Mac goes to the other Mac, and waits for it rather than take a slot here', () => {
+  const db = open(':memory:'), t = ticket(db, 'M1', { labels: ['needs:mac'] });
+  assert.equal(seats(db, { remote: kept, total })(t), 'remote');
+  fill(db);
+  assert.equal(seats(db, { remote: kept, total })(t), null);
+  assert.equal(seats(db, { remote: kept, total })(ticket(db, 'M2', { labels: ['needs:mac', 'needs:engine'] })), 'local');
+});
+
 test('a place with 0 slots can run nothing, and a Railway cell counts as a place that can', () => {
   const none = { ...kept, slots: 0 };
   const db = open(':memory:'), t = ticket(db, 'C1');

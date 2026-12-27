@@ -131,7 +131,8 @@ export const FOLLOW_MODEL = 'default';
 // packRun: how the pack filler is run (./pack.mjs); tests pass a fake.
 // address: the GitHub address (owner/name) of the repository its remote jobs work in, from the engine's own settings (src/engine.mjs).
 // needs: what every run of the repository needs of a place (adapters.repos.<name>.needs, src/needs.mjs).
-export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [] } = {}) {
+// placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
+export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
@@ -552,7 +553,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const canGo = (!!via || ((at === 'remote' || at.startsWith('burst:')) && mayTake(db, at === 'remote' ? OTHER : RAILWAY, ticket, far))) && !ownOnly && limitMs(step) <= far.timeoutMin * 60_000; // mayTake: the one question of src/may-host.mjs, the same as the start pass asks
       // The machine this send was meant for, and the facts of the try it opens (src/tries.mjs). A step that runs here after a lack of the other machine leaves a lacked try for that machine.
       const meant = at === 'remote' ? OTHER : at.startsWith('burst:') ? cellName(at.slice('burst:'.length)) : null;
-      const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: needsOf(db, ticket, far), hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
+      const tryFacts = () => { try { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null, needs: [...new Set([...repoNeeds, ...needsOf(db, ticket, far && { ...far, ...placeNeeds() })])], hash: inputsHash(db, ticket) }; } catch { return { run: runId, step: step.id ?? '', ticket: ticket?.id ?? null }; } };
       const lackedSend = (reach, why) => { if (db && runId && meant) lackedTry(db, { ...tryFacts(), machine: meant, reach, why }); };
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
