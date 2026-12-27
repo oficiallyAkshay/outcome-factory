@@ -1,0 +1,1 @@
+A window's short list of closed tickets now adds one live reading to `light-window` for each page the engine serves, and the engine answers a short request with the full list while `light-window` is off.
