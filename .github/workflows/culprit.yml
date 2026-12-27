@@ -6,7 +6,7 @@ name: culprit
 # Jobs: plan (the failed checks and the commits to look at), again (run the failed checks again on the failed commit), decide (did
 # any fail again), range and range-macos (the same checks on each commit between), culprit (the answer, as the broken-by annotation).
 on:
-  workflow_run: { workflows: [gate], types: [completed], branches: [main] }
+  workflow_run: { workflows: [gate], types: [completed], branches: [main] } # zizmor: ignore[dangerous-triggers] reads a finished gate run of main; no pull request code runs
 run-name: culprit of ${{ github.event.workflow_run.head_sha }}
 permissions:
   contents: read
@@ -27,8 +27,9 @@ jobs:
       green: ${{ steps.plan.outputs.green }}
       unrunnable: ${{ steps.plan.outputs.unrunnable }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
       - id: plan
         run: node scripts/culprit.mjs plan
@@ -47,11 +48,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with: { path: tool }
-      - uses: actions/checkout@v4
-        with: { ref: '${{ matrix.sha }}', path: sub }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: '${{ matrix.sha }}', path: sub, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
       - name: Run the failed tests again
         if: matrix.job == 'test'
@@ -67,7 +68,7 @@ jobs:
           SHA: '${{ matrix.sha }}'
           ENTRY: '${{ matrix.i }}'
           OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }} # the same secret the gate gives the leak scan
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: 'again-${{ matrix.i }}', path: out/ }
   decide:
     needs: [plan, again]
@@ -78,10 +79,11 @@ jobs:
       linux: ${{ steps.decide.outputs.linux }}
       mac: ${{ steps.decide.outputs.mac }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { pattern: 'again-*', path: results/again, merge-multiple: true }
       - id: decide
         run: node scripts/culprit.mjs decide results/again
@@ -96,11 +98,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
-        with: { path: tool }
-      - uses: actions/checkout@v4
-        with: { ref: '${{ matrix.sha }}', path: sub }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: '${{ matrix.sha }}', path: sub, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
       - name: Run the check on this commit
         if: matrix.job == 'test'
@@ -116,7 +118,7 @@ jobs:
           SHA: '${{ matrix.sha }}'
           ENTRY: '${{ matrix.i }}'
           OF_LEAK_WORDS: ${{ secrets.OF_LEAK_WORDS }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: 'range-linux-${{ matrix.i }}', path: out/ }
   # The macOS legs of the range: at most 2 at a time, so pull requests keep their runners.
   range-macos:
@@ -130,17 +132,17 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
-        with: { path: tool }
-      - uses: actions/checkout@v4
-        with: { ref: '${{ matrix.sha }}', path: sub }
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { path: tool, persist-credentials: false }
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: '${{ matrix.sha }}', path: sub, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: '${{ matrix.node }}' }
       - name: Run the check on this commit
         working-directory: sub
         run: node ../tool/scripts/culprit.mjs exec ../out/range-${{ matrix.i }}.json
         env: { CHECK: '${{ matrix.check }}', SHA: '${{ matrix.sha }}', ENTRY: '${{ matrix.i }}' }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with: { name: 'range-mac-${{ matrix.i }}', path: out/ }
   # The answer. It runs only when nothing before it failed (a failed checkout or setup gives no answer) and ends successfully.
   culprit:
@@ -149,10 +151,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with: { node-version: 22 }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with: { pattern: 'range-*', path: results/range, merge-multiple: true }
         continue-on-error: true # no range artifact when the failure did not repeat
       - run: node scripts/culprit.mjs answer results/again results/range

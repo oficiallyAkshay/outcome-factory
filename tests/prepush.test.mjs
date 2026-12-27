@@ -85,9 +85,10 @@ test('a module the push check imports that the real tree lacks fails the test lo
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test('the pack job of the gate runs Spillproof and no leak scan of its own', () => {
+test('the pack job of the gate has no leak scan of its own, and repo-checks runs Spillproof', () => {
   const gate = readFileSync(join(root, '.github/workflows/gate.yml'), 'utf8');
   const pack = gate.slice(gate.indexOf('\n  pack:'), gate.indexOf('\n  kind:'));
   assert.doesNotMatch(pack, /leak-scan/);
-  assert.match(pack, /oficiallyAkshay\/spillproof@[0-9a-f]{40}/);
+  const checks = readFileSync(join(root, '.github/workflows/repo-checks.yml'), 'utf8');
+  assert.match(checks, /oficiallyAkshay\/spillproof@[0-9a-f]{40}/);
 });

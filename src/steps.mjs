@@ -12,7 +12,7 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
 import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
@@ -30,6 +30,7 @@ import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, p
 import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
+import { handledSince } from './step-fails.mjs';
 import { isFaultFix, testAnswer, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -314,12 +315,12 @@ export function builtins(adapters, rules = {}) {
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n, away: db.triesOf(run).some(t => t.machine !== 'engine Mac') });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
-      const back = (state, failure) => {
-        const free = freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
+      const back = (state, failure, after = false) => {
+        const free = !after && freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
-        return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
+        return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
@@ -375,6 +376,14 @@ export function builtins(adapters, rules = {}) {
         const tests = (await Promise.resolve(own.failedTests?.(n)).catch(() => null) ?? []).filter(t => t?.name).slice(0, 20);
         if (forMain(tests)) return false;
         const log = String(await Promise.resolve(own.failedLog?.(n)).catch(() => null) ?? '');
+        // The fix ticket of this step closed and the check is still red, and no fix ticket is filed twice: the work goes back to its agent
+        // with the failing log, in rounds counted apart from the first ones, with a wait between them that doubles.
+        const sid = ctx.key?.slice(run.length + 1);
+        if (sid && handledSince(db, ticket.id, sid, 'fix').some(h => { const f = db.ticket(h.body?.fix); return !f || ended(f); })) {
+          const next = afterNext(db, ticket.id, run);
+          if (next && looked < next) { ctx.soon = next - looked; return false; }
+          throw back(s, { tests, log }, true);
+        }
         throw back(s, { tests, log });
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.

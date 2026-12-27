@@ -1,0 +1,7 @@
+# Two shellcheck notes on gate.yml that are meant: the test files list is split into words on purpose (a leg's list of test
+# files), and $c in the jq program is jq's own variable, not the shell's.
+paths:
+  .github/workflows/gate.yml:
+    ignore:
+      - 'shellcheck reported issue in this script: SC2086:info:.*'
+      - 'shellcheck reported issue in this script: SC2016:info:.*'

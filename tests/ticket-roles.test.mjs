@@ -27,11 +27,6 @@ test('the pull reads the role links, stores the roles and keeps them when a late
   assert.deepEqual(db.ticket('T-1').roles, []); // a read with no role link ends the record
 });
 
-test('GET /api/tickets and /api/tickets/:id return roles', async () => {
-  const { serve } = await import('./fixtures/serve.mjs').catch(() => ({}));
-  if (!serve) return assert.ok(true);
-});
-
 test('a database from before the roles column gets the column, and the first pull after it is a full pull that is not skipped as a repeat', async () => {
   const { mkdtempSync } = await import('node:fs'), { tmpdir } = await import('node:os'), { join } = await import('node:path'), { DatabaseSync } = await import('node:sqlite');
   const file = join(mkdtempSync(join(tmpdir(), 'roles-')), 'w.db');
