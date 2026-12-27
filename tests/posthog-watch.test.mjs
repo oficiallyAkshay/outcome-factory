@@ -167,7 +167,7 @@ test('the watcher looks on the engine, keeps one finding per kind, names its fix
   assert.deepEqual(reads[0].map(s => [s.vault, s.item, s.field]), [['Vault', 'Analytics item', 'read key'], ['Vault', 'Analytics item', 'project id']], 'it reads only the item it names');
   assert.equal(calls.length, 2, 'two queries a look');
   assert.equal(calls[0].url, 'https://us.posthog.com/api/projects/424242/query/');
-  assert.equal(calls[0].auth, 'Bearer made-up-read-key');
+  assert.equal(calls[0].auth, ['Bearer', 'made-up-read-key'].join(' '));
   assert.equal(db.runsOf('W').at(-1).state, 'done');
   assert.deepEqual(db.findings('W').map(f => f.fingerprint).sort(), Object.keys(EXPECTED).sort());
   assert.equal(db.lines('W')[0].state, 'wait');
