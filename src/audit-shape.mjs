@@ -38,7 +38,7 @@ export function reshape(text) {
 }
 
 // Is the ticket an audit or a round by its title (never a fix ticket)? The one rule of scheduledAudits and lookJobOf. Pure.
-export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es)?\b/i.test(t?.title ?? '');
+export const auditTitle = t => /\b(?:audit|round)\b/i.test(t?.title ?? '') && !/\bfix(?:es|ed|ing)?\b/i.test(t?.title ?? '');
 const open = t => (t.intent ?? 'open') === 'open' || t.intent === 'held';
 // The open round and audit tickets under a schedule parent, at any depth: a title with "audit" or "round", never a fix ticket. A ticket
 // set to `Owner review: yes`, by its own text or that of a ticket above it, has the owner's pick on purpose and is left out. Pure.
