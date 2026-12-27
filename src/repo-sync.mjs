@@ -24,7 +24,9 @@ export async function syncCheckouts(command, { home = homedir(), run = git, faul
     if (!existsSync(join(dir, '.git'))) continue;
     try {
       await run(dir, ['fetch', '--quiet', 'origin']);
-      await run(dir, ['merge', '--ff-only', '--quiet', '@{upstream}']);
+      // A detached head has no upstream: follow the remote's default branch instead.
+      const detached = (await run(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? '').toString().trim() === 'HEAD';
+      await run(dir, ['merge', '--ff-only', '--quiet', detached ? 'origin/HEAD' : '@{upstream}']);
     } catch (e) {
       // git refuses a fast-forward only when an uncommitted edit clashes with the update, or the history diverged.
       const dirty = /would be overwritten|local changes|untracked working tree/i.test(String(e.message ?? e));
