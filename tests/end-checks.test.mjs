@@ -29,7 +29,7 @@ function mk(over = {}) {
 test('the list holds each end check once, in its order', () => {
   assert.deepEqual(END_CHECKS.map(f => f.name), ['news', 'proof', 'notMerged', 'noChangeCommits', 'noPictureFiles', 'noRunFolderFiles', 'faultTest', 'liveDoing', 'seenRead', 'seenBuild', 'readFindings', 'cutFinding', 'noChange', 'heldList',
     'gateFailBack', 'gateAgree', 'gateOwner', 'requiredAsk', 'requiredEnd', 'gateNoFindings', 'noFindingsNote', 'undoneBack', 'undoneKeep',
-    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
+    'filePlan', 'filingOwed', 'capOut', 'noPickFindings', 'pickedOnce', 'auditWhole', 'auditRanked', 'questionShape', 'pickPictures', 'askPick', 'findingsBack', 'buildFindings']);
 });
 
 test('the walk: a send-back made runs the agent again, one already made goes on or fails, and fail and end stop the walk', async () => {
@@ -440,4 +440,30 @@ test('undoneKeep: an entry that names a filed ticket files nothing', async () =>
   await entry('undoneBack')(c);
   assert.deepEqual(c.undone.parts, []);
   assert.deepEqual(await entry('undoneKeep')(c), GO);
+});
+
+const WHOLE = { skill: 'skills/site-audit@pinned', parts: [{ part: 'live site', ran: 'loaded 12 pages' }, { part: 'printed pages', ran: 'printed 4' }] };
+const auditRun = out => { const m = mk({ out: { status: 'done', ...out } }); m.c.runbook = { id: 'audit', steps: [m.c.step] }; return m; };
+
+test('auditWhole: an audit result with a part not run and no machine reason is sent back', async () => {
+  const { c } = auditRun({ ...WHOLE, parts: [...WHOLE.parts, { part: 'native screens', notRun: true }] });
+  const a = await entry('auditWhole')(c);
+  assert.match(a.back.text, /part "native screens" was not run/);
+  assert.match((await entry('auditWhole')(auditRun({ skill: WHOLE.skill }).c)).back.text, /"parts"/);
+});
+
+test('auditWhole: an audit result that names no copy of its skill is sent back', async () => {
+  const a = await entry('auditWhole')(auditRun({ parts: WHOLE.parts }).c);
+  assert.match(a.back.text, /copy of the skill/);
+});
+
+test('auditWhole: a part only another machine can run goes back to end blocked with the need', async () => {
+  const a = await entry('auditWhole')(auditRun({ ...WHOLE, parts: [{ part: 'native screens', notRun: true, lacks: 'desktop-app' }] }).c);
+  assert.match(a.back.text, /native screens/);
+  assert.match(a.back.text, /blocked/);
+});
+
+test('auditWhole: a full result ends the audit, and a build ticket is left alone', async () => {
+  assert.deepEqual(await entry('auditWhole')(auditRun(WHOLE).c), GO);
+  assert.deepEqual(await entry('auditWhole')(mk({ out: { status: 'done' } }).c), GO);
 });
