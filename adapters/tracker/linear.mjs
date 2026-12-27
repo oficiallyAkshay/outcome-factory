@@ -4,6 +4,7 @@
 import { tickLine } from '../../src/stage.mjs';
 import { rolesOf, withAsked, roleLink } from '../../src/roles.mjs';
 import { FIELDS, issuesQuery, LINKS, closedAmong } from './linear-queries.mjs';
+import { registerWebhooks } from './linear-webhook.mjs';
 import { stableId as idOf, statusMap, statusKey, ticketRules, ticketParts, fileLabels, filed, keyedClient, writeOnce, writeOrUpdate, outcomeScope, pullChanged, wholeEvery,
   pushStages, recentStates, isBacklog, fitsOf, statusView, unpark, putFile } from './core.mjs';
 
@@ -157,10 +158,7 @@ export function linear({
         return null; // a comment, or anything else: never read
       },
     },
-    async webhook(url, secret) {
-      for (const key of teams)
-        await gql(`mutation($input:WebhookCreateInput!){webhookCreate(input:$input){success}}`, { input: { url, secret, teamId: await teamIdOf(key), resourceTypes: ['Issue'] } });
-    },
+    webhook: (url, secret) => registerWebhooks({ gql, teams, teamIdOf, url, secret }),
     async create({ title, body, parent, teamFrom = null, blockers = [], job = null, kind = 'work', key, repo = null, stream = null, roles = [], priority = 0 }) {
       const team = teamOfId(parent ?? teamFrom), teamId = await teamIdOf(team);
       // repo: the repository the ticket belongs to, as the `repo:` label toTicket reads back (a gate has none); stream: its work stream.
