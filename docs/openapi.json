@@ -1528,6 +1528,18 @@
                   "key": {
                     "type": "string",
                     "description": "Optional key; the same key twice adds one event."
+                  },
+                  "spot": {
+                    "type": "object",
+                    "description": "A spot on a picture of the open question: the picture's hash and a box as parts of its width and height. The engine cuts that part out, keeps it on the ticket and gives the build the note, the cut and the name of the change. 400 for a spot outside the picture, on a picture that is not in the question, or with no open question. The note answers nothing.",
+                    "required": ["picture", "x", "y", "w", "h"],
+                    "properties": {
+                      "picture": { "type": "string" },
+                      "x": { "type": "number", "minimum": 0, "maximum": 1 },
+                      "y": { "type": "number", "minimum": 0, "maximum": 1 },
+                      "w": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                      "h": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+                    }
                   }
                 }
               }
