@@ -229,7 +229,9 @@ const shown = (s, failure) => {
       ? `Pull request ${n} is open and no check of it failed, but a rule of the repository blocks the merge. Read why (gh pr view ${n} --json reviewDecision,mergeStateStatus and the pull request page), clear that cause, push if you changed the branch, and go on from step 3. Merging again with no change does nothing.`
       : s.p?.behind
       ? `Pull request ${n} is open and no check of it failed, but its branch is behind main, so GitHub refuses the merge: ${MERGE_TEXT}, push, and go on from step 3. Merging again with no new commit changes nothing.`
-      : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
+      : checks.missing?.length
+      ? `Pull request ${n} is open and no check of it failed, but these required checks never started: ${checks.missing.join(', ')}. Merging again changes nothing. Close the pull request and open it again (gh pr close ${n}, then gh pr reopen ${n}) so GitHub starts them, then end your turn as step 3 says.`
+      : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`,
       checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
     case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work. Do not reopen it and do not wait for it: push the branch ${s.branch} if it holds commits the remote lacks, open a new pull request for it with gh pr create (never reopen the closed one), and go on from step 3.`] };
     case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,
