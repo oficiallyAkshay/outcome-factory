@@ -40,6 +40,7 @@ import { watchRequired, offRepos, offLine } from '../src/main-red.mjs';
 import { shipped as shippedCount, REPO as RELEASE_REPO } from '../src/releases-check.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { chatOpens } from '../src/chat-presses.mjs';
+import { CHAT_CHECKS, CHAT_CHECK_MISSING } from '../src/chat-checks.mjs';
 import { chatReplies } from '../src/chat-replies.mjs';
 import { plantedPress, browserDrive, plantUrl, plantHours } from '../src/chat-plant.mjs';
 import { pageOpens, loadKept, plantPages } from '../src/page-loads.mjs';
@@ -316,6 +317,7 @@ const FORMS = {
   restart: ['restart <id>'],
   report: ['report <id>', 'report missing|backfill [--since d] [--team T]'],
   questions: ['questions [--json]', 'questions count --duplicates|--retry [--terms]|--unneeded [--hours n]', 'questions check chat-opens [--why]', 'questions check chat-replies [--why] [--log <file>]', 'questions check pages [--why]', 'questions check presses'],
+  chats: ['chats check opens|answers|cases|runs [--why]'],
   alarms: ['alarms check unacted|retries|messages'],
   releases: ['releases check --shipped|--culprits [--repo <owner/name>]'],
   slots: ['slots set <total|other-mac|railway> <n>', 'slots check --counts|--sheets|--unnamed|--old-marks|--mac-starts|--unexplained', 'slots why', 'slots holds [--json] [--release <text>]'],
@@ -689,7 +691,7 @@ const commands = {
       // The planted press of Open page: one card, one place by turns each hour; once a day the page server is stopped first (src/page-planted.mjs).
       press: { hours: () => 1, first: 5 * 60_000, run: work.track('press', serial(e => console.error(`planted press: ${e.message}`))(async () => { const f = pages.front; await plantedPagePress(b.db, { drive: a => driveBrowser(a, { appUrl: `http://127.0.0.1:${f?.port ?? port}`, token }), stopServer: f ? async () => { f.child.kill(); await sleep(300); } : null }); return true; })) },
       // The planted chat press (src/chat-plant.mjs): each hour, on chatPlant.url or else the engine's own page server.
-      chatPlant: { hours: plantHours, first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { await plantedPress(b.db, browserDrive({ ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); return true; })) },
+      chatPlant: { hours: plantHours, first: 90_000, run: work.track('chatPlant', serial(e => console.error(`planted chat press: ${e.message}`))(async () => { const r = await plantedPress(b.db, browserDrive({ ...b.cfg.chatPlant, url: plantUrl(b.cfg) })); if (r.error) console.error(`planted chat press failed: ${r.error}`); return true; })) },
       // Each kept page with no record is loaded in a real headless Chrome and gets one (src/page-loads.mjs): at engine start, then each minute.
       pageLoads: { hours: () => 1 / 60, first: 20_000, run: work.track('pageLoads', serial(e => console.error(`page loads: ${e.message}`))(async () => {
         const chrome = findChrome(); if (!chrome) throw new Error('no Chrome found: set CHROME');
@@ -1014,6 +1016,12 @@ const commands = {
   // Every proof of every open outcome, checked read only: one line per fault, the fault count last (src/proof-check.mjs).
   // `proof scenarios`: every proof case on a scratch engine (src/proof-scenarios.mjs), one line each, then yes or no (exit 1 on no).
   // One number of an alarm check (docs/reference/alarms.md). Read only.
+  // `chats check opens|answers|cases|runs [--why]`: until its own ticket fills each in, it prints no number, says what is missing and exits 1 (docs/reference/chats.md).
+  async chats([sub, what]) {
+    if (sub !== 'check' || !CHAT_CHECKS.includes(what)) return usageError(`usage: chats check ${CHAT_CHECKS.join('|')} [--why]`);
+    console.error(`chats check ${what}: not built yet: ${CHAT_CHECK_MISSING[what]}`);
+    process.exitCode = 1;
+  },
   async alarms([sub, what]) {
     if (sub !== 'check' || !['unacted', 'retries', 'messages'].includes(what)) return usageError('usage: alarms check unacted|retries|messages');
     let n;

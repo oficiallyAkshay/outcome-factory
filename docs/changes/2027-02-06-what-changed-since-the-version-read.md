@@ -1,0 +1,1 @@
+A question with a plan or report now says what changed in each file since the last version the owner read, as parts under their headings (added, changed or moved), or gives the whole file when none was read or more than half changed; an answer by the owner, or a close of the card after he opened its text, marks a version as read, and a build or the chat never does.

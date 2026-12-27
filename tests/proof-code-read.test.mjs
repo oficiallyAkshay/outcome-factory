@@ -225,6 +225,15 @@ test('the usage line of a release that knew only the wait form is option-unrelea
   assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
 });
 
+test('the usage line of a release before questions check chat-replies is option-unreleased', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: usage: questions check chat-opens|pages [--why] | questions check presses'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'outcome-factory questions check chat-replies' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.code, 'option-unreleased');
+  const { causeOf } = await import('../src/proof-unread.mjs');
+  assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
+});
+
 test('a command that gives tar the GNU option --wildcards still reads its source', async () => {
   const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync, writeFileSync } = await import('node:fs');
