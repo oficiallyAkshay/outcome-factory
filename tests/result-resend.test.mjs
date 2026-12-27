@@ -193,3 +193,13 @@ test('a shape fault of an earlier answer is the failure when the resends come ba
   const { a } = agent([BAD, '']);
   await assert.rejects(a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} }), e => e.shape === true && /expected string, got object/.test(e.message));
 });
+
+// A constructed replay of the stopped audit build: the answer ends with the findings object and no status, and no resend helps.
+test('an answer that ends with a bare findings object and no status is a done result, with no resend', async () => {
+  const bare = '```json\n{"findings":[{"key":"slow-step","title":"A slow step","problem":"It takes long.","evidence":"12 s"}]}\n```';
+  const { a, calls } = agent([bare]);
+  const r = await a.run({ step: { id: 'make' }, ticket: { id: 'T-1', title: 't' }, outputs: {} });
+  assert.equal(r.status, 'done');
+  assert.equal(r.findings.length, 1);
+  assert.equal(calls.length, 1, 'no resend');
+});
