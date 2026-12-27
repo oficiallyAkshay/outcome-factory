@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { looksLikeCredential } from '../src/credential-shapes.mjs';
 import { connectKeys } from './receiver/keys.mjs';
 import { exec, stateFolder, writeState, REMOTE_MAX_TIMEOUT_MINUTES } from './receiver/lib.mjs';
 import { ensureTools, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
@@ -21,13 +22,12 @@ export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
 const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps'];
-const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
 export function checkSettings(config) {
 	const unknown = Object.keys(config).filter(k => !SETTINGS.includes(k));
 	if (unknown.length) throw new Error(`unknown setting ${unknown.join(', ')}: the file holds no secret, only ${SETTINGS.join(', ')}`);
-	if (SECRET_SHAPE.test(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
+	if (looksLikeCredential(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
 	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
 	out.repos ??= {};
 	if (out.callSlots === null) delete out.callSlots;
