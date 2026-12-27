@@ -135,16 +135,17 @@ export async function runTests(files) {
   // The shared files in several processes at once. The files wait far more than they compute (a poll, a timer, a child), so one process
   // used one core of a runner while the others sat idle: on macOS the whole suite took 17 minutes in one process. The files go in chunks
   // that a few processes take in turn; a process loads its chunk's files one after another, as the one process did.
-  // Each process has its own run temp root: a run's folder is named by its run id alone (adapters/agent/run-tmp.mjs), many tests use one id, and
-  // an engine start sweeps the folders it does not know, so with one root a test removed the folder of a run in the process beside it.
+  // Each process has its own temp folder, with its own root for run folders: some names in it are fixed (a run's folder is named by its run id,
+  // the stop self-test's by nothing), so with one folder a test removed the files of a test in the process beside it (2026-12-27).
   const sharedRun = async (list, procs) => {
     if (procs <= 1 || list.length < 2) return node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(list) });
     const chunks = chunksOf(list, procs * CHUNKS_PER_PROCESS);
     let next = 0, code = 0;
     await Promise.all(Array.from({ length: Math.min(procs, chunks.length) }, async () => {
       while (next < chunks.length) {
-        const root = join(temp, `runs${next}`), mine = chunks[next++];
-        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine), OF_RUN_TMP_ROOT: root }, true)) || code;
+        const own = join(temp, String(next)), mine = chunks[next++]; // a short name: a socket path holds at most 104 characters on macOS
+        mkdirSync(own);
+        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine), TMPDIR: own, TMP: own, TEMP: own, OF_RUN_TMP_ROOT: join(own, 'runs') }, true)) || code;
       }
     }));
     return code;

@@ -69,7 +69,8 @@ jobs:
       # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
         env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
-  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner.
+  # A pull request's macOS shards start only after every Linux leg passed: one that fails on Linux takes no macOS shard. Its one short leg of
+  # changed test files is in the test job, beside Linux (scripts/gate-legs.mjs, stages).
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
