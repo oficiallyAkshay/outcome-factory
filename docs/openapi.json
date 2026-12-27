@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Outcome Factory API",
-    "version": "0.16.0",
+    "version": "0.17.0",
     "description": "Read the work database, follow changes live, and send events. See docs/api.md."
   },
   "servers": [
@@ -2608,6 +2608,28 @@
         "responses": {
           "200": { "description": "The page: title, entry file, file count, bytes and the url. The url holds no secret; it answers only a request from the engine machine, with byte ranges for videos.", "content": { "application/json": { "schema": { "type": "object", "properties": { "title": { "type": "string" }, "entry": { "type": "string" }, "files": { "type": "integer" }, "bytes": { "type": "integer" }, "url": { "type": "string" } } } } } },
           "404": { "description": "The question has no page.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/questions/{ticket}/{round}/press": {
+      "post": {
+        "summary": "A press of Open page, before the app opens the browser. Writes the start record, checks that the page answers at its own host name (a real request), starts the page server when it is not listening (waits up to 10 seconds) and answers ok with the address, or not ok with one plain reason: the page was removed, the page server did not start, or the engine is stopping.",
+        "parameters": [{ "name": "ticket", "in": "path", "required": true, "schema": { "type": "string" } }, { "name": "round", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "content": { "application/json": { "schema": { "type": "object", "properties": { "place": { "type": "string", "enum": ["needs", "graph", "sheet"], "description": "Where the press was made: the Needs page, the graph or the answer sheet." }, "planted": { "type": "boolean", "description": "True for the engine's own hourly test press." } } } } } },
+        "responses": {
+          "200": { "description": "The check. press is the number the end call names.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "press"], "properties": { "ok": { "type": "boolean" }, "url": { "type": "string" }, "reason": { "type": "string" }, "press": { "type": "integer" } } } } } }
+        }
+      }
+    },
+    "/api/presses/{id}/end": {
+      "post": {
+        "summary": "The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed. A loaded end with another title or address counts as failed.",
+        "parameters": [{ "name": "id", "in": "path", "required": true, "schema": { "type": "integer" } }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["result"], "properties": { "result": { "type": "string", "enum": ["loaded", "reason", "failed"] }, "title": { "type": "string" }, "url": { "type": "string" } } } } } },
+        "responses": {
+          "200": { "description": "The end record.", "content": { "application/json": { "schema": { "type": "object", "properties": { "press": { "type": "integer" }, "result": { "type": "string" } } } } } },
+          "400": { "description": "result is not one of the three.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No such press.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

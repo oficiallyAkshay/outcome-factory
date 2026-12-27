@@ -1,5 +1,6 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
 import { watchingLabel } from './fault-watch.mjs';
+import { startPress, endPress } from './page-press.mjs';
 import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
@@ -83,7 +84,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.16.0';
+const API_VERSION = '0.17.0';
 
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
@@ -277,7 +278,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -966,6 +967,19 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port, pageName(db, params.ticket, q.page)) });
     } },
+    // A press of Open page: the app calls it before it opens the browser. It writes the start record, checks the page with a real request for
+    // its own host name (starting the page server when it is not listening, up to 10 seconds) and answers { ok, url } or { ok: false, reason }.
+    { method: 'POST', path: '/api/questions/:ticket/:round/press', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
+      json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing }));
+    } },
+    // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
+    { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
+      const b = await body(req), p = endPress(db, Number(params.id), { result: b.result, title: b.title, url: b.url });
+      if (!p) throw httpError(404, 'no such press');
+      json(res, 200, { press: p.n, result: p.result });
+    } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
     { method: 'POST', path: '/api/questions/:ticket/:round/preview', handler: async ({ params, res }) => { const { round, commit } = previewOf(params); json(res, 200, await previews.start(params.ticket, round, commit)); } },
@@ -1544,6 +1558,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     res.writeHead(200, { ...head, 'content-length': size });
     res.end(req.method === 'HEAD' ? undefined : data);
   }
+  let closing = false; // the engine is stopping: a press then answers with that reason
   namePages(db); // a page kept before names existed gets its readable address now
   const server = createServer(async (req, res) => {
     let p = '';
@@ -1626,6 +1641,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { watcher.close(); previews.stopAll(); return close(cb); };
+  server.close = cb => { closing = true; watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }
