@@ -244,6 +244,7 @@ test('the repair ticket holds the answers the owner already gave about a reposit
   assert.match(t.body, /S-1 round 1: "May I make the scanner repository again\?" He answered: "Yes, make it and pin that"/);
   assert.match(t.body, /T-41 round 1/, 'an answer on the ticket of a merge counts');
   assert.match(t.body, /Never ask what one of them settles/);
+  assert.match(t.body, /was for that ticket alone/, 'an earlier yes is no standing permission');
   assert.doesNotMatch(t.body, /Which colour/);
   assert.deepEqual(ruledOn(db, { slug: 'o/r', log: 'o/scanner', now: Date.now() + 4 * DAY }), [], 'an old answer is left out');
 });

@@ -267,7 +267,7 @@ async function fileRepairText(ctx, s, info) {
     info.log ? `The last lines of the log:\n${String(info.log).slice(-LOG_CHARS)}` : '',
     `Last commit that passed: ${pass ?? 'not found in the last 20 commits'}`,
     `Merges since then:\n${lines.length ? lines.join('\n') : '- none found'}`,
-    ruled.length ? `The owner already answered:\n${ruled.map(r => `- ${r.ticket} round ${r.round}: "${r.asked}" He answered: "${r.said}"`).join('\n')}\nRead what those tickets did, and carry on from these answers. Never ask what one of them settles.` : ''].filter(Boolean).join('\n\n');
+    ruled.length ? `The owner already answered:\n${ruled.map(r => `- ${r.ticket} round ${r.round}: "${r.asked}" He answered: "${r.said}"`).join('\n')}\nRead what those tickets did, and carry on from these answers. Never ask what one of them settles. A yes to one action (a push, a delete, a rewrite) was for that ticket alone: it does not let you do it again.` : ''].filter(Boolean).join('\n\n');
   const open = openRepair(db, s, ctx.repoKey);
   if (open) { await tracker?.comment?.(open, `Main failed again.\n\n${text}`, `mainred:${open}:${info.sha}`); return; }
   if (!tracker?.create) return;
