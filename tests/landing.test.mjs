@@ -385,3 +385,12 @@ test('a pull request closed without merging sends the agent back to open a new o
   assert.match(e.sendBack, /never reopen|do not reopen/i);
   assert.equal(e.faultCause, 'landing-unfinished');
 });
+
+test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  const last = w.calls.at(-1), told = [].concat(last.instructions, last.landing ?? []).join('\n');
+  assert.match(told, /GitHub refused: Pull request is not mergeable: a review thread is unresolved/);
+});
