@@ -1,0 +1,1 @@
+Every key family of the engine's intake table is now declared once in the database module, with its owner file and value shape. The engine refuses at start if two families cover one name, and a serving engine throws on a write under an undeclared name.
