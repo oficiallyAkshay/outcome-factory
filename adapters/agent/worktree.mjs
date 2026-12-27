@@ -3,7 +3,7 @@
 // work while its pull request is open.
 import { write } from '../../src/github-write.mjs';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { saveWork, dropKept, MIN_GONE } from './save-work.mjs';
+import { saveWork, dropKept, dropEndedKept, MIN_GONE } from './save-work.mjs';
 import { homedir } from 'node:os';
 import { createHash } from 'node:crypto';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -249,6 +249,7 @@ export function worktrees({ repo, dir, base, remote = 'origin', prefix = 'of/', 
     // The run's uncommitted edits become one commit on its branch (a run that moves to another machine takes only commits).
     async save(id, ticket) { const path = join(root, name(id)); return existsSync(path) ? commitWip(path, id, ticket) : null; },
     dropKept(ticket) { dropKept(join(dirname(root), 'kept', name(ticket))); },
+    dropEndedKept: over => dropEndedKept(join(dirname(root), 'kept'), over),
     // What the last open of a run did, for the handover of its prompt (./resume.mjs): { head, brought, conflicts, parted, reachedMain, rewritten }.
     resumed: id => infos.get(name(id)) ?? null,
     ancestor: async (id, a, z) => ok(run('git', ['-C', join(root, name(id)), 'merge-base', '--is-ancestor', a, z])),
