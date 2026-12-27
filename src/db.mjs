@@ -1258,6 +1258,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.tx(() => {
         const both = !!api.ticket(to);
         if (both) {
+          // Two open runs cannot share a ticket: the old copy's one ends through the run door, while its ticket row still stands.
+          if (st(`SELECT 1 FROM runs WHERE ticket=? AND state IN (${OPEN})`).get(to))
+            for (const r of st(`SELECT id, state FROM runs WHERE ticket=? AND state IN (${OPEN})`).all(from)) api.moveRun(r.id, [r.state], 'cancelled', { reason: 'renumbered', by: 'renumbered' });
           const old = api.ticket(from);
           st('UPDATE tickets SET line=coalesce(line,?), tie=coalesce(tie,?), lane=coalesce(lane,?), created=coalesce(?,created) WHERE id=?').run(old.line == null ? null : lineStore(old.line), old.tie ?? null, old.lane ?? null, old.created ?? null, to);
           st('DELETE FROM tickets WHERE id=?').run(from);
@@ -1265,9 +1268,6 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           for (const t of ['lines', 'reports', 'watch_findings']) if (st(`SELECT 1 FROM ${t} WHERE outcome=?`).get(from)) st(`DELETE FROM ${t} WHERE outcome=?`).run(to);
           st('DELETE FROM question_views WHERE ticket=? AND round IN (SELECT round FROM question_views WHERE ticket=?)').run(to, from);
           st('DELETE FROM outcomes WHERE id=? AND EXISTS (SELECT 1 FROM outcomes WHERE id=?)').run(to, from);
-          // Two open runs cannot share a ticket: the old copy's one ends.
-          if (st(`SELECT 1 FROM runs WHERE ticket=? AND state IN (${OPEN})`).get(to))
-            st(`UPDATE runs SET state='cancelled', ended=?, claim_until=NULL, end_reason='renumbered', withdrawn_by='renumbered' WHERE ticket=? AND state IN (${OPEN})`).run(now(), from);
         } else st('UPDATE tickets SET id=? WHERE id=?').run(to, from);
         for (const [t, c] of [['tickets', 'parent'], ['tickets', 'outcome'], ['runs', 'ticket'], ['alarms', 'ticket'], ['question_views', 'ticket'],
           ['outcomes', 'id'], ['lines', 'outcome'], ['reports', 'outcome'], ['watch_findings', 'outcome']]) st(`UPDATE ${t} SET ${c}=? WHERE ${c}=?`).run(to, from);
@@ -1909,6 +1909,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     startRun({ id, ticket, job, lane, ttl = DEFAULT_POLICY.claimTtl, owner, runbook, allowed }) {
       if (runbook) files.stage(JSON.stringify(runbook), 'application/json');
       return api.tx(() => {
+        // The ticket must exist and be open: every caller used to check this its own way.
+        const t = st('SELECT intent FROM tickets WHERE id=?').get(ticket);
+        if (!t || t.intent === 'closed' || t.intent === 'cancelled') return false;
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
           .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash, allowed ?? null);
