@@ -1,7 +1,7 @@
 // Where a new run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs): the other
-// machine, a burst cell, this one, or nowhere yet. A ticket goes to the other machine while it has a free remote slot and may take the
-// ticket's repository (adapters/agent/remote.mjs reachOf), and so does a run with no repository when the settings name a home repository;
-// when those slots are full it takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
+// machine, a burst cell, this one, or nowhere yet. A ticket takes a free burst cell first (a Railway instance, adapters/agent/railway.mjs)
+// when a cell may take it; else it goes to the other machine while that has a free remote slot and may take the ticket's repository
+// (adapters/agent/remote.mjs reachOf), and so does a run with no repository when the settings name a home repository; every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 // A run goes only to a place that has what its ticket needs (src/needs.mjs mayRun).
 import { OPEN_RUN } from './stage.mjs';
@@ -166,7 +166,8 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const needed = (ticket, longestMs = longestOf(ticket)) => needsHere(db, ticket, remote, longestMs);
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
     if (SIDE_JOBS.has(ticket?.job)) return hereOk(ticket) ? 'local' : null; // it runs here beside the slots and uses none
-    const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && roomIn('local') && hereOk(ticket) && needed(ticket, longestMs) ? 'local' : null;
+    // Railway first: a Mac slot stays free for a ticket that needs a Mac.
+    const where = free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : !full && roomIn('local') && hereOk(ticket) && needed(ticket, longestMs) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
     return where;
   };

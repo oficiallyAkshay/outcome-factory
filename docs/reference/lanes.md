@@ -52,7 +52,7 @@ A job says what it needs, a place says what it has, and there is one rule: a run
 There are three places: this machine (`here`), the other machine (`other`) and the Railway cells (`cells`). What each has by name is data in the engine (`src/places.json`). The settings give no list, and one that is still there is not read:
 
 ```json
-{ "here": ["signed-in-browser", "board-data", "engine", "mac", "desktop-app", "long-run"], "other": [], "cells": [] }
+{ "here": ["signed-in-browser", "board-data", "engine", "mac", "desktop-app", "long-run"], "other": ["mac"], "cells": [] }
 ```
 
 `engine` is the live engine, `desktop-app` an app to build or open, and `long-run` more time than a job on another machine gets.
@@ -81,7 +81,7 @@ Each answer adds a name that its machine lacks, so a ticket never goes back to a
 
 With the block, the burst is open from the engine's first tick until `endsAt` (an ISO time, default Jan 3 2027, 7 PM Eastern): a burst row with `cells` asked (default 4, at most `maxCells`, default 4: the cell provider runs at most 4) and the state `starting`, and the kept event `burst-opened`. No count of runs opens it, and a time with no cell does not close it. When the provider starts its first cell, the state is `open`. The burst closes at `endsAt`, and none opens after it. `outcome-factory burst stop` and the cost cap close it too; it then stays stopped, over a restart too, until `outcome-factory burst start` ([burst](burst.md)). `idleMinutes` (default 20) and `maxDollarsPerHour` (default 5) go to the provider in the event. A bad value stops the start and names its field; a past `endsAt` is refused. `outcome-factory status` and `GET /api/cells` show the burst; `status --json` also gives `burst.stopped` (why it is stopped, or `null`), and `burst.cellDone`, the runs that ended done on a burst cell. Without the block nothing changes.
 
-With `burst.railway`, the burst's cells are Railway instances, a third place beside the remote and local cells:
+With `burst.railway`, the burst's cells are Railway instances, a third place beside the remote and local cells. A ticket a cell can host takes a free cell first, then a slot of the other machine, so the slots of the Macs stay free for the tickets that need a Mac:
 
 ```json
 "agent": { "secretVaults": ["Builds"], "burst": { "dollarsPerCellHour": 0.11, "railway": { "project": "<project id>", "environment": "<environment id>", "service": "<service id>", "token": { "vault": "Builds", "item": "Railway", "field": "token" } } } }
