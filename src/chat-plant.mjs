@@ -10,6 +10,8 @@ export const HOLD_MS = 5000;
 // The app the browser opens: chatPlant.url when set, else the engine's own page server (the same address the planted page press uses).
 // Without the default the hourly job was never queued, since no engine config named a url.
 export const plantUrl = cfg => cfg.chatPlant?.url || `http://127.0.0.1:${cfg.port}`;
+// The job runs every hour with no config key; it is never off.
+export const plantHours = () => 1;
 const COUNT = 'chat-plant:runs';
 
 // Run number n -> where it runs and whether it holds the messages back: places alternate, and the held run alternates between them.
@@ -24,9 +26,9 @@ export async function plantedPress(db, drive, now = () => db.now()) {
   const { place, held } = turnOf(n);
   let id = null, ended = false;
   const start = () => { id = pressStart(db, { ticket: PLANTED_OPEN, place, held }, now()).id; };
-  const end = outcome => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome }, now()); } };
+  const end = (outcome, reason) => { if (id && !ended) { ended = true; pressEnd(db, id, { outcome, reason }, now()); } };
   try { await drive({ place, held, holdMs: HOLD_MS, closed: PLANTED_CLOSED, open: PLANTED_OPEN, start, end }); }
-  catch (e) { if (!id) start(); end('failed'); return { id, place, held, error: String(e?.message ?? e).split('\n')[0] }; }
+  catch (e) { if (!id) start(); const error = String(e?.message ?? e).split('\n')[0]; end('failed', error); return { id, place, held, error }; }
   if (!id) start();
   end('failed');
   return { id, place, held };
