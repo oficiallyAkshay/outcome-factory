@@ -252,12 +252,20 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	// The step lines the hook has written since the last read, masked and cut.
 	function readSteps(job) {
 		hideLent(job);
-		let lines;
-		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
-		const fresh = lines.slice(job.stepsRead);
-		if (!fresh.length) return;
-		job.stepsRead = lines.length;
-		for (const line of fresh) {
+		if (job.steps.length >= STEPS_MAX) return;
+		let text = '';
+		try {
+			const fd = fs.openSync(job.stepFile, 'r');
+			try {
+				const buf = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - job.stepsRead));
+				if (buf.length) text = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, job.stepsRead)).toString('latin1');
+			} finally { fs.closeSync(fd); }
+		} catch { return; }
+		const end = text.lastIndexOf('\n') + 1;
+		if (!end) return;
+		const raw = Buffer.from(text.slice(0, end), 'latin1');
+		job.stepsRead += raw.length;
+		for (const line of raw.toString('utf8').split('\n').slice(0, -1)) {
 			try { addStep(job, JSON.parse(line)); } catch { /* a torn line */ }
 		}
 		wake(job);
