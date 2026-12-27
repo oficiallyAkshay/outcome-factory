@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { actOnAlarms, unactedCount, survey, GRACE, STAND } from '../src/alarm-fix.mjs';
-import { FIXES } from '../src/fixes.mjs';
+import { FIXES, FIX_TITLE } from '../src/fixes.mjs';
 import { fault, healed } from '../src/engine-alarm.mjs';
 
 const HOUR = 3600_000;
@@ -321,4 +321,21 @@ test('an open redesign ticket counts as an open fix ticket for unactedCount and 
   assert.equal(unactedCount(b.db, { bootAt: 0 }), base + 1, 'a redesign and a fix for one cause are two open tickets for it');
   b.db.alarm({ key: 'x:1', ticket: 'W', text: 'x', cause: 'stuck:merge' });
   assert.ok(messagesCount(b.db) >= 2, 'both forms count in the owner-alert count');
+});
+
+test('titles shaped as the engine files them, with a bracketed line key, still match and give the cause', () => {
+  assert.equal(FIX_TITLE.exec('Fix the recurring alarm engine:stuck [agents-get-current]')?.[1], 'engine:stuck');
+  assert.equal(FIX_TITLE.exec('Redesign at the cause of the recurring alarm saved [a-line]')?.[1], 'saved');
+  assert.equal(FIX_TITLE.exec('Fix the recurring alarm stuck:merge')?.[1], 'stuck:merge');
+});
+
+test('two closed fix tickets that carry a line key give the redesign title', async () => {
+  const b = board();
+  const old = (id, title) => b.db.upsertTicket({ id, source: 'local', title, parent: 'P', job: 'build', intent: 'closed', repo: 'engine' });
+  old('K1', 'Fix the recurring alarm stuck:merge [a-line]'); old('K2', 'Fix the recurring alarm stuck:merge [a-line]');
+  b.db.kv('alarmcause:stuck:merge', JSON.stringify({ ticket: 'K2', at: 1, done: 1, prior: 'K1' }));
+  b.boot = b.at() + 10; b.tick(100);
+  for (let i = 0; i < 3; i++) raise(b);
+  const [id] = await b.run();
+  assert.match(b.db.ticket(id).title, /^Redesign at the cause of the recurring alarm stuck:merge$/);
 });
