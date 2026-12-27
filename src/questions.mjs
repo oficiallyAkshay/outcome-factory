@@ -474,11 +474,11 @@ export function needFault(need) {
   return null;
 }
 export const needOf = need => ({ kind: need.kind, ...(need.step ? { step: need.step } : {}), ...(need.blocker ? { blocker: need.blocker } : {}), ...(need.tickets ? { tickets: [...need.tickets] } : {}), ...(need.repo !== undefined ? { repo: need.repo } : {}) });
-const NEED_KEY = (ticket, round) => `need:${ticket}:${round}`;
+const NEED_KEY = (ticket, round) => `qneed:${ticket}:${round}`;
 // The need of an open question: the one it was asked with, or the one the first start gave it (kv, since an entry is never rewritten).
 export function needOfQuestion(db, ticket, q) {
   if (q?.body?.need) return q.body.need;
-  return kvJson(db, NEED_KEY(ticket, q.round), null);
+  return db.entries(ticket, 'qneed').find(e => e.key === NEED_KEY(ticket, q.round))?.body ?? null;
 }
 
 const PROOF_MISS = /the line review did not judge lines? ([\d, ]+)/;
@@ -616,7 +616,7 @@ function giveNeeds(db) {
       const step = run && db.waitingStep(run.id);
       if (step && !q.body?.approval && !q.body?.screen) need = { kind: 'step', step: step.id };
     }
-    db.kv(NEED_KEY(ticket, q.round), JSON.stringify(needOf(need ?? { kind: 'ticket' })));
+    db.addEntry({ ticket, kind: 'qneed', key: NEED_KEY(ticket, q.round), body: needOf(need ?? { kind: 'ticket' }) });
   }
 }
 
