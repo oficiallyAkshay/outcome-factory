@@ -1,7 +1,7 @@
 name: cell-image
 # Builds the Railway cell image once and publishes it. Every cell starts from that one image: nothing builds on Railway.
 # It runs only when cell/ changes. The tag is the cell's own number (cell/VERSION). A number is published once and never
-# overwritten (a branch publishes a test tag, dev-<commit>, never a number): a change to cell/ with the same number fails, so the number must go up. Going back is naming the old number.
+# overwritten (a branch publishes a test tag, dev-<commit>, never a number): the gate refuses a change to cell/ with the same number, and a merge that still finds its number taken publishes <number>-<commit>. Going back is naming the old number.
 on:
   push: { branches: [main, 'cell/**', claude/cell-receiver], paths: ['cell/**', '.github/workflows/cell-image.yml'] }
   workflow_dispatch:
@@ -29,19 +29,24 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with: { registry: ghcr.io, username: '${{ github.actor }}', password: '${{ secrets.GITHUB_TOKEN }}' }
-      - name: The number must be new when cell/ changed
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        env: { CELL: '${{ steps.v.outputs.cell }}' }
+      # The gate refuses a change to cell/ with the base's number, but two pull requests can pick one number. The second to merge
+      # still publishes an image, as <number>-<commit>, so main is never left without one.
+      - name: Name the tag
+        id: tag
+        if: github.ref == 'refs/heads/main'
         run: |
-          if docker manifest inspect "$IMAGE:$CELL" >/dev/null 2>&1; then
-            echo "cell/VERSION $CELL is already published: raise the number" >&2; exit 1
+          published=0
+          if docker manifest inspect "$IMAGE:${{ steps.v.outputs.cell }}" >/dev/null 2>&1; then
+            published=1
+            echo "::warning::cell/VERSION ${{ steps.v.outputs.cell }} is already published: publishing ${{ steps.v.outputs.cell }}-${GITHUB_SHA::7}; raise the number"
           fi
+          echo "tag=$(CELL=${{ steps.v.outputs.cell }} PUBLISHED=$published SHA=$GITHUB_SHA node scripts/cell-version.mjs tag)" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: cell/Dockerfile
           push: true
-          tags: ${{ env.IMAGE }}:${{ github.ref == 'refs/heads/main' && steps.v.outputs.cell || format('dev-{0}', github.sha) }}
+          tags: ${{ env.IMAGE }}:${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |

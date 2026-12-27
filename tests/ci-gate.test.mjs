@@ -164,7 +164,7 @@ test('ci-gate: an older main commit skips its tests and the gate reads that as p
   assert.doesNotMatch(n, /cancel/i);
   assert.match(gate, /concurrency:\n  group: gate-\$\{\{ github\.event_name == 'push' && github\.sha/, 'each main push keeps its own group');
   const g = block(gate, 'gate');
-  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note\]/);
+  assert.match(g, /needs: \[scope, test, test-mac, pack, kind, note, cell-version\]/);
   assert.match(g, /test-mac\.result }}" = skipped/, 'a skipped macOS test passes the gate');
 });
 

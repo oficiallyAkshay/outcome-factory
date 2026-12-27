@@ -125,6 +125,18 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           NOTES_FEED: ${{ runner.temp }}/notes.json
           HEAD_DIR: head
+  # A change to the files the cell image is built from raises cell/VERSION (scripts/cell-version.mjs). The check is the base's.
+  cell-version:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0, ref: '${{ github.event.pull_request.head.sha }}' }
+      - run: git show "${{ github.event.pull_request.base.sha }}:scripts/cell-version.mjs" > "$RUNNER_TEMP/cell-version.mjs" || echo "the base has no cell version check yet"
+      - run: if [ -s "$RUNNER_TEMP/cell-version.mjs" ]; then node "$RUNNER_TEMP/cell-version.mjs"; fi
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
   # A feature's note, drawn on the What's new page at 1440, 1000 and 700 px in headless Chrome and held to the release note
   # guide's checks (scripts/note-check.mjs, docs/design/illustrations.md). The check is the base's, as above; the pull
   # request's own files are read only for its picture.
@@ -146,7 +158,7 @@ jobs:
   # One stable check name for branch rules and auto-merge, whatever the matrix holds.
   gate:
     if: always()
-    needs: [scope, test, test-mac, pack, kind, note]
+    needs: [scope, test, test-mac, pack, kind, note, cell-version]
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: { contents: read, actions: read } # actions: the jobs of this run, read by the next step
@@ -162,5 +174,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
       - run: | # zizmor: ignore[template-injection] only job results and the event name, never text a person writes
-          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
-          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1
+          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ] && [ "${{ needs.cell-version.result }}" = success ]; }; }; then exit 0; fi
+          echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }} cell-version=${{ needs.cell-version.result }}"; exit 1
