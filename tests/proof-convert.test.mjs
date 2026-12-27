@@ -109,3 +109,19 @@ test('evidenceNamed reads pull requests and web addresses, and nothing else', ()
     { type: 'web-page', url: 'https://example.com/a', read: 'the page text', select: 'match:.' }]);
   assert.deepEqual(evidenceNamed('the page is fine'), []);
 });
+
+test('the lines that stay exceptions are named in one comment on the report ticket, also when an earlier pass reasoned them', async () => {
+  const db = board([bare('the page looks right'), bare('acme/widgets#12 is merged')]);
+  await convertOldProofs(db, { apply: true, ctx: ctx('{"merged":true}') });
+  const posts = [];
+  const r = await convertOldProofs(db, { apply: true, ctx: ctx('{"merged":true}'), comment: async (t, text, key) => posts.push({ t, text, key }) });
+  assert.equal(r.lacking, 0);
+  assert.equal(r.commented, 1);
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].t, 'OSS-4660');
+  assert.match(posts[0].text, /G line 1: Line 1\. Code lacks: a pull request/);
+  assert.doesNotMatch(posts[0].text, /line 2/);
+  const dry = [];
+  await convertOldProofs(db, { ctx: ctx(''), comment: async (...a) => dry.push(a) });
+  assert.equal(dry.length, 0);
+});

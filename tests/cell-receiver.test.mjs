@@ -541,6 +541,8 @@ test('a receiver that steps aside frees its port and keeps its job, and the next
 	const id = 'aaaaaaaaaaaa';
 	const first = await old.run('sleep', { repo: 'app', branch: 'of/x', jobId: id });
 	assert.equal(first.status, 202, JSON.stringify(first.json));
+	const realClose = old.service.server.close.bind(old.service.server);
+	old.service.server.close = cb => { setTimeout(() => realClose(cb), 150); return old.service.server; }; // a slow machine frees the port late
 	const ending = old.service.retire();
 	assert.ok(ending.freed instanceof Promise, 'retire says when the port is free');
 	await ending.freed; // no clock: a slow machine frees the port later, and the wait follows it

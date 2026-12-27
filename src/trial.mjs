@@ -49,6 +49,8 @@ export function trialGuard({ file, root = '.', own = OWN_FILES, now = Date.now, 
   const valid = c => { const r = get(c).record; return !!r && r.result === 'passed' && r.version === versionOf(c, root, own); };
   const guard = {
     valid,
+    // The stored entry of a change: its record, switch and override.
+    entry: c => get(known(c)),
     // The trial's result for the change as its files are now. No checks run is a failure, never a pass.
     record(c, { checks, mismatches, ...detail }) {
       const record = { ...detail, version: versionOf(known(c), root, own), checks, mismatches, result: checks > 0 && mismatches === 0 ? 'passed' : 'failed', at: now() };
