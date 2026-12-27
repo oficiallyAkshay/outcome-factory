@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -216,4 +216,45 @@ test('a failed test-mac job of every name the gate emits becomes a check', async
   assert.deepEqual(r.unrunnable, []);
   assert.deepEqual(r.checks.map((c) => [c.os, c.node, c.shard]), [['macos-latest', 22, '1/1'], ['macos-latest', 24, '1/1'], ['macos-latest', 24, '3/5']]);
   assert.ok(r.checks.every((c) => c.job === 'test'));
+});
+
+test('a failed leg that passed on a later attempt splits off as rerun, one that did not stays open', () => {
+  const first = [{ id: 1, name: 'test (ubuntu-latest, 22, 4/5)', conclusion: 'failure' }, { id: 2, name: 'test (ubuntu-latest, 22, 1/5)', conclusion: 'failure' }, { id: 3, name: 'pack', conclusion: 'success' }];
+  const second = [{ id: 4, name: 'test (ubuntu-latest, 22, 4/5)', conclusion: 'success' }, { id: 5, name: 'test (ubuntu-latest, 22, 1/5)', conclusion: 'cancelled' }];
+  const r = splitRerun(first, [second]);
+  assert.deepEqual(r.rerun.map((j) => j.id), [1]);
+  assert.deepEqual(r.open.map((j) => j.id), [2, 3]);
+});
+
+test('plan reads the attempt the event names and answers "did not repeat" when a later attempt passed the leg', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(`${tmpdir()}/culprit-plan-`);
+  const reply = (re, body) => `if echo "$*" | grep -Eq '${re}'; then printf '%s' '${JSON.stringify(body)}'; exit 0; fi\n`;
+  const leg = 'test (ubuntu-latest, 22, 4/5)';
+  writeFileSync(`${dir}/gh`, '#!/bin/sh\n'
+    + reply('attempts/1/jobs', [{ id: 1, name: leg, conclusion: 'failure' }, { id: 2, name: 'gate', conclusion: 'failure' }])
+    + reply('attempts/2/jobs', [{ id: 3, name: leg, conclusion: 'success' }])
+    + reply('actions/runs/9 ', 2) + reply('actions/runs/9$', 2)
+    + reply('actions/jobs/1/logs', '')
+    + reply('gate.yml/runs', [])
+    + reply('commits\\?sha=main', ['F', 'E'])
+    + 'exit 1\n');
+  chmodSync(`${dir}/gh`, 0o755);
+  const outFile = `${dir}/out`;
+  writeFileSync(outFile, '');
+  const r = spawnSync('node', [fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'plan'], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', FAILED_SHA: 'F', RUN_ID: '9', RUN_ATTEMPT: '1', GITHUB_OUTPUT: outFile }, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = read(outFile, 'utf8');
+  assert.match(lines, /^again=\[\]$/m);
+  assert.match(lines, /^checks=\[\{"job":"test"/m, 'the answer still names the leg');
+});
+
+test('the workflow hands the event attempt to plan and the plan result to the answer', () => {
+  const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
+  assert.match(workflow, /RUN_ATTEMPT: \$\{\{ github\.event\.workflow_run\.run_attempt \}\}/);
+  assert.match(workflow, /UNRUNNABLE: \$\{\{ needs\.plan\.outputs\.unrunnable \}\}/);
 });
