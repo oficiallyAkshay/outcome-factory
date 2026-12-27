@@ -97,3 +97,13 @@ test('a 404 of a kept read stays a 404: its headers never read as a spent limit'
 test('the answer of gh api -i is read as its status, ETag and body', () => {
   assert.deepEqual(readAnswer('HTTP/2.0 200 OK\r\nEtag: "x"\r\n\r\n{}\r\n\r\n'), { status: 200, etag: '"x"', body: '{}\r\n\r\n' });
 });
+
+test('a merged pull request is not asked for again, an open one still is', async t => {
+  const keepDir = mkdtempSync(join(tmpdir(), 'of-kept-'));
+  t.after(() => rmSync(keepDir, { recursive: true, force: true }));
+  const merged = { ...pull, state: 'closed', merged: true, merged_at: '2026-12-26T10:00:00Z' };
+  const answer = args => `HTTP/2.0 200 OK\r\nEtag: "e"\r\n\r\n${JSON.stringify(/pulls\/8$/.test(args[2]) ? merged : /pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [] } : { statuses: [] })}`;
+  const asked = [];
+  for (const n of [8, 7, 8, 7]) { const w = world(answer, { keepDir }); await w.g.pr(n); asked.push(...w.calls.filter(c => /pulls\/\d+( |$)/.test(c)).map(c => /pulls\/(\d+)/.exec(c)[1])); }
+  assert.deepEqual(asked, ['8', '7', '7'], 'pull 8 is asked once; pull 7, still open, is asked each time');
+});
