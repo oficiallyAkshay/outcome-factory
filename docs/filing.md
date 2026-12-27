@@ -4,6 +4,26 @@ There is one way to file work the engine runs: write a filing plan, run `outcome
 receipt. The engine checks the whole plan before any write, files the outcome and every ticket on its line, and prints one row
 for each part ([file](reference/file.md)).
 
+## Before you write: measure what the ticket will say
+
+A ticket's numbers become its target, and its causes steer the build. These rules come from one ticket about a slow page: its first
+text gave one timing, taken in a hidden browser, and put most of the wait in the wrong part.
+
+| Area | Rule | The fault it stops |
+|---|---|---|
+| Speed | Time at least five starts, on one machine and the same data. Give each number, the median and the worst. | One run said 6.0 s. Five gave 2.3 to 9.1 s, median 4.6 s. |
+| Speed | Split the time into its parts before you say where it goes, and note which part changes with the machine's load. | The ticket blamed the page. The part that swung was the read. |
+| Speed | Compare two ways in turn (A, B, B, A) with the same number of runs, and compare each part. | One run said a setting did not help. It cut one part by about a quarter. |
+| Speed | A speed line in Done when names the data, the starting state, the number of runs and the statistic. Before and after use the same method. | A before from live data and an after from a small sample pass with no real gain. |
+| Tests | Time a page in a browser that draws frames. Headless Chrome does. A hidden pane or a background tab may not. | The page looked empty for 3 s. The true gap was 1.4 s. |
+| Tests | Start each run with a fresh profile. What an earlier test saved is a case of its own, never the baseline. | The second test opened on a workstream that only the first test had. |
+| Tests | Read live data through a door that refuses writes. Never print a file that holds a key. Stop what you started. | A test changes the live board, or a key lands in a log. |
+| Rigor | Mark each cause as seen in a run, read in the code, or a guess. | A builder takes a guess for a fact. |
+| Rigor | Try the fault a second way before you file it. | A fault of the test is filed as a fault of the product. |
+| Proofs | Look first for real use that is already recorded. When nothing records what the ticket promises, the ticket adds the record. | The target is met in a test, and nobody can tell from real use. |
+| Proofs | One ticket's number does not prove a broad line, such as one that holds small fixes. Put the check in the ticket's Done when. | The line reads met while its other parts are false. |
+| After | When a filed fact is wrong, correct the ticket at once and say at its top what changed. The new text reaches a running build. | The build aims at the wrong part. |
+
 ## 1. Write the filing plan
 
 <!-- example:plan -->
