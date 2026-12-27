@@ -122,7 +122,7 @@
   };
 
   // amber beam
-  const beam = el('line', { stroke: '#E0A458', 'stroke-width': 4, 'stroke-linecap': 'round', opacity: 0, filter: 'url(#v4b3)' }, svg);
+  const beam = el('line', { stroke: 'var(--of-amber)', 'stroke-width': 4, 'stroke-linecap': 'round', opacity: 0, filter: 'url(#v4b3)' }, svg);
   const beam2 = el('line', { stroke: '#ffd08a', 'stroke-width': 1.8, 'stroke-linecap': 'round', opacity: 0 }, svg);
 
   // car with headlights

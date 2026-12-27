@@ -170,3 +170,11 @@ test('the routes do the same three things', async () => {
   assert.deepEqual(t.serve(), OTHER);
   srv.close();
 });
+
+test('phone on writes through the checked editor: a config the schema refuses is left as it was', async () => {
+  const t = setup({ serve: {} });
+  writeFileSync(t.file, JSON.stringify({ port: 'x' })); // a bad file: the write must not turn it into a saved one
+  const before = readFileSync(t.file, 'utf8');
+  await assert.rejects(phone.on(t.args), { status: 400 });
+  assert.equal(readFileSync(t.file, 'utf8'), before);
+});
