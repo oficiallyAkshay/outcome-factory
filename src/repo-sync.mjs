@@ -22,14 +22,25 @@ export async function syncCheckouts(command, { home = homedir(), run = git, faul
   for (const name of checkoutsIn(command, home)) {
     const dir = join(home, '.outcome-factory', 'repos', name);
     if (!existsSync(join(dir, '.git'))) continue;
+    let stashing = false;
     try {
       await run(dir, ['fetch', '--quiet', 'origin']);
       // A detached head has no upstream: follow the remote's default branch instead.
       const detached = (await run(dir, ['rev-parse', '--abbrev-ref', 'HEAD']) ?? '').toString().trim() === 'HEAD';
-      await run(dir, ['merge', '--ff-only', '--quiet', detached ? 'origin/HEAD' : '@{upstream}']);
+      const target = detached ? 'origin/HEAD' : '@{upstream}';
+      try {
+        await run(dir, ['merge', '--ff-only', '--quiet', target]);
+      } catch (e) {
+        // An edit the update would overwrite is set aside in a stash (kept, never dropped), then the fast-forward runs again.
+        if (!/would be overwritten|local changes|untracked working tree/i.test(String(e.message ?? e))) throw e;
+        stashing = true;
+        await run(dir, ['stash', 'push', '--include-untracked', '--quiet', '-m', 'outcome-factory sync']);
+        stashing = false;
+        await run(dir, ['merge', '--ff-only', '--quiet', target]);
+      }
     } catch (e) {
       // git refuses a fast-forward only when an uncommitted edit clashes with the update, or the history diverged.
-      const dirty = /would be overwritten|local changes|untracked working tree/i.test(String(e.message ?? e));
+      const dirty = stashing || /would be overwritten|local changes|untracked working tree/i.test(String(e.message ?? e));
       fault.code = dirty ? 'checkout-dirty' : 'checkout-behind';
       return `the ${name} checkout could not be fast-forwarded: ${String(e.message ?? e).split('\n')[0].slice(0, 200)}`;
     }
