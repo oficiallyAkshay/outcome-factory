@@ -1154,5 +1154,7 @@ if (!Object.hasOwn(commands, cmd)) { console.error(`unknown command: ${cmd}\n${U
 try { await commands[cmd](rest); } catch (e) {
   // No config where one was looked for: one line that names it and the fix, not a stack trace.
   if (e?.code === 'ENOENT' && e.path === resolve(o.config)) { console.error(`${o.config} not found in ${dirname(e.path)}: run outcome-factory init, or pass --config <file>`); process.exit(1); }
-  throw e;
+  // Any other fault: its message on one line, never a stack trace.
+  console.error(String(e?.message ?? e).split('\n')[0]);
+  process.exit(1);
 }
