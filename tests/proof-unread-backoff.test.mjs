@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { nextCheckOf, scheduleProofs } from '../src/proof-schedule.mjs';
-import { unreadRun, backoffAt, clearUnread, clearUnreadCommands, fileUnreadFix, causeOf } from '../src/proof-unread.mjs';
+import { unreadRun, backoffAt, ownReads, clearUnread, clearUnreadCommands, fileUnreadFix, causeOf } from '../src/proof-unread.mjs';
 
 const MIN = 60_000, HOUR = 3_600_000, DAY = 24 * HOUR, T0 = Date.UTC(2026, 11, 23, 12);
 const proof = { target: { comparison: '>=', number: 1, unit: 'count' }, window: null, trigger: { type: 'clock', every: 5, unit: 'minutes' },
@@ -134,4 +134,46 @@ test('an old unread read with no code and a pending reason is the cause source-p
   clock.now = T0 + 11 * MIN;
   assert.equal(unreadRun(db.checkIns('G', 1)).cause, 'source-pending');
   assert.equal(await fileUnreadFix(db, adapters, 'G', l(), 'r3', 'engine Mac'), null);
+});
+
+test('a changed interval makes a backed-off check due at once and starts its wait again', () => {
+  const { db, clock, l, unread } = world();
+  for (const m of [0, 10, 30, 70, 150, 310, 630, 1270]) unread(T0 + m * MIN, { code: 'checkout-behind' });
+  clock.now = T0 + 1270 * MIN + 1000;
+  const next = () => nextCheckOf(db, 'G', l(), { locked: false, now: clock.now });
+  assert.ok(next().at - clock.now > 12 * HOUR, 'the next read stands a day away');
+  db.setTypedProof('G', 1, { ...proof, trigger: { type: 'clock', every: 1, unit: 'minutes' } });
+  const n = next();
+  assert.equal(n.kind, 'due', 'the new interval makes it due at once');
+  clock.now += MIN;
+  unread(clock.now, { code: 'checkout-behind' });
+  assert.equal((backoffAt(ownReads(l(), db.checkIns('G', 1)), MIN) - clock.now) / MIN, 2, 'its wait starts again from the new interval');
+});
+
+test('the next check of a backed-off line says why it is later than its interval', () => {
+  const { db, clock, l, unread } = world();
+  clock.now = T0;
+  assert.equal(nextCheckOf(db, 'G', l(), { locked: false, now: T0 }).backoff, undefined);
+  unread(T0, { code: 'checkout-behind' });
+  const n = nextCheckOf(db, 'G', l(), { locked: false, now: T0 });
+  assert.match(n.backoff, /Backed off: unread 1 times in a row \(checkout-behind\).*twice as long/);
+});
+
+// A pending measurement ("only N of M yet") that rises keeps waiting; one that stops rising files the one fix.
+test('a pending measurement whose share stops rising files one fix; one that rises files none', async () => {
+  const pending = n => ({ reason: `the source could not be read: only ${n} of 90 things have a size yet` });
+  const run = async counts => {
+    const { db, clock, l, unread } = world();
+    const filed = [], adapters = { tracker: { defaultJob: 'build', create: async t => { filed.push(t); return { id: `F-${filed.length}` }; } } };
+    let id = null;
+    counts.forEach((n, i) => unread(T0 + i * 10 * MIN, pending(n)));
+    clock.now = T0 + counts.length * 10 * MIN;
+    id = await fileUnreadFix(db, adapters, 'G', l(), 'r1', 'engine Mac');
+    return { id, filed };
+  };
+  assert.equal((await run([10, 20, 30, 40, 50])).id, null, 'a share that rises each read files nothing');
+  assert.equal((await run([10, 20, 30])).id, null, 'too few reads to call it stopped');
+  const stalled = await run([10, 20, 20, 20, 20]);
+  assert.ok(stalled.id, 'a share that did not rise over four reads in a row files a fix');
+  assert.equal(stalled.filed.length, 1);
 });
