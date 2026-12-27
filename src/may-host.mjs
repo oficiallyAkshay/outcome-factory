@@ -8,6 +8,7 @@
 //      text or its answers change (the hash a try keeps in `inputs`). Limits, cancels, restarts, heat and network drops never lack.
 import { lacking, needsOf, needRow, hasFromSheet, lackedBySheet } from './needs.mjs';
 import { SIDE_JOBS } from './job-kinds.mjs';
+import { LIVE_STAGES } from './stage.mjs';
 import { inputsHash } from './tries.mjs';
 import { sheetFor, hashOf, ENGINE, OTHER, RAILWAY } from './sheets.mjs';
 
@@ -83,7 +84,7 @@ export function pinnedOf(db, remote, ctx = {}) {
   ctx = { ...ctx, hashes: new Map(), sheets: new Map() };
   for (const m of [ENGINE, OTHER, RAILWAY]) ctx.hashes.set(m, sheetHash(db, m, { ...ctx, remote, hashes: null }));
   for (const t of db.tickets()) {
-    if (!['new', 'ready', 'waiting', 'running'].includes(t.stage) || !t.job || SIDE_JOBS.has(t.job)) continue;
+    if (!LIVE_STAGES.includes(t.stage) || !t.job || SIDE_JOBS.has(t.job)) continue;
     const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, c = { ...ctx, remote };
     if (!mayHost(db, ENGINE, run, c).ok) continue;
     // The machines that may take the repository at all (the settings): a ticket is pinned only when each of them refuses it.
