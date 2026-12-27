@@ -501,3 +501,10 @@ test('auditWhole: the skill and parts of a RESULT line reach the check, so a ful
   assert.deepEqual(out.parts, WHOLE.parts);
   assert.deepEqual(await entry('auditWhole')(auditRun(out).c), GO);
 });
+
+test('auditWhole: a ticket filed from findings (title ends in a findings line key) owes no skill and no parts (repeated-shape fault)', async () => {
+  const m = mk({ out: { status: 'done', result: 'r' } });
+  m.c.runbook = { id: 'build', steps: [m.c.step] };
+  m.c.db.tickets = () => [{ id: m.c.ticket.id, title: 'Audit round repeated-shape [sample-findings]', parent: 'P' }, { id: 'P', title: 'Parent: Sample is audited on a schedule' }];
+  assert.deepEqual(await entry('auditWhole')(m.c), GO);
+});
