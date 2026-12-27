@@ -379,17 +379,17 @@ export function builtins(adapters, rules = {}) {
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (n !== null) await budgetOver(db, { ticket, rerun: rerunOf });
-      if (w) {
-        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
-        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
-      }
       // A branch GitHub cannot rebase-merge (it holds a merge commit, in a repository that takes only rebase merges): the engine makes its
-      // one commit with REST only, on any machine, with no agent and no slot, once for each head. The checks then run on the new head.
-      if (s.on === 'green' && n !== null && own.oneCommit && !s.p.checks?.missing?.length && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
+      // one commit with REST only, on any machine, with no agent and no slot, once for each head, as soon as a head with a merge commit is seen: while its checks still run, so they run once, on the new head.
+      if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
         if (made?.head) { note({ head: made.head }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
+      }
+      if (w) {
+        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
       if (forMain()) return false;
       if (s.on === 'checks' && !w) {
