@@ -339,7 +339,7 @@ export async function pullChanged({ db, name, full = false, partial = false, pag
   };
   do {
     const { items, next } = await page(since, after);
-    for (const i of items) if (await take(i) && (!newest || changedAt(i) > newest)) newest = changedAt(i);
+    for (const i of items) { await take(i); if (!newest || changedAt(i) > newest) newest = changedAt(i); } // a dropped item moves the mark too: it is not asked for again
     after = next;
   } while (after);
   let links = null;

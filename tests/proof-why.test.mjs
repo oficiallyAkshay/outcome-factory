@@ -399,3 +399,19 @@ test('an event proof that never met and has not moved for 14 days is red, so it 
   assert.deepEqual(at(1, 15), ['never met']);
   assert.deepEqual(at(2, 16), [], 'a value that moves is progress');
 });
+
+test('a never-met proof whose value is unchanged since its not-yet verdict starts no why; a changed value does', async () => {
+  const { redOf } = await import('../src/proof-why.mjs');
+  const db = open(':memory:', { now: () => T0 });
+  db.upsertTicket({ id: 'G', source: 's', job: 'review', intent: 'open', title: 'Goal G', body: LINES });
+  db.setTypedProof('G', 2, ERRORS);
+  filed(db, 'G');
+  [93, 56, 38].forEach((value, i) => db.addCheckIns('G', 2, [{ value, made: T0 - (3 - i) * HOUR }]));
+  const red = redOf(db, 'G', new Map([[2, { value: 38 }]]));
+  assert.deepEqual(red.map(r => r.state), ['never met']);
+  const why = [{ line: 2, pick: 'not-yet', reason: 'still falling' }];
+  await explainRed(db, 'G#n', db.ticket('G'), { count: { red }, why: { why } }, { tracker: local({ db }) }, {}, 0);
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 38 }]])), [], 'same value: no why session');
+  db.addCheckIns('G', 2, [{ value: 30, made: T0 }]);
+  assert.deepEqual(redOf(db, 'G', new Map([[2, { value: 30 }]])).map(r => r.state), ['never met'], 'a changed value wakes it');
+});
