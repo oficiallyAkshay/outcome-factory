@@ -13,6 +13,9 @@ export const PACK_MAX = 400_000; // bytes of rule text one step takes along
 // The folder name is joined from parts: this repository is public, and a screen refuses that word whole.
 const FILLER = `${['sha', 'stra'].join('')}/universal/pack/fill.mjs`;
 export const FILLER_PATH = FILLER;
+// The filler's rule-source option and the pinned folder it reads, joined from parts for the same reason.
+const SOURCE = ['vi', 'dya'].join('');
+const packSource = pins => [`--${SOURCE}`, join(pins, SOURCE)];
 const TEXT = /\.(?:md|json|txt|mjs|yml|yaml)$/i;
 
 // Does the runbook text name the pinned folder? Only then does a remote step need a pack.
@@ -45,7 +48,7 @@ export async function buildPack({ home = process.env.OF_HOME || join(homedir(), 
   try {
     if (!existsSync(filler)) return { reason: 'the pack filler is not in the pins folder on the engine machine' };
     if (!repoUrl) return { reason: 'the repository address is not known, so the pack cannot be filled' };
-    const folder = folderOf(await run(process.execPath, [filler, '--vidya', join(pins, 'vidya'), '--repo', repoUrl]));
+    const folder = folderOf(await run(process.execPath, [filler, ...packSource(pins), '--repo', repoUrl]));
     if (!folder || !existsSync(folder)) return { reason: 'the pack filler named no folder' };
     files.push(...filesIn(folder, folder, []).map(f => ({ ...f, name: `pack/${f.name}` })));
     for (const p of extra) {

@@ -245,7 +245,7 @@ const report = ({ units, cpuMs, calibMs, ticks }, what) => console.log(`${what}:
 const headers = { authorization: 'Bearer t' };
 
 // The live client load of 2026-12-20: 18 connections to the engine, 12 from the Mac app (two windows) and 6 from a third page of
-// the app open in another program. Each page is the app's page (outcome-factory-web, web/core/live.js and web/ctl/load.js): one
+// the app open in another program. Each page is the app's page (the web app repository, web/core/live.js and web/ctl/load.js): one
 // change stream, and five more connections for its reads; on each stream event it waits 1.5 s for the burst to end, then reads the
 // board whole: every ticket (pages of 500), the work streams, the next list, 500 runs, the stats and the open questions.
 // The live board: about 3,200 tickets (the live engine read its ticket list in 7 pages of 500).
