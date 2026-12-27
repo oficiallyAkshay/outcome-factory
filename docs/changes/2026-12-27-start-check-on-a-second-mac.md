@@ -1,0 +1,1 @@
+A Mac's job receiver can now run the start check. Name it in the receiver's settings file as `startCheck`, with a `command` and an optional `machine` name. Until now the receiver built its variables from that file alone and had no setting for the check, so it could only be turned on for the engine's own Mac and for a Railway cell.
