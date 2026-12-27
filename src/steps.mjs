@@ -427,6 +427,8 @@ export function builtins(adapters, rules = {}) {
         db.addEntry({ ticket: ticket.id, kind: 'finding', key: refusal, body: { error: mergeError, at: looked } });
         throw back({ ...s, mergeError });
       }
+      // Any other clean state (a draft, a branch behind main, an answer GitHub has not settled, checks failing on main too) that the agent was told at this commit and that is unchanged: no new send-back says more, so the run waits for GitHub's next message.
+      if (s.on === 'green' && n !== null && sent) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       throw back(s);
     })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {

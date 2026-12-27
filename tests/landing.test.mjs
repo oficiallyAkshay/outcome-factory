@@ -414,3 +414,11 @@ test('a merge GitHub refuses the same way at the same commit waits for GitHub, a
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.ok(w.calls.filter(c => c.step.id === 'land').length === 3, 'the agent is told with the reason once, then the run waits, not on every look');
 });
+
+test('a clean pull request still a draft at the commit its agent was told about waits for GitHub, and is not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ refused: 'draft' }); }] });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});
