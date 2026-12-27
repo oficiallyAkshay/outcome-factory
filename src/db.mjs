@@ -407,7 +407,7 @@ export const INTAKE_FAMILIES = [
   F('mainred:', 'src/main-red.mjs', 'text'), F('mainwait:', 'src/main-red.mjs', 'ms'), F('parked-by-hand:', 'src/hand-park.mjs', 'ms'),
   F('burst:', 'adapters/agent/railway.mjs', 'json'), F('cellsave:', 'adapters/agent/cells.mjs', 'json'), F('pushfaults:', 'adapters/agent/cells.mjs', 'json'),
   F('report:', 'src/report.mjs', 'json'), F('livecheck:', 'src/live-check.mjs', 'json'), F('linear:', 'adapters/tracker/linear.mjs', 'json'),
-  F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
+  F('github-issues:', 'adapters/tracker/github-issues.mjs', 'json'), F('limiter:', 'src/limiter.mjs', 'json'), F('tracker:', 'adapters/tracker/core.mjs', 'json'),
 ];
 const covers = (f, name) => (/[:-]$/.test(f.prefix) ? name.startsWith(f.prefix) : name === f.prefix);
 // The family that owns a name, or null.
