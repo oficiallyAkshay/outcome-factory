@@ -152,3 +152,16 @@ async function blobSame(git, path, p) {
 }
 
 export const dropKept = dir => rmSync(dir, { recursive: true, force: true });
+
+// Removes the kept folder of each ticket the callback calls over (done, cancelled or gone). `keptRoot` holds one folder for each ticket.
+// Returns the ticket folders it removed. A folder of a ticket that can still start stays.
+export function dropEndedKept(keptRoot, over) {
+  if (!keptRoot || !existsSync(keptRoot)) return [];
+  const gone = [];
+  for (const name of readdirSync(keptRoot)) {
+    if (!over(name)) continue;
+    dropKept(join(keptRoot, name));
+    gone.push(name);
+  }
+  return gone;
+}
