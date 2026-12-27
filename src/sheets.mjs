@@ -2,7 +2,7 @@
 // names a ticket and never asks for work. One table on the board keeps them (machine_sheets): machine, hash of the needs fields and
 // build, body, whether the machine sent it, time. A new hash adds a row; the same hash moves the time; rows older than 30 days go.
 import { createHash } from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { runJob } from '../adapters/agent/remote.mjs';
 import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS, SHEET_EXTRA } from './needs.mjs';
 import { CELL } from './burst.mjs';
@@ -150,16 +150,4 @@ export function checkSheets(db, now = db.now()) {
 
 // The job runner's version: the first line `<cmd> --version` prints, or null when it prints none within a few seconds. The sheet of the
 // other machine carries it (askSheets, `runner`).
-export function runnerVersion(cmd, { spawner = spawn, waitMs = 5000 } = {}) {
-  return new Promise(resolve => {
-    let out = '', timer;
-    const end = v => { clearTimeout(timer); resolve(v); };
-    try {
-      const c = spawner(cmd[0], [...cmd.slice(1), '--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
-      c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(null));
-      c.on('close', code => end(code === 0 ? out.trim().split('\n')[0].slice(0, 80) || null : null));
-    } catch { end(null); }
-  });
-}
+export const runnerVersion = (cmd, { spawner, waitMs = 5000 } = {}) => runJob({ cmd, args: ['--version'], spawner, waitMs, done: (code, out) => code === 0 ? out.trim().split('\n')[0].slice(0, 80) || null : null });
