@@ -34,6 +34,7 @@ export const LOOK_GAP_MS = 60_000;
 export const SAME_TIP_MS = 60 * 60_000; // a tip that stays is read again after this long, for a finished check no event told about
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
 const LOG_CHARS = 3000;
+export const RULED = Object.freeze({ days: 3, count: 8 });
 
 // The required checks of a hub: what it reads from GitHub or the setting, as a list (a hub with no such read has only the setting).
 export const checksOf = async hub => (hub?.requiredChecks ? await hub.requiredChecks() : hub?.requiredCheck ? [hub.requiredCheck] : []);
@@ -239,17 +240,34 @@ async function fileRepair(ctx, s, info) {
   if (info.sha === s.sha) await writeAnswer(ctx, s).catch(faulted(ctx, 'write the answer'));
 }
 
+// The owner's answers of the last days that bear on the failure, newest first: those on the tickets of the merges, and those that name
+// another repository of this owner that the log names (live, 2026-12-27: a repair asked again for what he had answered on another ticket).
+export function ruledOn(db, { slug, log = '', tickets = [], now = Date.now() }) {
+  const [owner, own] = String(slug).toLowerCase().split('/'), plain = x => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const names = new Set([...String(log).toLowerCase().matchAll(new RegExp(`(?<![\\w.-])${plain(owner)}/([\\w-]+(?:\\.[\\w-]+)*)`, 'g'))].map(m => m[1]).filter(n => n !== own));
+  if (!names.size && !tickets.length) return [];
+  const named = [...names].map(n => new RegExp(`(?<![\\w-])${plain(n)}(?![\\w-])`, 'i'));
+  return db.raw.prepare(`SELECT a.ticket, a.round, a.body, q.body asked FROM entries a JOIN entries q ON q.ticket=a.ticket AND q.kind='question' AND q.round=a.round
+    WHERE a.kind='answer' AND a.at>=? ORDER BY a.at DESC, a.rowid DESC`).all(now - RULED.days * 86_400_000).map(r => {
+    const a = JSON.parse(r.body), said = [a.choice, a.text !== a.choice && a.text].filter(Boolean).join(': ').replace(/\s+/g, ' ').slice(0, 300);
+    return { ticket: r.ticket, round: r.round, asked: String(JSON.parse(r.asked).text ?? '').replace(/\s+/g, ' ').slice(0, 300), said };
+  }).filter(r => r.said && (tickets.includes(r.ticket) || named.some(re => re.test(`${r.asked} ${r.said}`)))).slice(0, RULED.count);
+}
+
 async function fileRepairText(ctx, s, info) {
   const { db, hub, tracker, into } = ctx, slug = hub.slug;
   const pass = await hub.lastPassed?.(info.sha).catch(() => null);
   const merges = pass ? await hub.mergesSince(pass, info.sha).catch(() => []) : [];
   const prefix = ctx.prefix ?? 'of/';
-  const lines = merges.map(m => { const t = ticketOfPull(db, prefix)(m.branch, m.title, { repo: slug, number: m.number }); return `- ${m.number ? `pull request ${m.number}` : m.sha.slice(0, 8)}: ${m.title}${t ? ` (ticket ${t})` : ''}`; });
+  const mergeTickets = [];
+  const lines = merges.map(m => { const t = ticketOfPull(db, prefix)(m.branch, m.title, { repo: slug, number: m.number }); if (t) mergeTickets.push(t); return `- ${m.number ? `pull request ${m.number}` : m.sha.slice(0, 8)}: ${m.title}${t ? ` (ticket ${t})` : ''}`; });
+  const ruled = ruledOn(db, { slug, log: info.log, tickets: mergeTickets, now: (ctx.now ?? Date.now)() });
   const text = [info.lead, `Run: ${info.url}`, `Commit that failed: ${info.sha}`,
     `Failed tests: ${info.tests.length ? info.tests.join(', ') : 'none named in the log'}`,
     info.log ? `The last lines of the log:\n${String(info.log).slice(-LOG_CHARS)}` : '',
     `Last commit that passed: ${pass ?? 'not found in the last 20 commits'}`,
-    `Merges since then:\n${lines.length ? lines.join('\n') : '- none found'}`].filter(Boolean).join('\n\n');
+    `Merges since then:\n${lines.length ? lines.join('\n') : '- none found'}`,
+    ruled.length ? `The owner already answered:\n${ruled.map(r => `- ${r.ticket} round ${r.round}: "${r.asked}" He answered: "${r.said}"`).join('\n')}\nRead what those tickets did, and carry on from these answers. Never ask what one of them settles. A yes to one action (a push, a delete, a rewrite) was for that ticket alone: it does not let you do it again.` : ''].filter(Boolean).join('\n\n');
   const open = openRepair(db, s, ctx.repoKey);
   if (open) { await tracker?.comment?.(open, `Main failed again.\n\n${text}`, `mainred:${open}:${info.sha}`); return; }
   if (!tracker?.create) return;
