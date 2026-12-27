@@ -1400,6 +1400,8 @@ export const closedEvent = (repo, p, ticketFor) => stored(p.closed_at, { key: `g
   payload: { repo, number: p.number, branch: p.head?.ref, url: p.html_url } });
 // A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
 const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
+// A finished run of the culprit workflow. Its run-name is `culprit of <sha>`, so the run's name is that, never `culprit`; its file is the sure sign.
+export const isCulpritRun = r => /(^|\/)culprit\.yml$/.test(String(r?.path ?? '')) || /^culprit( of |$)/.test(String(r?.name ?? ''));
 export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
@@ -1433,7 +1435,7 @@ export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request) { const ev = closedEvent(repo, body.pull_request, ticketFor); return ev.ticket ? ev : null; }
       if (kind === 'workflow_run' && body.action === 'completed') {
         const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
-        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;
+        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || isCulpritRun(r) || keeps(repo) ? ev : null;
       }
       if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;
