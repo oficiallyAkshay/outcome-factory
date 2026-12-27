@@ -1,0 +1,1 @@
+A new cell version no longer withdraws a running audit: an audit edits nothing until its end, so a restart lost all of its work. Its cell takes no other new run and is replaced once the audit ends, within the run's own time limit; a build on an older cell still starts again on the new version.
