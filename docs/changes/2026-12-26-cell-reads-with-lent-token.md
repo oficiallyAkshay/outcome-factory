@@ -1,0 +1,1 @@
+A cell can read GitHub with a short-lived read token of your own GitHub Apps, lent by the cell's own Pool Shark from its own key store (`CELL_GH_READ_APPS`, or `ghReadApps` on a Mac). Writes, pushes and merges stay on `GH_TOKEN`, and a job says which sign-in it read with. Off unless set. The cell version is 5.3.0.
