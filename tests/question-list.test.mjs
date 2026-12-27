@@ -71,8 +71,8 @@ test('each part of --unneeded adds to the number', () => {
   // 1. an open question with no stored need
   noNeed(db, 'U-1');
   assert.equal(unneededCount(db), 1);
-  db.kv('need:U-1:1', JSON.stringify({ kind: 'ticket' }));
-  assert.equal(unneededCount(db), 0, 'a stored need (kv) ends part 1');
+  db.addEntry({ ticket: 'U-1', kind: 'qneed', key: 'qneed:U-1:1', body: { kind: 'ticket' } });
+  assert.equal(unneededCount(db), 0, 'a stored need ends part 1');
   // 2. a question of need ticket that a failed step names
   db.upsertTicket(T('U-2'));
   assert.ok(db.startRun({ id: 'r-2', ticket: 'U-2', job: 'build', lane: 'main' }));

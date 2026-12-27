@@ -1,0 +1,1 @@
+The tracker poll now moves its read position past every issue it reads, kept or dropped, so dropped issues are no longer read again on each poll, and a Linear webhook applies the same outcomes scope as the poll.
