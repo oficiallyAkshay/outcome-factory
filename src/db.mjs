@@ -432,7 +432,7 @@ export const SCHEMA_VERSION = MIGRATIONS.length;
 
 // The database holds the only copy of the decision records, so VACUUM INTO copies are kept in <db>.snapshots/: one before a
 // migration climb, the rest on a timer (bin/of.mjs).
-const KEEP = 5, KEEP_DAYS = 7, COMMIT_DAYS = 30;
+const KEEP = 5, KEEP_DAYS = 7, COMMIT_DAYS = 30, LIMITER_DAYS = 30;
 const snapDir = path => `${path}.snapshots`;
 // A copy is <time>-v<schema>.db, or <time>-v<schema>.db.gz once packed. A full copy whose packed one exists is not listed.
 const COPY = /^(\d+-v\d+\.db)(\.gz)?$/;
@@ -2200,11 +2200,16 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     limitAsks: (service, kind, since = 0) => st('SELECT run, kind, asked, opened FROM limiter_asks WHERE service=? AND kind=? AND asked>=? ORDER BY asked').all(service, kind, since),
     limitFault: (service, kind, run, cause) => { st('INSERT INTO limiter_faults (service,kind,run,cause,at) VALUES (?,?,?,?,?)').run(service, kind, run, String(cause).slice(0, 300), now()); },
     // The failed writes, oldest first: { service, kind, run, cause, at }.
-    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? ORDER BY id').all(since)
-      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind)),
+    limitFaults: ({ service, kind, since = 0 } = {}) => st('SELECT service, kind, run, cause, at FROM limiter_faults WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) ORDER BY id')
+      .all(since, service || null, service || null, kind || null, kind || null),
     // The limiter's record, oldest first: { service, kind, event, at }; narrowed by service, kind, event and a time to start from.
-    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? ORDER BY id').all(since)
-      .filter(x => (!service || x.service === service) && (!kind || x.kind === kind) && (!event || x.event === event)),
+    limitLogs: ({ service, kind, event, since = 0 } = {}) => st('SELECT service, kind, event, at FROM limiter_log WHERE at>=? AND (? IS NULL OR service=?) AND (? IS NULL OR kind=?) AND (? IS NULL OR event=?) ORDER BY id')
+      .all(since, service || null, service || null, kind || null, kind || null, event || null, event || null),
+    // The limiter's three tables keep `days` days (the hourly pass, src/engine-alarm.mjs); an ask is dropped by the time it was asked.
+    pruneLimiter(days = LIMITER_DAYS) {
+      const before = now() - days * DAY;
+      return api.tx(() => st('DELETE FROM limiter_log WHERE at<?').run(before).changes + st('DELETE FROM limiter_faults WHERE at<?').run(before).changes + st('DELETE FROM limiter_asks WHERE asked<?').run(before).changes);
+    },
     kv(name, value) {
       const sk = slotKey(name), row = sk && st('SELECT slot FROM runs WHERE id=?').get(sk[1]);
       if (row) {

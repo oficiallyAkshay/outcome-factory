@@ -36,7 +36,7 @@ export const MIRROR_FAILED = 'engine:snapshot:mirror'; // the cause of a snapsho
 // False for such a one, so it is tried again (periodic's retry). An alarm of the second copy stands: that copy is made after this
 // returns, and it clears its own alarm (src/db.mjs).
 export async function snapshotPass(db) {
-  try { db.pruneRunInputs(); await db.snapshot(); if (!db.alarms?.().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) healed(db, 'snapshot'); return true; } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(db, 'snapshot', e); return false; }
+  try { db.pruneRunInputs(); db.pruneLimiter(); await db.snapshot(); if (!db.alarms?.().some(a => a.key === 'engine:snapshot' && a.cause === MIRROR_FAILED)) healed(db, 'snapshot'); return true; } catch (e) { console.error(`snapshot failed: ${e.message}`); fault(db, 'snapshot', e); return false; }
 }
 
 // The repeat rule of the alarm pass: this many raises, or recoveries within this many hours, of one cause file one fix ticket.
