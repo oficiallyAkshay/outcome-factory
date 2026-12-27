@@ -157,7 +157,8 @@ export function builtins(adapters, rules = {}) {
       const { run, ticket } = ctx;
       const cwd = await adapters.agent?.dir?.({ run, ticket });
       const git = args => exec('git', args, { cwd: cwd ?? undefined, timeout: 60000 }).catch(() => '');
-      const base = (await git(['merge-base', 'HEAD', 'origin/HEAD'])).trim() || (await git(['merge-base', 'HEAD', 'origin/main'])).trim();
+      const remote = adapters.agent?.remote ?? 'origin', want = adapters.agent?.base; // the remote and base branch the landing reads
+      const base = (want ? (await git(['merge-base', 'HEAD', `${remote}/${want}`])).trim() : '') || (await git(['merge-base', 'HEAD', `${remote}/HEAD`])).trim() || (await git(['merge-base', 'HEAD', `${remote}/main`])).trim();
       const files = (await git(['diff', '--name-only', base || 'HEAD'])).split('\n').map(f => f.trim()).filter(Boolean);
       return pageFiles(files, f => SCREEN.test(f)).length > 0 && (!ctx.db || await unlanded(ctx)); // a landed change has nothing left to review
     },
