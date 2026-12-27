@@ -6,3 +6,6 @@ tests/serve-idle-live.test.mjs # the live board and app keep the engine under 60
 tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets reads under 19,500 rows and runs under 19,500 statements (counted)
 tests/stop-update.test.mjs # a stop while the timed update runs
 tests/load-live-board.test.mjs # the window of a 6,400-ticket board with 8 jobs writing waits within 5 loops at the slowest 1 in 100 (reports only until the switch-on ticket)
+tests/trial-watcher.test.mjs # 20 real jobs with process groups must all end within 20 s; a loaded macOS leg leaves some alive
+tests/page-loads.test.mjs # a real Chrome loads planted pages and plays a video on a clock
+tests/cell-receiver.test.mjs # a real receiver frees its port and keeps its job on a clock
