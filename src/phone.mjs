@@ -3,10 +3,11 @@
 // login of the person who runs it; `off` removes only that entry; `status` reads both sides. Funnel (a public address) is
 // never used: a Funnel on the engine's address is reported first and raises an alarm. The Tailscale command is run through
 // `run`, so a test swaps in a fake one.
-import { existsSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { runTree } from '../adapters/exec.mjs';
 import { fault, healed } from './engine-alarm.mjs';
+import { editConfig } from './config.mjs';
 
 // Serve takes https on these ports only. The first free one that Funnel does not have open is ours.
 export const PORTS = [8443, 10000, 443];
@@ -57,7 +58,7 @@ const origin = (host, https) => `https://${host}${https === 443 ? '' : `:${https
 export const publicPorts = (t, enginePort) => [...t.funnel].filter(p => (t.entries.get(p)?.targets ?? []).some(x => isEngine(x, enginePort)));
 
 function readConfig(file) { return JSON.parse(readFileSync(resolve(file), 'utf8')); }
-function writeConfig(file, raw) { const tmp = `${resolve(file)}.tmp`; writeFileSync(tmp, JSON.stringify(raw, null, 2) + '\n'); renameSync(tmp, resolve(file)); }
+function writeConfig(file, raw) { editConfig(file, () => raw); } // checked against the schema before the rename
 
 /** What the phone address is now: { open, address, port, logins, public, say[] } or { fault }. */
 export async function status({ run, file, enginePort }) {
