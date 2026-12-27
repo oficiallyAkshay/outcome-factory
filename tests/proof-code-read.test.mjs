@@ -284,35 +284,54 @@ test('the git shim skips an engine folder that is no repository and reads the ma
   execFileSync('git', ['init', '-q', repo]);
   writeFileSync(join(repo, 'a.txt'), 'x');
   execFileSync('git', ['-C', repo, 'add', 'a.txt']);
-  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo]), { mode: 0o755 });
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo], home), { mode: 0o755 });
   const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
   assert.equal(out.trim(), 'a.txt');
 });
 
-test('the git shim reads any managed checkout when the engine has no repository of its own', async () => {
+test('the git shim reads no other repository: a plain folder fails, and so does the home folder when the engine has none', async () => {
   const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
   const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { execFileSync } = await import('node:child_process');
+  const { spawnSync, execFileSync } = await import('node:child_process');
   const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
-  const bin = join(base, 'bin'), plain = join(base, 'installed'), managed = join(base, 'repos'), repo = join(managed, 'other'), home = join(base, 'home');
-  for (const d of [bin, plain, managed, repo, home]) mkdirSync(d);
-  execFileSync('git', ['init', '-q', repo]);
-  writeFileSync(join(repo, 'b.txt'), 'x');
-  execFileSync('git', ['-C', repo, 'add', 'b.txt']);
-  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
-  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
-  assert.equal(out.trim(), 'b.txt');
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), other = join(base, 'repos', 'other'), home = join(base, 'home'), tmp = join(base, 'tmp');
+  for (const d of [bin, plain, other, home, tmp]) mkdirSync(d, { recursive: true });
+  execFileSync('git', ['init', '-q', other]);
+  writeFileSync(join(other, 'b.txt'), 'x');
+  execFileSync('git', ['-C', other, 'add', 'b.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], home), { mode: 0o755 });
+  const run = cwd => spawnSync('/bin/sh', ['-c', 'git ls-files'], { cwd, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.notEqual(run(tmp).status, 0);
+  assert.match(run(tmp).stderr, /not a git repository/);
+  assert.notEqual(run(home).status, 0);
+  assert.match(run(home).stderr, /not a git repository/);
 });
 
-test('the git shim names the configured repository folders after the engine folders', async () => {
+test('the git shim writes nowhere else: git init in a plain folder makes the repository there', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync, existsSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home'), tmp = join(base, 'tmp');
+  for (const d of [bin, repo, home, tmp]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([repo], home), { mode: 0o755 });
+  execFileSync('/bin/sh', ['-c', 'git init -q'], { cwd: tmp, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` } });
+  assert.ok(existsSync(join(tmp, '.git')));
+});
+
+test('the git shim names only the engine\'s own configured repository folder after the engine folders', async () => {
   const { ownCommandDir } = await import('../src/proof-code-read.mjs');
   const { readFileSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = ownCommandDir(['/srv/configured/repo one']);
-  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
-  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+  const dir = ownCommandDir(['/srv/configured/outcome-factory', '/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/outcome-factory'/);
+  assert.doesNotMatch(readFileSync(join(dir, 'git'), 'utf8'), /repo one/);
+  assert.doesNotMatch(readFileSync(join(dir, 'node'), 'utf8'), /repo one/);
 });
 
 test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
@@ -333,9 +352,11 @@ test('the node shim finds a relative script of an engine folder when the command
   const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home');
   for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
   writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
-  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
+  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo], home), { mode: 0o755 });
   const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
   assert.equal(run('node tools/n.mjs'), '42');
+  const away = join(base, 'away'); mkdirSync(away);
+  assert.throws(() => execFileSync('/bin/sh', ['-c', 'node tools/n.mjs'], { cwd: away, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, stdio: 'pipe' }));
   assert.equal(run('node --no-warnings tools/n.mjs'), '42');
   assert.equal(run('node -e "console.log(7)"'), '7');
   writeFileSync(join(home, 'own.mjs'), 'console.log(1)');

@@ -2,9 +2,9 @@
 // the number its selector takes from it. No agent session is started for a typed source.
 import { readFile } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join, delimiter } from 'node:path';
+import { join, basename, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runTree } from '../adapters/exec.mjs';
 import { http } from '../adapters/outbound.mjs';
@@ -60,27 +60,33 @@ fi
 exec "$real" "$@"
 `;
 // A command runs from the home folder, which is no repository: a bare git command there ends "not a git repository". The shim runs git in a
-// checkout of this engine then, and only then, so a command that changes into another repository first still reads that one. The engine
-// installed from its package holds no .git, so the first of these that is a repository answers: its own folder, then the managed checkout.
+// checkout of this engine then, and only then: in any other folder the real git answers unchanged (a folder that is no repository fails), and a
+// command that changes into another repository first reads that one. The engine installed from its package holds no .git, so the first of
+// these that is a repository answers: its own folder, then the managed checkout. With none, git fails and the proof stays unread: an unread
+// proof is right, a number from another repository is not.
 const ENGINE_ROOT = fileURLToPath(new URL('..', import.meta.url));
 export const engineCheckouts = (home = homedir()) => [ENGINE_ROOT, join(home, '.outcome-factory', 'repos', 'outcome-factory')];
-export const managedRepos = (home = homedir()) => join(home, '.outcome-factory', 'repos');
-// After the named folders, any other managed checkout answers: a repository that is not the engine's still beats "not a git repository".
-export const GIT_SHIM = (roots, managed = managedRepos()) => `#!/bin/sh
+// The configured repository folder that is the engine's own: the one named like the engine's managed checkout.
+export const engineConfigured = (checkouts = []) => checkouts.filter(c => basename(c) === 'outcome-factory');
+const shq = s => `'${s.replace(/'/g, `'\\''`)}'`;
+const homeOf = home => { try { return realpathSync(home); } catch { return home; } };
+export const GIT_SHIM = (roots, home = homedir()) => `#!/bin/sh
 me=$(dirname "$0")
 real=$(PATH=$(printf %s "$PATH" | tr ':' '\\n' | grep -vxF "$me" | paste -sd: -) command -v git)
+[ "$(pwd -P)" = ${shq(homeOf(home))} ] || exec "$real" "$@"
 if "$real" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" "$@"; fi
-for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')} '${managed.replace(/'/g, `'\\''`)}'/*; do
+for d in ${roots.map(shq).join(' ')}; do
   if "$real" -C "$d" rev-parse --git-dir >/dev/null 2>&1; then exec "$real" -C "$d" "$@"; fi
 done
 exec "$real" "$@"
 `;
 // The command runs from the home folder, so `node tests/x.mjs` or `node bin/of.mjs` cannot find its script there and node ends with a module-not-found
 // error. The shim looks for a relative script that is missing in the current folder in the engine's folders, and runs the first it finds.
-export const NODE_SHIM = (node, roots) => `#!/bin/sh
+export const NODE_SHIM = (node, roots, home = homedir()) => `#!/bin/sh
 seen=0; skip=0; test=0
 find_in_roots() {
   [ -e "$1" ] && return 0
+  [ "$(pwd -P)" = ${shq(homeOf(home))} ] || return 1
   for d in ${roots.map(r => `'${r.replace(/'/g, `'\\''`)}'`).join(' ')}; do
     if [ -e "$d/$1" ]; then found="$d/$1"; return 0; fi
   done
@@ -104,8 +110,7 @@ for a in "$@"; do shift
 done
 exec '${node.replace(/'/g, `'\\''`)}' "$@"
 `;
-// `checkouts`: the configured repository folders (adapters.repos.<name>.path), tried after the engine's own folders: the engine's
-// repositories need not sit under the managed folder.
+// `checkouts`: the configured repository folders (adapters.repos.<name>.path): only the one that is the engine's is tried after the engine's own folders.
 // The folder is named by a hash of its files, so every process with the same shims reuses one folder: none is made per process, and a killed
 // process leaves nothing new. Each file is written beside its place and renamed into it, so a process that reads while another writes sees a whole file.
 export function ownCommandDir(checkouts = []) {
@@ -114,8 +119,8 @@ export function ownCommandDir(checkouts = []) {
   for (const name of NAMES) files[name] = `#!/bin/sh\nexec ${q(process.execPath)} ${q(OWN_BIN)} "$@"\n`;
   // The Mac's tar is bsdtar, which refuses the GNU option --wildcards (it matches patterns as wildcards already): the shim drops it there.
   files.tar = TAR_SHIM;
-  files.node = NODE_SHIM(process.execPath, [...engineCheckouts(), ...checkouts]);
-  files.git = GIT_SHIM([...engineCheckouts(), ...checkouts]);
+  files.node = NODE_SHIM(process.execPath, [...engineCheckouts(), ...engineConfigured(checkouts)]);
+  files.git = GIT_SHIM([...engineCheckouts(), ...engineConfigured(checkouts)]);
   const dir = join(tmpdir(), `of-own-${createHash('sha256').update(JSON.stringify(files)).digest('hex').slice(0, 16)}`);
   mkdirSync(dir, { recursive: true });
   for (const [name, text] of Object.entries(files)) {
