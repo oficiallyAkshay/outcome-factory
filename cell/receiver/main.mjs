@@ -17,7 +17,7 @@ import { keyProvider } from './keys.mjs';
 import { writeList } from './screen.mjs';
 import { installPoolshark } from './poolshark.mjs';
 import { ROOT, settleInstalled, spillproofResult } from './spillproof.mjs';
-import { exec, repoList, stateFolder, writeState } from './lib.mjs';
+import { exec, retiring, repoList, stateFolder, writeState } from './lib.mjs';
 
 const LOGIN_VARS = ['CELL_CLAUDE_TOKENS', 'CELL_ACCOUNT_EXPORT', 'CLAUDE_CODE_OAUTH_TOKEN', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'];
 
@@ -79,7 +79,7 @@ async function main(env = process.env) {
 	};
 	// The checkout's git runs the repository's own pre-push check, so it gets a job's environment, never the receiver's.
 	const checkouts = createCheckouts({ root: scratch, stateDir, exec, screenSettings, env: jobEnv(env) });
-	await checkouts.sweep();
+	if (!retiring(path.join(stateDir, 'retiring')).length) await checkouts.sweep();
 
 	const provider = keyProvider(env);
 	let toolsOk = false; // a passing tool check is kept for the life of the process; the disk and the keys are read each time
@@ -99,6 +99,8 @@ async function main(env = process.env) {
 	await new Promise(resolve => {
 		let signals = 0;
 		const stop = () => { if (signals++) service.stopAll(); else service.drain().then(resolve); };
+		// A change of version: this receiver steps aside and goes on with its own jobs, and a new one takes the port.
+		process.on('SIGUSR2', () => { service.retire().then(resolve); });
 		process.on('SIGTERM', stop);
 		process.on('SIGINT', stop);
 	});

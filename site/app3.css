@@ -1,4 +1,4 @@
-/* Rules lifted from the web app (outcome-factory-web/web), scoped under .v3demo .story. Link before scenes/story3.css.
+/* Rules lifted from the web app (the web app repository/web), scoped under .v3demo .story. Link before scenes/story3.css.
    Block 1, from web/learning.css (the Learnings view: .lgrp group header, .lrow row, .tx text, .n muted note, .lcrumb, .lev list).
    The card, badge, wire, toolbar, canvas and question-card rules are the web app's own and ship in appui.css (lifted from web/card.js, graph.js, view.js and their CSS);
    this file adds only the Learnings view, which the kit did not have. */
