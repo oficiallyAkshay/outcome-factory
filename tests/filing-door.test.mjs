@@ -341,3 +341,35 @@ test('a plan with an unknown field is refused, the fault names the field, and no
     assert.equal(db.tickets().length, before, 'nothing is written');
   } finally { srv.close(); }
 });
+
+const schedule = (extra = {}) => ({ measure: 'a round of the audit is filed each week', target: { comparison: '>=', number: 1, unit: 'count' }, window: { count: 7, unit: 'days', reason: 'one round each week' },
+  trigger: { type: 'clock', every: 7, unit: 'days' }, source: { type: 'metric', provider: 'posthog', name: 'weekly rounds', select: 'field:count' }, readOn: 'anywhere', watchOnly: true, ...extra });
+const scheduled = (o = {}, p = schedule()) => ({ key: 'sched', outcome: { title: 'Parent: the weekly audit runs', goal: 'The audit runs each week and files its own rounds.', lines: ['A round is filed\nOne round is filed each week.'],
+  proofs: [{ line: 1, proof: p }] }, tickets: [], fates: [], ...o });
+
+test('an outcome with a schedule and no ticket files, and it waits on the outcome its plan names before anything can start', async () => {
+  const other = { id: 'O-5', source: 't', title: 'Parent: first work', body: '## Done when\n\n- Work done\n      It is done.\n', job: 'review', intent: 'open', labels: ['stream:of'], repo: 'r' };
+  const { db, srv, send } = await engine({ seed: db => db.upsertTicket(other) });
+  try {
+    const r = await send(scheduled({ outcome: { ...scheduled().outcome, stream: 'of' }, fates: [{ outcome: 'O-5', fate: 'blocks' }] }));
+    assert.equal(r.http, 200, JSON.stringify(r.faults));
+    const head = db.tickets().find(t => t.title === 'Parent: the weekly audit runs');
+    assert.ok(head, 'the outcome is filed');
+    assert.deepEqual(head.blockers, ['O-5'], 'the wait is set in the write that made it');
+    assert.equal(db.children(head.id).length, 0);
+  } finally { srv.close(); }
+});
+
+test('the same plan with no schedule and no ticket is refused, and nothing is written', async () => {
+  const { db, srv, send } = await engine();
+  try {
+    const before = db.tickets().length;
+    const p = scheduled();
+    const r = await send({ ...p, outcome: { ...p.outcome, proofs: undefined, reasons: [{ line: 1, reason: 'A test shows it files each week.' }] } });
+    assert.equal(r.http, 422);
+    assert.ok(r.faults.some(f => f.text.includes('the plan has no ticket')));
+    const w = await send(scheduled({}, schedule({ watchOnly: undefined })));
+    assert.equal(w.http, 422, 'a proof that is not watch-only is no schedule');
+    assert.equal(db.tickets().length, before);
+  } finally { srv.close(); }
+});
