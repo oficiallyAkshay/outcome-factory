@@ -1,7 +1,7 @@
 // Each kept page is loaded in a browser once and gets one record; `questions check pages` counts the records (src/page-loads.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -141,14 +141,17 @@ test('an unreadable store, or no Chrome, exits with an error; a readable store p
   const cfg = join(dir, 'of.json');
   writeFileSync(cfg, JSON.stringify({ db: 'missing.db' }));
   const go = (env, ...a) => spawnSync(process.execPath, ['bin/of.mjs', 'questions', 'check', 'pages', '--config', cfg, ...a], { encoding: 'utf8', env: { ...process.env, ...env } });
-  const bad = go({ CHROME: '/bin/true' });
+  const bad = go({ CHROME: process.execPath });
   assert.notEqual(bad.status, 0); assert.equal(bad.stdout, '');
   open(join(dir, 'missing.db')).close();
-  const none = go({ CHROME: '', PATH: '/nonexistent', HOME: dir });
-  assert.notEqual(none.status, 0); assert.equal(none.stdout, ''); assert.match(none.stderr, /no Chrome/);
-  const ok = go({ CHROME: '/bin/true' });
+  // A Chrome for Testing in /Applications (a Mac runner may hold one) is found whatever HOME and PATH say: then no machine lacks Chrome.
+  if (!existsSync('/Applications/Google Chrome for Testing.app')) {
+    const none = go({ CHROME: '', PATH: '/nonexistent', HOME: dir });
+    assert.notEqual(none.status, 0); assert.equal(none.stdout, ''); assert.match(none.stderr, /no Chrome/);
+  }
+  const ok = go({ CHROME: process.execPath });
   assert.equal(ok.status, 0); assert.equal(ok.stdout, '0\n');
-  const why = go({ CHROME: '/bin/true' }, '--why');
+  const why = go({ CHROME: process.execPath }, '--why');
   assert.equal(why.stdout.split('\n').filter(l => l.startsWith('missing:')).length, 6);
 });
 
