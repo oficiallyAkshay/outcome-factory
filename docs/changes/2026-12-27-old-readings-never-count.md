@@ -1,0 +1,1 @@
+A goal that keeps missing no longer goes quiet: a line checked on a clock that misses 3 checks in a row with no fix open is now looked into, also when it met its goal once before, and an old "no" (stored as 0) no longer counts as "none left" after the question became a count.
