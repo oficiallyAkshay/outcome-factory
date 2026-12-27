@@ -207,7 +207,7 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
-// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
+// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the line reads not met (red).
 // The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
 // note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
 // Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open since the last look] }].
@@ -223,7 +223,7 @@ export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQ
     const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
     const at = k => `${k.id}@${doneAt(k)}`, fresh = mine.filter(k => !seen.has(at(k)));
     const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
-    const red = (l.mark?.state === 'not met' || l.state === 'not met') && (fresh.length > 0 || past.at(-1)?.why !== 'red');
+    const red = l.state === 'not met' && (fresh.length > 0 || past.at(-1)?.why !== 'red');
     if (!said.length && !red) return [];
     return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at), left: said.map(k => k.id) }];
   });

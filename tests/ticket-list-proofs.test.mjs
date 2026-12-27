@@ -47,7 +47,7 @@ test('a proof on every 60 minutes, checked 20 minutes ago, is next checked 40 mi
   clock.now = T0 + 60 * MIN;
   assert.deepEqual(scheduleProofs(db, clock.now).map(x => x.lines), [[1, 3]], 'due on the hour, with the merge line never read');
   await serve(db, async get => {
-    assert.deepEqual((await get('/api/tickets/G')).lines[0].typedProof.next, { kind: 'running', at: T0 + 60 * MIN }, 'a check that runs now says so');
+    assert.deepEqual((await get('/api/tickets/G')).lines[0].typedProof.next, { kind: 'running', at: T0 + 60 * MIN, phase: 'queued' }, 'a check that waits for its run says so');
   });
   checkEnded(db, 'G');
   clock.now = T0 + 80 * MIN; // checked 20 minutes ago
@@ -153,4 +153,64 @@ test('the store reads for the list do not grow with the number of proof lines', 
   const few = await reads(4), many = await reads(16);
   assert.ok(few > 0);
   assert.equal(many, few, `${few} store reads for 4 proof lines, ${many} for 16`);
+});
+
+test('the list keeps a check-in\'s items only on the newest check-in that has them; the single read sends all, and both send what the proof waits on', async () => {
+  const clock = { now: T0 };
+  const db = board(clock);
+  const items = n => [{ name: `page ${n}`, ok: false, url: 'https://example.com/a' }];
+  db.addCheckIns('G', 1, [{ value: 10, made: T0, items: items(1) }, { value: 10, made: T0 + MIN, items: items(2), itemsCut: 3 }, { unread: true, reason: 'the page did not load', made: T0 + 2 * MIN }]);
+  clock.now = T0 + 30 * MIN;
+  await serve(db, async get => {
+    const one = (await get('/api/tickets/G')).lines[0].typedProof, listed = (await get('/api/tickets')).find(t => t.id === 'G').lines[0].typedProof;
+    assert.deepEqual(one.checkIns.map(c => c.items ?? null), [items(1), items(2), null]);
+    assert.deepEqual(listed.checkIns.map(c => c.items ?? null), [null, items(2), null]);
+    assert.deepEqual(listed.checkIns.map(c => c.itemsCut ?? null), [null, 3, null]);
+    for (const view of [one, listed]) {
+      assert.equal(view.waitsOn, 'target');
+      assert.deepEqual(view.baseline, { value: 10, made: T0, beforeWork: true });
+      assert.deepEqual([view.stalled, view.goalDate], [null, null]);
+      assert.deepEqual(fits('TypedProofView', view), []);
+    }
+  });
+});
+
+test('a reading made after the first build ticket under the line was done is no baseline from before the work, and a date in the words is the goal date', async () => {
+  const clock = { now: T0 };
+  const db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open' });
+  db.readLines('G', [{ text: 'The site stays up by 2027-01-31', key: 'up' }, { text: 'The feed follows within 2 weeks', key: 'feed' }]);
+  db.setTypedProof('G', 1, HOURLY);
+  db.setTypedProof('G', 2, HOURLY);
+  db.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'closed', title: 'Build', line: 1 });
+  clock.now = db.ticket('B').updated + 60 * MIN;
+  db.addCheckIns('G', 1, [{ value: 1, made: clock.now - MIN }, { value: 2, made: clock.now }]);
+  await serve(db, async get => {
+    for (const lines of [(await get('/api/tickets/G')).lines, (await get('/api/tickets')).find(t => t.id === 'G').lines]) {
+      assert.equal(lines[0].typedProof.baseline.beforeWork, false);
+      assert.deepEqual(lines.map(l => l.typedProof.goalDate), [Date.parse('2027-01-31T23:59:59.999Z'), T0 + 14 * 86_400_000]);
+      assert.equal(lines[0].typedProof.state, 'waiting');
+    }
+  });
+});
+
+test('the value from before the work goes by when the ticket was done, and a date the owner moved is no longer the words\'', async () => {
+  const DAY = 86_400_000, clock = { now: T0 }, db = open(':memory:', { now: () => clock.now });
+  db.upsertTicket({ id: 'G', source: 'local', title: 'goal', intent: 'open' });
+  db.readLines('G', [{ text: 'Ten users within 3 days', key: 'users' }]);
+  db.setTypedProof('G', 1, HOURLY);
+  db.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'open', title: 'Build', line: 1 });
+  clock.now = T0 + DAY;
+  db.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'closed', title: 'Build', line: 1 });
+  db.addCheckIns('G', 1, [{ value: 4, made: T0 + 2 * DAY }, { value: 5, made: T0 + 3 * DAY }]);
+  clock.now = T0 + 5 * DAY;
+  db.upsertTicket({ id: 'B', source: 'local', parent: 'G', job: 'build', intent: 'closed', title: 'Build, named again', line: 1 });
+  await serve(db, async get => {
+    const both = async () => [(await get('/api/tickets/G')).lines[0].typedProof, (await get('/api/tickets')).find(t => t.id === 'G').lines[0].typedProof];
+    for (const p of await both()) assert.deepEqual([p.baseline.beforeWork, p.goalDate], [false, T0 + 3 * DAY], 'read after the ticket was done, whatever was written to it later');
+    db.raw.exec(`UPDATE lines SET state='wait'`);
+    db.watchLines('G', [1], { due: clock.now + 30 * DAY });
+    db.addEntry({ ticket: 'G', kind: 'note', key: 'watched:G:1', body: { text: 'The owner answered Watch 30 more days for line 1.' } });
+    for (const p of await both()) assert.equal(p.goalDate, null);
+  });
 });

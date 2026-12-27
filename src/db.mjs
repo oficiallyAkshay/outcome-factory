@@ -250,21 +250,36 @@ function addExtras(db) {
     body TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (stream, kind, id))`);
 }
 // The outcome watch (src/watch.mjs): a line may be at wait, and carries its method, next look, wake events and date. A CHECK cannot
-// change in place, so the table is rebuilt with its index and triggers; each line's date comes from its text, else 30 days from now.
+// change in place, so the table is rebuilt with its index and triggers; each line's date comes from the words of its text, if any.
 function watchLines(db) {
   const cols = db.prepare('PRAGMA table_info(lines)').all();
   if (!cols.length || cols.some(x => x.name === 'due')) return;
   const KEPT = 'outcome,line,text,detail,state,value,evidence,run,at,change';
   db.exec(`CREATE TABLE lines_watch (outcome TEXT NOT NULL, line INTEGER NOT NULL, text TEXT NOT NULL, detail TEXT,
       state TEXT NOT NULL DEFAULT 'open' CHECK (state IN ('open','met','wait','not met')), value TEXT, evidence TEXT, run TEXT, at INTEGER, ${COUNT},
-      method TEXT, next INTEGER, wake TEXT, due INTEGER, PRIMARY KEY (outcome, line));
+      method TEXT, next INTEGER, wake TEXT, due INTEGER, stopped INTEGER, PRIMARY KEY (outcome, line));
     INSERT INTO lines_watch (${KEPT}) SELECT ${KEPT} FROM lines;
     DROP TABLE lines;
     ALTER TABLE lines_watch RENAME TO lines;
     CREATE INDEX lines_change ON lines(change);
     ${changeTriggers('lines').join('\n    ')}`);
   const set = db.prepare('UPDATE lines SET due=? WHERE outcome=? AND line=?');
-  for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now(), DEFAULT_POLICY.watchDays), l.outcome, l.line);
+  for (const l of db.prepare('SELECT outcome, line, text FROM lines').all()) set.run(dueOf(l.text, Date.now()), l.outcome, l.line);
+}
+// Once, for a table that has dates and no `stopped` column: a null date meant "the owner stopped watching", so such a line is stopped.
+// Every other line had a date even when its words gave none (stored plus 30 days), so each date is worked out again from the words.
+// Kept as it is: a date "Watch 30 more days" set (30 days after the note of that answer), and a "within N days" date, which was counted
+// from a storing time no row holds.
+function stoppedApart(db) {
+  db.exec('ALTER TABLE lines ADD COLUMN stopped INTEGER');
+  db.exec('UPDATE lines SET stopped=1 WHERE due IS NULL');
+  const answers = db.prepare(`SELECT at FROM entries WHERE ticket=? AND key LIKE 'watched:%'`);
+  const set = db.prepare('UPDATE lines SET due=? WHERE outcome=? AND line=?');
+  for (const l of db.prepare('SELECT outcome, line, text, due FROM lines WHERE due IS NOT NULL').all()) {
+    if (answers.all(l.outcome).some(a => Math.abs(l.due - a.at - DEFAULT_POLICY.watchDays * DAY) < 60_000)) continue;
+    const words = dueOf(l.text, 0);
+    if (words === dueOf(l.text, 1)) set.run(words, l.outcome, l.line); // the two differ only for "within", which counts from the storing time
+  }
 }
 // A Done-when line's key, and a child's tie flag: none, unknown or several when its title names no line of its outcome.
 // After watchLines, which rebuilds the lines table with the columns it knows.
@@ -284,6 +299,8 @@ function lineKeys(db) {
   if (!has('lines', 'settled')) db.exec('ALTER TABLE lines ADD COLUMN settled TEXT');
   // A line whose proof the owner took off (src/proof-remove.mjs): { by, at, reason }. The line keeps the reason and its check-ins; no check is scheduled.
   if (!has('lines', 'removed')) db.exec('ALTER TABLE lines ADD COLUMN removed TEXT');
+  // Whether the owner stopped watching the line (1, else null); watchLines makes the column on a table it builds.
+  if (!has('lines', 'stopped') && has('lines', 'due')) stoppedApart(db);
 }
 // The typed proof is the line's only proof (owner, 2026-12-20: the old text proofs were moved, then their system removed). A line's
 // typed proof, kept in its own column beside the row read from the text, becomes its proof; a line with no typed proof has none. Each
@@ -334,6 +351,10 @@ export const MIGRATIONS = [
   watchLines,
   lineKeys,
   typedOnly,
+  // A line with no date used to be one the owner stopped; now `stopped` says so. An older engine would read every line with no date as
+  // stopped, so this takes a number of its own: an older engine then refuses the database, and a copy is taken before the climb. The
+  // column itself comes with the late parts, which every climb ends with (climb).
+  db => { if (db.prepare('PRAGMA table_info(lines)').all().some(x => x.name === 'typed')) typedOnly(db); },
 ];
 /** Why a step was started again: the fixed list a loop report names. */
 export const START_WHY = ['first', 'restart', 'resume', 'answer', 'send-back', 'retry', 'redo'];
@@ -349,7 +370,7 @@ function pastPrefix(prefix) {
   if (last === 0x10ffff) return `${prefix}\u{10ffff}`;
   return points.join('') + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
 }
-const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, waits, proof, after, mark, edits, settled, removed';
+const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, stopped, waits, proof, after, mark, edits, settled, removed';
 const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled', 'removed'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
@@ -380,9 +401,19 @@ function gatherCheckIns(entries, manual = false, first = false) {
 // by `by` at `at`: a new source or machine makes every earlier check-in history (the count restarts after `at`); a new target judges
 // the stored check-ins again, those since the last source change; any other change (window, trigger) keeps the mark. The edit, with
 // what changed (`changes`), is added to the line's edits; a first proof is no edit.
+// The fields of a proof that only a reader uses: a save that sends none keeps the line's while what it counts (target and source) stays.
+const READER_FIELDS = ['measure', 'kind', 'items'];
+// The proof as an edit of `was` would store it.
+export function keptProof(was, proof) {
+  if (proofChanges(was, proof).some(c => c.field === 'target' || c.field === 'source')) return proof;
+  return { ...proof, ...Object.fromEntries(READER_FIELDS.filter(k => was?.[k] && !(k in proof)).map(k => [k, was[k]])) };
+}
+// Whether an edit of line `l` opens it again: its proof met it, and its source or machine is now another.
+export const editReopens = (l, proof) => !!l.proof && l.state === 'met' && !!l.evidence?.startsWith('its proof met')
+  && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn');
 const countedBy = p => (p ? { target: p.target, source: p.source, readOn: p.readOn } : null);
 const SOURCE_FIELDS = ['source', 'readOn'];
-function recount(l, proof, changes, by, at) {
+export function recount(l, proof, changes, by, at) {
   const m = countedBy(proof), w = countedBy(l.proof ?? null), kept = { ...(l.mark?.done != null ? { done: l.mark.done } : {}), ...(l.mark?.merged != null ? { merged: l.mark.merged } : {}) };
   const edits = l.proof && changes.length ? [...(l.edits ?? []), { by, at, changes }] : l.edits ?? null;
   if (!w || JSON.stringify(m) === JSON.stringify(w)) return { mark: l.mark ?? null, edits };
@@ -725,6 +756,7 @@ function climb(db, path, shaped = false) {
   try {
     if (isReleased(at())) fromReleased(db);
     else for (let v = at(); v < SCHEMA_VERSION; v++) typeof MIGRATIONS[v] === 'string' ? db.exec(MIGRATIONS[v]) : MIGRATIONS[v](db);
+    addExtras(db); lineKeys(db);
     db.prepare(`INSERT INTO meta (key,value) VALUES ('version',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`)
       .run(String(SCHEMA_VERSION + (number() >= MARK ? MARK : 0)));
     db.exec('COMMIT');
@@ -1421,11 +1453,11 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       st(`UPDATE lines SET next=? WHERE outcome=? AND line=? AND state='wait'`).run(at, outcome, line);
       changed('line');
     },
-    // The owner's answer at a line's date: a new date for lines still at wait, or stop (not met, with no date, so it cannot wait again).
+    // The owner's answer at a line's date: a new date for lines still at wait, or stop (not met and `stopped`, so it cannot wait again).
     watchLines(outcome, lines, { due = null, stop = false }) {
       for (const n of lines) {
-        if (stop) st(`UPDATE lines SET state='not met', next=NULL, wake=NULL, due=NULL WHERE outcome=? AND line=? AND state='wait'`).run(outcome, n);
-        else st(`UPDATE lines SET due=? WHERE outcome=? AND line=? AND state='wait'`).run(due, outcome, n);
+        if (stop) st(`UPDATE lines SET state='not met', next=NULL, wake=NULL, due=NULL, stopped=1 WHERE outcome=? AND line=? AND state='wait'`).run(outcome, n);
+        else st(`UPDATE lines SET due=?, stopped=NULL WHERE outcome=? AND line=? AND state='wait'`).run(due, outcome, n);
       }
       changed('line');
     },
@@ -1502,7 +1534,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
           // A line keeps its key when reworded or moved: the key matches first, then the text. A reworded line is open again.
           const was = (key && old.find(o => o.key === key && !used.has(o.line))) || old.find(o => o.text === text && !used.has(o.line));
           if (was) { used.add(was.line); moved.set(was.line, i + 1); }
-          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now(), DEFAULT_POLICY.watchDays), waits: null, mark: null, settled: null };
+          const fresh = { state: 'open', value: null, evidence: null, run: null, at: null, method: null, next: null, wake: null, due: dueOf(text, now()), stopped: null, waits: null, mark: null, settled: null };
           // The proof stays with its line (key, then text): it is written by the one proof writer, never read from the text.
           return { ...(was && was.text === text ? was : fresh), line: i + 1, key, text, detail, proof: was?.proof ?? null, after: afterOf(text, rows ?? detail),
             mark: was?.proof ? (was.text === text ? was.mark : fresh.mark) ?? null : null, edits: was?.edits ?? null };
@@ -1557,14 +1589,12 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       api.tx(() => {
         const l = api.lines(outcome).find(x => x.line === line);
         if (!l) throw new Error(`${outcome} has no Done-when line ${line}`);
-        // A writer that sends no measure keeps the line's, unless what it counts changed.
-        const same = l.proof?.measure && !('measure' in proof) && !proofChanges(l.proof, proof).some(c => c.field === 'target' || c.field === 'source');
         const { mark, edits } = recount(l, proof, proofChanges(l.proof, proof), by, now());
         // A line its proof met, whose source or machine is now another, was met by a reading that no longer counts: it opens again.
-        if (l.proof && l.state === 'met' && l.evidence?.startsWith('its proof met') && proofChanges(l.proof, proof).some(c => c.field === 'source' || c.field === 'readOn')) api.reopenLines(outcome, [line]);
+        if (editReopens(l, proof)) api.reopenLines(outcome, [line]);
         // A first proof clears what was written before it existed: that value and evidence are no reading of the proof.
         if (!l.proof) st('UPDATE lines SET value=NULL, evidence=NULL WHERE outcome=? AND line=?').run(outcome, line);
-        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(same ? { ...proof, measure: l.proof.measure } : proof), waitsText(mark), waitsText(edits), outcome, line);
+        st('UPDATE lines SET proof=?, mark=?, edits=?, next=NULL WHERE outcome=? AND line=?').run(JSON.stringify(keptProof(l.proof, proof)), waitsText(mark), waitsText(edits), outcome, line);
         changed('line');
       });
     },
@@ -1574,7 +1604,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       changed('line');
     },
     // The check-ins a look returns for line `line`, each { value, made (ms or ISO time the proof was made), source?, unread?, reason?, began? (when the run that read it began) },
-    // or { skipped: <reason>, made? } for a look that read nothing on purpose (it counts neither way):
+    // or { skipped: <reason>, made? } for a look that read nothing on purpose (it counts neither way). It may carry `items` (the named things
+    // behind the value, [{ name, ok, url? }]) and `itemsCut` (how many were left out), stored as given:
     // one entry each, so a check-in returned again (a look after a pause, or out of order) is counted once; a read one returned
     // again is kept as seen at this look (checkIns gives it `got`, the last look that returned it: a Clock line read today is not late,
     // whatever day its proof was made). A check-in whose source could not be read is stored unread, with no value, at the look's time
@@ -1586,7 +1617,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
         const unread = r.unread === true, skipped = typeof r.skipped === 'string', made = madeAt(r.made ?? (unread || skipped ? now() : undefined));
         if (!Number.isFinite(made)) throw new Error(`a check-in of ${outcome} line ${line} has no time its proof was made`);
         const body = { line: sampleLine(l), value: unread || skipped ? null : r.value ?? null, source: r.source ?? (l.proof ? sourceText(l.proof) : null), made,
-          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
+          ...(unread ? { unread: true, reason: r.reason ?? null, ...(typeof r.code === 'string' ? { code: r.code } : {}) } : {}), ...(skipped ? { skipped: r.skipped } : {}), ...(r.manual ? { manual: true } : {}), ...(r.saw ? { saw: r.saw } : {}), ...(Array.isArray(r.items) ? { items: r.items } : {}), ...(r.itemsCut > 0 ? { itemsCut: r.itemsCut } : {}), ...(Number.isFinite(r.began) ? { began: r.began } : {}) };
         const key = `${samplePrefix(outcome, l)}${made}`;
         if (api.addEntry({ ticket: outcome, kind: 'sample', key, body })) return n + 1;
         if (!unread) api.addEntry({ ticket: outcome, kind: 'sample', key: `${key}@${now()}`, body });
@@ -1947,6 +1978,9 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     runsEndedSince: since => st(`SELECT * FROM runs WHERE state IN (${sqlList(ENDED_RUN)}) AND ended >= ?`).all(since),
     // What a proof reads of each ended run, past the view: a whole list reads thousands of them and changes none.
     endedRunMarks: since => endedMarks.all(since),
+    // When each of these tickets was first done: Map id -> ms, in one read. A ticket with no such record is left out.
+    firstDone: ids => new Map(db.prepare(`SELECT ticket, MIN(at) at FROM entries WHERE kind='stage' AND ticket IN (SELECT value FROM json_each(?)) AND json_extract(body, '$.stage')='done' GROUP BY ticket`)
+      .all(JSON.stringify(ids)).map(r => [r.ticket, r.at])),
     // When the last run of each ticket ended, a proof check's own run left out (it wakes no proof): Map ticket -> ms, one read for each
     // change of the runs (src/proof-schedule.mjs heard). Shared: a reader does not change it.
     lastEnds: () => memo('lastEnds', ['runs'], () => new Map(st(`SELECT ticket, max(coalesce(ended,0)) at FROM runs WHERE state IN (${marks(ENDED_RUN)}) AND job<>'proof-check' GROUP BY ticket`)
@@ -2021,7 +2055,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       // Closed by default: every function is fenced except the ones named here (reads, listeners, pure helpers, the claim
       // calls that carry their own epoch), so a writer added later is fenced without anyone remembering to list it.
       const free = new Set(['on', 'off', 'wake', 'now', 'ticket', 'board', 'outcome', 'outcomes', 'tickets', 'lines', 'checkIns', 'watched', 'proofLines', 'removedLines', 'findings', 'alarms', 'alarmRows', 'alarmed', 'keyed', 'entries', 'questionView', 'allLines', 'capacityUntil', 'guardReason', 'heat', 'pr', 'openQuestion', 'openQuestionIds', 'workQuestionIds',
-        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
+        'blob', 'runInputs', 'runRecord', 'runTickets', 'lastEnds', 'firstDone', 'inTx', 'writes', 'pendingEvents', 'nextEventRetry', 'run', 'runbookOf', 'runs', 'activeSteps', 'openRuns', 'checkingRuns', 'step', 'runSteps', 'forRun', 'lessonId', 'lessonRefusal',
         'lessons', 'lessonsFor', 'slotCount', 'slotRows', 'sheetRows', 'outboundLogs', 'outboundLast', 'kvKeys', 'kvPrefixed', 'triesOf', 'refusalNote', 'refusalRows', 'lackedTries', 'firstTry', 'triesSince', 'triesFrom', 'sentSteps', 'slotRuns', 'slotRowsLeft', 'allCheckIns', 'children', 'parentIds', 'page', 'changesAfter', 'topChange', 'countAfter', 'stageCounts', 'stoppedIds', 'runsIn', 'runsOf', 'runsEndedSince', 'endedRunMarks', 'doneRuns', 'runsEndedAfter',
         'entrySeq', 'failCount', 'eventsKeyed', 'entriesAfter', 'filedOutcomes', 'stops', 'recordOf', 'recordedTickets', 'inputsNow', 'event', 'eventSeen', 'eventsOf', 'waitingStep', 'commitFiles', 'accountUsage', 'accountUntil', 'renewClaim', 'setLessonRules', 'close', 'viewMemo']);
       const h = { ...api };

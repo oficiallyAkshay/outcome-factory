@@ -47,10 +47,11 @@ export const PAUSED = 'stream paused';
 const PENDING = 'proofsched:pending:';
 const pending = (db, outcome) => dueProofs(db).find(d => d.outcome === outcome) ?? null;
 
-// The run that reads an outcome's pending check, kept on the check so an ended run is seen.
+// The run that reads an outcome's pending check, kept on the check so an ended run is seen, with when it started (the next check's
+// `started`, src/proof-schedule.mjs nextCheckOf): the same run keeps its time.
 export function checkStarted(db, outcome, run, { quiet = false } = {}) {
   const d = pending(db, outcome);
-  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
+  if (d) db.kv(PENDING + outcome, JSON.stringify({ at: d.at, lines: d.lines, run, started: d.run === run && d.started ? d.started : db.now(), ...(d.live ? { live: d.live } : {}), ...(d.extra ? { extra: d.extra } : {}), ...(quiet ? { quiet } : {}), ...(d.manual ? { manual: true } : {}) }));
 }
 
 // A paused work stream: each due proof gets the check-in "skipped: stream paused", and the check ends. Nothing starts.
@@ -69,12 +70,13 @@ export function skipCheck(db, d, why = PAUSED) {
 const asked = (db, outcome) => new Set(db.openQuestion(outcome)?.body?.watch ?? []);
 
 
-// The due step: { outcome, proofs: [{ line, key?, text, source, readOn, target, method }], held: [line], stronger }.
+// The due step: { outcome, proofs: [{ line, key?, text, source, readOn, target, method, items? }], held: [line], stronger }.
 export function proofsDue(db, ticket) {
   const d = pending(db, ticket.id), all = db.lines(ticket.id), hold = asked(db, ticket.id);
   if (d?.live) return { outcome: ticket.id, live: true, proofs: liveDue(ticket, d.live), held: [], stronger: true }; // a build's last live check (src/live-check.mjs)
   const lines = (d?.lines ?? []).map(n => all.find(l => l.line === n)).filter(l => l?.proof);
   const proofs = lines.filter(l => !hold.has(l.line)).map(l => ({ line: l.line, ...(l.key ? { key: l.key } : {}), text: l.text, source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target,
+    ...(l.proof.items ? { items: l.proof.items } : {}),
     method: lookMethod(db, ticket.id, l) ?? (staleMethod(l.method) ? null : l.method) ?? null }));
   return { outcome: ticket.id, proofs, held: lines.filter(l => hold.has(l.line)).map(l => l.line), stronger: proofs.some(p => p.source?.type === 'judged-text') };
 }
@@ -235,7 +237,7 @@ export async function checkNow(db, outcome, l, { run, paused = false, sync = syn
   if (lock.locked) no('locked', `the proof of line ${l.line} waits for ${lock.waitsFor} build ticket${lock.waitsFor > 1 ? 's' : ''} under it`);
   if (asked(db, outcome).has(l.line)) no('held', `an open question watches line ${l.line}: its proof waits for the answer`);
   if (pending(db, outcome)?.lines?.includes(l.line)) return { read: 'queued' };
-  const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target };
+  const p = { source: l.proof.source, readOn: l.proof.readOn, target: l.proof.target, items: l.proof.items };
   const busy = reading.get(db) ?? reading.set(db, new Set()).get(db), key = `${outcome}\n${l.line}`;
   if (byCode(p) && busy.has(key)) no('busy', `the proof of line ${l.line} is being read now`);
   if (byCode(p)) {

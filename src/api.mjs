@@ -36,7 +36,10 @@ import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
-import { typedView, withEngine } from './proof-typed.mjs';
+import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { goalDate } from './proof-panel.mjs';
+import { DAY } from './time.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
@@ -48,8 +51,10 @@ import { readChat, sendChat } from './question-chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
-import { lockOn } from './proof-look.mjs';
+import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
+import { trialProof } from './proof-trial.mjs';
+import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
@@ -77,7 +82,7 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.15.0';
+const API_VERSION = '0.16.0';
 
 // A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
 // engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
@@ -394,11 +399,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Only the lines of the `of` tickets are worked out, but each reads the whole board: a finished ticket under an outcome moves its lock.
   const listLines = (all, of = all) => {
     const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), r = listReads(store, all, lines), now = db.now();
+    const picks = picksOf(db, r, lines);
     return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
-      if (!l.proof) return l;
+      const pick = picks.get(pickKey(id, l.line)) ?? null;
+      if (!l.proof) return pick ? { ...l, pick } : l;
       const { nextCheck, typedProof } = proofView(r, id, l, now);
-      return { ...l, nextCheck, typedProof: { ...typedProof, checkIns: typedProof.checkIns.slice(-CARD_CHECK_INS) } };
+      return { ...l, pick, nextCheck, typedProof: { ...typedProof, checkIns: newestItemsOnly(typedProof.checkIns.slice(-CARD_CHECK_INS)) } };
     })]));
+  };
+  // The list keeps a check-in's named items only on the newest check-in that has them: they are most of its bytes.
+  const newestItemsOnly = checkIns => {
+    const newest = checkIns.findLastIndex(c => c.items);
+    return checkIns.map((c, i) => { if (i === newest || !c.items) return c; const { items: _items, itemsCut: _cut, ...rest } = c; return rest; });
   };
   // A done or stopped ticket keeps its worked-out row (its lines with their proofs, its reason, its filings) until its own record, its
   // lines, its entries, a run of it or its steps change. The catch-up works out the CATCHUP_ROWS longest-kept rows older than KEEP_MS
@@ -548,26 +560,49 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
   };
+  // When the first build ticket under line l was done (ms), or null with none: a reading before it is from before the work. The time is
+  // the ticket's own record of it; `updated` moves with every later write, so it serves only a ticket with no such record.
+  const firstDone = (r, id, l) => {
+    const done = fixesDone(ticketsUnder(r, id, l.line), l.line);
+    if (!done.length) return null;
+    const first = r.firstDone(done.map(t => t.id)), at = done.map(t => first.get(t.id) ?? t.updated).filter(Number.isFinite);
+    return at.length ? Math.min(...at) : null;
+  };
+  // The date the step's own words hold (ms), or null. A date the words name is that day; "within N days" counts from when the line
+  // was stored, which only its stored date knows, until the owner's "Watch 30 more days" moves that date: then it is no longer the words'.
+  const goalOf = (id, l) => {
+    const at = goalDate(l.text, 0);
+    if (at === goalDate(l.text, DAY)) return at;
+    const moved = l.due != null && db.entries(id, 'note').some(e => e.key.startsWith('watched:') && Math.abs(l.due - e.at - DEFAULT_POLICY.watchDays * DAY) < 60_000);
+    return moved ? null : l.due ?? null;
+  };
   // A proof line's view, the one GET /api/tickets and GET /api/tickets/:id both give: `typedProof` (its proof with its state, lock,
   // check-ins and edits: src/proof-typed.mjs typedView, and `next`, its next check by the scheduler's own rule: src/proof-schedule.mjs
   // nextCheckOf), `nextCheck` (that check's time in ms, or null), and `locked` and `waitsFor` (src/proof-look.mjs lockOn). `r` is the
   // store, or the list's reader (listReads), which reads each kind once for the whole list.
   const proofView = (r, id, l, now) => {
     const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { lock, now }), { locked, waitsFor } = lock;
-    const v = { ...l, locked, waitsFor, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line, { manual: true }) };
+    const live = stateOf(r, id, l, lock, now);
+    const v = { ...l, locked, waitsFor, live, samples: r.checkIns(id, l.line, { manual: true }), waitsOn: live.waitsOn ?? null, firstDone: firstDone(r, id, l), goalDate: goalOf(id, l) };
     return { nextCheck: next?.at ?? null, locked, waitsFor, typedProof: { ...typedView(v, now), next } };
   };
   // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
   // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait.
   const lineViews = id => {
-    const lines = db.lines(id), tree = lineTree(lines), now = db.now();
-    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, ...(l.proof ? proofView(db, id, l, now)
+    const lines = db.lines(id), tree = lineTree(lines), now = db.now(), picks = picksOf(db, db, new Map([[id, lines]]));
+    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, pick: picks.get(pickKey(id, l.line)) ?? null, ...(l.proof ? proofView(db, id, l, now)
       : { nextCheck: l.state === 'wait' ? l.next ?? null : null, locked: false, waitsFor: 0, typedProof: null }) }));
   };
   const proofLine = params => {
     const { l } = lineOf(params), v = lineViews(params.id).find(x => x.line === l.line);
     return { line: l.line, key: l.key ?? null, ...(v.typedProof ?? { proof: null }) };
   };
+  // What a proof save names: who makes it, and what the one proof writer checks a draft against.
+  const editor = b => {
+    if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
+    return b.by.trim();
+  };
+  const writerRules = () => ({ machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), repoInfo: repos ?? undefined });
   const routes = [
     // The page names the commit and branch the app shows (src/page-source.mjs), so a page that is not the shipped one is seen.
     { method: 'GET', path: '/api/version', handler: async ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION, page: await servedPage(web) }) },
@@ -639,12 +674,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
-      if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
-      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), repoInfo: repos ?? undefined, by: b.by.trim() }); }
+      const by = editor(b);
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { ...writerRules(), by }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The trial of a save: POST { proof, by } writes nothing and answers what PUT would: { ok, faults, loosens, restarts, kept,
+    // dropped, view } (src/proof-trial.mjs). A refused draft is 200 with ok false; 409 for a line with no proof or a closed outcome.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/proof/trial', handler: async ({ params, req, res }) => {
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), by = editor(b);
+      if (!l.proof) throw httpError(409, `line ${l.line} has no proof to edit`, { code: 'no_proof' });
+      if (t.intent !== 'open' || t.stage === 'done') throw httpError(409, `${t.id} is closed: its lines are closed`, { code: 'closed' });
+      json(res, 200, await trialProof(db, params.id, l, { proof: b.proof, by }, { ...writerRules(), view: () => proofLine(params) }));
     } },
     // The owner takes a line's proof off: DELETE { by: "owner", reason, pick? }. The line keeps the reason (at most 200 characters), its
     // check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it unless `pick` is
