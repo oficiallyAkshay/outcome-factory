@@ -947,7 +947,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
-      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
         checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
