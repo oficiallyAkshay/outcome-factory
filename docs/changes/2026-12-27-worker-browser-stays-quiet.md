@@ -1,0 +1,1 @@
+The engine's worker browser is now Chrome for Testing on a data folder of its own, started only for a run that needs it, kept quiet by flags, checked at each start, run end and hour with one line each in browser-starts.jsonl, and ended only when its command line shows that folder.
