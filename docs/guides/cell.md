@@ -258,6 +258,19 @@ A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"]
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
 - `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
 
+## Set up a Mac with the five things
+
+A Mac takes a job that needs the signed-in browser, the board data, the live engine, the desktop app or a long run only when its own sheet says it has that thing. The engine Mac has all five (`src/places.json`, `here`). A second Mac gets each one by the step below, and you check each with the command beside it. Do the steps in order; each takes a few minutes.
+
+1. **The receiver.** Run `node cell/mac.mjs install --root <folder> --config <file>`, then `node cell/mac.mjs status --root <folder>`. It must print one JSON line with `"healthy":true`.
+2. **The signed-in browser.** Only you can do this step, once: start the browser the engine uses (Chrome for Testing, in `~/.outcome-factory/browser`) and sign in to each site a ticket needs. Then set `"sheet": { "browser": true }` in the settings file and run `install` again. Check: `curl -s $OF_BROWSER_CDP/json/version` prints a browser version, and `OF_BROWSER_ERROR` is empty.
+3. **The board data.** Give the Mac a copy of the board folder (`~/.outcome-factory/board`) that it can read, and set `"board": true` in `sheet`. Check: `ls <board folder>/state/work.db` lists the file.
+4. **The live engine.** The Mac must reach the engine's own address, never a copy. Check: `curl -s <engine address>/api/cells` answers with `keptHere`, with the engine's token as `Authorization: Bearer <token>`. The token is in `~/.outcome-factory/engine.json` on the engine Mac; never copy it into a file in a repository.
+5. **The desktop app.** Install `Outcome Factory.app` in `/Applications`. Check: `ls "/Applications/Outcome Factory.app/Contents/Info.plist"` lists the file.
+6. **Long runs.** The Mac must not sleep and the settings must set no time limit (`timeoutMin` unset). Check: `pmset -g | grep SleepDisabled` prints `1`. To set it once, run `sudo pmset -a disablesleep 1`.
+
+Last, ask the Mac for its own sheet: `node cell/client.mjs sheet --host <address>`. It prints `"browser":true`, `"board":true` and `"os":"mac"`. The engine Mac's own sheet reads `{"os":"mac","minutes":null,"browser":true,"board":true,"engine":true,"app":true}`: `minutes` null is no time limit. A thing the sheet lacks shows on a waiting ticket's card as `it lacks <thing>`; run its step again and check once more.
+
 ## The key server for Railway cells
 
 `cell/connect/` builds 1Password Connect as one service. Its two programs share one data folder, and two Railway services cannot share one. Deploy it in the project of the cells with `railway up cell/connect`, and set `OP_SESSION` (the credentials file in base64) and `PORT=8080`. Give it no public address: the cells reach it by its private Railway name on port 8080. It keeps nothing on disk and reads the vault again at each start. The cells hold only its address, a token that reads one vault, and the names of the items.
