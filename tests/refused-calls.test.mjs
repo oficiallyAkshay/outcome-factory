@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { isStopFault } from '../src/error-kind.mjs';
+import { isStopFault, statusOf } from '../src/error-kind.mjs';
 import { guarded, forget, retryRefused, pruneRefused, refusedKey, SKIPPED } from '../src/refused-call.mjs';
 import { executeRun, bundleOf } from '../src/runner.mjs';
 import { createApi } from '../src/api.mjs';
@@ -132,4 +132,13 @@ test('a gh GraphQL not found is made once, and a call made again after an engine
   assert.equal(db.alarmed(key).count, 1, 'the count stays 1');
   assert.ok(retryRefused(db, key)); await run('s4');
   assert.equal(db.alarmed(key).count, 2, 'Try again counts');
+});
+
+test('one reader gives a status for the curl, HTTP/2.0, gh and answered forms', () => {
+  for (const text of ['The requested URL returned error: 403', 'HTTP/2.0 403 Forbidden', 'gh: Resource not accessible (HTTP 403)', 'GitHub answered 403 for o/a', 'HTTP/1.1 403']) {
+    assert.equal(statusOf(text), 403, text);
+    assert.ok(isStopFault(new Error(text)), text);
+  }
+  assert.equal(statusOf('plain failure'), undefined);
+  assert.equal(statusOf('ticket 403 of 500'), undefined);
 });
