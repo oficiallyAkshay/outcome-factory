@@ -6,6 +6,7 @@ import { assertValid, SCHEMAS } from './schema.mjs';
 import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } from './lanes.mjs';
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
+import { WRITE_STAGES } from './stage.mjs';
 import { takesAddress } from './burst.mjs';
 import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
@@ -322,7 +323,6 @@ export function saveLanes(file, body) {
 
 // PUT /api/statuses: the tracker's status overrides (adapters.tracker.states) replaced by the body, which holds only what
 // differs from the adapter's defaults. `in`: a status name to a meaning; `out`: a write to a status name, or null for none.
-const WRITE_STAGES = ['ready', 'running', 'waiting', 'done', 'stopped'];
 export function saveStates(file, body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'body must be an object');
   const other = Object.keys(body).filter(k => !['in', 'out'].includes(k));
