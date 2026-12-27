@@ -758,12 +758,18 @@ export const answerInstruction = (question, choice, text, db = null, chatTicket 
   (own(choice, text) ? `\nHe pressed "${choice}" and wrote words of his own. Where his words ask for something other than that choice (a redo, a change, new pictures), do what his words say, not the button.` : '') +
   (db && chatTicket ? chatLines(db, chatTicket) : '');
 
-export function answer(db, ticket, { round, choice = null, text = '', note }) {
+// The [real-reviews-used] count reads two fields of an answer: `by` ("owner") and `card` ("page" or "file"). Only the owner's own press
+// of a real question keeps them: never an answer by the supervisor or a build, and never one to a planted test question.
+const TEST_TICKET = /^(?:press-test|planted-pages|planted-chat-.*)$/;
+export const isTestTicket = ticket => TEST_TICKET.test(String(ticket ?? ''));
+const whoOf = (ticket, by, card) => by !== 'owner' || isTestTicket(ticket) ? {} : { by: 'owner', ...(card === 'page' || card === 'file' ? { card } : {}) };
+
+export function answer(db, ticket, { round, choice = null, text = '', note, by, card }) {
   const added = db.tx(() => {
     const q = db.openQuestion(ticket);
     if (q?.round !== round) return false;
     const named = choiceOf(q.body, { choice, text });
-    db.addEntry({ ticket, kind: 'answer', round, body: note === undefined ? { choice: named ?? choice, text } : { choice: named ?? choice, text, note }, key: `a:${ticket}:${round}` });
+    db.addEntry({ ticket, kind: 'answer', round, body: { choice: named ?? choice, text, ...(note === undefined ? {} : { note }), ...whoOf(ticket, by, card) }, key: `a:${ticket}:${round}` });
     db.kv(`${ANSWER_OWED}${ticket}:${round}`, '1'); // the tracker copy is owed (repost)
     // The runner writes the same key for a step that waited on this round, so the two never both deliver.
     db.addEntry({ ticket, kind: 'instruction', key: `answer:${ticket}:${round}`, body: { text: answerInstruction(q.body.asked ?? [q.body.text, q.body.body].filter(Boolean).join('\n'), named ?? choice, text, db, ticket) } });

@@ -572,6 +572,8 @@ export function createController(db0, cfg) {
   async function sweep() {
     await savesBeside();
     clearMendedSaves();
+    // The kept folder of a ticket that is done, cancelled or gone is no longer read by any resume: it goes with the sweep, on no timer of its own.
+    try { adapters.agent?.sweepKept?.({ over: id => ticketOver(db0.ticket(id)) }); } catch (e) { log(`kept folders not removed: ${e.message ?? e}`); }
     if (!adapters.agent?.finish) return;
     const since = Number(db.meta('swept_at') ?? db.now() - pol('sweepLookback')), mark = db.now();
     // A done run is here too: its job may have died between the end of the run and the removal.
