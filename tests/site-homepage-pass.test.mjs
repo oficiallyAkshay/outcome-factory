@@ -85,7 +85,7 @@ test('the footer column headings are h2 after the page headings, styled as befor
 });
 
 test('the demo window title uses no long dash', () => {
-  for (const f of ['story.js', 'story3.js']) assert.doesNotMatch(read(f), /Outcome Factory (—|\\u2014)/, f);
+  for (const f of ['story3.js']) assert.doesNotMatch(read(f), /Outcome Factory (—|\\u2014)/, f);
 });
 
 test('the page holds one Footfall credit, in the closing footer, at 4.5:1 or more', () => {

@@ -81,7 +81,7 @@ const flat = s => String(s ?? '').replace(/\*\*|__|`/g, '').replace(/[ \t]+/g, '
 export function mendCut(s, reports = []) {
   const lines = reports.flatMap(r => flat(r).split('\n')).map(l => l.trim()).filter(Boolean);
   if (!lines.length) return s;
-  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=["')\]*]*(?:\s|$))/g, (all, head) => {
+  return String(s).replace(/([^\n]*?)(?:…|\.{3})(?=\s|$)/g, (all, head) => {
     const frag = head.split(/(?<=[.!?:|])\s+/).at(-1).trim();
     if (frag.length < 12) return all;
     for (const l of lines) {
