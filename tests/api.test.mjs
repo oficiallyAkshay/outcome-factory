@@ -112,10 +112,11 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
+  db.upsertTicket({ id: 'A', source: 't' });
   db.upsertTicket({ id: 'B', source: 't', intent: 'closed' });
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
+  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();

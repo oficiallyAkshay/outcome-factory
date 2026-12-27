@@ -375,6 +375,7 @@ function pastPrefix(prefix) {
   return points.join('') + String.fromCodePoint(last === 0xd7ff ? 0xe000 : last + 1);
 }
 const LINE_COLS = 'line, key, text, detail, state, value, evidence, run, at, method, next, wake, due, stopped, waits, proof, after, mark, edits, settled, removed';
+const ON_CLOSED = new Set(['report', 'proof-check', 'filing']);
 const JSON_COLS = ['waits', 'proof', 'after', 'mark', 'edits', 'settled', 'removed'];
 // A line row as readers see it: its wait reason, proof and After keys parsed. Stored as JSON text, so a row read back compares and writes as stored.
 export const lineRow = r => ({ ...r, ...Object.fromEntries(JSON_COLS.filter(c => r[c] != null).map(c => [c, JSON.parse(r[c])])) });
@@ -1911,7 +1912,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       return api.tx(() => {
         // The ticket must exist and be open: every caller used to check this its own way.
         const t = st('SELECT intent FROM tickets WHERE id=?').get(ticket);
-        if (!t || t.intent === 'closed' || t.intent === 'cancelled') return false;
+        // Reports, proofs and filings work on outcomes that are already closed; every other job needs an open ticket.
+        if (!t || (!ON_CLOSED.has(job) && (t.intent === 'closed' || t.intent === 'cancelled'))) return false;
         const rbHash = runbook ? api.putBlob(JSON.stringify(runbook), 'application/json') : null;
         const r = st(`INSERT OR IGNORE INTO runs (id,ticket,job,lane,state,claim_until,started,owner,runbook_hash,allowed) VALUES (?,?,?,?,'running',?,?,?,?,?)`)
           .run(id, ticket, job, lane ?? null, now() + ttl, now(), owner ?? null, rbHash, allowed ?? null);

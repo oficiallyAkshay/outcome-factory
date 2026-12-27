@@ -278,9 +278,9 @@ test('a run ended outside its job loses its worktree', async () => {
   const { gone, agent } = recorder();
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   // A waiting run cancelled from the app ends with no job to remove its worktree.
-  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.upsertTicket({ id: 'T-12', source: 'test', job: 'build', outcome: 'a' });
   db.startRun({ id: 'T-12#1', ticket: 'T-12', job: 'build' });
-  db.moveRun('T-12#1', ['running'], 'cancelled');
+  db.moveRun('T-12#1', ['running'], 'cancelled'); db.setIntent('T-12', 'cancelled');
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(gone.some(([r]) => r === 'T-12#1'), 'the cancelled run gives its worktree back');
@@ -294,9 +294,9 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
   for (const [id, state] of [['T-21', 'failed'], ['T-22', 'done']]) {
-    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+    db.upsertTicket({ id, source: 'test', job: 'build', outcome: 'a' });
     db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
-    db.moveRun(`${id}#1`, ['running'], state);
+    db.moveRun(`${id}#1`, ['running'], state); db.setIntent(id, 'cancelled');
   }
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
@@ -416,9 +416,9 @@ test('the sweep moves its watermark only after it has handled the runs, so a cra
   const db = open(':memory:');
   const seen = [];
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async () => { seen.push(db.meta('swept_at')); } };
-  db.upsertTicket({ id: 'T-32', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.upsertTicket({ id: 'T-32', source: 'test', job: 'build', outcome: 'a' });
   db.startRun({ id: 'T-32#1', ticket: 'T-32', job: 'build' });
-  db.moveRun('T-32#1', ['running'], 'cancelled');
+  db.moveRun('T-32#1', ['running'], 'cancelled'); db.setIntent('T-32', 'cancelled');
   db.meta('swept_at', 1);
   await createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } }).tick();
   assert.deepEqual(seen, ['1'], 'while the removal ran the watermark still held its old value');
@@ -429,9 +429,9 @@ test('one pass spends a bounded time on the folders of ended runs, and later pas
   const db = open(':memory:'), gone = [];
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { gone.push(run); await new Promise(ok => setTimeout(ok, 30)); } };
   for (const n of [1, 2, 3]) {
-    db.upsertTicket({ id: `T-${n}`, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+    db.upsertTicket({ id: `T-${n}`, source: 'test', job: 'build', outcome: 'a' });
     db.startRun({ id: `T-${n}#1`, ticket: `T-${n}`, job: 'build' });
-    db.moveRun(`T-${n}#1`, ['running'], 'cancelled');
+    db.moveRun(`T-${n}#1`, ['running'], 'cancelled'); db.setIntent(`T-${n}`, 'cancelled');
   }
   db.meta('swept_at', 1);
   const ctl = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, sweepPassMs: 20, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } });
@@ -452,9 +452,9 @@ test('a failed worktree removal, and the sweep watermark, survive an engine rest
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail) throw new Error('index.lock'); } };
   const runbooks = { build: { id: 'build', steps: [{ id: 'a', kind: 'agent', index: 'i.md' }] } };
-  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+  db.upsertTicket({ id: 'T-31', source: 'test', job: 'build', outcome: 'a' });
   db.startRun({ id: 'T-31#1', ticket: 'T-31', job: 'build' });
-  db.moveRun('T-31#1', ['running'], 'cancelled');
+  db.moveRun('T-31#1', ['running'], 'cancelled'); db.setIntent('T-31', 'cancelled');
   const make = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await make().tick();
   assert.ok(calls.includes('T-31#1'), 'the first sweep tries the removal');

@@ -49,6 +49,7 @@ test('placement: over the guard a listed repository\'s run takes a local cell, o
   assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(2.5), guard, 1000) }), 'local');
   assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(1.0, 0.05), guard, 1000) }), 'local', 'low memory: no remote placement');
   assert.equal(placeRun(db, add('A'), { remote, total, held: remoteHold(meter(1.0), guard, 1000) }), 'remote');
+  add('L');
   assert.ok(db.startRun({ id: 'L#1', ticket: 'L', job: 'build', lane: 'x', owner: 'me' }));
   assert.equal(placeRun(db, add('B'), { remote, total, held: 'load' }), null, 'the local cell is full: the run waits');
   assert.deepEqual(cellView(db, { remote, total, held: 'load' }).remoteHeldFor, 'load');
