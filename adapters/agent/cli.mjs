@@ -10,7 +10,7 @@ import { parseStream, actWatcher, assistantTexts } from './stream.mjs';
 import { parseResult, CONTRACT } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
-import { worktrees as makeWorktrees, branchFor, ticketBranch } from './worktree.mjs';
+import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
 import { keepFolder, dropKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
@@ -134,6 +134,7 @@ export const FOLLOW_MODEL = 'default';
 // placeNeeds: { jobNeeds, repoNeeds } as placement reads them (src/engine.mjs), read at each step: the try of a step records them.
 export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretReader = opReader({ run: runTree, by: 'step-grants' }), packRun, keychainRun = runTree, grant = [], repoName, address: cfgAddress, needs: repoNeeds = [], placeNeeds = () => ({}) } = {}) {
   const { preset = 'claude-code', cwd, run = runTree, repo, worktrees, base, remote, branchPrefix, git, env = go => go({}), home = process.cwd(), policy = DEFAULT_POLICY, completeTimeout = 180, guard: pushRules, denyOn, onDenyFault, onDenyOk, limiter } = cfg; // denyOn: the jobs switch (src/trial.mjs), read at each start; none: always on // pushRules: set by the engine, no config key
+  useTicketBranches(cfg.branchNames === 'ticket'); // adapters.agent.branchNames: "ticket" brings the old branch names back
   // A run with no repository (an outcome review) gets a folder of its own, so the files it writes (a report) are its own.
   const keptOf = (ticket, runId) => (scratch && ticket && runId ? join(dirname(scratch), 'kept', String(ticket).replace(/[^\w.-]+/g, '-'), String(runId).replace(/[^\w.-]+/g, '-')) : null);
   // The address and token a job's `gh` asks the limiter with (setLimiter, set by the engine once its API listens): { url, token, farUrl }.
