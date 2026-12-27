@@ -148,6 +148,9 @@ test('two counted checks at once on one command proof store one reading', async 
   const w = await world();
   t.after(() => w.srv.close());
   await w.pass();
+  // a read that takes a moment, so the second press always arrives while the first still runs
+  w.db.setTypedProof('G', 2, typedProof({ target: { comparison: '>=', number: 10, unit: 'percent' }, trigger: { type: 'clock', every: 5, unit: 'minutes' },
+    source: { type: 'command', command: 'sleep 1; printf 42', read: 'the free disk percent', select: 'number' }, readOn: 'engine Mac' }));
   const both = await Promise.all([w.check('disk', { count: true }), w.check('disk', { count: true })]);
   assert.deepEqual(both.map(r => r.status).sort(), [200, 409], JSON.stringify(both.map(r => r.body)));
   assert.equal(both.find(r => r.status === 409).body.code, 'busy');
