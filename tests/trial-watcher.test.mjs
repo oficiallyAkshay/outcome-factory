@@ -49,3 +49,12 @@ test('an engine start with no record runs the trial and switches the watcher on;
   ({ dir, g } = setup());
   try { g.override('watcher', 'off'); assert.equal(await watcherTrialAtStart({ guard: g, root, run: pass }), 'old'); } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('the engine start runs the watcher trial on a timer an early stop clears, never at once: its 60 processes would load every test that starts an engine', async () => {
+  const { readFileSync } = await import('node:fs');
+  const src = readFileSync(join(root, 'bin/of.mjs'), 'utf8');
+  const at = src.indexOf('watcherTrialAtStart({');
+  assert.ok(at > 0);
+  assert.match(src.slice(src.lastIndexOf('\n', at - 200), at), /sched\.timeout\(/);
+  assert.ok(src.indexOf('sched.timeout(', src.indexOf('const sched = scheduler()')) < at);
+});
