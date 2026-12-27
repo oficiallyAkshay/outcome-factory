@@ -34,6 +34,7 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
+export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
 export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
 export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
@@ -269,6 +270,15 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   if (lines.length) { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, lines.map(l => `${l}\n`).join('')); }
   await git(['-C', dir, 'restore', `--source=${tip}`, '--worktree', '--', ...paths.map(p => `:(literal)${p}`)]);
   return parent;
+}
+
+// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
+// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
+// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+export async function hiddenPictures(git, dir) {
+  if (!dir) return [];
+  const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
+  return out.split('\0').filter(p => p && PICTURE.test(p));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot

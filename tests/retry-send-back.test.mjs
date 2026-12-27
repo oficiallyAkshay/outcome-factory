@@ -31,14 +31,13 @@ function board() {
 }
 const again = (db, run) => assert.ok(db.moveRun(run, ['waiting'], 'running', { claimUntil: db.now() + 60_000 }));
 
-test('a build that ends without screenshots after every send-back ends as an engine fault and asks no question', async () => {
+test('a build that ends without screenshots after every send-back hands its screens over as a live check and asks no question', async () => {
   const { db, go, given } = board();
   const res = await go();
-  assert.equal(res.state, 'cancelled');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
   assert.equal(given.length, 4, 'sent back three times, the last a fresh try');
   assert.equal(db.openQuestion('ABC-1'), null);
-  assert.ok(db.tickets().some(t => t.id !== 'FIXES' && t.id !== 'O-1' && t.id !== 'ABC-1'), 'an engine fix ticket is filed');
-  assert.ok(db.ticket('ABC-1').blockers.length, 'the ticket waits on it');
+  assert.ok(!db.tickets().some(t => t.id !== 'FIXES' && t.id !== 'O-1' && t.id !== 'ABC-1'), 'no engine fix ticket is filed');
 });
 
 test('a Try again that sends the work back to an earlier agent step gives that step its once-only send-backs again', async () => {

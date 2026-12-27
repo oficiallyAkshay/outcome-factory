@@ -21,7 +21,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -140,10 +140,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const runDir = path.join(config.stateDir, 'run');
 	const listFile = path.join(config.stateDir, 'spillproof', 'list');
 	stateFolder(jobsDir);
-	fs.rmSync(runDir, { recursive: true, force: true });
+	// An older receiver may still be finishing its jobs after a change: its folders and its records are not ours to clear.
+	const retiringDir = env.CELL_RETIRING_DIR ?? '';
+	const older = retiringDir ? retiring(retiringDir).length > 0 : false;
+	if (!older) fs.rmSync(runDir, { recursive: true, force: true });
 	stateFolder(runDir);
 	const callsDir = path.join(config.scratch, 'jobs');
-	fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
+	if (!older) fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
 	const fileOf = id => path.join(jobsDir, `${id}.json`);
 	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
 	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
@@ -164,7 +167,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const id = name.replace(/\.json$/, '');
 		const rec = JOB_ID_RE.test(id) ? read(id) : null;
 		if (JOB_ID_RE.test(id)) found.push([id, rec?.state === 'done' ? Date.parse(rec.endedAt) || 0 : now()]);
-		if (!JOB_ID_RE.test(id) || rec?.state === 'done') continue;
+		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || older) continue;
 		const reason = 'the job service restarted while this job ran; it was not started again';
 		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
@@ -239,8 +242,8 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			hideLent(job);
 			let words = [];
 			try { words = fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean); } catch { /* no read */ }
-			const fell = words.filter(w => w === 'fallback').length;
-			if (fell) say(job, `github read: ${fell} of ${words.length} reads were not answered for the lent token and used GH_TOKEN`);
+			const fell = words.filter(w => w.startsWith('fallback'));
+			if (fell.length) say(job, `github read: ${fell.length} of ${words.length} reads were not answered for the lent token and used GH_TOKEN; the last: ${fell.at(-1).slice(9)}`);
 			return { githubRead: lent ? 'lent token' : 'GH_TOKEN' };
 		};
 	}
@@ -521,6 +524,16 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			return send({ status: 200, body: { room: !why, ...(why ? { reason: why } : {}), ...limits() } });
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
+		// A job an older receiver is still running is asked of that one.
+		if (m && !live.has(m[1]) && read(m[1])?.state !== 'done' && retiringDir && retiring(retiringDir).length) {
+			const raw = req.method === 'POST' ? await readBody(req) : '';
+			if (raw === null) return send(refuse(413, 'the body is too big'));
+			for (const socketPath of retiring(retiringDir)) {
+				const answer = await ask(socketPath, req, raw);
+				if (answer && answer.status !== 404) { res.writeHead(answer.status, { 'content-type': 'application/json' }); return res.end(answer.text); }
+			}
+			return send(refuse(404, 'no such job'));
+		}
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
 		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
@@ -535,6 +548,27 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			res.end(JSON.stringify({ ok: false, error: 'internal error' }));
 		});
 	});
+	const ask = (socketPath, req, raw) => new Promise(resolve => {
+		const out = http.request({ socketPath, method: req.method, path: req.url, headers: { authorization: req.headers.authorization ?? '', 'content-type': 'application/json' } }, r => {
+			const chunks = [];
+			r.on('data', c => chunks.push(c));
+			r.on('end', () => resolve({ status: r.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+			r.on('error', () => resolve(null));
+		});
+		out.on('error', () => resolve(null));
+		out.end(raw);
+	});
+	// A change of version: the port is freed at once for the new version, and this one answers for its own jobs on a socket until they end.
+	const retire = () => {
+		const ending = drain();
+		if (!retiringDir) return ending;
+		stateFolder(retiringDir);
+		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
+		fs.rmSync(socketPath, { force: true });
+		const side = http.createServer(server.listeners('request')[0]);
+		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
+		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {
 		draining = true;
@@ -548,5 +582,5 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		server.close(resolve);
 		server.closeIdleConnections();
 	});
-	return { server, drain, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0, ends: [...live.values()].reduce((n, job) => n + job.endWaiters.size, 0) }) };
+	return { server, drain, retire, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0, ends: [...live.values()].reduce((n, job) => n + job.endWaiters.size, 0) }) };
 }

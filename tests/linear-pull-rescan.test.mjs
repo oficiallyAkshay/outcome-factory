@@ -14,7 +14,7 @@ test('a parent or title change made in Linear while the pull skipped it is taken
   db.kv('linear:since', '2026-12-09T16:00:00.000Z'); db.kv('linear:roles-read', 1); // a database that has already had its one full pull for roles // past the change: a plain pull never sees it again
   const filters = [];
   const fetchImpl = async (url, init) => {
-    const b = JSON.parse(init.body); filters.push(b.variables?.filter?.updatedAt?.gte ?? null);
+    const b = JSON.parse(init.body); filters.push((b.variables?.filter?.or?.[0] ?? b.variables?.filter)?.updatedAt?.gte ?? null);
     const nodes = [issue('T-20', { title: 'Fix the findings of the full re-audit', parent: null })];
     return new Response(JSON.stringify({ data: { issues: { pageInfo: { hasNextPage: false, endCursor: null }, nodes } } }), { status: 200 });
   };

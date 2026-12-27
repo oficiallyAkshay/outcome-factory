@@ -7,6 +7,7 @@
 import { createHash } from 'node:crypto';
 import { doneWhenDetail } from './stage.mjs';
 import { historyOf } from './planner.mjs';
+import { LINE_WORDS } from './filing-check.mjs';
 
 export const CHAT_TOOLS = ['fileTicket', 'fileOutcome'];
 const MAX = { reply: 2000, title: 120, body: 2000, line: 300, lines: 5, children: 6, items: 40 };
@@ -47,7 +48,7 @@ export function chatPrompt(ctx, history = [], repos = []) {
     '- Answer from the outcome above only. Say so when it does not hold the answer.',
     '- You can do exactly two things besides answering: file one ticket under this outcome (fileTicket), or file one new outcome under it (fileOutcome). Do one only when the person asks for new work.',
     '- You cannot change anything else: no file edits, no commands, no moving, closing or editing tickets, no merges, no answers to questions. When the person asks for such a change, say you cannot do it here, and offer to file a ticket for it.',
-    `- A filing goes through the filing check, which refuses a ticket that breaks a rule and names the fault. Each ticket serves one Done-when line (its number in "line") and names one repository in "repo"${repos.length ? `, one of: ${repos.join(', ')}` : ''}. A new outcome's title starts with "Parent:", each of its lines is a 2 to 5 word title with a sentence under it, and "fates" gives blocks or waits for another open outcome of its work stream; one it names no fate for is kept, and the receipt lists it.`,
+    `- A filing goes through the filing check, which refuses a ticket that breaks a rule and names the fault. Each ticket serves one Done-when line (its number in "line") and names one repository in "repo"${repos.length ? `, one of: ${repos.join(', ')}` : ''}. A new outcome's title starts with "Parent:", each of its lines is a title of at most ${LINE_WORDS} words that names the claim and its target, with a sentence under it, and "fates" gives blocks or waits for another open outcome of its work stream; one it names no fate for is kept, and the receipt lists it.`,
     '- "reply" is plain English, short sentences, active voice.',
     'Reply with JSON only, no other text. Either:',
     '{"reply":"<answer>"}',

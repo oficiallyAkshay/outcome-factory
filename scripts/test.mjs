@@ -52,6 +52,18 @@ export function splitTests(files, isolated) {
   return { shared: files.filter(f => !isolated.has(f)), alone: files.filter(f => isolated.has(f)) };
 }
 
+// How many processes run the shared files at once: OF_SHARED_PROCS, else one (a machine that runs many sessions at once stays light).
+// The gate sets it for its macOS legs.
+export const CHUNKS_PER_PROCESS = 4;
+export const sharedProcs = (env = process.env) => (Number(env.OF_SHARED_PROCS) >= 1 ? Math.min(16, Math.floor(Number(env.OF_SHARED_PROCS))) : 1);
+// The files in `count` chunks, dealt one by one so a run of slow neighbours (files of one name) does not land in one chunk.
+export function chunksOf(files, count) {
+  const n = Math.max(1, Math.min(count, files.length));
+  const out = Array.from({ length: n }, () => []);
+  files.forEach((f, i) => out[i % n].push(f));
+  return out;
+}
+
 export const ROOT_PREFIX = 'oft-';
 const ROOT_RE = /^oft-(\d+)-/;
 
@@ -99,28 +111,51 @@ export async function runTests(files) {
   const env = { ...process.env, TMPDIR: temp, TMP: temp, TEMP: temp, OF_RUN_TMP_ROOT: join(temp, 'runs'), // run-tmp.mjs would otherwise use /tmp/of-<uid>, outside the run's root
      NODE_COMPILE_CACHE: process.env.NODE_COMPILE_CACHE || join(cache, 'compiled') };
   delete env.NODE_TEST_CONTEXT; // the run reports to itself, also when a test starts it
-  let child;
-  // The node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
-  const end = signal => {
-    if (!child?.pid) return;
-    try { process.kill(process.platform === 'win32' ? child.pid : -child.pid, signal); } catch { /* already gone */ }
+  const children = new Set();
+  // Each node process leads its own process group, so one signal also ends every process a test left running (a fixture, a browser).
+  const endOne = (c, signal) => {
+    if (!c?.pid) return;
+    try { process.kill(process.platform === 'win32' ? c.pid : -c.pid, signal); } catch { /* already gone */ }
   };
+  const end = signal => { for (const c of children) endOne(c, signal); };
   const stop = signal => {
     end(signal);
     rmSync(temp, { recursive: true, force: true });
     process.exit(1);
   };
   for (const s of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(s, stop);
-  const node = (args, more = {}) => new Promise(done => {
-    child = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: 'inherit', env: { ...env, ...more }, detached: process.platform !== 'win32' });
-    child.on('close', code => { end('SIGKILL'); done(code ?? 1); });
+  // quiet: the process's output is held and written whole when it ends, so processes that run at once do not interleave their lines.
+  const node = (args, more = {}, quiet = false) => new Promise(done => {
+    const c = spawn(process.execPath, ['--no-warnings', `--test-timeout=${timeoutMs()}`, '--test-force-exit', ...args], { stdio: quiet ? ['ignore', 'pipe', 'pipe'] : 'inherit', env: { ...env, ...more }, detached: process.platform !== 'win32' });
+    children.add(c);
+    const out = [];
+    if (quiet) for (const s of [c.stdout, c.stderr]) s.on('data', d => out.push(d));
+    c.on('close', code => { endOne(c, 'SIGKILL'); children.delete(c); if (quiet) process.stdout.write(Buffer.concat(out)); done(code ?? 1); });
   });
+  // The shared files in several processes at once. The files wait far more than they compute (a poll, a timer, a child), so one process
+  // used one core of a runner while the others sat idle: on macOS the whole suite took 17 minutes in one process. The files go in chunks
+  // that a few processes take in turn; a process loads its chunk's files one after another, as the one process did.
+  // Each process has its own temp folder, with its own root for run folders: some names in it are fixed (a run's folder is named by its run id,
+  // the stop self-test's by nothing), so with one folder a test removed the files of a test in the process beside it (2026-12-27).
+  const sharedRun = async (list, procs) => {
+    if (procs <= 1 || list.length < 2) return node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(list) });
+    const chunks = chunksOf(list, procs * CHUNKS_PER_PROCESS);
+    let next = 0, code = 0;
+    await Promise.all(Array.from({ length: Math.min(procs, chunks.length) }, async () => {
+      while (next < chunks.length) {
+        const own = join(temp, String(next)), mine = chunks[next++]; // a short name: a socket path holds at most 104 characters on macOS
+        mkdirSync(own);
+        code = (await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(mine), TMPDIR: own, TMP: own, TEMP: own, OF_RUN_TMP_ROOT: join(own, 'runs') }, true)) || code;
+      }
+    }));
+    return code;
+  };
   try {
     const slots = Math.max(1, Math.min(MAX_PROCESSES, availableParallelism() - 1));
     const timedSet = readList(TIMED), timed = files.filter(f => timedSet.has(f));
     const { shared, alone } = splitTests(files.filter(f => !timedSet.has(f)), readList(ISOLATED));
     // One entry loads the shared files in turn and checks that no test and no file leaves the process changed (scripts/test-guard.mjs).
-    let code = shared.length ? await node(['--test', '--experimental-test-isolation=none', SHARED_ENTRY], { OF_TEST_FILES: JSON.stringify(shared) }) : 0;
+    let code = shared.length ? await sharedRun(shared, sharedProcs()) : 0;
     if (alone.length) code = (await node(['--test', `--test-concurrency=${slots}`, ...alone])) || code;
     if (timed.length) code = (await node(['--test', '--test-concurrency=1', ...timed])) || code;
     rmSync(temp, { recursive: true, force: true });

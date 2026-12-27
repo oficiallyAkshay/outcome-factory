@@ -222,7 +222,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 
 - The receiver asks `poolshark lend github-reads` and keeps the token in a file of its state folder. A running job's token is asked for again every 5 minutes, so one that ends mid-job is replaced.
 - Read by the lent token: `gh api` reads of `repos/...`, GraphQL queries, `gh pr view`, `list`, `checks` and `diff`, and `gh run view` and `list`. A call about `@me` or the viewer, and everything else, uses `GH_TOKEN`.
-- A read the lent token does not get (no access, limit reached) is made again with `GH_TOKEN`.
+- A read the lent token does not get (no access, limit reached) is made again with `GH_TOKEN`, and the job's steps say how many and why the last one was. "No pull requests found" is an answer and is not asked again.
 - The job's steps say `github read: lent token`, or `github read: GH_TOKEN` with the reason when nothing could be lent. The answer has the same as `githubRead`. The token is masked in both.
 - A job is not given the key server's sign-in, and it can read the token file: that token reads only, and ends within an hour. A job runs as the same user as the receiver, so this is not a wall against a job that goes looking. Give these Apps read permissions only.
 
@@ -251,7 +251,7 @@ It needs the key server (`OP_CONNECT_HOST`, `OP_CONNECT_TOKEN`, `OP_VAULT`).
 
 A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"] }`), never in `keys`, which every job gets. A key that has its own vault item is named in `keyItems` (`{ "KEY": "<item title>" }`).
 
-- `update` waits for the running jobs, then changes version. A version that is not healthy in 60 seconds goes back to the last good one.
+- `update` does not wait for the running jobs. The old receiver frees the port and finishes its own jobs, and the new version takes new jobs at once. A job the old receiver runs is still answered, cancelled and messaged through the new one. A version that is not healthy in 60 seconds goes back to the last good one.
 - `back` returns to the previous version. `back --off` stops the receiver and frees its port, so the job service it replaced can take it again.
 - `status` prints one JSON line. The settings file holds no secret: the service token comes from 1Password Connect at each start, and the Connect token from the login Keychain (`keychainService`) or a file only this user can read (`connectTokenFile`).
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.

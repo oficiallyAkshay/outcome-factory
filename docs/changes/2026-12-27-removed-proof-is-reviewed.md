@@ -1,0 +1,1 @@
+When the owner removes the proof of a line that waits, the outcome's review now looks at that line at once. Before, nothing read the line until its default date, 30 days after it was stored, and every ticket blocked by that outcome waited too.

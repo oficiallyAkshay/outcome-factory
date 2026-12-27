@@ -24,6 +24,8 @@ export const STILL_RUNS_MS = 15 * 60_000;
 // The wait of the engine for the checks of a landing: with no message from GitHub for QUIET_MS it reads the pull request once. Checks that
 // have not started yet get START_MS (a repository with no check at all is then taken as green). After LONG_MS of one wait the agent looks at
 // what holds the checks.
+// A check of the newest run that only ended cancelled runs again this long after the cancel, when no newer run came.
+export const CANCEL_WAIT_MS = 20 * 60_000;
 export const QUIET_MS = 15 * 60_000, START_MS = 2 * 60_000, LONG_MS = 90 * 60_000;
 // The most rounds of one run that are not counted against `maxRedo`, and of one commit whose checks still run.
 const ROUNDS = 12, STILL_ROUNDS = 4;
@@ -123,6 +125,9 @@ export const branchOf = (ticket, outputs = {}, step = {}, prefix) => step.branch
 // The pull requests of a ticket the engine recorded as merged, by number (src/steps.mjs noteMerge writes each once).
 export const mergesOf = (db, id) => db.runsOf(id).flatMap(r => db.eventsKeyed(`engine:merged:${r.id}:`)).map(e => Number(e.key.split(':').at(-1)));
 
+// A merged pull request stays merged, and its head and branch stay: once a run has seen one, no later read of the run asks for it again.
+export const SEEN_MERGED = 'seenmerged:';
+
 // Where the work of a run is: { on, pr?, p?, branch }.
 //   merged   its pull request is merged and the branch holds nothing newer
 //   nothing  no pull request is open and the branch adds nothing to main
@@ -136,7 +141,14 @@ export async function landingState({ db, run, ticket, outputs, step, adapters, c
   if (adapters.githubFor && !ticket.repo && had === null) return { on: 'nothing', branch };
   const hub = hubFor(adapters, ticket), at = { branch, base: step?.base, cwd: step?.cwd, ticket: ticket.id };
   const differs = async () => (await hub?.changed?.(at)) !== false;
-  const read = n => (n === had ? hubFor(adapters, ticket, run) : hub).pr(n);
+  const read = async n => {
+    const from = n === had ? hubFor(adapters, ticket, run) : hub, slug = from.slug ?? null;
+    const seen = JSON.parse(db.meta(`${SEEN_MERGED}${run}`) ?? 'null');
+    if (seen && seen.pr === n && seen.slug === slug) return seen.p;
+    const p = await from.pr(n);
+    if (p?.state === 'merged') db.meta(`${SEEN_MERGED}${run}`, JSON.stringify({ pr: n, slug, p: { state: p.state, head: p.head, branch: p.branch } }));
+    return p;
+  };
   let p = known === null ? null : await read(known), pr = known;
   if (p?.state !== 'open') {
     pr = (await hub?.findPr?.(branch))?.number ?? had;
@@ -202,11 +214,15 @@ const shown = (s, failure) => {
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
     case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
-    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.p?.behind
+    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.p?.refused === 'draft'
+      ? `Pull request ${n} is still a draft, so GitHub refuses the merge. Run gh pr ready ${n}, then go on from step 6. Merging again while it is a draft changes nothing.`
+      : s.p?.refused === 'blocked'
+      ? `Pull request ${n} is open and no check of it failed, but a rule of the repository blocks the merge. Read why (gh pr view ${n} --json reviewDecision,mergeStateStatus and the pull request page), clear that cause, push if you changed the branch, and go on from step 3. Merging again with no change does nothing.`
+      : s.p?.behind
       ? `Pull request ${n} is open and no check of it failed, but its branch is behind main, so GitHub refuses the merge: ${MERGE_TEXT}, push, and go on from step 3. Merging again with no new commit changes nothing.`
       : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
       checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
-    case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work.`] };
+    case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work. Do not reopen it and do not wait for it: push the branch ${s.branch} if it holds commits the remote lacks, open a new pull request for it with gh pr create (never reopen the closed one), and go on from step 3.`] };
     case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,
       told: [`An earlier run of this ticket left open: ${s.before.map(b => (b.slug ? `${b.slug}#${b.pr}` : `pull request ${b.pr}`)).join(', ')}. Take each to its merge when its work is still wanted, else close it with a comment that gives the reason. The ticket is not done while one is open.`] };
     default: return { said: `no pull request holds the work of the branch ${s.branch}`, told: [s.after ? `Pull request ${s.after} is merged, and the branch ${s.branch} holds later work that main lacks. It needs a new pull request.` : `The branch ${s.branch} holds work that main lacks, and no pull request is open for it.`] };

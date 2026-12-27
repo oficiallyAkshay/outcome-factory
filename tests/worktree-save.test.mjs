@@ -327,7 +327,7 @@ test('save records a push the guard refuses for a key once as not whole and does
 });
 
 test('save records a refused push once when the error names the screen or the guard in its words only, with no fault cause set', async () => {
-  for (const [id, words, cause] of [['T-13', 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs', 'push-screen-refused'], ['T-14', 'git exited 1: push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)', 'push-key-refused']]) {
+  for (const [id, words, cause] of [['T-13', 'git exited 1: spillproof pre-push: refused: private-word x26\nerror: failed to push some refs', 'push-screen-refused'], ['T-14', 'git exited 1: push guard: refused: 1 key found in the new commits of a private repository (a key is never pushed)', 'push-key-refused'], ['T-15', "git exited 128: fatal: unable to access 'https://example.invalid/x.git/': The requested URL returned error: 403\nremote: This repository was archived so it is read-only.\nfatal:", 'archived']]) {
     const { wt } = withRemote(async () => { throw new Error(words); });
     const path = await wt.open(`${id}#1`, id);
     writeFileSync(join(path, 'a.txt'), 'work\n');

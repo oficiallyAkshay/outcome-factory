@@ -7,6 +7,7 @@ import { layoutOf, checkLanes, withLanes, byLabel, nameFaults, KEYS, MODES } fro
 import { resolvePolicy } from './policy.mjs';
 import { httpError } from './http-error.mjs';
 import { takesAddress } from './burst.mjs';
+import { knownNeed } from './needs.mjs';
 import { FILING_RUNBOOK } from './filing.mjs';
 import { REPORT_RUNBOOK, REPORT_INDEX } from './report.mjs';
 import { PROOF_RUNBOOK } from './proof-read.mjs';
@@ -135,7 +136,7 @@ export function loadConfig(file, { job = false } = {}) {
     filing: cfg.filing ?? {},
     spillproof: cfg.spillproof ?? {},
     update: cfg.update ?? {}, learn: cfg.learn ?? {}, strays: cfg.strays ?? {},
-    cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {},
+    cors: cfg.cors ?? [], proxy: cfg.proxy ?? {}, webhooks: cfg.webhooks ?? {}, limiter: cfg.limiter ?? {},
     screen: cfg.screen?.wordsFile ? { ...cfg.screen, wordsFile: resolve(base, cfg.screen.wordsFile), wordsSources: (cfg.screen.wordsSources ?? []).map(s => resolve(base, s)) } : cfg.screen ?? {},
     policy: resolvePolicy(cfg.limits),
     apiLimits: apiLimits(cfg.api),
@@ -174,6 +175,8 @@ export function refuseRepoKeys(raw, was = {}) {
   if (bad.length) throw httpError(400, `remoteSlots.repos names no repository of adapters.repos: ${bad.join(', ')}`);
   const only = (far?.railwayOnly ?? []).filter(k => !(k in (raw.adapters?.repos ?? {})));
   if (only.length) throw httpError(400, `remoteSlots.railwayOnly names no repository of adapters.repos: ${only.join(', ')}`);
+  const odd = Object.entries(raw.adapters?.repos ?? {}).flatMap(([k, r]) => (r?.needs ?? []).filter(n => !knownNeed(n) && !(was.adapters?.repos?.[k]?.needs ?? []).includes(n)).map(n => `${k}: ${n}`));
+  if (odd.length) throw httpError(400, `adapters.repos needs a name that is not on the list of needs: ${odd.join(', ')}`);
 }
 
 export const COMPANIONS = ['agent', 'logins', 'cleanup', 'resources'];
@@ -374,7 +377,7 @@ export function droppedRepos(before, after, open = {}) {
 // A reload keeps the fields of boot keys at the values the engine booted with, so the controller, the stray sweep
 // and the pull cadence agree with the running jobs until a restart. (The runbooks folder name is a boot key too, but
 // the runbook files in it are live, so it is not pinned.)
-const BOOT_FIELDS = ['adapters', 'webhooks', 'cors', 'proxy', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
+const BOOT_FIELDS = ['adapters', 'webhooks', 'limiter', 'cors', 'proxy', 'classes', 'policy', 'apiLimits', 'minFreeGb', 'port', 'db', 'web'];
 export function bootView(pinned, next) {
   const out = { ...next };
   for (const k of BOOT_FIELDS) if (k in pinned) out[k] = pinned[k]; else delete out[k];

@@ -874,6 +874,11 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     if (holdsWork(db, t.id)) return say('question', 'Waits for your answer');
     if (t.stage === 'waiting') {
       const w = waitWhy(db, t, () => seat?.()?.why?.(t), () => sideFull(db, L));
+      // A run that waits for a place to go on starts nothing while its work stream is off: the same reason as a ready ticket's.
+      if (READY_CODES.includes(w.code)) {
+        const at = state().B.route(t), mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
+        if (at && mode !== 'live') return say('stream-off', `${at} is ${mode}: it starts nothing`);
+      }
       return w.code === 'slots-full' && hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it`) : w;
     }
     const noCell = x => { const w = lackWhy(db, x, RAILWAY); return w ? `; no Railway cell: ${w}` : ''; };

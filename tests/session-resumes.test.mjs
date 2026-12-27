@@ -34,10 +34,12 @@ function rig(extra = {}) {
     throw Object.assign(new Error('claude was killed'), { code: null });
   };
   const agent = cliAgent({ run, ...extra }, { scratch: mkdtempSync(join(tmpdir(), 'of-sess-')) });
-  const go = runId => agent.run({ db, run: runId, step: { id: 'build' }, index: 'i.md', ticket, outputs: {} });
+  // A job writes through its fenced handle, which has no `raw` (src/db.mjs forRun): every start here goes through one.
+  const job = () => db.forRun('r1', db.run('r1').epoch); // one open run a ticket: r2 has no row, so the fence stands on r1
+  const go = runId => agent.run({ db: job(), run: runId, step: { id: 'build' }, index: 'i.md', ticket, outputs: {} });
   const fail = () => plan.push('plain-fail');
   const saved = (run, n = 1) => db.addEntry({ ticket: 'T-1', kind: 'saved', key: `saved:${run}:${n}`, body: { run, cause: 'withdrawn:order', head: null, files: [], leftOut: [], kept: null, commits: [], machine: hostname(), minutes: 2, tokens: 5, whole: true } });
-  const goStep = (runId, id) => agent.run({ db, run: runId, step: { id }, index: 'i.md', ticket, outputs: {} });
+  const goStep = (runId, id) => agent.run({ db: job(), run: runId, step: { id }, index: 'i.md', ticket, outputs: {} });
   return { db, calls, plan, go, goStep, saved, fail };
 }
 
@@ -214,4 +216,19 @@ test('a start after an engine kill whose saved entry has no head and no commits 
   assert.equal(r.db.entries('T-1', 'resumed').length, 1);
   assert.equal(ensureResumed({ db: r.db, run: 'r2', ticket, saved }), null);
   assert.notEqual(savedStarts(r.db)[0].how, 'cold');
+});
+
+test('a start in a job whose own record names the stop patches that record, and only a resumed or saved entry is ever rewritten', async () => {
+  const r = rig();
+  r.plan.push('S-1');
+  await assert.rejects(r.go('r1'), /killed/);
+  r.saved('r1');
+  r.db.addEntry({ ticket: 'T-1', kind: 'resumed', key: 'resumed:r2:1', body: { run: 'r2', saved: 'saved:r1:1', start: null, handover: 'h', how: 'handover', holds: true, notes: 'none' } });
+  await r.goStep('r2', 'other');
+  const e = r.db.entries('T-1', 'resumed').find(x => x.key === 'resumed:r2:1').body;
+  assert.match(e.why, /not this step/);
+  assert.equal(e.notes, 'none', 'what the record held stays');
+  r.db.addEntry({ ticket: 'T-1', kind: 'note', key: 'n1', body: { text: 'as it was' } });
+  assert.equal(r.db.rewriteEntry('n1', { text: 'changed' }), false);
+  assert.equal(r.db.entries('T-1', 'note').find(x => x.key === 'n1').body.text, 'as it was');
 });

@@ -2,6 +2,7 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { holdNoHost } from './no-host.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
 import { reopenAgain, faultReturns } from './fault-watch.mjs';
 import { markHandPark } from './hand-park.mjs';
@@ -106,6 +107,8 @@ const HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // A ticket whose runs were withdrawn this many times (a pause excepted: it stops every ticket) raises one alarm: a loop of stops and
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
 export const WITHDRAWN_ALARM = 5;
+// The stops count only inside this window; the alarm recovers once the stops in it fall below the count.
+export const WITHDRAWN_WINDOW_MS = 24 * 60 * 60_000;
 export { THIS_MACHINE };
 // A job's wrapper holds about 100 MB each, 8 or more at once (OSS-6183): V8's young generation grows to 16 MB per half by default and its
 // collector runs helper threads, each with its own stacks. One small half and one thread keep the wrapper near the size of its code.
@@ -706,7 +709,7 @@ export function createController(db0, cfg) {
     return where;
   }
   // A run that stays on this machine (no place, or STAYS) and goes back into work with no local cell free is placed again by the rule a
-  // new pick has (placeRun): the other machine, then a Railway cell. Its edits are committed and its branch is pushed first
+  // new pick has (placeRun): a Railway cell, then the other machine. Its edits are committed and its branch is pushed first
   // (adapters/agent/cli.mjs handOff); a push that fails keeps the run here, and the board says why. A ticket that must run on this Mac
   // (what it needs is here alone) is given no other place by placeRun, so it stays and waits (localCell); so does a run bound here (BOUND).
   async function placedAway(r, step) {
@@ -793,11 +796,12 @@ export function createController(db0, cfg) {
   // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
-    const n = churned(db.runsOf(ticket)).length, key = `withdrawn:${ticket}`;
+    const n = churned(db.runsOf(ticket), db.now() - WITHDRAWN_WINDOW_MS).length, key = `withdrawn:${ticket}`;
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
   async function withdraw() {
+    for (const a of db.alarms()) if (a.key.startsWith('withdrawn:') && a.ticket && churned(db.runsOf(a.ticket), db.now() - WITHDRAWN_WINDOW_MS).length < withdrawnAlarm) db.clearAlarm(a.key); // the stops aged out: it recovers, and a new burst raises it again
     // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
     // planState, L.seat): it stops no build that was started past it. The order is the plan at the Settings slots: heat stops a run
     // only on its own machine, below.
@@ -1293,6 +1297,7 @@ export function createController(db0, cfg) {
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
+    try { holdNoHost(db, far); } catch (e) { log(`tickets that no machine can host were not read: ${e.message ?? e}`); } // one alarm for each need no machine has (src/no-host.mjs)
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;

@@ -61,21 +61,24 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
-      # npm test, in this leg's shard: the files share one Node process, except tests/isolated.txt. The run leaves one core free
+      # npm test, in this leg's shard: the files share a few Node processes, except tests/isolated.txt. The run leaves one core free
       # of test files: with a file on every core a tick budget measured in wall time failed (92 ms on a 60 ms budget,
       # tests/tick-live-board-budget.test.mjs).
+      # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 4 cores, as the macOS legs do. In one process a leg
+      # that got many slow files took 9.7 minutes while the others ended in 4 (2026-12-27), and the gate waits for the slowest leg.
       # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
-  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner.
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
+  # A pull request's macOS shards start only after every Linux leg passed: one that fails on Linux takes no macOS shard. Its one short leg of
+  # changed test files is in the test job, beside Linux (scripts/gate-legs.mjs, stages).
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
-    # On main one commit's macOS test runs (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
+    # On main one commit's macOS tests run (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
     # that waited before as cancelled, and the gate job below reads that as replaced. On 2026-12-25 ten main runs waited for a macOS
     # runner at once and releases were 1 h 40 min behind. A pull request's legs each have their own group, so they wait for nobody.
     concurrency:
-      group: test-mac-${{ github.event_name == 'push' && 'main' || format('{0}-{1}', github.run_id, matrix.shard) }}
+      group: test-mac-${{ github.event_name == 'push' && format('main-{0}', matrix.shard) || format('{0}-{1}', github.run_id, matrix.shard) }}
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -87,8 +90,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
+      # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
+      # child), and one process left two cores idle: main's whole macOS run took 17 minutes in one.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -102,7 +107,7 @@ jobs:
       - run: npm pack --dry-run
       # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
       # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
-      - uses: oficiallyAkshay/spillproof@45c1587657a5159385b83ae00f3cd6a7935d15f9 # v0.3.0
+      - uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:
@@ -153,7 +158,7 @@ jobs:
       - id: replaced
         if: github.event_name == 'push' && needs.test-mac.result == 'cancelled'
         run: |
-          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | if length > 0 and all(.conclusion == "cancelled" and (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | [.[] | select(.conclusion == "cancelled")] as $c | if length > 0 and ($c | length) > 0 and all($c[]; (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
           echo "the macOS test: $left"
           if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
         env:

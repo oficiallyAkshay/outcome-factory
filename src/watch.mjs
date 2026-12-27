@@ -645,13 +645,17 @@ export function restoreLookClocks(db, now = db.now()) {
   return set;
 }
 
+// A line at wait whose proof the owner removed: no proof check reads it and no look is set, so only a review can judge it, and it is due
+// now (live, 2026-12-27: such lines sat until the default date, 30 days out, and held every ticket behind their outcome).
+const unread = l => !!l.removed && !l.proof && !l.wake;
+
 // A watched outcome's looks: its last good look, its next look and the gate (the floor since the last look and the day's cap).
 function looksOf(db, id, wait, now, policy) {
   const looks = db.keyed(lookKey(id)).map(e => e.at);
   const last = Math.max(0, ...looks, ...wait.map(l => l.at ?? 0));
   const today = looks.filter(at => at > now - DAY);
   const gate = Math.max(last + policy.watchFloor, today.length >= policy.watchLooks ? today[today.length - policy.watchLooks] + DAY : 0);
-  return { last, gate, next: Math.min(...wait.map(l => l.next ?? Infinity)) };
+  return { last, gate, next: Math.min(...wait.map(l => l.next ?? (unread(l) ? now : Infinity))) };
 }
 
 // Why an outcome's next review waits, as { text, until } (the router's hold `watch`), or null when it is due. It waits while no line is open

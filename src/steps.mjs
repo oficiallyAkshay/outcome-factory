@@ -12,7 +12,8 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -276,7 +277,7 @@ export function builtins(adapters, rules = {}) {
   // What a merge leaves on the board: once for each run and pull request, so a second look adds nothing.
   const noteMerge = async ({ db, run, ticket, outputs }, own, { pr: n, p }) => {
     db.meta(`kind:${run}`, Object.values(outputs).findLast(v => v?.prKind)?.prKind ?? db.meta(`kind:${run}`) ?? 'fix');
-    if (p.head && !db.entrySeq(`ci:${run}:${p.head}`)) await noteCi(db, run, ticket, own, n);
+    if (p.head && !db.entrySeq(`ci:${run}:${p.head}`)) await noteCi(db, run, ticket, own, n, p.head);
     if (tracked(ticket, adapters.tracker?.name) && !db.entrySeq(`landed:${run}:${n}`)) {
       // The link of the pull request on the tracker ticket, with the screenshots the build gave and its differences from the mock.
       const kept = db.runInputs(run).filter(i => i.role === 'screens').at(-1), { screens = [], mock } = kept ? JSON.parse(String(db.blob(kept.hash).data)) : {};
@@ -299,7 +300,7 @@ export function builtins(adapters, rules = {}) {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
     // lacks: the run ends with no pull request. Anything else goes back to the agent that lands it, with the exact state (landingFault).
     // While the run waits here (a used-up Actions budget, or checks its agent was just sent back for) ctx.said names what for.
-    'github.pr.merged': wakesOn(LAND_NEWS, async ctx => {
+    'github.pr.merged': wakesOn(LAND_NEWS, ctx => oneLook(async () => {
       const { db, run, ticket } = ctx, had = db.pr(run), w = landWait(db, run), looked = db.now();
       // The engine waits for the checks (no slot, no agent): it asks GitHub only at a message about this commit, or after QUIET_MS of none.
       const holdOn = (more = {}) => {
@@ -347,7 +348,7 @@ export function builtins(adapters, rules = {}) {
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };
       if (s.on === 'red') {
-        if (!db.entrySeq(`ci:${run}:${s.p.head}`)) await noteCi(db, run, ticket, own, n);
+        if (!db.entrySeq(`ci:${run}:${s.p.head}`)) await noteCi(db, run, ticket, own, n, s.p.head);
         // A refusal for the Actions budget is no failed test: the run waits at its check, with no agent (src/actions-budget.mjs).
         try { await own.checks?.(n); }
         catch (e) {
@@ -357,6 +358,19 @@ export function builtins(adapters, rules = {}) {
           ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon; ctx.until = until;
           return false;
         }
+        // Only cancelled jobs, and no newer run: they run again once, CANCEL_WAIT_MS after the cancel. A second cancel at the same commit goes back to the agent.
+        const cutAt = s.p.checks?.cancelledAt;
+        if (n !== null && cutAt) {
+          const key = `cancel-rerun:${run}:${s.p.head}`, mark = db.entries(ticket.id, 'finding').find(x => x.key === key)?.body;
+          const hold = next => holdOn({ pr: n, head: s.p.head ?? null, next });
+          if (!mark) {
+            if (looked < cutAt + CANCEL_WAIT_MS) return hold(cutAt + CANCEL_WAIT_MS);
+            await rerunOf(ticket.id, n);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { at: looked, cancelledAt: cutAt } });
+            return hold(looked + START_MS);
+          }
+          if (cutAt <= mark.cancelledAt && looked < mark.at + CANCEL_WAIT_MS) return hold(looked + START_MS); // the rerun is not shown yet
+        }
         // The failing tests and the log go with the send-back. One that cannot be read never fails the step.
         const tests = (await Promise.resolve(own.failedTests?.(n)).catch(() => null) ?? []).filter(t => t?.name).slice(0, 20);
         if (forMain(tests)) return false;
@@ -365,17 +379,17 @@ export function builtins(adapters, rules = {}) {
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (n !== null) await budgetOver(db, { ticket, rerun: rerunOf });
-      if (w) {
-        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
-        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
-      }
       // A branch GitHub cannot rebase-merge (it holds a merge commit, in a repository that takes only rebase merges): the engine makes its
-      // one commit with REST only, on any machine, with no agent and no slot, once for each head. The checks then run on the new head.
-      if (s.on === 'green' && n !== null && own.oneCommit && !s.p.checks?.missing?.length && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
+      // one commit with REST only, on any machine, with no agent and no slot, once for each head, as soon as a head with a merge commit is seen: while its checks still run, so they run once, on the new head.
+      if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
         if (made?.head) { note({ head: made.head }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
+      }
+      if (w) {
+        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
       if (forMain()) return false;
       if (s.on === 'checks' && !w) {
@@ -383,7 +397,7 @@ export function builtins(adapters, rules = {}) {
         if (db.now() < last + STILL_RUNS_MS) { ctx.soon = last + STILL_RUNS_MS - db.now(); return false; }
       }
       throw back(s);
-    }),
+    })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       // A fault fix (or one that changed nothing) waits after its deploy until the fault is shown gone: no agent runs and no slot is held.
       const watched = isFaultFix(db, ticket.id);
@@ -1076,10 +1090,10 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
 
 // Once a pull request's checks finish, the run record adds the CI minutes and spend of its head, once per head.
 // A failed read never fails the wait.
-async function noteCi(db, run, ticket, hub, n) {
+async function noteCi(db, run, ticket, hub, n, at) {
   if (!db || !run || !hub.ciUsage) return;
   try {
-    const { head, minutes, cost } = await hub.ciUsage(n);
+    const { head, minutes, cost } = await hub.ciUsage(n, at);
     if (db.addEntry({ ticket: ticket.id, kind: 'ci', key: `ci:${run}:${head}`, body: { run, pr: n, head, minutes, cost } }))
       db.noteRun(run, { ciMinutes: minutes, ciCost: cost });
   } catch {}

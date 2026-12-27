@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { open } from '../src/db.mjs';
-import { judgedRows, lookClock, restoreLookClocks, watchHold, lookKey } from '../src/watch.mjs';
+import { judgedRows, lookClock, lookLate, restoreLookClocks, watchHold, lookKey } from '../src/watch.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 
 const MIN = 60_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 12, 8);
@@ -115,4 +115,17 @@ test('a proof line the review watched before its proof gets one look, once', () 
   db.lookAt('S', 1, null);
   assert.deepEqual(restoreLookClocks(db), [], 'only once for a database');
   assert.equal(db.lines('S')[0].next, null);
+});
+
+test('a line at wait whose proof the owner removed is due for a review now, not at its default date', () => {
+  let now = T0;
+  const db = series(() => now);
+  now = T0 + 10 * DAY;
+  assert.equal(watchHold(db, 'S', db.lines('S'), now).until, db.lines('S')[0].due, 'with its proof, the proof check reads it');
+  db.removeProof('S', 1, { by: 'owner', reason: 'the review settles it', pick: false });
+  assert.equal(watchHold(db, 'S', db.lines('S'), now), null, 'without it, only a review can');
+  assert.ok(lookLate(db, 'S', db.lines('S'), now).late > now, 'and nobody is asked about a missed look');
+  db.addEntry({ ticket: 'S', kind: 'note', key: lookKey('S', 'r1'), body: { text: 'Watching line 1.' } });
+  db.judgeLines('S', 'r1', [{ line: 1, state: 'wait', value: '1 of 2', method: 'count', next: now + DAY, at: now }]);
+  assert.equal(watchHold(db, 'S', db.lines('S'), now).until, now + DAY - DEFAULT_POLICY.watchEarly, 'after that look it waits for the next one the review set');
 });
