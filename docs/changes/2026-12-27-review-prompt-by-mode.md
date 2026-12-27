@@ -1,0 +1,1 @@
+The review prompt is now given by mode: a watch look or a line review no longer carries the Completion audit and Filing sections and is under 24 KB, the owner-question rules are one shared file given to the build and review prompts, the proof-writing rules have one home, and the review prompt says that an unread value is never 0.

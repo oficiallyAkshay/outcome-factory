@@ -3,9 +3,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { plan, intake } from '../src/planner.mjs';
 import { PROOF_ASK } from '../src/proof-typed.mjs';
+import { composeIndex } from '../src/instructions.mjs';
 import { shapeFaults, judgedRows } from '../src/watch.mjs';
 import { createController } from '../src/controller.mjs';
 import { builtins } from '../src/steps.mjs';
@@ -33,8 +36,8 @@ test('the planner asks for a typed proof, and its line for a watched count carri
 });
 
 test('the review prompt never judges or reads a proof line, and still asks for a typed proof on a line with none', () => {
-  const md = readFileSync(new URL('../template/index/review.md', import.meta.url), 'utf8');
-  const part = md.slice(md.indexOf('## Proof lines'), md.indexOf('## Filing'));
+  const md = composeIndex({ file: join(tmpdir(), 'none', 'index', 'review.md'), mode: 'whole', proof: PROOF_ASK }).text;
+  const part = md.slice(md.indexOf('## Proof lines'), md.indexOf('## Line order'));
   assert.match(part, /never yours to judge or read: give no entry for it/);
   assert.match(part, /`addProof`/);
   assert.ok(part.includes(PROOF_ASK), 'the review asks with the one prompt text');
