@@ -1,0 +1,1 @@
+A question about a page's look can give a list of changes, each with its own before and after picture, and the engine sends back a pair with two sizes, the same picture twice, an after picture another change uses, or an after picture that also shows another change; it is off until the `cards.reviews` setting is on.

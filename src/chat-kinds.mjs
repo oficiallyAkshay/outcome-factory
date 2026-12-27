@@ -3,7 +3,8 @@
 //   noun     what the owner calls the object ("question", "proof")
 //   reads    (db, id) => { blocks: [string], images?: [{ caption, type, data }] }: what the reply agent reads, as data
 //   example  one message the owner might send, shown as the field's hint
-//   files    { accepts: [mime type], max }: the files a message may carry ([] and 0: none)
+//   files    { accepts: [mime type, or a family such as image/*], max }: the files a message may carry ([] and 0: none); each is a file already kept on the object's ticket (POST /api/tickets/:id/attachments), at most the answer box's size
+//   ticket   (optional) id => the ticket that keeps the object's files; the object's own id when the contract has none
 //   closed   (db, id) => null (no such object) | { closed: boolean, words }: a closed object's chat is read only, and `words` say so
 //   acts     [{ id, label, route | form, needsReason, quick, by: 'owner' }]: what a reply may propose and the owner may press
 //            route: "METHOD /api/path/:param" run through the engine's own route; form: the name of an app form it opens
@@ -46,11 +47,13 @@ export function contractFaults(c) {
 }
 
 const OWNER = { by: 'owner' };
+// The files a message may carry: the kinds the answer box takes (pictures, text files, PDFs, voice notes), each at most the answer box's size.
+const FILES = { accepts: ['image/*', 'text/*', 'application/pdf', 'audio/*'], max: 4 };
 export const QUESTION = {
   kind: 'question',
   noun: 'question',
   example: 'Why is the first option safer?',
-  files: { accepts: [], max: 0 },
+  files: FILES,
   reads(db, ticket) {
     const q = db.openQuestion(ticket);
     return { blocks: q ? questionBlocks(db, ticket, q).blocks : [], images: q ? chatImages(db, q.body) : [] };
@@ -71,7 +74,8 @@ export const PROOF = {
   kind: 'proof',
   noun: 'proof',
   example: 'What does this proof wait for?',
-  files: { accepts: [], max: 0 },
+  files: FILES,
+  ticket: id => splitProof(id)?.outcome ?? id,
   reads(db, id) {
     const l = lineOfProof(db, id), p = splitProof(id);
     if (!l) return { blocks: [] };

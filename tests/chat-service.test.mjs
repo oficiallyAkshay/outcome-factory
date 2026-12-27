@@ -257,3 +257,91 @@ test('chats check prints no number, says what is missing and exits 1', () => {
 });
 
 test('the test-only kind leaves the registry', () => { unregister(); assert.equal(kindOf('sample-thing'), null); assert.deepEqual(kinds().map(k => k.kind), [QUESTION.kind, PROOF.kind]); });
+
+// --- files, pictures and voice notes in a message (src/chat-files.mjs): the same files and store as the answer box
+import { attach, MAX_BYTES } from '../src/attachments.mjs';
+const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const PDF = Buffer.from('%PDF-1.4\n%made up for the test\n');
+const keep = (db, ticket, name, type, data) => attach(db, null, db.ticket(ticket), { name, type, data });
+const FILE_OBJECTS = [['question', 'A-1', 'A-1'], ['proof', 'O-1:page', 'O-1']];
+
+for (const [kind, id, ticket] of FILE_OBJECTS) {
+  test(`a picture, a text file, a PDF and a voice note in a ${kind} chat reach the reply agent`, async () => {
+    const db = board();
+    const png = await keep(db, ticket, 'shot.png', 'image/png', PNG);
+    const txt = await keep(db, ticket, 'notes.txt', 'text/plain', Buffer.from('the made up note says teal'));
+    const pdf = await keep(db, ticket, 'plan.pdf', 'application/pdf', PDF);
+    const mp3 = await keep(db, ticket, 'memo.m4a', 'audio/mp4', Buffer.from('not real sound'));
+    const agent = say('Seen.', { opts: [], complete(p, o) { this.prompts.push(p); this.opts.push(o); return 'Seen.'; } });
+    const r = await send(db, agent, kind, id, { text: 'Look at these', files: [{ hash: png.hash }, { hash: txt.hash }, { hash: pdf.hash }, { hash: mp3.hash, transcript: 'please pick the teal one' }] });
+    assert.ok(types(r).includes('finish'));
+    const prompt = agent.prompts.at(-1);
+    assert.match(prompt, /the made up note says teal/, 'a text file arrives as text');
+    assert.match(prompt, /voice note memo\.m4a, its transcript\]\nplease pick the teal one/, 'a voice note arrives as its transcript');
+    assert.deepEqual(agent.opts.at(-1).images.map(i => i.type), ['image/png', 'application/pdf'], 'a picture and a PDF arrive as files the agent sees');
+    assert.equal(agent.opts.at(-1).images[0].data, PNG.toString('base64'));
+    assert.doesNotMatch(prompt, /could not read/);
+    assert.deepEqual(readMessages(db, kind, id).find(m => m.from === 'owner').files.map(f => f.name), ['shot.png', 'notes.txt', 'plan.pdf', 'memo.m4a']);
+  });
+
+  test(`a ${kind} chat names a file the reply agent cannot read`, async () => {
+    const db = board();
+    const mp3 = await keep(db, ticket, 'memo.m4a', 'audio/mp4', Buffer.from('not real sound'));
+    const agent = say('I could not read data.bin.');
+    const r = await send(db, agent, kind, id, { text: 'And these', files: [{ hash: mp3.hash }] });
+    assert.ok(types(r).includes('finish'));
+    assert.match(agent.prompts.at(-1), /could not read these attached files: memo\.m4a \(a voice note with no transcript\)\. Say which file/);
+  });
+
+  test(`a file that is too large or of a wrong kind is refused in a ${kind} chat with the answer box's words, and the text stays`, async () => {
+    const db = board();
+    const big = await keep(db, ticket, 'huge.png', 'image/png', PNG);
+    db.addEntry({ ticket, kind: 'attachment', key: `attachment:${ticket}:big`, body: { name: 'big.txt', type: 'text/plain', size: MAX_BYTES + 1, hash: 'ab'.repeat(8), url: null } });
+    const odd = await keep(db, ticket, 'clip.mov', 'video/quicktime', Buffer.from('x'));
+    const agent = say('never asked');
+    const tooBig = prepareChat(db, agent, { kind, id, text: 'my long words', files: [{ hash: 'ab'.repeat(8) }], log: () => {} });
+    assert.equal(tooBig.status, 413);
+    assert.equal(tooBig.error, 'big.txt: too large (at most 20 MB)');
+    const wrong = prepareChat(db, agent, { kind, id, text: 'more words', files: [{ hash: big.hash }, { hash: odd.hash }], log: () => {} });
+    assert.equal(wrong.status, 415);
+    assert.match(wrong.error, /^clip\.mov: wrong kind of file \(this chat takes image\/\*, text\/\*, application\/pdf, audio\/\*\)$/);
+    assert.equal(agent.prompts.length, 0, 'no reply agent ran');
+    const msgs = readMessages(db, kind, id).filter(m => m.from === 'owner');
+    assert.deepEqual(msgs.map(m => [m.text, m.status, m.error]), [['my long words', 'failed', tooBig.error], ['more words', 'failed', wrong.error]]);
+    assert.equal(tooBig.text, 'my long words');
+    const none = prepareChat(db, agent, { kind, id, text: 'x', files: [{ hash: 'f'.repeat(16) }], log: () => {} });
+    assert.equal(none.status, 400);
+  });
+}
+
+test('a kind that takes no files refuses any, and the contract says which files each kind takes', () => {
+  assert.deepEqual(kindOf('question').files.accepts, ['image/*', 'text/*', 'application/pdf', 'audio/*']);
+  assert.deepEqual(kindOf('proof').files, kindOf('question').files);
+  const db = board();
+  const off = registerKind({ ...SAMPLE, kind: 'two-files', closed: () => ({ closed: false, words: '' }) });
+  try {
+    const r = prepareChat(db, say('x'), { kind: 'two-files', id: 't1', text: 'hi', files: [{ hash: 'a'.repeat(16) }, { hash: 'b'.repeat(16) }, { hash: 'c'.repeat(16) }], log: () => {} });
+    assert.equal(r.status, 400);
+    assert.match(r.error, /too many files: at most 2/);
+  } finally { off(); }
+});
+
+test('the chat route takes files and answers a refusal with its words and the message text', async () => {
+  const db = board();
+  const txt = await keep(db, 'A-1', 'notes.txt', 'text/plain', Buffer.from('teal'));
+  const odd = await keep(db, 'A-1', 'clip.mov', 'video/quicktime', Buffer.from('x'));
+  const srv = createApi(db, { agent: say('ok') }).listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}/api/chats/question/A-1`;
+    const post = b => fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(b) });
+    const bad = await post({ text: 'keep me', files: [{ hash: odd.hash }] });
+    assert.equal(bad.status, 415);
+    const j = await bad.json();
+    assert.match(j.error, /^clip\.mov: wrong kind of file/);
+    assert.equal(j.details.text, 'keep me');
+    const good = await post({ text: 'with a file', files: [{ hash: txt.hash }] });
+    assert.equal(good.status, 200);
+    await good.text();
+  } finally { srv.close(); }
+});
