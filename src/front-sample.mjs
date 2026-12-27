@@ -1,3 +1,4 @@
+import { sleep as timeSleep } from './time.mjs';
 // The live sample of the `reader` change (src/trial.mjs), taken in the helper thread of the front process (src/front-helper.mjs).
 //
 // The sampler holds a board the way a window does: one full read, then every stream message applied to it. At most once in
@@ -19,7 +20,7 @@ export function countDifferences(held, rows) {
 }
 
 // `read()` gives { rows, change } from a fresh connection; `peek()` gives the board's change number alone.
-export function createSampler({ read, peek, now = Date.now, sleep = ms => new Promise(r => setTimeout(r, ms)), pollMs = 100 }) {
+export function createSampler({ read, peek, now = Date.now, sleep = timeSleep, pollMs = 100 }) {
   const s = { held: new Map(), heldChange: 0, behindSince: null, last: null };
   s.fill = async () => { const { rows, change } = await read(); s.held = new Map(rows.map(r => [r.id, r])); s.heldChange = change; };
   // One stream message, as a window applies it: `ticket` sets a row; `board` and `reset` read the list again.
