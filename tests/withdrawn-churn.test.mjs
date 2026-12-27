@@ -10,3 +10,8 @@ test('only heat and order are churn; holds, hand-offs and unknown causes are not
   assert.equal(churned(runs).length, 2);
   assert.equal(churned([{ end_reason: 'done', withdrawn_by: 'heat' }, run('order')]).length, 1);
 });
+
+test('a stop older than the window is not counted; a run still stopping is', () => {
+  const at = ended => ({ ...run('heat'), ended });
+  assert.equal(churned([at(100), at(2000), at(null), { ...run('order') }], 1000).length, 3);
+});
