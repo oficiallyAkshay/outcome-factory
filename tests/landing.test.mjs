@@ -400,6 +400,15 @@ test('a clean pull request whose mergeability GitHub has not settled is waited f
   assert.deepEqual(merged, [[7, 'h1']]);
 });
 
+test('a clean pull request held by checks that also fail on main is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: [], cancelled: [], onMain: ['gate'] } }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
 test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
