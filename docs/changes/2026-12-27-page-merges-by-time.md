@@ -1,0 +1,1 @@
+The recent-merges list now pages by merge time, so a day with more than 100 merges hides no older one. When a page cannot move back, the list ends there and its hint says it covers only back to that date.

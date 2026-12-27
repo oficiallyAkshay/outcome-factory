@@ -615,6 +615,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
           && refuse(`fail-lacks:${at}${redoTag()}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
+        // A push refused for old history: the branch is of an older history of the repository and is never pushed. The run's worktree goes,
+        // the old branches move aside, and the run goes back to its first agent step, which starts from the remote main. No fault, no question.
+        if (e?.oldHistory && !scope && typeof adapters.agent?.restartFromMain === 'function') {
+          const moved = await adapters.agent.restartFromMain({ run, ticket }).catch(() => null);
+          const to = moved ? runbook.steps.find(s => s.kind === 'agent')?.id : null;
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, fault: 'old-history', text: 'The branch of this run held old history of the repository, so nothing was pushed and the branch was dropped. Start again from the remote main and do the work again.' });
+          if (back) return back;
+        }
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -1187,10 +1195,11 @@ async function mergesOnce(db, run, hub, paths) {
   if (!hub?.recentMerges) return [];
   const asked = JSON.stringify([hub.slug ?? null, paths]);
   const had = JSON.parse(db.meta(`${MERGES}${run}`) ?? 'null');
-  if (had?.asked === asked) return had.list;
+  const withFrom = (list, from) => { if (from) list.from = from; return list; };
+  if (had?.asked === asked) return withFrom(had.list, had.from);
   try {
     const list = await hub.recentMerges(paths) ?? [];
-    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list }));
+    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list, from: list.from ?? null }));
     return list;
   } catch { return []; }
 }
