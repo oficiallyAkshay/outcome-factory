@@ -46,7 +46,11 @@ async function measure(chrome, port, width) {
     }; go(); })`;
     const r = await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true }, sessionId);
     return r.result.value;
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  } finally {
+    // Chrome writes to its profile folder until it has exited: remove the folder only after it has, or macOS fails with ENOTEMPTY.
+    if (child.exitCode === null && child.signalCode === null) { const gone = new Promise(ok => child.once('exit', ok)); child.kill(); await gone; }
+    rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  }
 }
 
 test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas fills the window, no text leaves it', async t => {
