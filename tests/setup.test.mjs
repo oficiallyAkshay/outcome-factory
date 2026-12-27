@@ -207,3 +207,15 @@ test('doctor takes the gh sign-in for GitHub Issues with no GITHUB_TOKEN, and ch
   const key = none.lines.find(l => l.name === 'tracker key');
   assert.deepEqual([key.ok, key.detail], [false, 'GITHUB_TOKEN not found and gh is not signed in']);
 });
+
+test('doctor tells a missing config to run init and a broken one to fix the file', async () => {
+  const src = mkdtempSync(join(tmpdir(), 'of-nocfg-'));
+  const opts = { run: async () => '', env: {}, node: '22.13.0' };
+  const none = await doctor(join(src, 'outcome-factory.json'), opts);
+  assert.match(none.lines.find(l => l.name === 'config').fix, /outcome-factory init/);
+  writeFileSync(join(src, 'broken.json'), '{ not json');
+  const broken = await doctor(join(src, 'broken.json'), opts);
+  const fix = broken.lines.find(l => l.name === 'config').fix;
+  assert.match(fix, /^fix .*broken\.json/);
+  assert.doesNotMatch(fix, /init/);
+});

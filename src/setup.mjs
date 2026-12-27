@@ -95,8 +95,8 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   try { await run('gh', ['auth', 'status']); line('gh auth', true, 'signed in'); }
   catch { line('gh auth', false, 'gh is missing or not signed in', 'install the GitHub CLI, then run: gh auth login'); }
 
-  let cfg = null, cfgError = null;
-  try { cfg = loadConfig(configPath); } catch (e) { cfgError = e.message; }
+  let cfg = null, cfgError = null, cfgMissing = false;
+  try { cfg = loadConfig(configPath); } catch (e) { cfgError = e.message; cfgMissing = e.code === 'ENOENT'; }
   const agent = cfg?.adapters.agent ?? {};
   const agentCmd = agent.cmd ?? PRESETS[agent.preset ?? 'claude-code']?.cmd ?? 'claude';
   if (!agent.cmd && (agent.preset ?? 'claude-code') === 'claude-code') {
@@ -137,7 +137,7 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     }
   }
 
-  if (cfgError) line('config', false, cfgError, `fix ${configPath}; the README next to it explains each field`);
+  if (cfgError) line('config', false, cfgError, cfgMissing ? 'run: outcome-factory init' : `fix ${configPath}; the README next to it explains each field`);
   else {
     const missing = missingIndexFiles(cfg);
     const gone = Object.entries(cfg.adapters.repos ?? {}).filter(([, r]) => !existsSync(r.path)).map(([n]) => n);
