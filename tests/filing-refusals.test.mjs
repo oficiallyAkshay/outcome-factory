@@ -91,7 +91,8 @@ test('outcome-factory file waits while no engine serves, files once the engine s
     writeFileSync(file, JSON.stringify(plan('restart')));
     const env = { ...process.env, OF_HOME: home, OF_FILE_POLL_MS: '100', OF_FILE_WAIT_MS: '60000' };
     const run = promisify(execFile)(process.execPath, ['--no-warnings', bin, 'file', file], { env });
-    await new Promise(ok => setTimeout(ok, 700));
+    // Claim only once the command has said it waits: on a slow machine it can start later than any fixed pause.
+    await new Promise(ok => { let seen = ''; run.child.stderr.on('data', d => { seen += d; if (seen.includes('no engine serves now')) ok(); }); });
     assert.equal(db.tickets().length, 0, 'nothing is filed while no engine serves');
     claim({ home, port: srv.address().port, version: 'test', token: 'made-up' });
     const { stdout, stderr } = await run;
