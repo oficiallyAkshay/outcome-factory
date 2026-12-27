@@ -137,6 +137,7 @@ export async function buildEngine(cfg, { db, detect = cswapAccounts, kernel, job
     ...(cfg.classes && { classes: cfg.classes }),
     ...(a.repos && { repos: names, repoInfo: repoMap }),
     ...(cfg.web && { web: cfg.web }), // the app page it serves: the close step of page work checks it (src/page-source.mjs)
+    ...(cfg.designMethod && { designMethod: cfg.designMethod }), // the design method a board requires (src/design-method.mjs)
     agentBase: a.agent?.base, agentRemote: a.agent?.remote,
     ...(cfg.updaters?.length && { updaters: cfg.updaters }),
   };

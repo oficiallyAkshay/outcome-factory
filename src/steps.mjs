@@ -21,6 +21,7 @@ import { fileTree, fixLineOf, filePicksUnder, addLines } from './outcome-file.mj
 import { withKey, withAfterRow, withoutLine, stampKeys, doneWhenDetail, tracked, CLOSED_STAGE } from './stage.mjs';
 import { coveredBy, linkLine, engineRepo } from './fixes.mjs';
 import { ENGINE_LINE_TICKET, unservedLines } from './filing-check.mjs';
+import { methodOf, kindOf, pathOf, methodFaults, runBody, ASK_METHOD, filesCheck } from './design-method.mjs';
 import { sealReview, pageTicket, pageFiles, pageFaults, PAGE_METHOD_BACK } from './design-gate.mjs';
 import { SCREEN } from './seen-build.mjs';
 import { screenLines, mockLines, hasMock } from './seen-build.mjs';
@@ -66,7 +67,7 @@ const PICTURE = /\.(?:png|jpe?g|gif|webp|svg)$/i; // a file that shows a look
 // i ask specifically for another look").
 // Asked before the branch is pushed, so no pull request has a number yet: the question is then of the change that comes after the
 // ticket's last merge. A run that has a pull request (one opened by an older engine) keeps the question of that number.
-async function ownerYes(db, run, ticket, outputs, adapters) {
+async function ownerYes(db, run, ticket, outputs, adapters, rules = {}) {
   if (!needsLook(db, ticket)) return;
   const n = db.pr(run), next = `look${mergesOf(db, ticket.id).length + 1}`;
   const approvals = [n !== null && `merge:${ticket.id}:${n}`, `merge:${ticket.id}:${next}`].filter(Boolean), approval = approvals[0], id = n ?? next;
@@ -87,8 +88,22 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
     await note(`no-look:${ticket.id}:${id}`, `No merge question: the change names no picture of a new look, so there is nothing for the owner to judge. ${what} merges when its checks pass.`);
     return;
   }
+  // A board that requires a design method merges no change that alters something seen while a required step is missing or failed
+  // (src/design-method.mjs). The refusal names the step and writes nothing; the entry is written just before the merge question or yes.
+  const method = methodOf(rules);
+  let recordRun = () => {};
+  if (method) {
+    const cwd = await adapters.agent?.dir?.({ run, ticket }).catch(() => null);
+    const files = await (n === null ? hubFor(adapters, ticket).changedFiles?.({ branch: branchOf(ticket, outputs, {}, adapters.agent?.branchPrefix) }) ?? [] : hubFor(adapters, ticket, run).files(n)).catch(() => []);
+    const added = cwd ? (await exec('git', ['diff', '--name-only', '--diff-filter=A', 'origin/HEAD...HEAD'], { cwd, timeout: 60000 }).catch(() => '')).split('\n').map(f => f.trim()).filter(f => f && SCREEN.test(f)) : [];
+    const work = { kind: kindOf(method, { text: `${ticket.title ?? ''}\n${ticket.body ?? ''}`, files }), path: pathOf({ files: files.filter(f => SCREEN.test(f)), added, known: files.length > 0 }) };
+    const missing = methodFaults(method, outputs, work, filesCheck(cwd));
+    if (missing.length) { const msg = ASK_METHOD(missing, `merge of ${ticket.id}`); throw Object.assign(new Error(msg), { reask: msg }); }
+    recordRun = () => db.addEntry({ ticket: ticket.id, kind: 'design-run', key: `design-run:${ticket.id}:merge:${id}:${db.entries(ticket.id, 'design-run').length + 1}`, body: runBody(method, outputs, work, rules.machine) });
+  }
   const yes = pickedYes(db, run, ticket.id) ?? reviewYes(db, ticket.id);
   if (yes) {
+    recordRun();
     // The tracker post is a courtesy: a failed or screened one never holds the merge he asked for.
     await note(`pick-yes:${ticket.id}:${id}`, `No merge question: your pick on ${yes.ticket ? `${yes.ticket} ` : ''}question ${yes.round} (${yes.picked.join(', ')}) is your yes. ${what} merges.`);
     return;
@@ -96,6 +111,7 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   // He approved what the ticket showed him: a go-ahead on a question for his look with pictures, and no new picture since.
   const seen = approvedLook(db, ticket.id);
   if (seen && !mine.some(f => !seen.pictures.includes(String(f).split('/').pop()))) {
+    recordRun();
     await note(`look-approved:${ticket.id}:${id}`, `No merge question: you approved the look on question ${seen.round} (${seen.picked}), and the change shows nothing new. ${what} merges.`);
     return;
   }
@@ -106,6 +122,7 @@ async function ownerYes(db, run, ticket, outputs, adapters) {
   const changed = await (async () => (n === null ? hubFor(adapters, ticket).changedFiles?.({ branch: branchOf(ticket, outputs, {}, adapters.agent?.branchPrefix) }) ?? [] : hubFor(adapters, ticket, run).files(n)))().catch(() => []);
   const { body, faults } = mergeBody({ title: ticket.title, files: changed, pages: changed.filter(f => SCREEN.test(f)), outputs, n });
   if (faults.length) { const msg = MERGE_ASK_BACK(faults); throw Object.assign(new Error(msg), { reask: msg }); }
+  recordRun();
   throw Object.assign(new Error(`${what.toLowerCase()} waits for the owner's yes`), { blocked: true, question: { approval, class: 'brand',
     text: 'This change is for your look. Merge it?', body,
     choices: [{ label: 'Merge it', description: 'The change goes live as the pictures show it.' }, { label: 'Do not merge', description: 'With a note, the work goes back to be fixed. With no note, the run stops.' }],
@@ -142,7 +159,7 @@ export function builtins(adapters, rules = {}) {
   // A build that changed nothing skips the look only when nothing of the ticket is off main: an earlier pull request may still be open.
   const look = async ctx => {
     const { db, run, ticket, outputs } = ctx;
-    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters);
+    if (needsLook(db, ticket) && !mayLand(db, run) && (!noPr(outputs) || await unlanded(ctx))) await ownerYes(db, run, ticket, outputs, adapters, rules);
     return null;
   };
   const code = {
