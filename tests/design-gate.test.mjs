@@ -145,3 +145,21 @@ test('a board whose runbooks folder lacks the design file still loads the design
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
 });
+
+test('a look ticket that reaches a local board as a plain build takes the design job, once, and only before a run', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }), agent: { run: async () => ({ status: 'done', result: 'x' }) } };
+  const { code, waits } = builtins(adapters);
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] }, design: { id: 'design', steps: [{ id: 'brief', kind: 'agent', index: '/d.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code, waits, adapters });
+  let n = 0;
+  const send = (id, extra) => db.addEvent({ key: `e${++n}`, source: 's', type: 'ticket.upsert', ticket: id, payload: { id, source: 's', job: 'build', intent: 'open', repo: 'r', ...extra } });
+  send('L-1', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' });
+  send('L-2', { title: 'Fix the retry', body: 'The retry loops.' });
+  send('L-3', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.', labels: ['job:build'] });
+  await c.tick();
+  assert.equal(db.ticket('L-1').job, 'design');
+  assert.equal(db.ticket('L-2').job, 'build');
+  assert.equal(db.ticket('L-3').job, 'build', 'a job label wins');
+});
