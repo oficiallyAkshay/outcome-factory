@@ -1,0 +1,1 @@
+A run no longer stops with a base-moved fault when GitHub does not answer for the files of a commit on a base that allows direct pushes under set paths. Before, a refused read of those files made a note-only commit look like a stray push, and the build failed. Now an unreadable commit is held, as a failed read of the base head already is, and a read that answers still decides.

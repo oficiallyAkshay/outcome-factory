@@ -19,7 +19,7 @@
 .sa-c .sfr { inset: 0; border-radius: 8px; background: #141516; border: 1px solid #2c2e34; box-shadow: 0 18px 50px rgba(0,0,0,.5); }
 .sa-c .ovd { inset: 0; border-radius: 8px; background: #17191c; border: 1px solid #2A2E35; }
 .sa-c .rg, .sa-c .ra { inset: 0; border-radius: 8px; border: 1px solid #78B778; }
-.sa-c .ra { border-color: #E0A458; }
+.sa-c .ra { border-color: var(--of-amber); }
 .sa-c .rg::after { content: ""; position: absolute; left: -40%; top: 0; width: 40%; height: 100%; background: linear-gradient(100deg, transparent, rgba(120,183,120,.13), transparent); animation: sa-sweep 1.8s ease-in-out infinite; }
 .sa-c .rg { overflow: hidden; }
 @keyframes sa-sweep { from { transform: translateX(0); } to { transform: translateX(380%); } }
@@ -32,8 +32,8 @@
 .sa-c .col { left: 0; top: 0; right: 0; }
 .sa-c .col b { position: absolute; font-weight: 400; font-size: 14px; line-height: 20px; padding: 5px 10px; border-radius: 10px; white-space: nowrap; background: #202226; color: #c9ced6; }
 .sa-c .col b.me { background: #2a3a2e; color: #dfeadf; }
-.sa-c .chip { left: 12px; bottom: 9px; height: 22px; padding: 0 9px; border: 1px solid #E0A458; border-radius: 11px; font-size: 14px; line-height: 20px; color: #E0A458; white-space: nowrap; }
-.sa-c .chip i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #E0A458; margin-right: 6px; animation: sa-blink 1.3s ease-in-out infinite; }
+.sa-c .chip { left: 12px; bottom: 9px; height: 22px; padding: 0 9px; border: 1px solid var(--of-amber); border-radius: 11px; font-size: 14px; line-height: 20px; color: var(--of-amber); white-space: nowrap; }
+.sa-c .chip i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--of-amber); margin-right: 6px; animation: sa-blink 1.3s ease-in-out infinite; }
 .sa-c .chip { animation: sa-blinkb 1.3s ease-in-out infinite; }
 @keyframes sa-blink { 50% { opacity: .25; } }
 @keyframes sa-blinkb { 50% { border-color: rgba(224,164,88,.35); } }
@@ -51,7 +51,7 @@
 .sa-wires path { fill: none; stroke-width: 1.5; }
 .sa-link { left: 0; top: 0; width: 1280px; height: 720px; pointer-events: none; z-index: 60; overflow: visible; }
 .sa-link path { fill: none; stroke: #78B778; stroke-width: 1.4; stroke-dasharray: 3 4; stroke-linejoin: round; }
-.sa-q { z-index: 8; background: #141516; border: 1px solid #E0A458; border-radius: 10px; overflow: hidden; box-shadow: 0 30px 90px rgba(0,0,0,.6); will-change: transform, opacity; left: 0; top: 0; }
+.sa-q { z-index: 8; background: #141516; border: 1px solid var(--of-amber); border-radius: 10px; overflow: hidden; box-shadow: 0 30px 90px rgba(0,0,0,.6); will-change: transform, opacity; left: 0; top: 0; }
 .sa-qin { left: 0; top: 0; height: 100%; }
 .sa-qt { left: 18px; top: 15px; font-size: 20px; line-height: 26px; font-weight: 600; letter-spacing: -.015em; white-space: nowrap; }
 .sa-opt { top: 58px; width: 128px; height: 130px; text-align: center; }
@@ -82,7 +82,7 @@
 .sa-pill::before { content: ""; position: absolute; left: 13px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: #78B778; }
 .sa-pill .pr { inset: -1px; border-radius: 18px; border: 1px solid #78B778; box-shadow: 0 0 0 8px rgba(120,183,120,.25); }
 .sa-count { left: 24px; top: 18px; font-size: 18px; line-height: 24px; font-weight: 600; color: #e8e4da; white-space: nowrap; letter-spacing: -.01em; }
-.sa-count em { font-style: normal; color: #E0A458; font-variant-numeric: tabular-nums; }
+.sa-count em { font-style: normal; color: var(--of-amber); font-variant-numeric: tabular-nums; }
 .sa-later { left: 1110px; top: 326px; font-size: 13px; line-height: 16px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase; color: #6f737b; }
 .sa-in { left: 420px; top: 628px; width: 440px; height: 52px; border: 1px solid #34363b; border-radius: 12px; background: #141516; box-shadow: 0 18px 50px rgba(0,0,0,.5); z-index: 50; }
 .sa-in .pl { left: 18px; top: 14px; font-size: 17px; line-height: 24px; color: #8A8F98; white-space: nowrap; }

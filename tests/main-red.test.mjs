@@ -569,6 +569,25 @@ test('a failed commit answered "did not repeat" ends the red: main reads as pass
   assert.equal(await mainReads(runs, null), 'failure');
 });
 
+test('a late "did not repeat" answer closes the repair ticket after a newer commit passed, even with a build started', async () => {
+  const { db, h, ctx } = rig();
+  h.culpritAnswer = async () => null;
+  h.main = result('c1', 'failure'); await readMain(ctx, event('c1')); await readMain(ctx, event('c1', 2));
+  const [t] = repairs(db);
+  db.startRun({ id: `${t.id}#1`, ticket: t.id, job: 'build' }); // a build started, no pull request
+  h.main = result('c2', 'success', 300); await readMain(ctx, event('c2')); // the red mark ends; the started build keeps the ticket
+  const s = JSON.parse(db.kv('mainred:o/r'));
+  assert.equal(s.red, false);
+  assert.equal(s.repairSha, 'c1');
+  assert.notEqual(db.ticket(t.id).intent, 'cancelled');
+  assert.ok(wantsCulprit(db, 'o/r'), 'the poll still lists the culprit runs');
+  h.culpritAnswer = async sha => ({ failed: sha, culprit: 'did not repeat', pull: null, check: 'test', url: 'https://example.invalid/o/r/actions/runs/900', pr: null });
+  await readMain(ctx, culpritEvent);
+  assert.equal(db.ticket(t.id).intent, 'cancelled', 'closed on the late answer');
+  assert.match(JSON.stringify(db.entries(t.id, 'finding')), /did not repeat[\s\S]*runs\/900/);
+  assert.equal(JSON.parse(db.kv('mainred:o/r')).repairSha, null);
+});
+
 test('the same answer for an older failed commit leaves main red', async () => {
   const db = open(':memory:'), runs = { n1: [waiting], c1: [bad] };
   const { ctx } = await redOnAdapter(db, runs, () => null);
@@ -627,4 +646,31 @@ test('a green main that turns red on the same tip after a look is seen by the ne
   result = { sha: 'c1', tip: 'c1', conclusion: 'failure' };
   t += 60_000; await lookMain(ctx);
   assert.equal(JSON.parse(db.kv('mainred:o/late')).red, true);
+});
+
+// Replays the live culprit run (runs 52073808583, 52079877127, 52081782504): its name is the run-name `culprit of <failed sha>`, its path the
+// workflow file, its head the failed commit. The answer read gave "did not repeat" and none of the three reached a ticket.
+const LIVE = sha => ({ type: 'check.finished', payload: { repo: 'o/r', name: `culprit of ${sha}`, path: '.github/workflows/culprit.yml', run: 900, attempt: 1, conclusion: 'success', sha, branch: 'main', prs: [], url: 'https://example.invalid/o/r/actions/runs/900' } });
+
+test('a live culprit run (named culprit of <sha>) writes the answer on the open repair ticket', async () => {
+  const { db, h, ctx } = rig();
+  let given = null;
+  h.culpritAnswer = async sha => (given && given.failed === sha ? given : null);
+  await fail2(ctx, h);
+  given = answer();
+  await readMain(ctx, LIVE('c1'));
+  assert.ok(repairs(db)[0].body.startsWith('Broken by: pull request 42'));
+});
+
+test('a live culprit run closes an open repair on did not repeat, and a fault of the answer read is logged', async () => {
+  const { db, h, ctx } = rig();
+  const logs = [];
+  ctx.log = m => logs.push(m);
+  h.culpritAnswer = async () => { throw new Error('answer read refused'); };
+  await fail2(ctx, h);
+  await readMain(ctx, LIVE('c1'));
+  assert.ok(logs.some(m => /answer read refused/.test(m)), 'the fault is logged, not swallowed');
+  h.culpritAnswer = async sha => answer({ failed: sha, culprit: 'did not repeat', pull: null, pr: null });
+  await readMain(ctx, LIVE('c1'));
+  assert.equal(db.ticket(repairs(db)[0].id).intent, 'cancelled');
 });

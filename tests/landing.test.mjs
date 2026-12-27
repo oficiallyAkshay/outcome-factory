@@ -185,6 +185,17 @@ test('a landing that fails the same way three times stops, and does not loop', a
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land', 'land']);
 });
 
+test('a clean pull request its agent was sent back for once is merged by the engine, not sent back again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
+  const merged = [];
+  w.hub.mergePr = async (n, head) => { merged.push([n, head]); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 3 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.deepEqual(merged, [[7, 'h1']]);
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land']);
+});
+
 test('a ticket is not done while the pull request of an earlier run is open', async () => {
   const w = world({ prs: { 5: PR({ branch: 'of/older' }) }, turns: [merges(), (_, x) => { x.prs[5].state = 'closed'; }] });
   w.db.startRun({ id: 'r0', ticket: 'A-1', job: 'build', runbook: SHIPPED }); w.db.setPr('r0', 5); w.db.moveRun('r0', ['running'], 'failed');
@@ -356,4 +367,20 @@ test('a run whose own pull request is merged is not sent back when its branch ti
   assert.notEqual(s.on, 'none');
   w.tip = 'h2';
   assert.equal((await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on, 'none');
+});
+
+test('a pull request closed without merging sends the agent back to open a new one, and the new one lands', async () => {
+  const w = world({ prs: { 26: PR({ state: 'closed', head: 'h1' }) }, turns: [
+    (_, x) => { x.prs[26].state = 'closed'; },
+    (call, x) => { assert.match(call.sendBack ?? call.landing ?? '', /gh pr create/); x.prs[27] = PR({ state: 'merged', head: 'h1' }); x.differs = false; },
+  ] });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 26);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'closed');
+  const { landingFault } = await import('../src/landing.mjs');
+  const e = landingFault(s, { text: 'T' });
+  assert.match(e.sendBack, /gh pr create/, 'it says how to get the work to main again');
+  assert.match(e.sendBack, /never reopen|do not reopen/i);
+  assert.equal(e.faultCause, 'landing-unfinished');
 });

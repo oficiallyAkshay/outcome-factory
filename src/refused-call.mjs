@@ -8,8 +8,7 @@ import { allowed, within } from '../adapters/outbound.mjs';
 // a retry, so a timed pass goes through `guarded` with its name, its target (the repository or the tracker item) and its inputs: a
 // hash of the settings it reads, the id of this engine start and the sign-in it uses. After a stop fault (src/error-kind.mjs) the
 // inputs are stored and the call is skipped for that target while they stay the same. It never reopens on a timer. It is called
-// once again when the inputs differ, when `forget` is called (the engine's own write that makes or changes the thing named, and
-// POST /api/alarms/:key/retry), or at the engine's next start. A success clears the alarm; a new refusal counts from 1 again.
+// once again when the inputs differ, when `forget` is called (POST /api/alarms/:key/retry), or at the engine's next start. A success clears the alarm; a new refusal counts from 1 again.
 export const SKIPPED = Symbol('refused call skipped');
 export const START_ID = `${process.pid}-${Date.now().toString(36)}`;
 const STORE = 'refusal:', PARTS = 'refusalparts:', REFUSED = 'refused:';

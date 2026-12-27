@@ -182,10 +182,10 @@ test('two tickets with the same failure get the same cause; a short fault is a w
   db.alarm({ key: 'stuck:OSS-2', ticket: 'OSS-2', text: 'x', cause: 'held' });
   const [a, b] = db.alarms();
   assert.equal(a.cause, b.cause);
-  fault(db, 'ci-runner', Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }));
+  fault(db, 'github-poll', Object.assign(new Error('fetch failed'), { code: 'ECONNRESET' }));
   fault(db, 'update', new Error('bad ref'));
   const by = Object.fromEntries(db.alarms().map(r => [r.key, r]));
-  assert.deepEqual([by['engine:ci-runner'].class, by['engine:ci-runner'].until], ['wait', 1000 + 10 * 60_000]);
+  assert.deepEqual([by['engine:github-poll'].class, by['engine:github-poll'].until], ['wait', 1000 + 10 * 60_000]);
   assert.deepEqual([by['engine:update'].class, by['engine:update'].until], ['fix', null]);
   db.alarm({ key: 'engine:tracker-limit', text: 'limit' });
   assert.equal(db.alarms().find(r => r.key === 'engine:tracker-limit').until, 1000 + 10 * 60_000, 'a wait raise with no end time takes 10 minutes');

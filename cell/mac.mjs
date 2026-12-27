@@ -3,8 +3,8 @@
 //   node cell/mac.mjs install|status|back|uninstall|update --root <folder> [--slots n] [--port p] [--host <address>] [--config <file>]
 // <root>/versions/<VERSION>-<hash> holds copies of cell/, <root>/current names the one in use, and a launchd job runs
 // `current/mac.mjs serve`, which reads the secrets and starts receiver/main.mjs. A change of version happens only with the
-// service drained: a hold file keeps the drained service down until the new version is in place. No secret is written to disk.
-//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand
+// old service stepped aside: it frees the port and finishes its own jobs, and a hold file keeps the new one down until the version is in place. No secret is written to disk.
+//   settings: repos keys repoKeys keyItems slots callSlots port host label connectHost vault item keychainService connectTokenFile tokenItem ghTokenItem toolRepos sheet hashList listCommand ghReadApps
 //   callSlots: how many jobs with no repository run at once, apart from slots (then slots may be 0); without it they share slots.
 //   repos is optional: with none, a job gives the address of its repository. toolRepos is for the install of the tools only.
 import { spawn as nodeSpawn } from 'node:child_process';
@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { looksLikeCredential } from '../src/credential-shapes.mjs';
 import { connectKeys } from './receiver/keys.mjs';
 import { exec, stateFolder, writeState, REMOTE_MAX_TIMEOUT_MINUTES } from './receiver/lib.mjs';
 import { ensureTools, installed, machineReport, ownTools, toolPaths } from './receiver/mac-tools.mjs';
@@ -20,14 +21,13 @@ import { ensureTools, installed, machineReport, ownTools, toolPaths } from './re
 export const LABEL = 'dev.outcome-factory.cell';
 // Longer than the longest job, so a stop drains.
 export const STOP_S = (REMOTE_MAX_TIMEOUT_MINUTES + 5) * 60;
-const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'hashList', 'listCommand'];
-const SECRET_SHAPE = /\b(sk-ant-|sk-[A-Za-z0-9_-]{16}|gh[pousr]_[A-Za-z0-9]{20}|github_pat_|ops_[A-Za-z0-9_-]{20}|xox[abpr]-)|eyJ[A-Za-z0-9_-]{40}/;
+const SETTINGS = ['repos', 'keys', 'repoKeys', 'keyItems', 'slots', 'callSlots', 'port', 'host', 'label', 'connectHost', 'vault', 'item', 'keychainService', 'connectTokenFile', 'tokenItem', 'ghTokenItem', 'toolRepos', 'sheet', 'engine', 'boardDir', 'hashList', 'listCommand', 'ghReadApps'];
 const SOURCE = path.dirname(fileURLToPath(import.meta.url));
 
 export function checkSettings(config) {
 	const unknown = Object.keys(config).filter(k => !SETTINGS.includes(k));
 	if (unknown.length) throw new Error(`unknown setting ${unknown.join(', ')}: the file holds no secret, only ${SETTINGS.join(', ')}`);
-	if (SECRET_SHAPE.test(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
+	if (looksLikeCredential(JSON.stringify(config))) throw new Error('the settings hold what looks like a secret: keep it in the key store');
 	const out = { slots: 1, port: 8790, host: '127.0.0.1', label: LABEL, tokenItem: 'CELL_TOKEN', repos: {}, keys: [], ...config };
 	out.repos ??= {};
 	if (out.callSlots === null) delete out.callSlots;
@@ -137,7 +137,8 @@ export function createMac({
 		return { name, fresh: true };
 	}
 
-	// Stops the service taking jobs and waits for the running ones. It then stays down until the hold is gone.
+	// Makes the service step aside: it frees the port and finishes its running jobs on its own, so the update never waits for them.
+	// The new service stays down until the hold is gone.
 	async function withDrained(c, work) {
 		stateFolder(p.state);
 		const held = Number(readJson(p.hold));
@@ -145,9 +146,9 @@ export function createMac({
 		writeState(p.hold, `${pid}\n`);
 		try {
 			if (serving() && !serving().drained) {
-				if (!idle()) log('jobs are running: waiting for them to end');
-				await launch('kill', 'SIGTERM', target(c));
-				if (!await until(drainMs, () => !serving() || serving().drained)) throw new Error('the service is not idle: nothing was changed');
+				if (!idle()) log('jobs are running: they finish on the old version while the new one takes new jobs');
+				await launch('kill', 'SIGUSR2', target(c));
+				if (!await until(drainMs, () => !serving() || serving().drained)) throw new Error('the service did not step aside: nothing was changed');
 			}
 			return await work();
 		} finally { fs.rmSync(p.hold, { force: true }); }
@@ -296,7 +297,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...out,
 		PATH: [p.bin, tools.rustBin, env.PATH ?? ''].filter(Boolean).join(':'),
 		CELL_TOKEN: got[c.tokenItem], CELL_REPOS: JSON.stringify(c.repos ?? {}), CELL_KEYS: c.keys.join(' '), CELL_REPO_KEYS: JSON.stringify(c.repoKeys ?? {}),
-		CELL_SHEET: JSON.stringify(c.sheet ?? {}), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, POOLSHARK_STATE_DIR: p.state,
+		CELL_SHEET: JSON.stringify(c.sheet ?? {}), ...(env.OF_BROWSER_CDP && { OF_BROWSER_CDP: env.OF_BROWSER_CDP }), ...(env.OF_BROWSER_ERROR && { OF_BROWSER_ERROR: env.OF_BROWSER_ERROR }), ...(c.engine?.address && { CELL_ENGINE_ADDRESS: c.engine.address }), ...(c.engine?.token && { CELL_ENGINE_TOKEN: c.engine.token }), ...(c.boardDir && { CELL_BOARD_DIR: homePath(c.boardDir, env) }), CELL_SLOTS: String(c.slots), ...(c.callSlots !== undefined && { CELL_CALL_SLOTS: String(c.callSlots) }), CELL_HOST: c.host, PORT: String(c.port), CELL_SCRATCH: p.scratch, CELL_RETIRING_DIR: path.join(p.state, 'retiring'), POOLSHARK_STATE_DIR: p.state,
 		OP_CONNECT_HOST: c.connectHost, OP_CONNECT_TOKEN: connect, OP_VAULT: c.vault, ...(c.item && { OP_ITEM: c.item }), ...(c.keyItems && { CELL_KEY_ITEMS: JSON.stringify(c.keyItems) }), DISABLE_AUTOUPDATER: '1',
 		CARGO_HOME: path.join(p.scratch, 'cargo'), CARGO_TARGET_DIR: path.join(p.scratch, 'cargo-target'),
 		RUSTUP_HOME: tools.rustup ?? env.RUSTUP_HOME ?? path.join(env.HOME ?? os.homedir(), '.rustup'),
@@ -305,6 +306,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 		...(c.ghTokenItem ? { GH_TOKEN: got[c.ghTokenItem] } : {}),
 		...(hashes ? { CELL_SPILLPROOF_HASHES: hashes } : {}),
 		...(c.listCommand ? { CELL_SPILLPROOF_LIST_COMMAND: c.listCommand } : {}),
+		...(c.ghReadApps ? { CELL_GH_READ_APPS: JSON.stringify(c.ghReadApps) } : {}),
 		CELL_LOGIN_POOL: 'machine', // the login is the machine's own account pool
 		GIT_CONFIG_COUNT: String(git.length), ...Object.fromEntries(git.flatMap(([k, v], i) => [[`GIT_CONFIG_KEY_${i}`, k], [`GIT_CONFIG_VALUE_${i}`, v]])),
 	};
@@ -326,11 +328,27 @@ export async function serve({ root, version = SOURCE, spawn = nodeSpawn, signals
 	if (held()) return waitOut();
 	const env = await serviceEnv({ root: p.root, version, ...rest });
 	mark(false);
-	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit' });
+	// Its own process group: when this process ends at a change of version, launchd leaves the receiver to finish its jobs.
+	const child = spawn(process.execPath, [path.join(version, 'receiver', 'main.mjs')], { env, stdio: 'inherit', detached: true });
 	const forward = () => child.kill('SIGTERM');
-	signals.on('SIGTERM', forward);
-	signals.on('SIGINT', forward);
-	const code = await new Promise(resolve => { child.on('error', () => resolve(1)); child.on('exit', c => resolve(c ?? 1)); });
+	let look;
+	const sock = path.join(p.state, 'retiring', `${child.pid}.sock`);
+	const code = await new Promise(resolve => {
+		// A change of version: the receiver steps aside, and this process ends once its own socket shows the port is free.
+		const step = () => {
+			child.kill('SIGUSR2');
+			signals.off('SIGTERM', forward);
+			look = setInterval(() => { if (fs.existsSync(sock)) resolve(0); }, pollMs);
+			setTimeout(() => resolve(0), 10_000).unref();
+		};
+		signals.on('SIGTERM', forward);
+		signals.on('SIGINT', forward);
+		signals.on('SIGUSR2', step);
+		child.on('error', () => resolve(1));
+		child.on('exit', c => resolve(c ?? 1));
+	});
+	clearInterval(look);
+	signals.removeAllListeners?.('SIGUSR2');
 	signals.off('SIGTERM', forward);
 	signals.off('SIGINT', forward);
 	return held() ? waitOut() : code;

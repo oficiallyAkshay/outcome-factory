@@ -113,7 +113,7 @@ test('the adapter hands the steps a pull request with no host words in it', asyn
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },
       { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS' }] };
   assert.deepEqual(await gh([['pr view', raw]]).g.pr(3), { state: 'open', conflicting: true, behind: true,
-    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
+    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'], cut: [{ name: 'gate' }] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
 });
 
 test('a check of an older run that a newer run of the same workflow replaced is not counted or run again', async () => {
@@ -124,7 +124,7 @@ test('a check of an older run that a newer run of the same workflow replaced is 
   // The newer one passed, and the older one failed on a description that has changed since: the pull request is green.
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), check('SUCCESS', '2/job/8'), check('CANCELLED', '1/job/6')])).checks, { failing: [], pending: [], cancelled: [] });
   // A cancelled check of the newest run is named by its run, the same for each attempt, so its one rerun stays one.
-  assert.deepEqual((await pr([check('SUCCESS', '1/job/7'), check('CANCELLED', '2/job/9')])).checks, { failing: ['gate'], pending: [], cancelled: ['https://x/runs/2'] });
+  assert.deepEqual((await pr([check('SUCCESS', '1/job/7'), check('CANCELLED', '2/job/9')])).checks, { failing: ['gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'gate' }] });
   // The same check name in another workflow is another check.
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), { ...check('SUCCESS', '2/job/8'), workflowName: 'mac' }])).checks.failing, ['gate']);
 });
@@ -157,7 +157,7 @@ test('a run that still runs beats a finished run of its workflow that holds canc
   assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
   // A newer run with cancelled jobs and no other run still running is as before: it fails and its cancel is rerun.
   const alone = rollup.filter(x => x.detailsUrl.includes('/runs/2/'));
-  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'] });
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'test 1/5' }] });
 });
 
 test('failed checks go back for a fix once every check has finished', async () => {
@@ -473,6 +473,33 @@ test('the store of failed logs shares one read, drops the oldest over its size, 
   assert.deepEqual(asked.slice(4), ['big', 'big', 'bad', 'bad']);
 });
 
+test('recent-merges-on-named-files: 150 merges in the window are all searched, not only the newest 100', async () => {
+  const now = Date.parse('2026-01-20T00:00:00Z');
+  const search = all => ['pr list --state merged', line => {
+    const [, lo, hi] = /merged:(?:>=)?(\d{4}-\d\d-\d\d)(?:\.\.(\S+?))?(?:\s|$)/.exec(line);
+    const t = p => p.mergedAt;
+    return JSON.stringify(all.filter(p => t(p).slice(0, 10) >= lo && (!hi || t(p) <= (hi.length === 10 ? `${hi}T99` : hi))).sort((a, b) => t(b).localeCompare(t(a)) || b.number - a.number).slice(0, 100));
+  }];
+  // Spread over days: number 1 the oldest (Jan 7) and the only one that touches the path.
+  const spread = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: `2026-01-${String(7 + Math.floor(i / 12)).padStart(2, '0')}T10:00:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
+  assert.deepEqual(await gh([search(spread)]).g.recentMerges(['src/old.mjs'], { now }), [{ number: 1, title: 't1' }]);
+  // 140 on one day (Jan 15, a minute apart) with 10 older: the next page must start at the oldest time, not at the day.
+  const busy = Array.from({ length: 150 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: i < 10 ? `2026-01-${String(7 + i % 5).padStart(2, '0')}T10:00:00Z` : `2026-01-15T${String(Math.floor(i / 60) + 8).padStart(2, '0')}:${String(i % 60).padStart(2, '0')}:00Z`, files: [{ path: i === 0 ? 'src/old.mjs' : 'x.md' }] }));
+  const day = await gh([search(busy)]).g.recentMerges(['src/old.mjs'], { now });
+  assert.deepEqual([...day], [{ number: 1, title: 't1' }]);
+  assert.equal(day.from, undefined);
+});
+
+test('recent-merges-on-named-files: a full page of one second ends the list and names the date reached', async () => {
+  const now = Date.parse('2026-01-20T00:00:00Z');
+  const same = Array.from({ length: 100 }, (_, i) => ({ number: i + 1, title: `t${i + 1}`, mergedAt: '2026-01-15T10:00:00Z', files: [{ path: i === 0 ? 'src/a.mjs' : 'x.md' }] }));
+  const { g, calls } = gh([['pr list --state merged', () => JSON.stringify(same)]]);
+  const got = await g.recentMerges(['src/a.mjs'], { now });
+  assert.deepEqual([...got], [{ number: 1, title: 't1' }]);
+  assert.equal(got.from, '2026-01-15');
+  assert.equal(calls.filter(c => c.includes('pr list --state merged')).length, 2);
+});
+
 test('the merged pull requests of the last days are listed once in five minutes, and a failed list is asked again', async () => {
   let fail = true;
   const { g, calls } = gh([['pr list --state merged', () => { if (fail) throw new Error('boom'); return JSON.stringify([{ number: 4, title: 'one', files: [{ path: 'src/a.mjs' }] }]); }]]);
@@ -763,6 +790,19 @@ test('a failed aggregate beside cancelled jobs that are not required checks name
   assert.deepEqual(checks.failing, ['gate']);
 });
 
+// Replay of a stopped landing: two test jobs hit their 15 minute limit and the required check ended red. The jobs and the minutes they ran reach the agent.
+test('jobs cancelled at their time limit are named with the minutes they ran, and a run a newer commit replaced names none', async () => {
+  const c = (name, conclusion, end, run = 1) => ({ __typename: 'CheckRun', name, workflowName: 'ci', status: 'COMPLETED', conclusion, startedAt: '2026-12-26T23:25:00Z', completedAt: end, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  const rollup = [c('test (a)', 'CANCELLED', '2026-12-26T23:40:00Z'), c('test (bb)', 'CANCELLED', '2026-12-26T23:40:10Z'), c('ci', 'FAILURE', '2026-12-26T23:40:20Z')];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.deepEqual(checks.failing, ['ci']);
+  assert.deepEqual(checks.cut, [{ name: 'test (a)', minutes: 15 }, { name: 'test (bb)', minutes: 15 }]);
+  // A newer run of the workflow is still going: the cut run speaks for nothing.
+  const going = [...rollup, { ...c('test (a)', '', '', 2), status: 'IN_PROGRESS' }];
+  const none = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: going }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.equal('cut' in none, false);
+});
+
 test('a required check with no entry at the head is named as missing, and a present one is not', async () => {
   const pr = (rollup, requiredCheck) => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck }).g.pr(3);
   const lint = { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' };
@@ -784,6 +824,18 @@ test('a required aggregate with no entry while the other checks of the head stil
   assert.deepEqual(none.pending, []);
 });
 
+// A push that cuts off a run starts a newer run of the same workflow. The cut run's aggregate still sits in the rollup with its failure; the
+// newer run's own aggregate has not reported yet. The stale entry must not count as "the required check is there": the pull request is open,
+// nothing runs, nothing failed, and it looked green and unmergeable, so its agent was sent back to merge it again and again.
+test('a required check that only an older cut-off run reported is missing at the head (replay of a landing sent back again and again)', async () => {
+  const at = (name, run, conclusion, started) => ({ __typename: 'CheckRun', name, workflowName: 'ci', status: 'COMPLETED', conclusion, startedAt: started, detailsUrl: `https://x/actions/runs/${run}/job/${name.length}` });
+  const rollup = [at('test (20)', 100, 'SUCCESS', '2026-12-26T23:45:59Z'), at('test (26)', 100, 'CANCELLED', '2026-12-26T23:46:00Z'), at('ci', 100, 'FAILURE', '2026-12-27T00:01:29Z'),
+    at('test (20)', 200, 'SUCCESS', '2026-12-27T00:18:16Z'), at('test (26)', 200, 'SUCCESS', '2026-12-27T00:18:09Z')];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.deepEqual(checks.missing, ['ci']);
+  assert.deepEqual(checks.failing, []);
+});
+
 // A TAP "not ok" with a TODO directive does not fail the suite: it is no failing test, so no fix round hunts it.
 test('a not-ok test marked TODO is no failing test in a CI log', async () => {
   const { failedTestsIn } = await import('../adapters/github.mjs');
@@ -793,4 +845,12 @@ test('a not-ok test marked TODO is no failing test in a CI log', async () => {
     'not ok 24 - lower case todo # todo later',
   ].join('\n');
   assert.deepEqual(failedTestsIn(log).map(t => t.name), ['the check has run on every extra case']);
+});
+
+test('a pull request whose failed checks are all cancelled jobs carries the time of the last cancel; one failed test hides it', async () => {
+  const job = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, detailsUrl: 'https://x/runs/5/job/1', ...extra });
+  const pr = rollup => gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]]).g.pr(3);
+  const cancelled = job('test (24)', 'CANCELLED', { startedAt: '2026-12-26T10:00:00Z', completedAt: '2026-12-26T10:15:30Z' });
+  assert.equal((await pr([cancelled, job('ci', 'FAILURE')])).checks.cancelledAt, Date.parse('2026-12-26T10:15:30Z'));
+  assert.equal((await pr([cancelled, job('lint', 'FAILURE', { detailsUrl: 'https://x/runs/6/job/1' })])).checks.cancelledAt, undefined);
 });

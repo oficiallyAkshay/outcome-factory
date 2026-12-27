@@ -2,6 +2,7 @@
 // branch, number). Every lookup from GitHub to a ticket (a merge, a finished check, a stray, a leftover branch, red main, a run
 // on another machine) goes through `ticketOfPull`: the record first, then the old reading of the branch name or an id in the title,
 // so a pull request opened before the record still reaches its ticket. An engine branch that matches no ticket raises one alarm.
+import { createHash } from 'node:crypto';
 import { ticketOf } from '../adapters/github.mjs';
 
 const byNumber = (repo, n) => `pull:${repo}#${n}`;
@@ -26,10 +27,18 @@ export function recordedTicket(db, { repo, number, branch }) {
   return (Number.isFinite(n) && read(db.kv(byNumber(repo, n)))) || (branch && read(db.kv(byBranch(repo, branch)))) || null;
 }
 
+// The ticket whose engine branch is this digest branch (the digest branchFor makes in adapters/agent/worktree.mjs), or null. A pull request
+// closed and opened again, or a check that ends before the first look of the landing, has no record yet: its branch still names its ticket.
+function ticketOfDigest(db, prefix, branch) {
+  const m = branch?.startsWith(prefix) && /^b-([0-9a-f]{12})$/.exec(branch.slice(prefix.length));
+  if (!m || !db?.tickets) return null;
+  return db.tickets().find(t => createHash('sha256').update(String(t.id)).digest('hex').slice(0, 12) === m[1])?.id ?? null;
+}
+
 // The one lookup: (branch, title, { repo, number, numbers }) -> ticket id or null. `numbers` lists pull requests a check run names.
 export function ticketOfPull(db, prefix = 'of/') {
   const known = ({ repo, number, numbers = [], branch }) =>
-    recordedTicket(db, { repo, number, branch }) ?? numbers.map(n => recordedTicket(db, { repo, number: n })).find(Boolean) ?? null;
+    recordedTicket(db, { repo, number, branch }) ?? numbers.map(n => recordedTicket(db, { repo, number: n })).find(Boolean) ?? ticketOfDigest(db, prefix, branch);
   return ticketOf(prefix, known);
 }
 

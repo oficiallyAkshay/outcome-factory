@@ -89,7 +89,7 @@ test('a revert takes the repository of the fix pull request it reverts, and asks
   const { db, apply, fix } = await install();
   // The fix outcome F has no repository and its children are in two; the fix and its merged pull request are in outcome-factory-engine.
   db.upsertTicket({ id: fix, source: 's', repo: 'outcome-factory-engine' });
-  db.upsertTicket({ id: 'F-web', parent: 'F', source: 's', job: 'build', intent: 'open', title: 'Fix the site crash', repo: 'outcome-factory-web' });
+  db.upsertTicket({ id: 'F-web', parent: 'F', source: 's', job: 'build', intent: 'open', title: 'Fix the site crash', repo: 'a-web-repo' });
   db.startRun({ id: `${fix}#1`, ticket: fix, job: 'build' });
   db.setPr(`${fix}#1`, 41);
   db.moveRun(`${fix}#1`, ['running'], 'done');

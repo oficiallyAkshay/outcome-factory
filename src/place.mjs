@@ -1,7 +1,7 @@
 // Where a new run's agent steps go when remote slots are on (adapters.agent.remoteSlots, adapters/agent/remote.mjs): the other
-// machine, a burst cell, this one, or nowhere yet. A ticket goes to the other machine while it has a free remote slot and may take the
-// ticket's repository (adapters/agent/remote.mjs reachOf), and so does a run with no repository when the settings name a home repository;
-// when those slots are full it takes a free burst cell (a Railway instance, adapters/agent/railway.mjs); every other run needs a free local slot
+// machine, a burst cell, this one, or nowhere yet. A ticket takes a free burst cell first (a Railway instance, adapters/agent/railway.mjs)
+// when a cell may take it; else it goes to the other machine while that has a free remote slot and may take the ticket's repository
+// (adapters/agent/remote.mjs reachOf), and so does a run with no repository when the settings name a home repository; every other run needs a free local slot
 // (the machine total less the remote slots). With remote slots off every run is local and nothing here limits it.
 // A run goes only to a place that has what its ticket needs (src/needs.mjs mayRun).
 import { OPEN_RUN } from './stage.mjs';
@@ -13,7 +13,7 @@ import { SIDE_JOBS, SIDE_LIMIT } from './job-kinds.mjs';
 import { busyReason } from '../adapters/platform/index.mjs';
 import { rewriteDue } from './rewrite-due.mjs';
 import { needsOf, lacking, mayRun, placeKind, dropNeeds, PLACES } from './needs.mjs';
-import { mayTake, pinnedOf, OTHER, RAILWAY } from './may-host.mjs';
+import { mayTake, noHost, pinnedOf, OTHER, RAILWAY } from './may-host.mjs';
 
 export { rewriteDue, burstCells, limitOf, farLost };
 // GET /api/cells `pinned` and `keptHere`: the open tickets that only the engine machine may host now, by what each lacks elsewhere,
@@ -87,6 +87,12 @@ const otherOk = (db, ticket, remote, longestMs) => (ticket?.repo ? remote.repos.
 // A ticket that may take a burst cell: a cell may take its repository (cellRepos; a run with no repository never does).
 const cellsOk = (db, ticket, remote, longestMs) => !!ticket?.repo && (remote.cellRepos ?? remote.repos).includes(ticket.repo) && mayTake(db, RAILWAY, ticket, remote) && farOk(db, ticket, remote, longestMs);
 export const burstOk = (db, ticket, remote, longestMs = 0) => !!remote && !noRoomHold(db) && cellsOk(db, ticket, remote, longestMs);
+// May a new pick, or a run placed again, take a slot of this machine? Always, unless the setting remoteSlots.thisMachine is `needed`:
+// then only a ticket that no other place can host. A place that is full, down or held still can, so the ticket waits for it. A place
+// with 0 slots cannot, nor can Railway with no burst open. A run already here goes on here (roomHere).
+export const needsHere = (db, ticket, remote, longestMs = 0) => remote?.thisMachine !== 'needed' || SIDE_JOBS.has(ticket?.job)
+  || !((limitOf(db, 'remote', remote.slots) > 0 && otherOk(db, ticket, remote, longestMs))
+    || ((openBurst(db) || burstCells(db).length) && limitOf(db, 'burst', 1) > 0 && cellsOk(db, ticket, remote, longestMs)));
 
 // Why a ticket with a need waits, in words for its card, or null: it has none, or a place that has it is free. free: the free slots of
 // each place { here, other, cells }.
@@ -95,8 +101,8 @@ export function needWhy(db, ticket, remote, free, longestMs = 0) {
   if (!needs.length) return null;
   const has = Object.keys(PLACES).filter(p => !lacking(remote, p, needs).length), list = needs.join(', '), words = ps => ps.map(p => PLACES[p]).join(' and ');
   if (!has.length) {
-    const none = needs.filter(n => Object.keys(PLACES).every(p => lacking(remote, p, [n]).length));
-    return `needs ${list}: ${none.length ? `no machine has ${none.join(', ')}` : 'no one machine has all of them'}. It starts when a machine that has them is added`;
+    const held = noHost(db, { ticket: ticket?.id ?? null, step: null, needs }, { remote });
+    return `needs ${list}: ${held.reason}. It starts when a machine that has them is added`;
   }
   const may = has.filter(p => p === 'here' || (p === 'other' ? otherOk : cellsOk)(db, ticket, remote, longestMs));
   if (!may.length) return `needs ${list}, which only ${words(has)} has, and it cannot take this ticket: its repository is not one it may clone, or a step is longer than ${remote.timeoutMin} minutes`;
@@ -112,7 +118,10 @@ function freeCells(db) {
 }
 function freeCellsAll(db) {
   const held = new Set(cells(db).burst.map(r => String(placeOf(db, r.id)).slice('burst:'.length)));
-  return burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null) && !backgroundOn(db, c.id).length);
+  const free = burstCells(db).filter(c => c.state === 'up' && !c.older && !held.has(c.id) && !jobLeft(db, c.id, null) && !backgroundOn(db, c.id).length);
+  // The cell of a run that waits is given last, so that run finds its own cell again when another one is free.
+  const kept = new Set(db.kvKeys(PLACE).filter(k => KEPT.includes(db.run(k.slice(PLACE.length))?.state)).map(k => String(db.kv(k)).replace(/^burst:/, '')));
+  return [...free.filter(c => !kept.has(c.id)), ...free.filter(c => kept.has(c.id))];
 }
 export const freeCell = db => freeCells(db)[0] ?? null;
 
@@ -151,20 +160,23 @@ export function onCells(db) {
 // seat.far(ticket): may it go to the other machine now. seat.wanted: the tickets it gave no place that may take a burst cell.
 // caps: { local, remote }, the slots each machine may fill while heat cuts them (src/controller.mjs checkHeat); a cut on one machine
 // sends the tickets that may go to the other one there, and leaves that machine's slots as they are.
-export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0 }) {
-  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
+export function seats(db, { remote, total, held = null, caps = {}, longestOf = () => 0, onNone = null }) {
+  if (!remote) return Object.assign((ticket, full = false) => (full ? null : 'local'), { far: () => false, off: () => null, railway: () => false, only: () => true, needed: () => true, hold: (kind, full = false) => (full ? null : 'local'), wanted: 0 });
   const used = cells(db), open = !held && !(Number(db.kv(DOWN) ?? 0) > db.now());
   const free = { remote: Math.min(limitOf(db, 'remote', remote.slots), caps.remote ?? Infinity) - used.remote.length, burst: freeCells(db).length, local: Math.min(Math.max(0, total - remote.slots), caps["local"] ?? Infinity) - used["local"].length };
   const roomIn = kind => free[kind] > 0;
   const far = (ticket, longestMs = longestOf(ticket)) => open && otherOk(db, ticket, remote, longestMs), hereOk = ticket => mayRun(db, ticket, remote, 'here');
+  const needed = (ticket, longestMs = longestOf(ticket)) => needsHere(db, ticket, remote, longestMs);
   const seat = (ticket, full = false, longestMs = longestOf(ticket)) => {
     if (SIDE_JOBS.has(ticket?.job)) return hereOk(ticket) ? 'local' : null; // it runs here beside the slots and uses none
-    const where = !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && roomIn('local') && hereOk(ticket) ? 'local' : null;
+    // Railway first: a Mac slot stays free for a ticket that needs a Mac.
+    const where = free.burst > 0 && burstOk(db, ticket, remote, longestMs) ? 'burst' : !full && free.remote > 0 && far(ticket, longestMs) ? 'remote' : !full && roomIn('local') && hereOk(ticket) && needed(ticket, longestMs) ? 'local' : null;
     if (where) free[where]--; else if (burstOk(db, ticket, remote, longestMs)) seat.wanted++;
+    if (!where && onNone) onNone(ticket, free.remote); // the start pass asks it for a ticket it finds no place for (src/mac-starts.mjs)
     return where;
   };
   // only(ticket): it can run nowhere but here, on no cell of the other machine and on no Railway cell.
-  const only = (ticket, longestMs = longestOf(ticket)) => hereOk(ticket) && !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
+  const only = (ticket, longestMs = longestOf(ticket)) => hereOk(ticket) && needed(ticket, longestMs) && !far(ticket, longestMs) && !(free.burst > 0 && burstOk(db, ticket, remote, longestMs));
   // hold(kind): the run already has a place (the other machine, or here) and needs a free cell of that kind: 'remote', 'local' or null. A place on the other machine has no free cell while that machine is held for load (as roomFar reads it).
   const hold = (kind, full = false) => (kind === 'local' && full) || (kind === 'remote' && held) || free[kind] <= 0 ? null : (free[kind]--, kind);
   // off(ticket): the ticket may go to the other machine, but that machine takes no new run now: { kind: 'down' | 'load', why, until }, else null.
@@ -177,7 +189,7 @@ export function seats(db, { remote, total, held = null, caps = {}, longestOf = (
   const railway = (ticket, longestMs = longestOf(ticket)) => free.burst <= 0 && burstOk(db, ticket, remote, longestMs);
   // why(ticket): why a ticket with a need waits (needWhy).
   const why = ticket => needWhy(db, ticket, remote, { here: SIDE_JOBS.has(ticket?.job) ? 1 : free["local"], other: open ? free.remote : 0, cells: free.burst }, longestOf(ticket));
-  Object.assign(seat, { off, railway, why });
+  Object.assign(seat, { off, railway, why, needed });
   return Object.assign(seat, { far, only, hold, wanted: 0, free, localSlots: free["local"], own: used["local"].map(x => x.id) });
 }
 

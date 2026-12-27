@@ -1,0 +1,10 @@
+# Link check of the repository's own text. repo-checks runs it twice: offline for the links between our own files (blocks) and
+# online for links to other sites (warns only).
+exclude = [
+  # README links such as ../../releases/latest are pages of the GitHub repository; they resolve there, not in a checkout.
+  '/releases/latest',
+]
+exclude_path = [
+  # Its sample buttons point at routes of the running app (/pages/P-1), which no file holds.
+  'docs/design/app-controls.html',
+]

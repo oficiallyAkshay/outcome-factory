@@ -33,7 +33,7 @@ An open fix of the same fault is joined, not copied. Two records are one fault w
 | Code not listed | 1 for each engine record whose code is not in `src/fault-codes.json`. |
 | Missing code | 1 for each of `agent-killed`, `behind-base`, `branch-parted` and `note-refused` that the list lacks. |
 
-The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree`, `unknown-repo`, `pr-closed`, `landing-unfinished` and `live-check-failed` (a live check that did not pass three times: the live system gave its answer, so no engine fix ticket is filed). A saved commit that is on neither the branch nor main is no step fault: the run goes on and its record has the code `saved-commit-missing`.
+The engine also names these kinds on the thrown error: `base-moved`, `head-moved`, `diff-unreadable`, `audit-no-findings`, `no-filing-door`, `remote-main-unread`, `worktree-branch`, `not-a-work-tree`, `unknown-repo`, `pr-closed`, `landing-unfinished`, `old-history` (a branch that starts at a commit the remote main lacks: nothing is pushed and the run starts again from main; no fix ticket is filed), `job-raw-database` (a step reached for the raw database through its job's handle) and `live-check-failed` (a live check that did not pass three times: the live system gave its answer, so no engine fix ticket is filed). A saved commit that is on neither the branch nor main is no step fault: the run goes on and its record has the code `saved-commit-missing`.
 | No record | 1 when the window holds no record. |
 
 Owner classes and archived repositories are no engine fault and stay outside. An error nobody has seen has no code yet: it stays `unknown` and is counted, never hidden under a catch-all code.
@@ -63,7 +63,7 @@ A fault fix stays open after its merge and watches; no agent runs and it holds n
 
 ## faults --reports
 
-`faults --reports` prints one number: the bad fault reports the last look of the PostHog watcher found. The goal is 0. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
+`faults --reports` prints the bad fault reports the last look of the PostHog watcher found. The first line is the bare number; the goal is 0. Each line after it names one bad group: its fingerprint and what is missing (a cause class, a place, or a stated reason for none), a sender with no classed report, or an old look. It reads the database and changes nothing. A message never leaves the engine, and this count is the check that one did not.
 
 | Part | Adds |
 | --- | --- |

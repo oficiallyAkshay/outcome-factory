@@ -2,7 +2,7 @@
    Sources:
    - Linear: measured on linear.app (public CSS custom properties and computed styles, 2026-12-09). Numbers are quoted per block as "LIN".
    - Taste rules: ids (LS landing, HI hierarchy, LY layout, DN density, CT colour/type, DP depth, MO motion, IX interaction, BR brand).
-   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER #E0A458 = needs the person only.
+   Fixed meanings kept: surfaces black #0d0c0a family, text #f2efe9 family, GREEN #8fd08e = done only, AMBER (--of-amber) = needs the person only.
    Selectors start with :root so they beat the scene files (and #id selectors) without !important. */
 
 /* ==========================================================================
@@ -23,7 +23,7 @@
   --tx-ink: #0b0b0b;          /* text on light buttons */
   /* Meaning colours. One kind each (taste rule CT17, CT33). */
   --ok: #8fd08e;              /* done, and only done */
-  --ask: #e0a458;             /* needs the person, and only that */
+  --ask: var(--of-amber);             /* needs the person, and only that */
   --info: #9cc3e6;            /* running / information */
   /* Lines. LIN border-primary/secondary/tertiary = white at 8% 12% 15%; hairline 1px. Warm white here. */
   --ln-1: rgba(242, 239, 233, .06);
@@ -68,7 +68,7 @@
   --dot-size: 24px;
   /* map the old names to the new ones so older scene rules follow the system */
   --bg: var(--bg-0); --ink: var(--tx-1); --soft: var(--tx-2); --muted: var(--tx-3); --faint: var(--tx-4);
-  --line: var(--ln-2); --amber: var(--ask);
+  --line: var(--ln-2);
 }
 @media (min-width: 1025px) { :root { --gutter: 20px; } }
 
@@ -250,4 +250,29 @@ body { text-rendering: optimizeLegibility; font-feature-settings: "cv11", "ss03"
   :root .btn.big { height: 48px; padding: 0 var(--s-5); font-size: 15px; }
   :root .v3copy .btns, :root .closer .cta { flex-direction: column; align-items: stretch; }
   :root .v3copy .btns .btn, :root .closer .cta .btn { width: 100%; }
+}
+
+/* At phone width the demo window shows one pane: the canvas. The side list would squeeze it to a sliver and overlap it. */
+@media (max-width: 480px) { :root .v3demo .story .lpanel { display: none; } }
+
+/* At phone width the tools bar keeps its workstream menu and drops the buttons it cannot fit, so nothing runs past the window.
+   The goal card's overlay no longer keeps room for the hidden side list, and the card fits the window. */
+@media (max-width: 480px) {
+  :root .v3demo .story .gbar > :not(.wsdd) { display: none; }
+  :root .v3demo .story .gbar { max-width: calc(100% - 2 * var(--s3)); top: calc(var(--s3) + var(--gt-h, 56px) + var(--s2)); left: var(--s3); right: auto; }
+  :root .v3demo .story .oover { right: 0; }
+  :root .v3demo .story .onode, :root .v3demo .story .onode .gn.ocn { max-width: calc(100% - 2 * var(--s3)); width: calc(100% - 2 * var(--s3)) !important; margin-inline: auto; box-sizing: border-box; }
+}
+
+/* At phone width the New outcome panel fills the window less the edge (the side list it made room for is hidden), and sits above the goal cards so Start takes the tap. */
+@media (max-width: 480px) {
+  :root .v3demo .story .stage .composer { z-index: 20; left: 50%; width: calc(100% - 24px); }
+  :root .v3demo .story .stage .composer .nw { width: 100%; height: auto; }
+  :root .v3demo .story .stage .composer .nw-col { padding: 16px 12px; max-width: 100%; }
+}
+
+/* At phone width the story list sits above the board's floating title card, workstream menu and minimap, so nothing covers its heading. */
+@media (max-width: 480px) {
+  :root .v3demo .story .ptrack { z-index: 20; }
+  :root .v3demo .story .stage.idle .gmini { display: none; }
 }

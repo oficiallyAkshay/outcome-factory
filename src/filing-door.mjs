@@ -157,7 +157,10 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
       else if (RESERVED.includes(x.title.toLowerCase())) fault(PLAN_OUTCOME, 'plan', `section "${x.title}" is written by the filing itself: name it otherwise`);
     }
   }
-  if (!p.tickets.length) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket');
+  // An outcome that only runs a schedule has no ticket of its own: its clock makes them. Every line then holds a watch-only proof on a
+  // clock, and the fates name what it waits for (the wait is part of the one write that makes the outcome).
+  const scheduled = !p.into && p.lines.length > 0 && p.lines.every((_, i) => p.proofs.some(x => x?.line === i + 1 && x.proof?.watchOnly === true && x.proof?.trigger?.type === 'clock'));
+  if (!p.tickets.length && !scheduled) fault(PLAN_OUTCOME, 'plan', 'the plan has no ticket: an outcome with no ticket gives every line a watch-only proof on a clock (docs/filing.md, "An outcome that only runs a schedule")');
   const keys = new Set();
   for (const t of p.tickets) {
     if (keys.has(t.key)) fault(planId(t.key), 'plan', `two tickets have the key ${t.key}`);
@@ -191,7 +194,8 @@ export function checkPlan(db, plan, { streamsFor = () => () => null, inStream = 
   // A plan ticket that waits on an open ticket under another outcome is refused: the outcomes link instead (src/ring.mjs crossingOf).
   const every = [...db.tickets().filter(x => x.id !== outcome.id), outcome, ...tickets], crossing = (w, b) => crossingOf(every, w, b, x => x.id === outcome.id);
   // Into an open outcome: its own filing faults are not this plan's, so only the faults of the plan's tickets count.
-  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every });
+  const all = checkFiling(outcome, home ? [...db.children(home.id), ...tickets] : tickets, { streamOf, repos, labels, team, crossing, home: fixHome, board: every,
+    rows: scheduled ? p.proofs.map(x => ({ line: x.line, proof: x.proof })) : [] });
   const mine = new Set(tickets.map(t => t.id));
   const checked = home ? { faults: all.faults.filter(f => mine.has(f.ticket)), notes: all.notes.filter(n => mine.has(n.ticket)) } : all;
   // The fates: each named fate names an open outcome; another open outcome of the work stream with none is kept (defaulted).

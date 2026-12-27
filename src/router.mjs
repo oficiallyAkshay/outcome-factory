@@ -17,7 +17,7 @@ import { lackWhy, mayHost, ENGINE, OTHER, RAILWAY } from './may-host.mjs';
 import { inputsHash } from './tries.mjs';
 import { restartHold, THIS_MACHINE } from './restart-gate.mjs';
 import { mayLand } from './landing-step.mjs';
-import { CLOSED_STAGE } from './stage.mjs';
+import { CLOSED_STAGE, LIVE_STAGES } from './stage.mjs';
 import { needRow, needsOf } from './needs.mjs';
 import { missingOf } from './missing.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT, lineReviewKey } from './job-kinds.mjs';
@@ -207,7 +207,7 @@ export function finishedLines(db, t, kids = db.children(t.id), asked = id => db.
 }
 
 // The lines with a proof that need a ticket and have none: every work child that serves the line is done or stopped with no open
-// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the proof is red (not met).
+// question, and a finished one reported a missing part or a finding (src/build-findings.mjs missingOf), or the line reads not met (red).
 // The review never judges such a line: it only files for it. Each finish is looked at once: the review that ran leaves a `gaps:<run>`
 // note with the finishes it saw (src/steps.mjs outcome.apply), and only a later finish, or a proof that turned red since, counts again.
 // Returns [{ line, why: 'missing' | 'red', reason, finished: ['<ticket>@<time>'], left: [the tickets that left a part open since the last look] }].
@@ -223,7 +223,7 @@ export function gapLines(db, t, kids = db.children(t.id), asked = id => db.openQ
     const name = l.key ?? l.line, past = looks.filter(x => x.name === name), seen = new Set(past.flatMap(x => x.finished ?? []));
     const at = k => `${k.id}@${doneAt(k)}`, fresh = mine.filter(k => !seen.has(at(k)));
     const said = fresh.filter(k => { const m = missingOf(db, k.id); return m.missing.length || m.findings.length; });
-    const red = (l.mark?.state === 'not met' || l.state === 'not met') && (fresh.length > 0 || past.at(-1)?.why !== 'red');
+    const red = l.state === 'not met' && (fresh.length > 0 || past.at(-1)?.why !== 'red');
     if (!said.length && !red) return [];
     return [{ line: l.line, name, why: red ? 'red' : 'missing', reason: [red && (l.mark?.reason ?? 'its proof is not met'), said.length && `${said.map(k => k.id).join(', ')} left a part open`].filter(Boolean).join('; '), finished: mine.map(at), left: said.map(k => k.id) }];
   });
@@ -575,7 +575,7 @@ function baseOf(db, L, fresh, inc) {
   // A withdrawn run holds its slot in the start plan until its job has ended (cancelling): its slot given at once ran two jobs in a
   // one-slot lane (live, 2026-12-12).
   const running = (fresh ? working.filter(r => db.ticket(r.ticket)?.stage === 'done' && db.pr(r.id) !== null) : [...working, ...db.runsIn('cancelling')]).filter(r => !SIDE_JOBS.has(r.job));
-  if (fresh) inc = new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => ['new', 'ready', 'running', 'waiting'].includes(db.ticket(id)?.stage)));
+  if (fresh) inc = new Set([...working.filter(r => !SIDE_JOBS.has(r.job)),...db.runsIn('interrupted')].map(r => r.ticket).filter(id => LIVE_STAGES.includes(db.ticket(id)?.stage)));
   const busy = new Set(db.openRuns().map(r => r.ticket));
   const all = db.tickets();
   const ctx = holdContext(db, all);
@@ -768,7 +768,7 @@ function waitWhy(db, t, need = () => null, full = () => 'waits until fewer side 
     // A time that has come: the wait is over and the run needs a slot to go on, so the card names that, not the old time.
     if (u?.kind === 'time' && u.at <= db.now() && o.kind !== 'transient' && resumesIntoWork(db, r, step)) return slotWhy(db, r, t, need(), full());
     const words = String(o.failure?.error ?? o.error ?? 'no words').slice(0, 120);
-    if (o.live) return said('waits', `waits for its live check on the engine machine: ${o.live.parts.join('; ').slice(0, 200)}`);
+    if (o.live) return said('waits', `waits for its live check on the engine machine${o.live.needs?.length ? `, which has what it needs (${o.live.needs.join(', ')})` : ''}: ${o.live.parts.join('; ').slice(0, 200)}`);
     if (u?.kind === 'question') return said('question', u.ticket !== t.id ? `waits on question ${u.round} of ${u.ticket}: the same ${o.browser ? 'missing browser' : 'fault'} stopped both` : 'Waits for your answer');
     if (u?.kind === 'ticket') return said('blocked', `waits for ${u.ticket} to finish`);
     if (u?.kind === 'event') {
@@ -828,6 +828,9 @@ function repoFaults(db) {
 // The machines a heat cap names (src/controller.mjs checkHeat), with their verb: 'this machine is', 'this machine and box-2 are'.
 export const hotNames = heat => { const m = heat?.machines?.length ? heat.machines : ['this machine']; return `${m.join(' and ')} ${m.length > 1 ? 'are' : 'is'}`; };
 
+// The cut the heat cap makes on the slots of this machine: { machine, total, settings }, or null while it leaves them whole.
+export const heatCut = heat => { const l = heat?.slots?.local; return l && l.total < l.settings ? { machine: 'this machine', total: l.total, settings: l.settings } : null; };
+
 // Every code a reason carries: the codes of holdReason, the codes of a ticket that is not held and waits, and nothing else.
 export const HOLD_CODES = ['stage', 'tracker', 'signed', 'intent', 'gate', 'unknownrepo', 'tworepos', 'nojob', 'norepo', 'blocked', 'crossing', 'cycle', 'unfiled', 'kids', 'billing', 'question', 'fixes', 'watch', 'unchanged'];
 export const PLACE_CODES = ['no-stream', 'stream-off', 'paused', 'repo-fault', 'work-elsewhere', 'no-machine', 'slots-full', 'heat', 'line'];
@@ -853,7 +856,10 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     const free = seat?.()?.free;
     if (!remote || !free || SIDE_JOBS.has(t.job)) return false;
     const run = { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) };
-    return [[ENGINE, free["local"]], [OTHER, free.remote], [RAILWAY, free.burst]].some(([m, n]) => n > 0 && mayHost(db, m, run, { remote }).ok);
+    // A machine counts only where the ticket may go: the other machine when its repository reaches there, this one when a slot is left
+    // of the heat cut total (the free count of this machine is read under it).
+    const sp = seat();
+    return [[ENGINE, free["local"]], [OTHER, free.remote], [RAILWAY, free.burst]].some(([m, n]) => n > 0 && (m !== ENGINE || (sp.needed?.(t) ?? true)) && (m !== OTHER || (sp.far?.(t) ?? true)) && mayHost(db, m, run, { remote }).ok);
   };
   const slotsFull = (t, text, note = '') => (hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it${note}`) : say('slots-full', `${text}${note}`));
   // The start plan it explains by: what schedule() picks when starts are not paused.
@@ -874,6 +880,11 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
     if (holdsWork(db, t.id)) return say('question', 'Waits for your answer');
     if (t.stage === 'waiting') {
       const w = waitWhy(db, t, () => seat?.()?.why?.(t), () => sideFull(db, L));
+      // A run that waits for a place to go on starts nothing while its work stream is off: the same reason as a ready ticket's.
+      if (READY_CODES.includes(w.code)) {
+        const at = state().B.route(t), mode = modeOf([...L.lanes, ...L.pools].find(x => x.id === at) ?? {});
+        if (at && mode !== 'live') return say('stream-off', `${at} is ${mode}: it starts nothing`);
+      }
       return w.code === 'slots-full' && hostable(t) ? say('line', `starts when its turn in the line comes: a free slot may host it`) : w;
     }
     const noCell = x => { const w = lackWhy(db, x, RAILWAY); return w ? `; no Railway cell: ${w}` : ''; };
@@ -905,7 +916,12 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
       if (off) return slotsFull(t, `waits: the other machine takes no new run now (${kind === 'down' ? `on hold${why ? `: ${why}` : ''}, until ${stamp} UTC` : `${why}, until the load falls`}), and this machine has no slot${holds}${noCell(t)}${railOf?.(t) ? '; no Railway cell is free' : ''}`, note);
       if (railOf?.(t)) return slotsFull(t, `waits: it may take a Railway cell and none is free, and this machine has no slot${holds}${noCell(t)}`, note);
     }
-    if (sp && !sp.far(t) && sp.localSlots <= 0) { const own = sp.own; return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`); }
+    if (sp && !sp.far(t) && sp.localSlots <= 0) {
+      const own = sp.own, cut = heatCut(heat);
+      if (cut) return say('heat', `waits: the heat cap holds ${cut.machine} at ${cut.total} of ${cut.settings} slots, and this run may run only there${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
+      return say('work-elsewhere', `waits: it may run only on this machine, and this machine has no slot${own.length ? `: ${own.join(', ')} ${own.length === 1 ? 'has' : 'have'} it` : ''}${noCell(t)}${note}`);
+    }
+    if (st.passed.has(t.id) && sp?.needed?.(t) === false) return slotsFull(t, `waits for a free slot on the other machine or on Railway: this machine is kept for tickets that only it can run${noCell(t)}`, note);
     // Passed over for a place (planState, L.seat): its turn came and no cell of a kind it may take was free.
     if (st.passed.has(t.id)) return slotsFull(t, `${st.passed.get(t.id) ? 'waits for a free slot on this machine or the other one' : 'waits for a free local slot: it cannot go to the other machine now'}${noCell(t)}`, note);
     // Each ready ticket's place in its lane's line, counted once for every ticket this explainer explains.
@@ -919,6 +935,20 @@ export function explainer(db, L, { paused = false, all = null, seat = null, remo
 
 // An open ticket waiting to start (new or ready, intent open, no gate) that no work stream will ever run: unplaced, or no lane takes it.
 const untiedNow = (B, t) => ['new', 'ready'].includes(t.stage) && (t.intent ?? 'open') === 'open' && !isGate(t) && (B.unplaced(t) || !B.route(t));
+
+// The heat wait's record: `heatwait:<ticket>` is set while the card says the heat cap holds the one machine that can host the run.
+// Writes one line to `log` when the wait starts, none while it lasts, and clears the record when it ends.
+export const HEAT_WAIT_KEY = 'heatwait:';
+export function markHeatWait(db, L, { seat = null, remote = null, log = () => {} } = {}, all = db.tickets()) {
+  if (!heatCut(db.heat())) { for (const k of db.kvKeys(HEAT_WAIT_KEY)) db.kvDelete(k); return; }
+  const why = explainer(db, L, { all, seat, remote });
+  for (const t of all) {
+    const held = ['new', 'ready', 'waiting'].includes(t.stage) && why.explain(t).text.startsWith('waits: the heat cap');
+    const had = db.kv(HEAT_WAIT_KEY + t.id) !== null;
+    if (held && !had) { db.kv(HEAT_WAIT_KEY + t.id, db.now()); log(`${t.id} waits: ${why.explain(t).text.slice('waits: '.length)}`); }
+    else if (!held && had) db.kvDelete(HEAT_WAIT_KEY + t.id);
+  }
+}
 
 // The no-line hold's record: `noline:<ticket>` holds the time the hold started. Written by the tick when the hold starts, cleared when
 // it ends (the ticket placed, started, held or closed), so the status can tell how long a ticket has waited with no line to run it.

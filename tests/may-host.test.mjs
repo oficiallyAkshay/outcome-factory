@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
-import { mayHost, noHost, lackOn, mayTake } from '../src/may-host.mjs';
+import { mayHost, noHost, lackOn, mayTake, pinnedOf } from '../src/may-host.mjs';
 import { placeRun, burstOk } from '../src/place.mjs';
 import { ENGINE, OTHER, RAILWAY, cellName, hashOf } from '../src/sheets.mjs';
 import { inputsHash } from '../src/tries.mjs';
@@ -105,4 +105,30 @@ test('a refusal is kept once for each ticket, machine and reason, and its last t
   rows = db.refusalRows();
   assert.equal(rows.length, 1); assert.equal(rows[0].last, clock.t); assert.equal(rows[0].first, first);
   assert.equal(mayTake(db, OTHER, { ...ticket, body: 'changed' }, remote), true, 'a changed ticket is no refusal');
+});
+
+test('pinnedOf reads the machine sheets once for all tickets', () => {
+  const db = mk(); sent(db, OTHER);
+  for (let i = 0; i < 50; i++) db.upsertTicket({ id: `T-${i}`, source: 's', title: 't', intent: 'open', job: 'build', repo: 'alpha', body: 'Goal.' });
+  let reads = 0; const rows = db.sheetRows; db.sheetRows = () => { reads++; return rows(); };
+  pinnedOf(db, far, { sheet: ctx().sheet });
+  assert.ok(reads <= 6, `sheetRows read ${reads} times`);
+});
+
+test('the other Mac is offered what its own sheet reports, and a thing its check fails is named with the reason', () => {
+  const db = mk();
+  const things = [['signed-in-browser', 'browser'], ['board-data', 'board'], ['engine', 'engine'], ['desktop-app', 'app']];
+  const f = { ...far, has: { here: ['signed-in-browser', 'board-data', 'engine', 'mac', 'desktop-app', 'long-run'], other: ['mac'], cells: [] } };
+  const c = ctx({ remote: f });
+  sent(db, OTHER, { os: 'mac', minutes: null, browser: true, board: true, engine: true, app: true });
+  for (const [need] of [...things, ['long-run']]) assert.equal(mayHost(db, OTHER, run([need]), c).ok, true, `${need} offered when the sheet reports it`);
+  assert.equal(noHost(db, run(['engine']), c).held, false);
+  for (const [need, flag] of things) {
+    sent(db, OTHER, { os: 'mac', minutes: null, browser: true, board: true, engine: true, app: true, [flag]: false, lacks: { [need]: 'the check failed' } });
+    const got = mayHost(db, OTHER, run([need]), c);
+    assert.equal(got.ok, false, need);
+    assert.match(got.reason, new RegExp(`${need} \\(the check failed\\)`));
+  }
+  sent(db, OTHER, { os: 'mac', minutes: 90 });
+  assert.match(mayHost(db, OTHER, run(['long-run']), c).reason, /long-run \(its check does not report it\)/);
 });

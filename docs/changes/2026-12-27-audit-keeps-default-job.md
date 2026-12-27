@@ -1,0 +1,1 @@
+An audit ticket never takes the design job, even when its text says `Owner review: yes` and names pages and pictures. It keeps the default job and runs as an audit. A ticket is an audit by the rule `src/audit-shape.mjs` uses for scheduled audits, and a real look ticket still takes the design job.

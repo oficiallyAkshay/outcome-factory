@@ -15,7 +15,7 @@ import { LOOK, LOOK_BASE_MS, LOOK_BACK, lookCame, namesOwner, ownerQuestion } fr
 import { builtins } from '../src/steps.mjs';
 import { missingOf } from '../src/build-findings.mjs';
 import { writeProofs } from '../src/proof-write.mjs';
-import { releaseOldLookHolds } from '../src/step-fails.mjs';
+import { releaseOldLookHolds, releaseOldLandingHolds } from '../src/step-fails.mjs';
 
 const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] };
 const LANES = [{ id: 'main', catchAll: true, slots: 1 }];
@@ -549,4 +549,31 @@ test('a feature result whose steps are the string for a control outside the app 
   assert.equal(parseResult(line('none, the menu bar'), { build: true }).steps, 'none, the menu bar');
   assert.deepEqual(parseResult(line([{ target: '.a', text: 'Click' }]), { build: true }).steps, [{ target: '.a', text: 'Click' }]);
   assert.throws(() => parseResult(line(5), { build: true }), /invalid result: \$\.steps/);
+});
+
+test('a landing held for a green pull request that would not merge is freed once, and other holds stay', async () => {
+  const s = world([() => timeWait(s.db.now() + 60_000)()]), { db } = s;
+  await s.turn();
+  const run = db.runsOf('W-1')[0].id, held = db.waitingStep(run), later = db.now() + 3600_000;
+  const hold = msg => db.setStep(run, held.id, 'waiting', { failure: { error: msg }, holds: 8, until: { kind: 'time', at: later } });
+  hold('disk image is malformed');
+  assert.equal(releaseOldLandingHolds(db), 0);
+  hold('pull request 49 is open and not merged');
+  assert.equal(releaseOldLandingHolds(db), 1);
+  assert.equal(db.waitingStep(run).output.until.at, db.now());
+  hold('pull request 49 is open and not merged');
+  assert.equal(releaseOldLandingHolds(db), 0, 'a second hold of the same ticket stays');
+});
+
+test('an instruction of the owner ends a wait on a clock at once: the step runs again and reads it', async () => {
+  const s = world([RUNS, RUNS, 'The export job ended and its output is in the new store. Tests: export 6/6.']), { db } = s;
+  await s.turn();
+  assert.ok(s.held(), 'it waits for its next look');
+  const before = s.starts['W-1'];
+  await s.turn();
+  assert.equal(s.starts['W-1'], before, 'nothing ends the wait while the clock has not run');
+  db.addEntry({ ticket: 'W-1', kind: 'instruction', key: 'n:W-1:said1', body: { text: 'The job was stopped on purpose. Finish now.' } });
+  await s.turn();
+  assert.ok(s.starts['W-1'] > before, 'the step ran again with no time passed');
+  assert.match(s.told.at(-1), /The job was stopped on purpose/);
 });

@@ -14,10 +14,11 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
+import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
+import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED, AFTER_ROUNDS } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -369,7 +370,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           // An outcome review has no repository of its own: its run package then holds no recent merges.
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
-          const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
+          const merges = await mergesOnce(db, run, hub, namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`));
           // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
           landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix) });
           if (landing) endLandWait(db, run); // the agent goes on: what the engine waited for is over
@@ -384,8 +385,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
-          // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing.
-          const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
+          // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing. A base that takes
+          // changes only through pull requests, from everybody, cannot get such a push: nothing is read.
+          const closed = await closedBase(hub);
+          const baseAt = closed ? null : await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
           try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
@@ -612,6 +615,14 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
         // A failed result says why, what was tried and what the agent recommends: a bare one is asked for once (src/failure.mjs).
         if (e?.failed && step.kind === 'agent' && !(e.failed.tried && e.failed.suggestion)
           && refuse(`fail-lacks:${at}${redoTag()}`, `You ended with status failed (${String(e.failed.reason ?? '').slice(0, 1500)}) and left out ${[!e.failed.tried && 'what you tried ("tried")', !e.failed.suggestion && 'what you recommend ("suggestion")'].filter(Boolean).join(' and ')}. Try the work again; if you still cannot finish it, end failed with "result" (why), "tried" and "suggestion".`)) continue;
+        // A push refused for old history: the branch is of an older history of the repository and is never pushed. The run's worktree goes,
+        // the old branches move aside, and the run goes back to its first agent step, which starts from the remote main. No fault, no question.
+        if (e?.oldHistory && !scope && typeof adapters.agent?.restartFromMain === 'function') {
+          const moved = await adapters.agent.restartFromMain({ run, ticket }).catch(() => null);
+          const to = moved ? runbook.steps.find(s => s.kind === 'agent')?.id : null;
+          const back = to && redo(db, { run, runbook, ticket, step, sid, scope, to, fault: 'old-history', text: 'The branch of this run held old history of the repository, so nothing was pushed and the branch was dropped. Start again from the remote main and do the work again.' });
+          if (back) return back;
+        }
         if (kindOf(e) === 'transient' && transientLeft(prior, policy, e))
           return holdTransient(db, { run, sid, prior, e, policy });
         const waiting = step.kind === 'agent' ? held() : null;
@@ -770,7 +781,7 @@ async function waitStep(db, { run, sid, step, ctx, prior, ticket, runbook, scope
     if (e?.landing || e?.sendBack) {
       const to = landerOf(runbook, step)?.id;
       if (!to && e.landing) { db.setStep(run, sid, 'waiting', { ...(check.wake ? { wake: check.wake, ...(ctx.said && { said: ctx.said }) } : {}), until: event(check.wake) }); return { state: 'waiting', step: sid }; }
-      const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, rewrites: !!e.rewrites });
+      const r = to && redo(db, { run, runbook, ticket, step, sid, scope, to, text: e.sendBack, head: e.head, owner: e.ownerKey, landing: e.landing ?? null, free: !!e.free, after: !!e.after, rewrites: !!e.rewrites });
       if (r) return r;
     }
     return failStep(db, run, sid, e, rules.classes);
@@ -1114,20 +1125,20 @@ function failStep(db, run, sid, e, classes) {
 // push. A run placed on the other machine stays here from then on (adapters/agent/cells.mjs stayHere): the job service there refuses
 // every force push, so the step could never end there (live, 2026-12-22: four tries of one build, each a whole job lost). The
 // instruction keeps the mark, so a new run that takes it is placed here too (src/place.mjs rewriteDue).
-function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, rewrites = false }) {
+function redo(db, { run, runbook, ticket, step, sid, scope = '', to, text, head, owner, fault = null, landing = null, free = false, after = false, rewrites = false }) {
   const target = runbook.steps.findIndex(s => s.id === to);
   const made = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:${sid}:`));
   const redos = made.length;
   // The count starts again after the owner's last "Try again" (a key with :retry:), which is no redo of its own. The rounds of the landing
   // are counted by themselves, so what a run spent under an older runbook never holds it back; a round for checks that only still run
   // is not counted.
-  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => (landing ? x.body?.landing && !x.body.free : !x.body?.landing && !x.body?.conflict));
-  const max = step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
+  const since = made.slice(made.findLastIndex(x => x.key.includes(':retry:')) + 1).filter(x => (landing ? x.body?.landing && !x.body.free && !!x.body.after === after : !x.body?.landing && !x.body?.conflict));
+  const max = after ? AFTER_ROUNDS : step.maxRedo ?? 2, same = fault ? since.filter(x => (x.body?.fault ?? null) === null || x.body.fault === fault).length : since.length;
   if (target < 0 || (owner ? db.entrySeq(owner) : !free && (same >= max || since.length >= max * 3))) return null;
   // The instruction and every step reset are one transaction: a cut part-way (a lost claim, SQLITE_BUSY, a crash)
   // leaves no redo at all, never a reset agent step with the push and pull request steps still done.
   db.tx(() => {
-    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
+    db.addEntry({ ticket: ticket.id, kind: 'instruction', key: owner ?? `redo:${run}:${sid}:${redos + 1}`, body: { text, ...(head ? { head } : {}), ...(landing ? { landing } : {}), ...(after ? { after } : {}), ...(free ? { free } : {}), ...(rewrites ? { rewrites } : {}), ...(fault ? { fault } : {}), ...(fault || landing ? sessionTo(db, ticket.id, run, runbook, to) : {}) } });
     if (!scope) { const l = keptLook(db, run, runbook, id => db.step(run, `${runbook.id}/${id}`)?.output); if (l) keepLook(db, run, l.step, { lookAfter: l }); }
     for (const s of runbook.steps.slice(target)) db.setStep(run, `${scope}${runbook.id}/${s.id}`, 'redo');
     if (rewrites) stayHere(db, run, REWRITE_WHY);
@@ -1175,6 +1186,32 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, 
     db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? ''), until: time(retryAt) });
   });
   return { res: { state: 'waiting', step: sid, retryAt, kind: 'retry' } };
+}
+
+// The recent merges on the paths a run's ticket names, read once for the run and kept for its later agent starts, in every process:
+// only the matches the prompt takes. Read again when the ticket names other paths. A failed read gives none and is not kept.
+const MERGES = 'merges:';
+async function mergesOnce(db, run, hub, paths) {
+  if (!hub?.recentMerges) return [];
+  const asked = JSON.stringify([hub.slug ?? null, paths]);
+  const had = JSON.parse(db.meta(`${MERGES}${run}`) ?? 'null');
+  const withFrom = (list, from) => { if (from) list.from = from; return list; };
+  if (had?.asked === asked) return withFrom(had.list, had.from);
+  try {
+    const list = await hub.recentMerges(paths) ?? [];
+    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list, from: list.from ?? null }));
+    return list;
+  } catch { return []; }
+}
+
+// Whether nobody can push to the base (adapters/github.mjs pullRequestsOnly). An agent start never waits long for GitHub: a read that
+// fails or takes longer than this says no, so the direct push check stays; a late answer is still kept for the next start.
+const CLOSED_BASE_MS = 3_000;
+async function closedBase(hub) {
+  const late = sleep(CLOSED_BASE_MS);
+  try { return await Promise.race([Promise.resolve(hub?.pullRequestsOnly?.()), late]) === true; }
+  catch { return false; }
+  finally { late.stop(); }
 }
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
@@ -1330,7 +1367,7 @@ export function cancelRun(db, id, { cause = null, person = false } = {}) {
 }
 
 // The engine's key for a repository an agent names: the key itself, or the repository's GitHub name (owner/name or name) or its
-// folder name, so an agent that writes "outcome-factory-web" for the key "outcome-factory-app" still moves the ticket (2026-12-12).
+// folder name, so an agent that writes a repository GitHub name for the key "outcome-factory-app" still moves the ticket (2026-12-12).
 export function repoKey(name, known, info = null) {
   const want = String(name ?? '').trim().toLowerCase().replace(/^https?:\/\/github\.com\//, '').replace(/\.git$/, '').replace(/\/+$/, '');
   if (!want) return null;

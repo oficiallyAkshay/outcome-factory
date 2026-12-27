@@ -7,6 +7,7 @@ import { NO_FRESH, sheetFor } from './sheets.mjs';
 import { needsOf } from './needs.mjs';
 import { inputsHash } from './tries.mjs';
 import { REASON_CODES, READY_CODES } from './router.mjs';
+import { needsHere } from './place.mjs';
 import { SIDE_JOBS } from './job-kinds.mjs';
 import { CLOSED_TICKET } from './stage.mjs';
 
@@ -50,7 +51,7 @@ export function whyView(db, { view, explain, remote, heat = null, all = db.ticke
       else if (kind !== 'local' && !sheetFor(db, machine, remote ? { far: remote } : {}, now).ok) ({ code, why } = { code: 'no-fresh-sheet', why: `${machine} has no fresh sheet: ${NO_FRESH}` });
       else if (!waiting.length) ({ code, why } = { code: 'no-ready-ticket', why: 'no ticket is ready to start' });
       else {
-        const may = w => byId.has(w.ticket) && !SIDE_JOBS.has(byId.get(w.ticket).job) && mayHost(db, machine, runOf(byId.get(w.ticket)), { remote }).ok;
+        const may = w => byId.has(w.ticket) && !SIDE_JOBS.has(byId.get(w.ticket).job) && (kind !== 'local' || needsHere(db, byId.get(w.ticket), remote)) && mayHost(db, machine, runOf(byId.get(w.ticket)), { remote }).ok;
         const pick = ready.find(w => !taken.has(w.ticket) && may(w));
         if (pick) { taken.add(pick.ticket); ({ code, why, ticket } = { code: 'starts-next', why: `${pick.ticket} starts here next`, ticket: pick.ticket }); }
         else if (ready.some(may)) ({ code, why } = { code: 'no-ready-ticket', why: 'every ready ticket that may run here already has a slot' });
@@ -97,7 +98,7 @@ export function checkUnexplained(db, { read, explain, remote, all = db.tickets()
   for (const [kind, machine] of Object.entries(KINDS)) {
     if (!x.free.some(f => f.kind === kind)) continue;
     const given = new Set(x.free.filter(f => f.code === 'starts-next').map(f => f.ticket));
-    const hosts = ready.some(w => { const t = byId.get(w.ticket); return !given.has(w.ticket) && t && !SIDE_JOBS.has(t.job) && mayHost(db, machine, { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, { remote }).ok; });
+    const hosts = ready.some(w => { const t = byId.get(w.ticket); return !given.has(w.ticket) && t && !SIDE_JOBS.has(t.job) && (kind !== 'local' || needsHere(db, t, remote)) && mayHost(db, machine, { id: null, ticket: t.id, step: null, needs: needsOf(db, t, remote), inputs: inputsHash(db, t) }, { remote }).ok; });
     if (hosts) { for (const f of x.free) if (f.kind === kind && ['no-ready-ticket', 'none-may-run-here'].includes(f.code)) n++; for (const w of x.waiting) if (w.code === 'slots-full') n++; }
   }
   if (!all.some(t => t.stage !== 'done' && !CLOSED_TICKET.includes(t.intent ?? 'open'))) n++;

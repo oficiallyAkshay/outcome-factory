@@ -38,8 +38,8 @@ test('a waiting run and an interrupted run whose Railway cell is gone or taken a
   const db = open(':memory:', { now: clock() });
   const remote = remoteOf({ cmd: ['runner'], slots: 1, repos: ['priv'] }), total = 4; // 1 remote cell, 3 local cells
   const w = rig(db, remote, total);
-  // Another run took svc-1 while its first run waited; svc-2 is still idle and its run's own; the cell `gone` was removed.
-  up(db, 'svc-1'); up(db, 'svc-2');
+  // Another run took svc-1 while its first run waited; svc-2 is still idle and its run's own; svc-3 is nobody's; the cell `gone` was removed.
+  up(db, 'svc-1'); up(db, 'svc-2'); up(db, 'svc-3');
   const other = w.run('o1');
   assert.ok(takeCell(db, other));
   assert.equal(db.kv(`${PLACE}${other}`), 'burst:svc-1');
@@ -51,12 +51,12 @@ test('a waiting run and an interrupted run whose Railway cell is gone or taken a
   await w.ctl.tick();
   for (const r of [taken, own, gone]) assert.equal(db.run(r).state, 'running', `${r} goes on`);
   assert.equal(db.kv(`${PLACE}${own}`), 'burst:svc-2', `a run whose cell is its own keeps it: ${w.logs.join("\n")}`);
-  const places = [db.kv(`${PLACE}${taken}`), db.kv(`${PLACE}${gone}`)];
-  assert.ok(!places.some(p => String(p).startsWith('burst:')), `no run is left on a cell it does not hold: ${places}`);
+  // The free cell that no run waits on is given before the cell of a waiting run.
+  assert.deepEqual([db.kv(`${PLACE}${gone}`), db.kv(`${PLACE}${taken}`)], ['burst:svc-3', 'remote'], w.logs.join('\n'));
   // Each cell shows at most one run, and no run sits on a cell that is not there.
   const v = cellView(db, { remote, total, burst: { maxCells: 4, cells: 4 } });
-  assert.deepEqual(v.burstCells.map(c => [c.cell, c.run?.run ?? null]), [['svc-1', other], ['svc-2', own]]);
-  assert.equal(v.remote.filter(Boolean).length + v.local.filter(Boolean).length, 2, 'the two placed again are in the remote and local rows');
+  assert.deepEqual(v.burstCells.map(({ cell, run }) => [cell, run?.run ?? null]), [['svc-1', other], ['svc-2', own], ['svc-3', gone]]);
+  assert.equal(v.remote.filter(Boolean).length, 1, 'the other one placed again is in the remote row');
   assert.ok(w.logs.some(l => l.startsWith(`${taken} leaves burst:svc-1`)), w.logs.join('\n'));
   assert.ok(w.logs.some(l => l.startsWith(`${gone} leaves burst:gone`)), w.logs.join('\n'));
   for (const id of ['o1', 'w1', 'w2', 'i1']) if (w.blocks.has(id)) w.blocks.get(id)();

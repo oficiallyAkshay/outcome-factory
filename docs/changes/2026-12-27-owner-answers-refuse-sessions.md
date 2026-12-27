@@ -1,0 +1,1 @@
+A build session can no longer answer a question or add a note as the owner. `POST /api/tickets/:id/answer` and `POST /api/tickets/:id/notes` answer 403 `owner_only` to a process that carries the run marker, and store no event, so a session cannot pass the merge-look gates by answering its own question.

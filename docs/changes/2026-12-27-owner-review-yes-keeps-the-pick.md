@@ -1,0 +1,1 @@
+A schedule with the line `Owner review: yes` now keeps the owner's pick. The review copies the line into each round and audit ticket, the audit gives the ranked findings to pick from and files nothing first, and `outcome-factory proof shape --fix` no longer rewrites such a ticket to say that the owner gets no pick.

@@ -32,18 +32,20 @@ import { HOUR, DAY } from './time.mjs';
 const fatal = m => Object.assign(new Error(m), { kind: 'fatal' });
 
 // ---- The queries (HogQL). One row per event; all grouping is done here, so recorded answers test it whole. -----------------
+// A read that returns exactly this many rows may have lost older rows; the look says so.
+export const ROW_CAP = 50000;
 export const queries = (days = PLAN.days) => ({
   faults: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.kind AS kind,
   properties.file AS file, properties.function AS function, properties.connector AS connector, properties.step AS step,
   properties.step_kind AS step_kind, properties.idle_minutes AS idle_minutes, properties.error_name AS error_name, properties.cause AS cause, properties.origin AS origin, toString(properties) AS props, properties.error_code AS error_code, properties.mac_version AS mac_version, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY AND event IN ('engine_fault', 'app_fault')
-ORDER BY timestamp LIMIT 50000`,
+ORDER BY timestamp DESC LIMIT 50000`,
   usage: `SELECT event, toString(timestamp) AS at, distinct_id AS install, properties.is_test AS is_test, properties.step AS step,
   properties.timings_24h.run_median_ms AS run_median_ms,
   properties.timings_24h.runs_measured AS runs, properties.delivery.done_24h AS done_24h, properties.app_version AS app_version, properties.engine_version AS engine_version
 FROM events WHERE timestamp > now() - INTERVAL ${days} DAY
   AND event IN ('onboarding_step', 'onboarding_finished', 'daily_usage', 'app_opened', 'engine_started')
-ORDER BY timestamp LIMIT 50000`,
+ORDER BY timestamp DESC LIMIT 50000`,
 });
 
 // ---- Rows to findings ----------------------------------------------------------------------------------------------------
@@ -240,19 +242,40 @@ export function reportCount(faultRows, { now = Date.now(), plan = PLAN } = {}) {
   }
   const from = now - (plan.reports?.hours ?? 24) * HOUR, fps = fingerprints(rows, plan.detectOnly), pairs = new Map();
   let count = 0;
+  const groups = new Map(); // fingerprint + reason -> the bad group, so a person can see which watcher groups fail
   for (const r of rows) {
     const first = senders[SENDERS[r.event]].first;
     if (!first || r.t < from || r.t > now || !r.app_version || cmpVersion(r.app_version, first) < 0) continue;
-    if (badReport(r, plan)) count++;
+    const why = badReport(r, plan);
+    if (why) {
+      count++;
+      const fingerprint = r.event === 'app_fault' && r.kind === 'shown' ? `app_fault:shown:${r.function ?? 'unknown'}` : baseOf(r, plan.detectOnly).fp;
+      groups.set(`${fingerprint} ${why}`, { fingerprint, why });
+    }
     if (r.event === 'app_fault' && (r.kind === 'shown' || r.kind === 'engine_crash')) continue;
     if (!isClassed(r)) continue;
     const fp = baseOf(r, plan.detectOnly).fp; // the finding the reports had before they took a class
     (pairs.get(fp) ?? pairs.set(fp, new Set()).get(fp)).add(`${classOf(r) ?? ''}|${r.file ?? ''}#${r.function ?? ''}`);
   }
-  for (const set of pairs.values()) if (set.size > 1) count++;
-  return { count, senders };
+  for (const [fingerprint, set] of pairs) if (set.size > 1) { count++; groups.set(`${fingerprint} two-places`, { fingerprint, why: 'two-places' }); }
+  return { count, senders, groups: [...groups.values()].slice(0, 200) };
 }
 export const REPORTS_KEY = 'reports:last';
+// What each reason of a bad group says is missing.
+const WHY = { class: 'no cause class', 'loop-cause': 'no cause', origin: 'no place and no stated reason for none', property: 'a property its event does not list', 'detect-only': 'a place that only detects', 'two-places': 'two different class and place pairs' };
+/** What faults --reports prints: the count alone on the first line, then one line per bad group: its fingerprint and what is missing. */
+export function reportsLines(db, { plan = PLAN } = {}) {
+  let last = null;
+  try { last = JSON.parse(db.kv(REPORTS_KEY) ?? 'null'); } catch {}
+  const lines = (last?.groups ?? []).map(g => `${g.fingerprint} ${WHY[g.why] ?? g.why}`);
+  if (!last) lines.push('no look has read PostHog yet');
+  else {
+    if (last.count > 0 && !(Array.isArray(last.groups) && last.groups.length)) lines.push('groups not listed: the stored look holds a count but no list of groups; the next look that reads PostHog lists them');
+    for (const [name, s] of Object.entries(last.senders ?? {})) if (!s?.first) lines.push(`sender:${name} no report with a cause class or a place has arrived yet`);
+    if (db.now() - last.at > (plan.reports?.lookStaleHours ?? 8) * HOUR) lines.push('look: the last look that read PostHog is older than 8 hours');
+  }
+  return [String(reportsNow(db, { plan })), ...lines];
+}
 /** What faults --reports prints: the stored number, plus 1 for each sender with no classed report yet, plus 1 for a look older than 8 hours. */
 export function reportsNow(db, { plan = PLAN } = {}) {
   let last = null;
@@ -312,7 +335,8 @@ export async function posthogLook({ db, ticket, step = {}, adapters = {}, fetchF
   // The questions open from before grouping close first, so their findings count as new reports to group.
   regroupOnce(db, ticket.id, adapters.tracker?.name);
   const real = faults.filter(r => !isTest(r.is_test)).length;
-  const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days`;
+  const capped = [faults, usage].some(rows => rows.length >= ROW_CAP);
+  const value = `${seen.length} finding${seen.length === 1 ? '' : 's'}; ${real} real fault report${real === 1 ? '' : 's'} in ${days} days${capped ? `; capped read: a query returned ${ROW_CAP} rows, so the oldest events may be missing` : ''}`;
   return { status: 'done', verdict: 'wait', result: `Looked at PostHog: ${value}.`, ...(w.fixOutcome ? { fixOutcome: w.fixOutcome } : {}),
     lines: lines.map(l => ({ line: l.line, result: 'wait', next: w.lookMinutes, value, method: `PostHog engine_fault, app_fault and usage events of the last ${days} days, grouped by the triage plan; test events add no impact` })),
     seen, ran: ranOf(usage), ...groupContext(db, ticket.id, seen) };

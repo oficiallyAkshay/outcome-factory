@@ -15,7 +15,9 @@ export const CAUSES = ['heat', 'order', 'pause', 'restart', 'person', 'ended', '
 // cause is a hold or a hand-off that keeps the ticket stopped until something changes (a blocker, a question, a stop sign, a pause, a person,
 // a fix, a move), and a run with no recorded cause is not proven churn; none of them counts toward the withdrawn alarm.
 export const CHURN = ['heat', 'order'];
-export const churned = runs => runs.filter(r => r.end_reason === 'withdrawn' && CHURN.includes(r.withdrawn_by));
+// Only a stop in the window counts: a ticket stopped five times over weeks is not stopping and starting again and again. A run still
+// stopping has no end time yet, so it counts.
+export const churned = (runs, since = 0) => runs.filter(r => r.end_reason === 'withdrawn' && CHURN.includes(r.withdrawn_by) && (r.ended ?? Infinity) >= since);
 // The causes a caller of POST /api/runs/:id/cancel may name.
 export const CANCEL_CAUSES = ['pause', 'restart', 'order', 'heat'];
 // The one place that lists the states of a run and the closed states of a ticket (a leaf: tests/one-state-module.test.mjs).
@@ -31,7 +33,11 @@ export const ticketOver = t => !t || CLOSED_TICKET.includes(t.intent) || CLOSED_
 export const sqlList = list => list.map(s => `'${s}'`).join(',');
 
 const INTENTS = ['open', 'held', 'closed', 'cancelled'];
-const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
+export const STAGES = ['new', 'ready', 'running', 'waiting', 'done', 'stopped'];
+// The stages a tracker status may be written as: every stage but 'new'.
+export const WRITE_STAGES = STAGES.slice(1);
+// The stages a ticket still has work in.
+export const LIVE_STAGES = STAGES.slice(0, 4);
 
 // An intent passes through; a stage name maps by intentOfStage. Stored tickets hold only intents, but the tracker status maps
 // still write stage names (adapters/tracker/*.mjs DEFAULT_STATES map completed to 'done', canceled to 'stopped', and a saved

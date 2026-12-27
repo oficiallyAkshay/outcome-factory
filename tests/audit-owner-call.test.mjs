@@ -20,14 +20,14 @@ function setup(out) {
 }
 
 test('an audit with only ordinary findings asks the owner nothing and files nothing itself', async () => {
-  const { db, go } = setup({ status: 'done', result: 'One finding, filed by the audit.', gate: 'pass', findings: [{ ...ORDINARY, rank: 1 }], dropped: [] });
+  const { db, go } = setup({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'One finding, filed by the audit.', gate: 'pass', findings: [{ ...ORDINARY, rank: 1 }], dropped: [] });
   assert.equal((await go()).state, 'done');
   assert.equal(db.openQuestion('OSS-2'), null);
   assert.deepEqual(db.children('OSS-1').filter(t => t.id !== 'OSS-2'), []);
 });
 
 test('an audit with one needsOwner finding asks one question about it and files no fix for the ordinary one', async () => {
-  const { db, go } = setup({ status: 'done', result: 'Two findings.', gate: 'fail', findings: [ORDINARY, CALL], dropped: [{ key: 'old-note', reason: 'Same cause as the stale docs.' }] });
+  const { db, go } = setup({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'Two findings.', gate: 'fail', findings: [ORDINARY, CALL], dropped: [{ key: 'old-note', reason: 'Same cause as the stale docs.' }] });
   await go();
   const asked = db.children('OSS-1').filter(t => t.id !== 'OSS-2');
   assert.equal(asked.length, 1);
@@ -43,7 +43,7 @@ test('no shipped instruction tells an audit to have the owner pick its findings'
   assert.match(read('review'), /Every fix the <Audit> audit filed is done and its proof is met, or it filed none\./);
 });
 
-const ok = { status: 'done', result: 'Ranked.', gate: 'pass', findings: [ORDINARY], dropped: [] };
+const ok = { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'Ranked.', gate: 'pass', findings: [ORDINARY], dropped: [] };
 async function sequence(outs) {
   const db = open(':memory:'), seen = [];
   db.upsertTicket({ id: 'OSS-1', source: 'test', title: 'Conductor', job: 'review', intent: 'open' });

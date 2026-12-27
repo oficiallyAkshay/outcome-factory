@@ -34,6 +34,7 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
+export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
 export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
 export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
@@ -93,7 +94,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, ...(r.timeoutMin === null && { noLimit: true }), downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.thisMachine === 'needed' && { thisMachine: 'needed' }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
 }
 
 // Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
@@ -157,7 +158,8 @@ export function needsNote(far, place) {
   if (place === 'here' && !more.length) return '';
   return `This machine has: ${has[place].filter(n => !n.startsWith('repo:')).join(', ') || 'no special thing'}. Another machine has, and this one lacks: ${more.join(', ') || 'nothing that is listed'}. ` +
     'When the step cannot be done without a thing this machine lacks, end with status "blocked", "needs": a list of short names, for example ["signed-in-browser"], and the reason in "result", never a question to the owner: the engine runs the step on a machine that has it. ' +
-    'Use a name from the list when one fits. Else give a short new name, such as "desktop-app" (an app to build or open), "long-run" (more time than the limit) or "more-cores". ' +
+    'Name a need only from that list: "engine" is the live engine, "desktop-app" an app to build or open, "long-run" more time than the limit. Never make up a name; a name off the list is refused. ' +
+    'A passing fault is no need of a machine: when the push screen does not answer, GitHub or the network refuses for a while (a rate limit, a network fault) or a sign-in lapses, end blocked with no "needs" and say the fault in "result": the step then waits and runs again. ' +
     'The last look of a build at the live system is no such need: end done and give it in "leftOut" with the state "live", and the engine makes it on its own machine after the merge. ' +
     'A headless browser is no such thing: a step that needs no sign-in uses one here.\n';
 }
@@ -268,6 +270,15 @@ export async function liftPictures(git, dir, tip, { parent, paths }) {
   if (lines.length) { mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, lines.map(l => `${l}\n`).join('')); }
   await git(['-C', dir, 'restore', `--source=${tip}`, '--worktree', '--', ...paths.map(p => `:(literal)${p}`)]);
   return parent;
+}
+
+// The pictures of .report/ that the worktree holds hidden from git (a pictures commit lifted off the branch by liftPictures, or a
+// picture a step there brought home). No job there gets them: its checkout is the branch, and the branch never holds them. A step that
+// must read them (a review of the draw step's pictures) runs on this machine. Returns the paths, [] for none.
+export async function hiddenPictures(git, dir) {
+  if (!dir) return [];
+  const out = String(await git(['-C', dir, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', REPORT_FOLDER]).catch(() => ''));
+  return out.split('\0').filter(p => p && PICTURE.test(p));
 }
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot

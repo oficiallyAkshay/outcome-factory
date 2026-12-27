@@ -21,8 +21,9 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
+import { retiring, endLeft, exec as defaultExec, stateFolder, writeState, KILL_GRACE_MS, JOB_ID_PART, JOB_ID_RE, sameAddress, validAddress, PROTOCOL_VERSION, REMOTE_MAX_TIMEOUT_MINUTES, BUILT_IN_KINDS, MESSAGE_MAX_BYTES, STEP_MAX, STEPS_MAX } from './lib.mjs';
 import { LIST_HEADER } from './screen.mjs';
+import { globalShapes } from '../../src/credential-shapes.mjs';
 
 export const MAX_BODY_BYTES = 2 * 1024 * 1024;
 export const RETRY_AFTER_S = 30;
@@ -36,6 +37,8 @@ const DEFAULT_TIMEOUT_MIN = 15;
 const TIMEOUT_GRACE_MS = 30_000;
 const KEEP_MS = 14 * 24 * 3600 * 1000;
 const STEP_READ_MS = 500;
+// How often a running job's lent GitHub token is asked for again: Pool Shark gives the same one until 10 minutes before its end.
+const RENEW_MS = 5 * 60_000;
 const HOOK = fileURLToPath(new URL('./message-hook.mjs', import.meta.url));
 const MODES = ['default', 'plan', 'acceptEdits', 'bypassPermissions'];
 const NAME_RE = /^[A-Za-z0-9._:/-]{1,80}$/;
@@ -58,7 +61,7 @@ const listed = (repos, name) => Object.hasOwn(repos ?? {}, name) ? repos[name] :
 export const keyNames = (config, address) => [...new Set([...(config.keys ?? []), ...Object.entries(config.repoKeys ?? {})
 	.filter(([name]) => sameAddress(name.includes('/') ? name : listed(config.service?.repos, name), address)).flatMap(([, names]) => names)])].filter(n => !NEVER_A_KEY.test(n));
 
-const SHAPES = [/sk-ant-[A-Za-z0-9_-]{8,}/g, /\bsk-[A-Za-z0-9_-]{16,}/g, /\bgh[pousr]_[A-Za-z0-9]{20,}/g, /\bgithub_pat_[A-Za-z0-9_]{20,}/g, /\bxox[abpr]-[A-Za-z0-9-]{10,}/g, /\bBearer\s+[A-Za-z0-9._~+/-]{16,}=*/gi, /\bops_[A-Za-z0-9_-]{20,}/g];
+const SHAPES = globalShapes();
 function mask(text, values) {
 	let out = String(text ?? '');
 	for (const v of values) if (typeof v === 'string' && v.length >= 6) out = out.replaceAll(v, '[redacted]');
@@ -126,10 +129,10 @@ export function runArgs(body, dir) {
 /**
  * config: { stateDir, scratch, slots, callSlots?, keys, repoKeys, service: { repos } }. checkouts: ./checkout.mjs. keys: ./keys.mjs. health and preflight resolve
  * to the list of what is wrong: health for /health, preflight before each job (the keys are read by the job itself). secrets: the
- * logins' values, a list that may fill later; no answer or log line shows one.
+ * logins' values, a list that may fill later; no answer or log line shows one. lender: ./gh-lend.mjs, or none.
  */
 export function createService({ config, token, checkouts, keys, command = ['poolshark'], env = process.env, exec = defaultExec, now = Date.now, cellVersion = '0.0.0', poolshark, spillproof,
-	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], log: logTo = () => {} }) {
+	health = async () => [], preflight = health, sheet = () => null, holdMs = HOLD_MAX_MS, killGraceMs = KILL_GRACE_MS, healthTtlMs = 15_000, secrets = [], lender = null, renewMs = RENEW_MS, log: logTo = () => {} }) {
 	const major = Number.parseInt(cellVersion, 10); // `cell` stays a whole number: a client from before 5.1.0 knows a receiver by it
 	if (!token) throw new Error('the service needs a token');
 	const log = text => logTo(mask(text, secrets));
@@ -138,10 +141,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 	const runDir = path.join(config.stateDir, 'run');
 	const listFile = path.join(config.stateDir, 'spillproof', 'list');
 	stateFolder(jobsDir);
-	fs.rmSync(runDir, { recursive: true, force: true });
+	// An older receiver may still be finishing its jobs after a change: its folders and its records are not ours to clear.
+	const retiringDir = env.CELL_RETIRING_DIR ?? '';
+	const older = retiringDir ? retiring(retiringDir).length > 0 : false;
+	if (!older) fs.rmSync(runDir, { recursive: true, force: true });
 	stateFolder(runDir);
 	const callsDir = path.join(config.scratch, 'jobs');
-	fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
+	if (!older) fs.rmSync(callsDir, { recursive: true, force: true }); // the folders of calls a restart cut off
 	const fileOf = id => path.join(jobsDir, `${id}.json`);
 	const write = (id, rec) => writeState(fileOf(id), `${JSON.stringify(rec)}\n`);
 	const read = id => { try { return JSON.parse(fs.readFileSync(fileOf(id), 'utf8')); } catch { return null; } };
@@ -162,7 +168,7 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		const id = name.replace(/\.json$/, '');
 		const rec = JOB_ID_RE.test(id) ? read(id) : null;
 		if (JOB_ID_RE.test(id)) found.push([id, rec?.state === 'done' ? Date.parse(rec.endedAt) || 0 : now()]);
-		if (!JOB_ID_RE.test(id) || rec?.state === 'done') continue;
+		if (!JOB_ID_RE.test(id) || rec?.state === 'done' || older) continue;
 		const reason = 'the job service restarted while this job ran; it was not started again';
 		write(id, finishedAs(200, { jobId: id, ...(rec?.address && { address: rec.address }), exitCode: 1, reason, saved: null, unsaved: reason }));
 	}
@@ -213,14 +219,53 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		return healthNow;
 	};
 
+	// Every token lent so far is hidden from what this job says.
+	const hideLent = job => { for (const v of lender?.values ?? []) if (!job.secrets.includes(v)) job.secrets.push(v); };
+	const say = (job, text) => { addStep(job, text); wake(job); };
+
+	// Points the job's gh at the lent token (gh-read.mjs) and keeps it fresh. When none can be lent the job reads with GH_TOKEN.
+	async function lendReads(job, childEnv) {
+		let lent = false, told = null;
+		const reads = path.join(job.dir, 'gh-reads');
+		const once = async () => {
+			const got = await lender.lend().catch(e => ({ why: String(e?.message ?? e) }));
+			hideLent(job);
+			const line = got.file ? 'github read: lent token' : `github read: GH_TOKEN (nothing could be lent: ${got.why})`;
+			if (line !== told) say(job, (told = line));
+			if (got.file) Object.assign(childEnv, { CELL_GH_TOKEN_FILE: got.file, CELL_GH_READS: reads });
+			lent ||= !!got.file;
+		};
+		await once();
+		// A job that began with no token keeps GH_TOKEN: its environment is set.
+		const timer = lent ? setInterval(once, renewMs) : null;
+		return () => {
+			clearInterval(timer);
+			hideLent(job);
+			let words = [];
+			try { words = fs.readFileSync(reads, 'utf8').split('\n').filter(Boolean); } catch { /* no read */ }
+			const fell = words.filter(w => w.startsWith('fallback'));
+			if (fell.length) say(job, `github read: ${fell.length} of ${words.length} reads were not answered for the lent token and used GH_TOKEN; the last: ${fell.at(-1).slice(9)}`);
+			return { githubRead: lent ? 'lent token' : 'GH_TOKEN' };
+		};
+	}
+
 	// The step lines the hook has written since the last read, masked and cut.
 	function readSteps(job) {
-		let lines;
-		try { lines = fs.readFileSync(job.stepFile, 'utf8').split('\n').slice(0, -1); } catch { return; }
-		const fresh = lines.slice(job.stepsRead);
-		if (!fresh.length) return;
-		job.stepsRead = lines.length;
-		for (const line of fresh) {
+		hideLent(job);
+		if (job.steps.length >= STEPS_MAX) return;
+		let text = '';
+		try {
+			const fd = fs.openSync(job.stepFile, 'r');
+			try {
+				const buf = Buffer.alloc(Math.max(0, fs.fstatSync(fd).size - job.stepsRead));
+				if (buf.length) text = buf.subarray(0, fs.readSync(fd, buf, 0, buf.length, job.stepsRead)).toString('latin1');
+			} finally { fs.closeSync(fd); }
+		} catch { return; }
+		const end = text.lastIndexOf('\n') + 1;
+		if (!end) return;
+		const raw = Buffer.from(text.slice(0, end), 'latin1');
+		job.stepsRead += raw.length;
+		for (const line of raw.toString('utf8').split('\n').slice(0, -1)) {
 			try { addStep(job, JSON.parse(line)); } catch { /* a torn line */ }
 		}
 		wake(job);
@@ -264,8 +309,9 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			const cwd = work?.dir ?? path.join(callsDir, id);
 			job.state = 'running';
 			write(id, { state: 'running', address: job.address });
+			const lentDone = lender ? await lendReads(job, childEnv) : null;
 			const reading = setInterval(() => readSteps(job), STEP_READ_MS);
-			let r;
+			let r, read = {};
 			try {
 				if (!work) stateFolder(cwd);
 				r = await exec(command[0], [...command.slice(1), ...runArgs(body, cwd)], {
@@ -275,12 +321,13 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			} finally {
 				clearInterval(reading);
 				readSteps(job);
+				read = lentDone?.() ?? {};
 				// A script the job put in the background would run on for hours, with no one to read its result, and keep the machine full.
 				const left = await endLeft(`CELL_JOB_SETTINGS=${childEnv.CELL_JOB_SETTINGS}`, { env, graceMs: Math.min(2000, killGraceMs) }).catch(() => 0);
 				if (left) log(`job ${id} left ${left} processes running: ended`);
 				if (!work) fs.rmSync(cwd, { recursive: true, force: true });
 			}
-			answer = readOutput(id, r, job);
+			answer = { ...readOutput(id, r, job), ...read };
 			return { status: 200, body: answer, stopped: r.timedOut || r.aborted || /(^|; then )timed out$/.test(answer.reason ?? '') };
 		} catch (e) {
 			return fail(`the job could not be run: ${redact(e?.message ?? e, job.secrets).slice(0, 200)}`);
@@ -486,6 +533,16 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			return send({ status: 200, body: { room: !why, ...(why ? { reason: why } : {}), ...limits() } });
 		}
 		const m = new RegExp(`^/jobs/(${JOB_ID_PART})(?:/(cancel|message))?$`).exec(route);
+		// A job an older receiver is still running is asked of that one.
+		if (m && !live.has(m[1]) && read(m[1])?.state !== 'done' && retiringDir && retiring(retiringDir).length) {
+			const raw = req.method === 'POST' ? await readBody(req) : '';
+			if (raw === null) return send(refuse(413, 'the body is too big'));
+			for (const socketPath of retiring(retiringDir)) {
+				const answer = await ask(socketPath, req, raw);
+				if (answer && answer.status !== 404) { res.writeHead(answer.status, { 'content-type': 'application/json' }); return res.end(answer.text); }
+			}
+			return send(refuse(404, 'no such job'));
+		}
 		if (m && get && !m[2]) return getJob(m[1], url, res, send);
 		if (m && req.method === 'POST' && m[2]) return action(m[1], m[2], url, req, res, send);
 		if (req.method === 'POST' && route === '/run') return postRun(req, res, send);
@@ -500,6 +557,27 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 			res.end(JSON.stringify({ ok: false, error: 'internal error' }));
 		});
 	});
+	const ask = (socketPath, req, raw) => new Promise(resolve => {
+		const out = http.request({ socketPath, method: req.method, path: req.url, headers: { authorization: req.headers.authorization ?? '', 'content-type': 'application/json' } }, r => {
+			const chunks = [];
+			r.on('data', c => chunks.push(c));
+			r.on('end', () => resolve({ status: r.statusCode, text: Buffer.concat(chunks).toString('utf8') }));
+			r.on('error', () => resolve(null));
+		});
+		out.on('error', () => resolve(null));
+		out.end(raw);
+	});
+	// A change of version: the port is freed at once for the new version, and this one answers for its own jobs on a socket until they end.
+	const retire = () => {
+		const ending = drain();
+		if (!retiringDir) return ending;
+		stateFolder(retiringDir);
+		const socketPath = path.join(retiringDir, `${process.pid}.sock`);
+		fs.rmSync(socketPath, { force: true });
+		const side = http.createServer(server.listeners('request')[0]);
+		side.listen(socketPath, () => { server.close(); server.closeIdleConnections(); });
+		return ending.then(() => new Promise(resolve => { side.close(resolve); side.closeAllConnections(); fs.rmSync(socketPath, { force: true }); }));
+	};
 	// Takes no new job; resolves once every running one has ended.
 	const drain = () => {
 		draining = true;
@@ -513,5 +591,5 @@ export function createService({ config, token, checkouts, keys, command = ['pool
 		server.close(resolve);
 		server.closeIdleConnections();
 	});
-	return { server, drain, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0, ends: [...live.values()].reduce((n, job) => n + job.endWaiters.size, 0) }) };
+	return { server, drain, retire, stopAll, close, jobs: live, waiting: () => ({ slots: jobSlots.line.length, callSlots: callSlots?.line.length ?? 0, ends: [...live.values()].reduce((n, job) => n + job.endWaiters.size, 0) }) };
 }

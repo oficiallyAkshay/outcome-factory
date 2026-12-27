@@ -12,6 +12,7 @@ import { write, refuseSkipped } from '../src/github-write.mjs';
 import { classify as classifyError, isRateFault, isServerFault, mainUnread } from '../src/error-kind.mjs';
 import { sleep } from '../src/time.mjs';
 import { gateOf } from '../src/gate-of.mjs';
+import { onceALook, keepLook, forgetLook } from '../src/one-look.mjs';
 
 export class RateLimited extends Error {
   constructor(retryAt) {
@@ -128,6 +129,7 @@ export async function visibilities(slugs, { kernel, run = outRun('visibility'), 
 
 const BILLING = /account payments have failed|spending limit|actions budget|budget is preventing/i;
 const TIME_LIMIT = /exceeded the maximum execution time/i;
+const GENERIC_NOTE = /^(Process completed with exit code \d+\.?|The operation was canceled\.?)$/i;
 const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a test or command in it never ends (an open timer, handle or child process, or a wait on a state that never comes). Find what your change added that can hang, make it end, and run each test file by path.';
 // The check run id in a check's link: an Actions job (…/runs/1/job/2) or a check run (…/runs/2).
 // The logs of failed jobs, read once: a job that ended never changes its log, and a rerun gives its job a new id. One read of a log
@@ -135,6 +137,7 @@ const HANG_HINT = 'The job was stopped at its time limit, so it has no log: a te
 // at most LOGS_KEPT characters in all. A log that is empty or not there is not kept: GitHub may still be saving it.
 const LOGS_KEPT = 8_000_000;
 const MERGES_MS = 5 * 60_000;
+const MERGES_PAGE = 100;
 export function logStore(read, max = LOGS_KEPT) {
   const kept = new Map(), asked = new Map();
   let size = 0;
@@ -191,6 +194,18 @@ function newest(rollup) {
 // The runs that hold a cancelled job. A required check that failed beside them (the aggregate of a run a newer push cut off) is no verdict
 // on the branch, though the cancelled jobs are not required checks themselves: the run is named so it runs again (OSS-4707, pull request 876).
 const cancelledOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
+// The jobs of the newest runs that were cancelled, with the minutes each ran before the cut: the time limit they hit.
+const cutOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && (c.name ?? c.context)).map(c => {
+  const ms = Date.parse(c.completedAt ?? '') - Date.parse(c.startedAt ?? '');
+  return { name: c.name ?? c.context, ...(ms > 0 && { minutes: Math.round(ms / 60000) }) };
+});
+// When every failed check of the newest runs is a cancelled job (or the aggregate of a run that holds one), the time the last cancel ended, in ms; else null.
+const cancelOnlyAt = rollup => {
+  const runs = new Set(cancelledOf(rollup)), bad = (rollup ?? []).filter(c => classify(c) === 'fail');
+  if (!bad.length || !bad.every(c => c.conclusion === 'CANCELLED' || (c.detailsUrl && runs.has(runUrlOf(c.detailsUrl))))) return null;
+  const at = Math.max(...(rollup ?? []).filter(c => c.conclusion === 'CANCELLED').map(c => Date.parse(c.completedAt ?? '')).filter(Number.isFinite));
+  return Number.isFinite(at) ? at : null;
+};
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -210,7 +225,7 @@ export const NO_CHANGE = 'no-change';
 // The host's answer to a rerun of a check run that is still running ("This workflow is already running", "cannot be rerun: it is in progress").
 const ALREADY_RUNNING = /already running|cannot be rerun[^\n]*\b(?:in progress|running)\b/i;
 
-const PASSED_RUN = new Set(['success', 'neutral', 'skipped']);
+export const PASSED = new Set(['success', 'neutral', 'skipped']);
 // A commit of main with no result of a check, once it is this old, is not asked for that check again for as long (newestResult).
 const NO_RESULT_MS = 60 * 60_000;
 // How long the time GitHub made the repository is kept: one replaced under its name is seen within it.
@@ -223,7 +238,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // more.kernel: the engine's kernel. None: one is made here from run, the lenders and keepDir (the folder of the kept answers).
   // limiter: { hold, settle } (src/pr-limit.mjs writeLimiter): every write below takes its turn from it through write() (src/github-write.mjs).
   // A write that goes round write() is refused, and its error names the limiter. With no limiter (a tool with no database) a write is marked only.
-  const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o).finally(() => near.clear());
+  const put = (kind, key, fn, o) => write(limiter, kind, `${repo ?? ''}:${key}`, fn, o).finally(() => { near.clear(); forgetLook(); });
   const guarded = refuseSkipped(runWith);
   // readToken: a lender (one for the process, src/engine.mjs) or the config's { lend, report }.
   const lenderOf = token => (typeof token === 'function' ? token : token ? lender({ ...token, run: guarded }) : null);
@@ -270,7 +285,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     }
     throw Object.assign(new Error(`more than 3000 entries at ${path}`), { kind: 'refused' });
   };
-  const checkRunsAt = (ref, query = '', opts) => paged(`${api}/commits/${ref}/check-runs?${query}per_page=100`, 'check_runs', opts);
+  // What a look asks about a pull request and its checks is asked once for the whole look (src/one-look.mjs).
+  const lookKey = path => `${cwd ?? ''} ${path}`;
+  const getOnce = (path, opts) => onceALook(lookKey(path), () => get(path, opts));
+  const pagedOnce = (path, key, opts) => onceALook(lookKey(`all ${path}`), () => paged(path, key, opts));
+  const checkRunsAt = (ref, query = '', opts) => pagedOnce(`${api}/commits/${ref}/check-runs?${query}per_page=100`, 'check_runs', opts);
+  const notesOf = id => onceALook(lookKey(`notes ${id}`), () => json('api', `${api}/check-runs/${id}/annotations`));
   // The names of the workflows of a head: a spent limit gives none, and then every check of the head counts by itself.
   const spentAsNone = async read => { try { return await read(); } catch (e) { if (e?.rateLimited) return null; throw e; } };
   // A pull request in the words of `gh pr view --json`, read over REST only: the pull request, and its check runs, statuses and files
@@ -282,19 +302,20 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   const prView = async (number, fields, opts) => {
     const { settle, near: reuse, ...how } = opts ?? {}, wanted = fields.split(',');
     const had = reuse && near.get(String(number));
-    let p = had && Date.now() - had.at < NEAR_MS ? had.p : await get(`${api}/pulls/${number}`, how);
+    let p = had && Date.now() - had.at < NEAR_MS ? had.p : await getOnce(`${api}/pulls/${number}`, how);
     // settle: a second and a third look while GitHub has not worked out whether it merges.
     for (let again = 0; settle && again < 2 && unsettled(p); again++) {
       await sleep(unknownMs);
       p = await get(`${api}/pulls/${number}`, how);
     }
     if (!p) return p;
+    if (settle) keepLook(lookKey(`${api}/pulls/${number}`), p);
     if (p !== had?.p) { if (near.size > 200) near.clear(); near.set(String(number), { at: Date.now(), p }); }
     opts = how;
     const files = wanted.includes('files') ? (await restFiles(number)).map(path => ({ path })) : undefined;
     const sha = p.head?.sha, checks = wanted.includes('statusCheckRollup') && sha;
     const runs = checks ? await checkRunsAt(sha, '', opts) : [];
-    const statuses = checks ? await paged(`${api}/commits/${sha}/status?per_page=100`, 'statuses', opts) : [];
+    const statuses = checks ? await pagedOnce(`${api}/commits/${sha}/status?per_page=100`, 'statuses', opts) : [];
     const up = x => (x == null ? x : String(x).toUpperCase());
     // newest() groups checks by workflow, and a check run does not name its workflow. With more than one run at the head the list of
     // runs names each; a run it does not name stands alone, so none of its checks is dropped for another run's.
@@ -302,7 +323,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     const ids = new Set(runs.map(runNumber).filter(Boolean));
     let flows = new Map();
     if (ids.size > 1) {
-      const list = (await spentAsNone(() => get(`${api}/actions/runs?head_sha=${sha}&per_page=100`, opts)))?.workflow_runs ?? [];
+      const list = (await spentAsNone(() => getOnce(`${api}/actions/runs?head_sha=${sha}&per_page=100`, opts)))?.workflow_runs ?? [];
       flows = new Map(list.map(r => [String(r.id), flowOf(r)]));
     }
     const flow = id => (id ? flows.get(id) ?? `run ${id}` : undefined);
@@ -313,7 +334,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
-        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, workflowName: flow(runNumber(r)) })),
+        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, completedAt: r.completed_at, workflowName: flow(runNumber(r)) })),
         ...statuses.map(x => ({ __typename: 'StatusContext', context: x.context, state: up(x.state), ...(x.target_url && { targetUrl: x.target_url }) })),
       ],
     };
@@ -412,6 +433,25 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     return facts.set(repo, `rules:${branch}`, [...names]);
   };
   const requiredChecks = async branch => { try { return await requiredRead(branch); } catch { return lastRules(branch); } };
+  // Whether the base branch takes changes only through a pull request, from everybody: an active `pull_request` rule that nobody bypasses.
+  // The branch's rules do not name who bypasses them; the ruleset does, and only to a sign-in that may change it, so it is read with the
+  // login. False whenever that cannot be confirmed. Kept a day; a read that fails, or gives no answer, is not kept.
+  const pullRequestsOnly = async () => {
+    try {
+      const branch = baseName && baseName !== 'HEAD' ? baseName : await mainName();
+      if (!branch) return false;
+      const had = facts.get(repo, `pronly:${branch}`, FACT_DAY);
+      if (had) return had.value;
+      const rules = await get(`${api}/rules/branches/${encodeURIComponent(branch)}?per_page=100`);
+      if (!Array.isArray(rules)) return false;
+      let only = false;
+      for (const r of rules.filter(r => r?.type === 'pull_request' && r.ruleset_id)) {
+        const bypass = JSON.parse((await call(['api', `${api}/rulesets/${r.ruleset_id}`], { own: true })) || 'null')?.bypass_actors;
+        if (only = Array.isArray(bypass) && !bypass.length) break;
+      }
+      return facts.set(repo, `pronly:${branch}`, only);
+    } catch { return false; }
+  };
   const finishedOf = runs => runs.filter(r => String(r.status).toLowerCase() === 'completed' && String(r.conclusion).toLowerCase() !== 'cancelled').sort((a, b) => b.id - a.id)[0] ?? null;
   // The runs of one named check at a commit, for a caller that asks for each of `names` in turn: with more than one name the commit's
   // whole list is read, once, not one read for each name.
@@ -436,9 +476,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       // A red check of a workflow run that was cancelled as a whole (its jobs never got a runner, then the gate step ran and failed on
       // the cancelled needs) is no result: the run is passed over like a cancelled one, and the next finished run decides.
       let run = null;
-      for (let rest = runs; (run = finishedOf(rest)) && !PASSED_RUN.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
+      for (let rest = runs; (run = finishedOf(rest)) && !PASSED.has(String(run.conclusion).toLowerCase()) && await runCancelled(run); rest = rest.filter(r => r !== run));
       out.push({ name, run, empty: !runs.length });
-      if (run && PASSED_RUN.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
+      if (run && PASSED.has(String(run.conclusion).toLowerCase())) { if (runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { run: { id: run.id, status: run.status, conclusion: run.conclusion, details_url: run.details_url, html_url: run.html_url } }); }
       else if (!run && old && runs.every(r => String(r.status).toLowerCase() === 'completed')) keep(name, { none: Date.now() + NO_RESULT_MS, ...(!runs.length && { empty: true }) });
     }
     return out;
@@ -471,12 +511,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const got = await finishedAt(c.sha, names, { kept: now[c.sha], keep: (name, what) => { now[c.sha] = { ...now[c.sha], [name]: what }; }, old });
       empty &&= got.every(g => g.empty);
       const cleared = g => clearedMain?.sha === c.sha && (clearedMain.id == null || Number(g.run.id) <= Number(clearedMain.id));
-      const bad = got.find(g => g.run && !PASSED_RUN.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
+      const bad = got.find(g => g.run && !PASSED.has(String(g.run.conclusion).toLowerCase()) && !cleared(g));
       const done = bad ? bad.run : got.every(g => g.run) ? got[0].run : null;
-      const passedByClear = !bad && done && !PASSED_RUN.has(String(done.conclusion).toLowerCase());
+      const passedByClear = !bad && done && !PASSED.has(String(done.conclusion).toLowerCase());
       if (done) keepAll();
       // A gate that passed with its tests skipped (a commit that is not the newest) is no pass and no fail: the commit is passed over, as a cancelled one is.
-      if (done && !bad && names.includes('gate') && PASSED_RUN.has(String(done.conclusion).toLowerCase()) && gateOf(await checkRunsAt(c.sha)) === 'skipped') continue;
+      if (done && !bad && names.includes('gate') && PASSED.has(String(done.conclusion).toLowerCase()) && gateOf(await checkRunsAt(c.sha)) === 'skipped') continue;
       if (done) return { sha: c.sha, base: branch, tip, conclusion: passedByClear ? 'success' : String(done.conclusion).toLowerCase(), name: bad?.name ?? null, run: runIdOf(done.details_url) ?? null, id: done.id ?? null, url: done.html_url ?? done.details_url };
     }
     keepAll();
@@ -488,11 +528,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
   // green. The base is read only when a check fails.
   const gated = async (rollup, base) => {
     const names = await requiredChecks(base);
-    const checks = newest(names.length ? (rollup ?? []).filter(c => names.includes(c.name ?? c.context)) : (rollup ?? [])), { failing } = summarizeChecks(checks);
+    const live = newest(rollup ?? []), checks = names.length ? live.filter(c => names.includes(c.name ?? c.context)) : live, { failing } = summarizeChecks(checks);
     if (!failing.length || !base) return checks;
     const last = new Map();
     for (const r of await checkRunsAt(base, '', SHARED)) if (r?.name && !(last.get(r.name)?.id > r.id)) last.set(r.name, r);
-    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !['success', 'neutral', 'skipped'].includes(String(r.conclusion).toLowerCase()); }));
+    const red = new Set(failing.filter(n => { const r = last.get(n); return r && String(r.status).toLowerCase() === 'completed' && !PASSED.has(String(r.conclusion).toLowerCase()); }));
     return red.size ? Object.assign(checks.filter(c => !red.has(c.name ?? c.context)), { onMain: [...red] }) : checks;
   };
   let merges = null; // the last list of merged pull requests: { since, at, list }
@@ -864,11 +904,24 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async openPrs(prefix) {
       return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref }));
     },
+    // Each open pull request of the engine's branches with its title and body, for src/pull-words.mjs.
+    async openPrTexts(prefix) {
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, title: p.title ?? '', body: p.body ?? '' }));
+    },
+    async editPr(number, { title, body }) { await put('pr.edit', `edit:${number}:${title.length}:${body.length}`, () => gh('pr', 'edit', String(number), '--title', title, '--body', body)); },
+    // The same list with the time each pull request was opened (ms), for src/stale-prs.mjs.
+    async openPrsAged(prefix) {
+      // Only a pull request from this repository's own branch is the engine's: a fork's branch of the same name is an outsider's, never merged here.
+      const own = p => !!p.head?.repo?.full_name && p.head.repo.full_name === p.base?.repo?.full_name;
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix) && own(p)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
+    },
+    // Merge a green, clean pull request now, only if its head is still `head` (src/stale-prs.mjs).
+    async mergePr(number, head) { await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), '--squash', '--match-head-commit', head)); },
     // Every open pull request, whoever pushed it: its head commit and base, and the status contexts its head already carries
     // (the screen's status sweep, src/engine.mjs, screens a head that lacks its context).
     async prHeads() {
       // Only the statuses are read for each head (free while unchanged): the screen posts its context as a status.
-      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref,
+      return fewAtOnce(await openPulls(), async p => ({ number: p.number, branch: p.head?.ref, commit: p.head?.sha, base: p.base?.ref, ...(p.title && { title: p.title }),
         contexts: (await paged(`${api}/commits/${p.head?.sha}/status?per_page=100`, 'statuses')).map(c => c.context) }));
     },
     // Fetch a pull request's head, also from a fork, so its commits can be read here.
@@ -891,14 +944,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const rollup = await gated(p.statusCheckRollup, p.baseRefName);
       const { failing, pending } = summarizeChecks(rollup);
       // A required check with no entry at the head never started: it is in neither list, so the wait names it here.
-      const seen = new Set((p.statusCheckRollup ?? []).map(c => c.name ?? c.context));
+      // Only the entries that speak for the head count: an older, cut-off run's entry of the same name is no result at it.
+      const seen = new Set((rollup ?? []).map(c => c.name ?? c.context));
       const absent = (await requiredChecks(p.baseRefName)).filter(n => !seen.has(n));
       // An aggregate job reports only after the jobs it needs end: while another check of the head still runs, it is waited for, never "never started".
       const others = absent.length ? summarizeChecks(p.statusCheckRollup ?? []).pending : [], running = others.length > 0;
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
-      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
+      return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(['DRAFT', 'BLOCKED'].includes(p.mergeStateStatus) && { refused: p.mergeStateStatus.toLowerCase() }), ...(p.unknown && { unknown: true }),
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && failedRuns(rollup, failing).length && { ran: failedRuns(rollup, failing).map(([id]) => id) }), ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }), ...(failing.length && cancelOnlyAt(newest(p.statusCheckRollup)) && { cancelledAt: cancelOnlyAt(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -1026,7 +1080,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const sum = summarizeChecks(rollup);
       for (const c of rollup ?? []) {
         const id = sum.failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
-        const notes = id ? await json('api', `${api}/check-runs/${id}/annotations`) : [];
+        const notes = id ? await notesOf(id) : [];
         const refusal = (notes ?? []).find(a => BILLING.test(a.message));
         if (refusal) throw Object.assign(new Error(`GitHub refused to run ${c.name}: ${refusal.message}`), { kind: 'billing', budget: true });
       }
@@ -1059,8 +1113,12 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
           const id = failing.includes(c.name ?? c.context) && checkRunId(c.detailsUrl);
           if (!id) continue;
           try {
-            const notes = ((await json('api', `${api}/check-runs/${id}/annotations`)) ?? []).map(a => String(a?.message ?? '')).filter(m => TIME_LIMIT.test(m));
-            if (notes.length) cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`);
+            const all = ((await notesOf(id)) ?? []).map(a => String(a?.message ?? '').trim()).filter(Boolean);
+            const notes = all.filter(m => TIME_LIMIT.test(m));
+            if (notes.length) { cut.push(`== ${c.name ?? c.context}\n${[...new Set(notes)].join('\n').slice(0, 300)}\n${HANG_HINT}`); continue; }
+            // A check with no step log (a gate that prints its refusal as an annotation) is still told its own words: the generic exit line says nothing.
+            const said = [...new Set(all.filter(m => !GENERIC_NOTE.test(m)))];
+            if (said.length) cut.push(`== ${c.name ?? c.context}\n${said.join('\n').slice(0, 1500)}`);
           } catch { /* no annotations: the round goes without them */ }
         }
         text = cut.join('\n');
@@ -1073,10 +1131,11 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const runs = new Set((rollup ?? []).filter(c => failing.includes(c.name ?? c.context)).map(c => runIdOf(c.detailsUrl)).filter(Boolean));
       for (const id of runs) await rerunRun(id);
     },
-    async ciUsage(number) {
-      const head = (await prView(number, 'headRefOid'))?.headRefOid;
+    // known: the head the caller just read, so the pull request is not read for it again.
+    async ciUsage(number, known) {
+      const head = known ?? (await prView(number, 'headRefOid'))?.headRefOid;
       const at = `repos/${repo ?? '{owner}/{repo}'}/actions/runs`;
-      const runs = (await json('api', `${at}?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
+      const runs = (await getOnce(`${at}?head_sha=${head}&per_page=100`))?.workflow_runs ?? [];
       let ms = 0, cost = 0;
       for (const r of runs.filter(r => r.status === 'completed')) {
         const t = await json('api', `${at}/${r.id}/timing`);
@@ -1103,13 +1162,16 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // main as its only parent, the pull request's title and the author of that head. When main moved, it is merged in first. A branch that
     // moved since the read is never overwritten, and a conflict with main is the build's. Returns { head } (the new head), or false when
     // nothing was to be done or it could not be done.
-    async oneCommit(number) {
+    // opts.force: the branch holds no merge commit but the engine's screen refused an earlier commit (src/engine.mjs squashRefused): the same
+    // commit is made, as the engine's own author and with opts.message. opts.head: the head the screen read; a branch that moved is left alone.
+    async oneCommit(number, opts = {}) {
       const m = await allowed();
       if (!(m.length === 1 && m[0] === 'rebase')) return false;
       const p = await get(`${api}/pulls/${number}`);
       if (p?.state !== 'open' || !p.head?.sha || !p.head.ref || !p.base?.ref) return false;
       const branch = p.head.ref, ref = `${api}/git/refs/heads/${branch}`;
-      if (!(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
+      if (opts.head && p.head.sha !== opts.head) return false;
+      if (!opts.force && !(await paged(`${api}/pulls/${number}/commits?per_page=100`)).some(c => c.parents?.length > 1)) return false;
       const there = async () => (await get(`${api}/git/ref/heads/${branch}`))?.object?.sha;
       if (await there() !== p.head.sha) return false;
       const main = (await get(`${api}/git/ref/heads/${p.base.ref}`))?.object?.sha;
@@ -1119,14 +1181,25 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
         try { tip = (await put('api.post', `merge:${number}:${tip}`, () => json('api', `${api}/merges`, '-f', `base=${branch}`, '-f', `head=${main}`)))?.sha ?? tip; } catch { return false; }
         tree = (await get(`${api}/git/commits/${tip}`))?.tree?.sha;
       }
-      const who = (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
-      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
+      const who = opts.author ?? (await get(`${api}/git/commits/${p.head.sha}`))?.author ?? {};
+      const made = await put('api.post', `one:${number}:${tip}`, () => json('api', `${api}/git/commits`, '-f', `message=${opts.message ?? p.title}`, '-f', `tree=${tree}`, '-f', `parents[]=${main}`, ...(who.name && who.email ? ['-f', `author[name]=${who.name}`, '-f', `author[email]=${who.email}`] : [])));
       if (!made?.sha || await there() !== tip) return false;
       await put('api.patch', `one:${branch}:${made.sha}`, () => gh('api', '-X', 'PATCH', ref, '-f', `sha=${made.sha}`, '-F', 'force=true'));
       return { head: made.sha };
     },
+    // The diff text the outbound screen reads for the one commit oneCommit would make: the tree of `commit` on the merge base, with the
+    // given message and author, in the format of diff(). Nothing leaves this machine; the commit object stays in the local object store.
+    async oneDiff({ commit, base = baseName ?? 'HEAD', message, author, cwd: dir = cwd, remote = cfgRemote }) {
+      base = bare(base, remote);
+      await fetchBase(base, dir, remote);
+      const at = dir ? { cwd: dir } : undefined, git = a => run('git', a, at), up = `refs/remotes/${remote}/${base}`;
+      const parent = String(await git(['merge-base', up, commit])).trim();
+      const made = String(await git(['-c', `user.name=${author.name}`, '-c', `user.email=${author.email}`, 'commit-tree', `${commit}^{tree}`, '-p', parent, '-m', message])).trim();
+      return String(await run('git', [...logArgs(), '-M', '-1', made], { ...(dir && { cwd: dir }), whole: true }));
+    },
     // The base branch tip on the remote, as git ls-remote reads it; null when the branch is not there (deleted).
     directPaths: directPaths?.length ? directPaths : null,
+    pullRequestsOnly,
     async baseHead() {
       const b = bare(baseName ?? 'HEAD', cfgRemote);
       const out = String(await run('git', ['ls-remote', cfgRemote, b === 'HEAD' ? 'HEAD' : `refs/heads/${b}`], cwd ? { cwd } : undefined)).trim();
@@ -1137,7 +1210,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     // seconds after the merge (live, 2026-12-19: a pull request merged at 09:18:26, its commit read with none at 09:18:28), so a
     // commit whose first line names a pull request that merged as this very commit is no push either.
     // `directPaths` (the repository setting) names the paths a timed job may push straight to the base: a commit that changes only
-    // files under them is no stray push, unless it is one of `own`, the step's own commits.
+    // files under them is no stray push (so is one that changes no file), unless it is one of `own`, the step's own commits.
     async strayOnBase(from, to, { own = [] } = {}) {
       if (!to) return [from];
       const c = await compare(from, to);
@@ -1148,15 +1221,19 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       let closed;
       const mergedAs = async sha => (closed ??= (await json('api', `${api}/pulls?state=closed&sort=updated&direction=desc&per_page=50`).catch(() => null)) ?? []).some(p => p?.merged_at && p.merge_commit_sha === sha);
       const held = async ({ sha, commit }) => {
+        // A commit's files that GitHub does not answer (a refused read, a spent limit) show nothing about it: like a failed read of
+        // the base head, that checks nothing, so the commit is held once the pull request reads below also name none.
+        let unread = false;
         if (directPaths?.length && !own.includes(sha)) {
           const files = (await commitOf(sha).catch(() => null))?.files;
-          if (files?.length && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
+          unread = !files;
+          if (files && files.every(f => [f.filename, f.previous_filename].filter(Boolean).every(n => directPaths.some(d => n === d || n.startsWith(d.endsWith('/') ? d : `${d}/`))))) return true;
         }
         const prs = (await json('api', `${api}/commits/${sha}/pulls`)) ?? [];
         if (prs.some(p => p?.merged_at)) return true;
         const named = /\(#(\d+)\)$|^Merge pull request #(\d+) /.exec(String(commit?.message ?? '').split('\n')[0].trim());
         const pr = named && await json('api', `${api}/pulls/${named[1] ?? named[2]}`).catch(() => null);
-        return !!((pr?.merged_at && pr.merge_commit_sha === sha) || (await mergedAs(sha)));
+        return !!((pr?.merged_at && pr.merge_commit_sha === sha) || (await mergedAs(sha))) || unread;
       };
       let loose = [];
       for (const k of c.commits ?? []) if (!(await held(k))) loose.push(k);
@@ -1199,12 +1276,33 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const since = new Date(now - days * 86_400_000).toISOString().slice(0, 10);
       // One list costs four requests and every build that starts asks for it: the same one serves for five minutes.
       if (merges?.since !== since || now - merges.at >= MERGES_MS) {
-        const at = merges = { since, at: now, list: json('pr', 'list', '--state', 'merged', '--search', `merged:>=${since}`, '--json', 'number,title,files', '--limit', '100') };
+        const page = range => json('pr', 'list', '--state', 'merged', '--search', `merged:${range}`, '--json', 'number,title,files,mergedAt', '--limit', String(MERGES_PAGE));
+        // A full page may hide older merges: ask again up to the time of the oldest merge it holds, until a page is not full.
+        // A page that cannot move the bound back (a full page of one second) ends the list: `from` names the date it reaches.
+        const all = async () => {
+          const seen = new Map();
+          let range = `>=${since}`, bound = null, from = null;
+          for (;;) {
+            const got = (await page(range)) ?? [];
+            for (const pr of got) seen.set(pr.number, pr);
+            const oldest = got.map(pr => String(pr.mergedAt ?? '')).filter(Boolean).sort()[0];
+            if (got.length < MERGES_PAGE || !oldest || oldest.slice(0, 10) <= since) break;
+            if (bound !== null && oldest >= bound) { from = oldest.slice(0, 10); break; }
+            bound = oldest;
+            range = `${since}..${oldest}`;
+          }
+          const list = [...seen.values()];
+          list.from = from;
+          return list;
+        };
+        const at = merges = { since, at: now, list: all() };
         at.list.catch(() => { if (merges === at) merges = null; });
       }
       const prs = await merges.list;
       const hit = f => paths.some(p => f === p || f.startsWith(p.endsWith('/') ? p : `${p}/`));
-      return (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
+      const found = (prs ?? []).filter(pr => pr.files?.some(f => hit(f.path))).map(({ number, title }) => ({ number, title }));
+      if (prs?.from) found.from = prs.from; // the list reaches back only to this date
+      return found;
     },
     async release({ tag, title = tag, notes, target }) {
       try { return (await json('release', 'view', tag, '--json', 'url')).url; }
@@ -1331,29 +1429,22 @@ export const closedEvent = (repo, p, ticketFor) => stored(p.closed_at, { key: `g
   payload: { repo, number: p.number, branch: p.head?.ref, url: p.html_url } });
 // A run of a fork's branch belongs to no ticket: its branch name and title are whatever its author wrote.
 const ofFork = r => !!(r.head_repository?.full_name && r.repository?.full_name && r.head_repository.full_name.toLowerCase() !== r.repository.full_name.toLowerCase());
+// A finished run of the culprit workflow. Its run-name is `culprit of <sha>`, so the run's name is that, never `culprit`; its file is the sure sign.
+export const isCulpritRun = r => /(^|\/)culprit\.yml$/.test(String(r?.path ?? '')) || /^culprit( of |$)/.test(String(r?.name ?? ''));
 export const runEvent = (repo, r, ticketFor) => stored(r.updated_at, { key: `github:${repo}:run:${r.id}:${r.run_attempt ?? 1}`, type: 'check.finished', ticket: ofFork(r) ? null : ticketFor(r.head_branch, r.display_title, { repo, numbers: (r.pull_requests ?? []).map(p => p.number) }),
   payload: { repo, name: r.name, path: r.path, run: r.id, attempt: r.run_attempt ?? 1, conclusion: r.conclusion, sha: r.head_sha, branch: r.head_branch, prs: (r.pull_requests ?? []).map(p => p.number), url: r.html_url } });
 export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:${repo}:release:${r.id}`, type: 'release.published', ticket: null,
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
 // The messages the engine asks GitHub for (src/webhooks.mjs). A check run is asked for other apps' checks: an Actions job shows in its run.
-// A workflow job is asked for the runner watch only (src/runner-fallback.mjs): it says which label a job waits on and when it starts.
-export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_job', 'workflow_run'];
-// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed. ci: a CI job or
-// run that may wait for a runner (done: it waits no more), for the runner watch.
+export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'];
+// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed.
 export function hookTold(kind, body) {
   const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
   if (!repo) return null;
   const say = more => ({ repo, main: false, ...more });
   if (kind === 'push') return say({ main: !!base && body.ref === `refs/heads/${base}` });
-  if (kind === 'workflow_run') {
-    const run = body.workflow_run, ci = run?.id && { key: `run:${run.id}`, done: body.action === 'completed' };
-    return ['in_progress', 'completed', 'requested'].includes(body.action) ? say({ main: body.action !== 'in_progress' && !!base && run?.head_branch === base, ci }) : say();
-  }
-  if (kind === 'workflow_job') {
-    const job = body.workflow_job;
-    return job?.id && ['queued', 'in_progress', 'completed'].includes(body.action) ? say({ ci: { key: `job:${job.id}`, done: body.action !== 'queued', at: Date.parse(job.created_at) || undefined, labels: job.labels ?? [] } }) : say();
-  }
+  if (kind === 'workflow_run') return say({ main: ['completed', 'requested'].includes(body.action) && !!base && body.workflow_run?.head_branch === base });
   return say();
 }
 
@@ -1373,7 +1464,7 @@ export function githubHook({ prefix = 'of/', ticketFor = ticketOf(prefix) } = {}
       if (kind === 'pull_request' && body.action === 'closed' && body.pull_request) { const ev = closedEvent(repo, body.pull_request, ticketFor); return ev.ticket ? ev : null; }
       if (kind === 'workflow_run' && body.action === 'completed') {
         const r = body.workflow_run, ev = runEvent(repo, { repository: body.repository, ...r }, ticketFor);
-        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || r.name === 'culprit' || keeps(repo) ? ev : null;
+        return !keeps || ev.ticket || (!ofFork({ repository: body.repository, ...r }) && r.head_branch === body.repository.default_branch) || isCulpritRun(r) || keeps(repo) ? ev : null;
       }
       if (kind === 'release' && body.action === 'published') return releaseEvent(repo, body.release ?? {});
       return null;

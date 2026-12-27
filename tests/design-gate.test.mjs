@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { designFaults, stepsLine } from '../src/design-gate.mjs';
+import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
 const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
@@ -144,4 +144,30 @@ test('a board whose runbooks folder lacks the design file still loads the design
   const tpl = join(dirname(fileURLToPath(import.meta.url)), '..', 'template');
   assert.ok(cfg.runbooks.design.steps.find(s => s.id === 'brief').index.startsWith(tpl), 'the instruction file resolves under the engine template folder');
   assert.equal(designJobFor({ kind: 'linear' }, cfg.runbooks), 'design');
+});
+
+test('a look ticket that reaches a local board as a plain build takes the design job, once, and only before a run', async () => {
+  const { createController } = await import('../src/controller.mjs');
+  const db = open(':memory:');
+  const adapters = { tracker: local({ db }), agent: { run: async () => ({ status: 'done', result: 'x' }) } };
+  const { code, waits } = builtins(adapters);
+  const runbooks = { build: { id: 'build', steps: [{ id: 'make', kind: 'agent', index: '/b.md' }] }, design: { id: 'design', steps: [{ id: 'brief', kind: 'agent', index: '/d.md' }] } };
+  const c = createController(db, { lanes: [{ id: 'l', catchAll: true, slots: 1 }], slots: 1, runbooks, code, waits, adapters });
+  let n = 0;
+  const send = (id, extra) => db.addEvent({ key: `e${++n}`, source: 's', type: 'ticket.upsert', ticket: id, payload: { id, source: 's', job: 'build', intent: 'open', repo: 'r', ...extra } });
+  send('L-1', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.' });
+  send('L-2', { title: 'Fix the retry', body: 'The retry loops.' });
+  send('L-3', { title: 'Mock up the board look', body: 'Show three designs and ask which to build.', labels: ['job:build'] });
+  await c.tick();
+  assert.equal(db.ticket('L-1').job, 'design');
+  assert.equal(db.ticket('L-2').job, 'build');
+  assert.equal(db.ticket('L-3').job, 'build', 'a job label wins');
+});
+
+test('an audit set to Owner review: yes keeps the default job; a real look ticket takes the design job', () => {
+  const runbooks = { design: {} };
+  const audit = { title: 'Audit the board pages', job: 'build', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(lookJobOf(audit, { runbooks }), null);
+  const look = { title: 'New logo mock-ups', job: 'build', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(lookJobOf(look, { runbooks }), 'design');
 });

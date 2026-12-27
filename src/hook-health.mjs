@@ -2,7 +2,7 @@
 // is then read when a message says it moved, and the timed reads become a slow backup (src/controller.mjs mainLooks;
 // src/github-poll.mjs). A backup read that finds a change no message told of puts the repository back to full-speed reads, with an
 // alarm, until the next message comes. A repository that never sent a message is read at full speed.
-export const HEARD_KEY = 'hook:heard:', JOBS_KEY = 'hook:jobs:', ALARM_KEY = 'hook-lost:';
+export const HEARD_KEY = 'hook:heard:', ALARM_KEY = 'hook-lost:';
 // A change found with no message is given this long for its message to come.
 export const LATE_MS = 60_000;
 const KEEP_MS = 60_000; // the time of the last message is stored at most this often
@@ -16,7 +16,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     let r = repos.get(key);
     if (!r) {
       const kept = Number(db.kv(HEARD_KEY + key) ?? NaN), lost = db.alarmed(ALARM_KEY + key).count > 0;
-      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, main: false, ci: new Map(), named: new Set(), jobs: db.kv(JOBS_KEY + key) != null });
+      repos.set(key, r = { last: Number.isFinite(kept) ? kept : null, saved: Number.isFinite(kept) ? kept : -Infinity, since: started, lost, main: false });
     }
     return r;
   }
@@ -26,7 +26,7 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
     db.alarm({ key: `hook-lost:${slug(repo)}`, text: `GitHub sent no message about ${what} in ${repo}: the engine reads this repository at full speed again until a message comes` });
   }
   return {
-    // A signed message. told: { repo, main, ci } (adapters/github.mjs hookTold). Wakes the engine for one about main.
+    // A signed message. told: { repo, main } (adapters/github.mjs hookTold). Wakes the engine for one about main.
     heard(told) {
       if (!told?.repo) return;
       const r = of(told.repo), key = slug(told.repo), at = now();
@@ -34,24 +34,10 @@ export function hookHealth(db, { now = () => db.now(), log = () => {} } = {}) {
       if (r.lost) { r.lost = false; db.clearAlarm(ALARM_KEY + key); }
       r.last = at;
       if (at - r.saved >= KEEP_MS) { r.saved = at; db.kv(HEARD_KEY + key, String(at)); }
-      if (told.ci) {
-        const { key: id, done, labels } = told.ci;
-        if (labels && !r.jobs) { r.jobs = true; db.kv(JOBS_KEY + key, String(at)); }
-        r.named.add(id);
-        if (r.named.size > 1000) r.named.delete(r.named.values().next().value); // the newest are enough
-        if (done) r.ci.delete(id);
-        else if (!r.ci.has(id)) r.ci.set(id, { at: told.ci.at ?? at, labels });
-      }
       if (!told.main || r.main) return;
       r.main = true;
       db.wakeSoon?.();
     },
-    // The CI jobs and runs that may wait for a runner, as `job:<id>` or `run:<id>` -> { at, labels } (src/runner-fallback.mjs).
-    ci: repo => of(repo).ci,
-    // Whether a message of this process named one of these jobs or runs.
-    named: (repo, ...ids) => ids.some(id => of(repo).named.has(id)),
-    // A job message has come from the repository: its webhook sends them.
-    tellsJobs: repo => of(repo).jobs,
     live(repo) {
       const r = of(repo);
       return r.last !== null && !r.lost;

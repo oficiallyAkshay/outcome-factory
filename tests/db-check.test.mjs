@@ -581,6 +581,20 @@ test('a check with no free file handle says that it could not start, and leaves 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a script that awaits a check that could not start ends by itself', () => {
+  if (process.platform === 'win32') return;
+  const dir = tmp();
+  try {
+    const script = `import { openSync } from 'node:fs';
+      import { checkDamage } from ${JSON.stringify(pathToFileURL(join(root, 'src/db.mjs')).href)};
+      try { for (;;) openSync('/dev/null', 'r'); } catch {}
+      await checkDamage('/none').catch(() => {});`;
+    const r = spawnSync('/bin/sh', ['-c', 'ulimit -n 100; exec "$0" --no-warnings --input-type=module -e "$1"', process.execPath, script], { cwd: dir, encoding: 'utf8', timeout: 5000 });
+    assert.equal(r.error, undefined, 'the script ended within 5 seconds');
+    assert.equal(r.status, 0);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a half copy dated in the future does not hold the clean-up', async () => {
   const dir = tmp();
   try {

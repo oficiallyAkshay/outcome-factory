@@ -13,7 +13,7 @@ const MIN = 60_000, repository = { full_name: 'o/r', default_branch: 'main' };
 const clock = () => { let t = 10_000_000; const db = open(':memory:', { now: () => t }); return { db, now: () => t, later: ms => { t += ms; } }; };
 const lost = db => db.alarmed('hook-lost:o/r').count > 0;
 
-test('a message says whether main changed, and an Actions job says only that it waits for a runner', () => {
+test('a message says whether main changed', () => {
   const told = (kind, body) => hookTold(kind, { repository, ...body }).main;
   assert.equal(told('push', { ref: 'refs/heads/main' }), true);
   assert.equal(told('push', { ref: 'refs/heads/of/A-1' }), false);
@@ -21,7 +21,6 @@ test('a message says whether main changed, and an Actions job says only that it 
   assert.equal(told('workflow_run', { action: 'in_progress', workflow_run: { id: 1, head_branch: 'main' } }), false);
   assert.equal(told('workflow_run', { action: 'requested', workflow_run: { id: 1, head_branch: 'x' } }), false);
   for (const kind of ['pull_request', 'check_run', 'status', 'ping']) assert.equal(told(kind, { action: 'completed' }), false);
-  assert.deepEqual(hookTold('workflow_job', { repository, action: 'queued', workflow_job: { id: 5, labels: ['x'] } }).ci, { key: 'job:5', done: false, at: undefined, labels: ['x'] });
 });
 
 test('a repository is live from its first message, and only a message about main wakes the engine', () => {
@@ -90,6 +89,20 @@ test('the GitHub poll of a live repository is a slow backup that notices a lost 
   w.later(5 * MIN); await poll.pass();
   assert.equal(asked.length, 1);
   assert.equal(health.live('o/r'), false);
+});
+
+test('a run the hook never stores (no ticket, not the default branch) is no lost message', async () => {
+  const w = clock(), health = hookHealth(w.db);
+  const run = (id, o) => ({ id, name: 'ci', path: 'ci.yml', updated_at: new Date(w.now() - 2 * MIN).toISOString(), conclusion: 'success', head_sha: 'a', ...o });
+  let runs = [];
+  const kernel = { get: async () => ({ body: { workflow_runs: runs } }) };
+  const poll = githubPoll(w.db, { repos: () => ({ r: { github: 'o/r', requiredCheck: 'gate' } }), kernel, health, now: w.now, backupMs: 10 * MIN });
+  await poll.pass(); await poll.pass();
+  health.heard({ repo: 'o/r' });
+  w.later(11 * MIN); runs = [run(1, { head_branch: 'feature/x' })]; await poll.pass();
+  assert.equal(health.live('o/r'), true, 'a stranger branch run is not a lost message');
+  w.later(11 * MIN); runs = [run(2, { head_branch: 'of/A-1' })]; await poll.pass();
+  assert.equal(health.live('o/r'), false, 'a ticket run is');
 });
 
 test('the door answers a signed GitHub message and nothing else', async t => {

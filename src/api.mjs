@@ -1,6 +1,8 @@
 // The API: reads the work database, takes events, and serves the app's page, so the app needs no server of its own.
+import { pressStart, pressEnd, PressError, isPlanted, PLANTED_OPEN } from './chat-presses.mjs';
 import { watchingLabel } from './fault-watch.mjs';
-import { pageOf, pageUrl, rangeOf, typeOfPage } from './pages.mjs';
+import { startPress, endPress } from './page-press.mjs';
+import { pageOf, pageUrl, pageName, pageIdOf, namePages, rangeOf, typeOfPage } from './pages.mjs';
 import * as phone from './phone.mjs';
 import * as push from './push.mjs';
 import { ownerAlarms } from './owner-alerts.mjs';
@@ -36,7 +38,10 @@ import { reopenForPicks } from './picks.mjs';
 import { rewriteQuestion, settleUnneeded } from './questions.mjs';
 import { tracked, doneWhenDetail, CANCEL_CAUSES, OPEN_RUN, CLOSED_STAGE } from './stage.mjs';
 import { coverFaults, writeProofs, writeReasons } from './proof-write.mjs';
-import { typedView, withEngine } from './proof-typed.mjs';
+import { typedView, withEngine, fixesDone } from './proof-typed.mjs';
+import { goalDate } from './proof-panel.mjs';
+import { DAY } from './time.mjs';
+import { DEFAULT_POLICY } from './policy.mjs';
 import { proveLines, stateOf } from './proof-watch.mjs';
 import { isDocument, DOCUMENT_TYPE, withReplaced } from './documents.mjs';
 import { MODEL_MS } from './policy.mjs';
@@ -44,12 +49,14 @@ import { createMeters } from './meters.mjs';
 import { readImpact, liveReaders } from './impact.mjs';
 import { boardFacts, markPrivate, PREVIEW } from './report.mjs';
 import { chat } from './chat.mjs';
-import { readChat, sendChat } from './question-chat.mjs';
+import { readChat, sendChat, chatErrorLine } from './question-chat.mjs';
 import { lineRow } from './db.mjs';
 import { lineTree } from './after.mjs';
 import { nextCheckOf, listReads, proofWaits } from './proof-schedule.mjs';
-import { lockOn } from './proof-look.mjs';
+import { lockOn, ticketsUnder } from './proof-look.mjs';
 import { removeLineProof } from './proof-remove.mjs';
+import { trialProof } from './proof-trial.mjs';
+import { picksOf, pickKey } from './proof-pick.mjs';
 import { checkNow } from './proof-read.mjs';
 import { checkFiling, watchingText, WATCHING } from './filing-check.mjs';
 import { setCounts, putSlots, rowsOf, inForce } from './slot-counts.mjs';
@@ -60,16 +67,15 @@ import { servedPage } from './page-source.mjs';
 import { createPreviews } from './preview.mjs';
 import { heldRows } from './held-rows.mjs';
 import { holdsOf } from './holds.mjs';
+import { LOOPBACK_HOST, PROXY_HEADER } from './front.mjs';
 import { writeStatus } from './status-write.mjs';
 import { readFacts, writeFacts } from './engine-facts.mjs';
 
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.svg': 'image/svg+xml', '.json': 'application/json' };
 // The API answers only a request whose Host names this machine (a DNS-rebound name is refused), and only a page
 // served by the engine itself, or listed in "cors", may call it from a browser.
-const PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/;
-const LOOPBACK_HOST = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
-// A header only a proxy adds: a request that carries one, or names another Host, came through a proxy.
-const PROXY_HEADER = /^(forwarded|via|x-real-ip|x-forwarded-.+|tailscale-.+)$/;
+const PAGE_HOST = /^([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.page\.localhost(?::\d+)?$/;
+const OLD_PAGE_HOST = /^([0-9a-f]{64})\.page\.localhost(?::\d+)?$/; // the address before names: still answered, never given out
 // A lesson's level is where it came from: runbook (a file), you (the owner: the planner, or no source) or review (runs).
 const levelOf = runs => runs.some(r => r.startsWith('file:')) ? 'runbook' : !runs.length || runs.includes('planner') ? 'you' : 'review';
 const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split(/:(.*)/); return { ...l, scope: kind, ...(name ? { [kind]: name } : {}), sources: runs, level: levelOf(runs) }; };
@@ -77,7 +83,14 @@ const lessonView = ({ runs, scope, ...l }) => { const [kind, name] = scope.split
 const UI_TICKET_FIELDS = ['id', 'title', 'body', 'repo', 'job', 'parent', 'blockers', 'rank', 'kind', 'intent', 'line'];
 const UI_EVENT_TYPES = ['ticket.upsert', 'note'];
 // Raise it, with info.version in docs/openapi.json, when a route is added or changes: a page names the lowest API it needs.
-const API_VERSION = '0.15.0';
+const API_VERSION = '0.18.0';
+
+// A question's body as every read gives it: the replaced attachments marked, and the page's address (never stored: it names this
+// engine's port). The one place both reads (a ticket's entries and the question list) dress a question.
+function dressQuestion(db, ticket, b, port) {
+  const o = b.attachments ? { ...b, attachments: withReplaced(db, ticket, b.attachments) } : b;
+  return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port, pageName(db, ticket, o.page)) } } : o;
+}
 
 function page(url, max) {
   const limit = url.searchParams.has('limit') ? Number(url.searchParams.get('limit')) : max;
@@ -91,23 +104,38 @@ function page(url, max) {
 // so a runbook edit never relabels a run; a nested step ("<sid>>review/apply") is found in that runbook's children.
 function labeler(db) {
   const cache = new Map();
-  const labelsOf = run => {
+  const defsOf = run => {
     if (cache.has(run)) return cache.get(run);
     const m = new Map();
     const rb = db.runbookOf(run);
     for (const book of rb ? [rb, ...Object.values(rb.children ?? {})] : [])
-      for (const s of book.steps ?? []) if (typeof s.label === 'string' && !m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s.label);
+      for (const s of book.steps ?? []) if (!m.has(`${book.id}/${s.id}`)) m.set(`${book.id}/${s.id}`, s);
     if (cache.size > 2000) cache.clear();
     cache.set(run, m);
     return m;
   };
-  return (run, id) => labelsOf(run).get(String(id).split('>').at(-1)) ?? null;
+  const def = (run, id) => defsOf(run).get(String(id).split('>').at(-1)) ?? null;
+  const label = (run, id) => (typeof def(run, id)?.label === 'string' ? def(run, id).label : null);
+  label.def = def;
+  return label;
+}
+
+// Who holds a step now: 'owner' (it waits on an open question), 'github' (a wait or code step on GitHub), 'spillproof' (the agent's newest
+// call is a push, which the leak screen reads), 'agent' (with the run's own preset), else 'engine'.
+const PUSHING = /\bgit push\b|\bpush(?:ing|es)?\b/i;
+function holderOf(db, label, r) {
+  const d = label.def?.(r.run, r.step), kind = d?.kind, key = String(d?.until ?? d?.run ?? '');
+  if (r.state === 'waiting' && db.openQuestion(r.ticket)) return { holder: 'owner' };
+  if ((kind === 'wait' || kind === 'code') && key.startsWith('github.')) return { holder: 'github' };
+  if (kind !== 'agent') return { holder: 'engine' };
+  if (r.state === 'running' && r.act && r.act_at >= r.at && PUSHING.test(r.act)) return { holder: 'spillproof' };
+  return { holder: 'agent', ...(r.agent ? { agent: r.agent } : {}) };
 }
 
 function nowOf(db, label) {
   const out = new Map();
   for (const r of db.activeSteps())
-    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
+    out.set(r.ticket, { run: r.run, step: r.step, label: (r.state === 'waiting' && watchingLabel(db, r.ticket)) || label(r.run, r.step), state: r.state, at: r.at, ...holderOf(db, label, r), ...(r.act && r.state === 'running' && r.act_at >= r.at ? { act: r.act } : {}) });
   return out;
 }
 
@@ -249,7 +277,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -307,6 +335,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   const noBuildFiles = async req => {
     const c = await caller(req).catch(() => null), why = c && buildRefusal(db, c.run, tracker?.parentJob ?? outcomeJob);
     if (why) throw httpError(403, why);
+  };
+  // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const ownerOnly = async (req, what) => {
+    const c = await caller(req);
+    if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
   };
   const phoneCall = async fn => {
     if (!configFile) throw httpError(409, 'no config file');
@@ -387,11 +420,18 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // Only the lines of the `of` tickets are worked out, but each reads the whole board: a finished ticket under an outcome moves its lock.
   const listLines = (all, of = all) => {
     const want = new Set(of.map(t => t.id)), lines = new Map([...db.allLines()].filter(([id]) => want.has(id))), r = listReads(store, all, lines), now = db.now();
+    const picks = picksOf(db, r, lines);
     return new Map([...lines].map(([id, ls]) => [id, ls.map(l => {
-      if (!l.proof) return l;
+      const pick = picks.get(pickKey(id, l.line)) ?? null;
+      if (!l.proof) return pick ? { ...l, pick } : l;
       const { nextCheck, typedProof } = proofView(r, id, l, now);
-      return { ...l, nextCheck, typedProof: { ...typedProof, checkIns: typedProof.checkIns.slice(-CARD_CHECK_INS) } };
+      return { ...l, pick, nextCheck, typedProof: { ...typedProof, checkIns: newestItemsOnly(typedProof.checkIns.slice(-CARD_CHECK_INS)) } };
     })]));
+  };
+  // The list keeps a check-in's named items only on the newest check-in that has them: they are most of its bytes.
+  const newestItemsOnly = checkIns => {
+    const newest = checkIns.findLastIndex(c => c.items);
+    return checkIns.map((c, i) => { if (i === newest || !c.items) return c; const { items: _items, itemsCut: _cut, ...rest } = c; return rest; });
   };
   // A done or stopped ticket keeps its worked-out row (its lines with their proofs, its reason, its filings) until its own record, its
   // lines, its entries, a run of it or its steps change. The catch-up works out the CATCHUP_ROWS longest-kept rows older than KEEP_MS
@@ -501,7 +541,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const t = db.ticket(id);
     return t && ctx.isHead(t) ? outcomeKey(t) : null;
   };
-  const pictures = new Map(); // note pictures read from the release, by tag/name (GET /api/notes/pictures/:tag/:name)
   const updater = () => { if (!updates) throw httpError(409, 'this engine has no updater'); return updates; };
 
   const streamOf = id => { if (!L.lanes.some(l => l.id === id)) throw httpError(404, 'no work stream'); return id; };
@@ -541,26 +580,49 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     if (!l) throw httpError(404, 'no such Done-when line');
     return { l };
   };
+  // When the first build ticket under line l was done (ms), or null with none: a reading before it is from before the work. The time is
+  // the ticket's own record of it; `updated` moves with every later write, so it serves only a ticket with no such record.
+  const firstDone = (r, id, l) => {
+    const done = fixesDone(ticketsUnder(r, id, l.line), l.line);
+    if (!done.length) return null;
+    const first = r.firstDone(done.map(t => t.id)), at = done.map(t => first.get(t.id) ?? t.updated).filter(Number.isFinite);
+    return at.length ? Math.min(...at) : null;
+  };
+  // The date the step's own words hold (ms), or null. A date the words name is that day; "within N days" counts from when the line
+  // was stored, which only its stored date knows, until the owner's "Watch 30 more days" moves that date: then it is no longer the words'.
+  const goalOf = (id, l) => {
+    const at = goalDate(l.text, 0);
+    if (at === goalDate(l.text, DAY)) return at;
+    const moved = l.due != null && db.entries(id, 'note').some(e => e.key.startsWith('watched:') && Math.abs(l.due - e.at - DEFAULT_POLICY.watchDays * DAY) < 60_000);
+    return moved ? null : l.due ?? null;
+  };
   // A proof line's view, the one GET /api/tickets and GET /api/tickets/:id both give: `typedProof` (its proof with its state, lock,
   // check-ins and edits: src/proof-typed.mjs typedView, and `next`, its next check by the scheduler's own rule: src/proof-schedule.mjs
   // nextCheckOf), `nextCheck` (that check's time in ms, or null), and `locked` and `waitsFor` (src/proof-look.mjs lockOn). `r` is the
   // store, or the list's reader (listReads), which reads each kind once for the whole list.
   const proofView = (r, id, l, now) => {
     const lock = lockOn(r, id, l), next = nextCheckOf(r, id, l, { lock, now }), { locked, waitsFor } = lock;
-    const v = { ...l, locked, waitsFor, live: stateOf(r, id, l, lock, now), samples: r.checkIns(id, l.line, { manual: true }) };
+    const live = stateOf(r, id, l, lock, now);
+    const v = { ...l, locked, waitsFor, live, samples: r.checkIns(id, l.line, { manual: true }), waitsOn: live.waitsOn ?? null, firstDone: firstDone(r, id, l), goalDate: goalOf(id, l) };
     return { nextCheck: next?.at ?? null, locked, waitsFor, typedProof: { ...typedView(v, now), next } };
   };
   // Each line of an outcome with its proof in one shape (GET /api/tickets/:id): proofView's fields, and `parents` (the numbers of the
   // lines its After row names). A line with no proof gives them empty, its `nextCheck` the stored next look of a line at wait.
   const lineViews = id => {
-    const lines = db.lines(id), tree = lineTree(lines), now = db.now();
-    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, ...(l.proof ? proofView(db, id, l, now)
+    const lines = db.lines(id), tree = lineTree(lines), now = db.now(), picks = picksOf(db, db, new Map([[id, lines]]));
+    return lines.map((l, i) => ({ ...l, parents: tree[i].parents, pick: picks.get(pickKey(id, l.line)) ?? null, ...(l.proof ? proofView(db, id, l, now)
       : { nextCheck: l.state === 'wait' ? l.next ?? null : null, locked: false, waitsFor: 0, typedProof: null }) }));
   };
   const proofLine = params => {
     const { l } = lineOf(params), v = lineViews(params.id).find(x => x.line === l.line);
     return { line: l.line, key: l.key ?? null, ...(v.typedProof ?? { proof: null }) };
   };
+  // What a proof save names: who makes it, and what the one proof writer checks a draft against.
+  const editor = b => {
+    if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
+    return b.by.trim();
+  };
+  const writerRules = () => ({ machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), repoInfo: repos ?? undefined });
   const routes = [
     // The page names the commit and branch the app shows (src/page-source.mjs), so a page that is not the shipped one is seen.
     { method: 'GET', path: '/api/version', handler: async ({ res }) => json(res, 200, { version: VERSION, api: API_VERSION, page: await servedPage(web) }) },
@@ -581,19 +643,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // A note's picture (a release file the feed links), served as an svg so the What's new page draws it: GitHub serves it as
     // octet-stream, which no browser draws in an <img>. Open like a blob, so an <img> needs no token; it reads only the
-    // repository's own release files. Kept in memory (at most 64), as a release file does not change; a sandbox CSP stops any script.
+    // repository's own release files. Kept on disk (src/note-pictures.mjs), as a release file does not change; a sandbox CSP stops any script.
     { method: 'GET', path: '/api/notes/pictures/:tag/:name', handler: async ({ params, res }) => {
       const { tag, name } = params;
       if (!/^[\w.-]{1,64}$/.test(tag) || /^\.+$/.test(tag) || !/^[\w.-]{1,200}\.svg$/.test(name)) throw httpError(400, 'a picture is a release tag and an .svg file name');
-      const key = `${tag}/${name}`;
-      let data = pictures.get(key);
-      if (!data) {
-        const read = updater().picture;
-        if (!read) throw httpError(409, 'this engine cannot read note pictures');
-        try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
-        if (pictures.size >= 64) pictures.delete(pictures.keys().next().value);
-        pictures.set(key, data);
-      }
+      const read = updater().picture;
+      if (!read) throw httpError(409, 'this engine cannot read note pictures');
+      let data;
+      try { data = await read(tag, name); } catch (e) { throw e.apiError ? e : httpError(e.status === 404 ? 404 : 502, `the picture could not be read: ${e.message ?? e}`); }
       res.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'public, max-age=86400', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; sandbox" });
       res.end(data);
     } },
@@ -616,14 +673,15 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
-    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, res }) => {
+    { method: 'GET', path: '/api/tickets/:id', handler: ({ params, req, res }) => {
+      const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
       const t = db.ticket(params.id);
       if (!t) throw httpError(404, 'no ticket');
       const lines = lineViews(t.id);
       // An outcome's lines each carry why nothing of them runs (src/filing-check.mjs); one that fails the check says "Not fully filed".
       const check = lines.length && placeCtx().isHead(t) ? filingOf(t) : null, why = new Map((check?.lines ?? []).map(l => [l.line, l.reason]));
       const filing = check && !check.ok ? { text: check.text, lines: check.atFault } : null;
-      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id), runs: db.runsOf(params.id) });
+      json(res, 200, { ...placed([t])[0], lines: lines.map(l => { const r = why.get(l.line) ?? null; return { ...l, reason: r?.code === WATCHING ? { ...r, text: watchingText(l, l.typedProof?.next) } : r }; }), ...(check && { filing }), entries: db.entries(params.id).map(e => e.kind === 'question' && e.body ? { ...e, body: dressQuestion(db, params.id, e.body, port) } : e), runs: db.runsOf(params.id) });
     } },
     // One line's typed proof (its number or key): GET reads it as typedView gives it; PUT saves { proof, by } through the one proof
     // writer, the filing check's faults first (400), and a loosening only from the owner (by "owner"; 403 owner_only from anyone else).
@@ -631,12 +689,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets/:id/lines/:line/proof', handler: ({ params, res }) => json(res, 200, proofLine(params)) },
     { method: 'PUT', path: '/api/tickets/:id/lines/:line/proof', handler: async ({ params, req, res }) => {
       const b = await body(req), { l } = lineOf(params);
-      if (typeof b.by !== 'string' || !b.by.trim()) throw httpError(400, 'by is required: "owner", or the name of the agent that edits', { code: 'no_by' });
-      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { machines: withEngine(rules.filing?.machines), repos: Object.keys(repos ?? {}), repoInfo: repos ?? undefined, by: b.by.trim() }); }
+      const by = editor(b);
+      try { writeProofs(db, params.id, [{ line: l.line, proof: b.proof }], { ...writerRules(), by }); }
       catch (e) { if (e.faults) throw httpError(e.code === 'owner_only' ? 403 : 400, e.message, { code: e.code ?? 'proof_refused', details: e.faults }); throw e; }
       await proveLines(db, params.id);
       db.wake();
       json(res, 200, proofLine(params));
+    } },
+    // The trial of a save: POST { proof, by } writes nothing and answers what PUT would: { ok, faults, loosens, restarts, kept,
+    // dropped, view } (src/proof-trial.mjs). A refused draft is 200 with ok false; 409 for a line with no proof or a closed outcome.
+    { method: 'POST', path: '/api/tickets/:id/lines/:line/proof/trial', handler: async ({ params, req, res }) => {
+      const b = await body(req), { l } = lineOf(params), t = db.ticket(params.id), by = editor(b);
+      if (!l.proof) throw httpError(409, `line ${l.line} has no proof to edit`, { code: 'no_proof' });
+      if (t.intent !== 'open' || t.stage === 'done') throw httpError(409, `${t.id} is closed: its lines are closed`, { code: 'closed' });
+      json(res, 200, await trialProof(db, params.id, l, { proof: b.proof, by }, { ...writerRules(), view: () => proofLine(params) }));
     } },
     // The owner takes a line's proof off: DELETE { by: "owner", reason, pick? }. The line keeps the reason (at most 200 characters), its
     // check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it unless `pick` is
@@ -713,6 +779,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'adds a note');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const b = await body(req);
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
@@ -844,7 +911,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
         WHERE q.kind='question'${state === 'open' ? ` AND a.key IS NULL AND q.ticket IN (${openIds.map(() => '?').join(',') || "''"}) AND q.round = (SELECT max(round) FROM entries WHERE ticket=q.ticket AND kind='question')` : state === 'answered' ? ' AND a.key IS NOT NULL' : ''}${ticket ? ' AND q.ticket=?' : ''}`;
       const args = [...(state === 'open' ? openIds : []), ...(ticket ? [ticket] : [])];
       const rows = db.raw.prepare(`SELECT q.ticket, q.round, q.body, q.at, a.body abody, a.at aat ${from} ORDER BY q.at, q.rowid LIMIT ? OFFSET ?`).all(...args, limit, offset)
-        .map(r => ({ ticket: r.ticket, round: r.round, ...(b => { const o = b.attachments ? { ...b, attachments: withReplaced(db, r.ticket, b.attachments) } : b; return o.page?.id ? { ...o, page: { ...o.page, url: pageUrl(o.page, port) } } : o; })(JSON.parse(r.body)), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
+        .map(r => ({ ticket: r.ticket, round: r.round, ...dressQuestion(db, r.ticket, JSON.parse(r.body), port), ...(db.questionView(r.ticket, r.round) ?? {}), at: r.at, holds: holdsOf(db, r.ticket, r.round, { live: r.abody == null }), answered: r.abody != null, answer: r.abody != null ? { ...JSON.parse(r.abody), at: r.aat } : null }));
       json(res, 200, rows, { 'x-total-count': db.raw.prepare(`SELECT count(*) n ${from}`).get(...args).n });
     } },
     // Write an open, unanswered question again in plain words, in place: { round, text, choices: [{ label, description? }] }, the same count
@@ -857,18 +924,28 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     } },
     // The chat of a question: one for the ticket across its rounds. GET reads it, open or closed. POST sends the owner's message (or
     // sends a failed one again with { retry: id }) to a read-only reply agent; it records no answer and starts no round (src/question-chat.mjs).
+    // A press on "Chat about this question": its start and its end, one record each (src/chat-presses.mjs). They change no work.
+    { method: 'POST', path: '/api/chat-presses', handler: async ({ req, res }) => {
+      try { json(res, 201, pressStart(db, await body(req))); } catch (e) { if (e instanceof PressError) throw httpError(e.status, e.message); throw e; }
+    } },
+    { method: 'POST', path: '/api/chat-presses/:id/end', handler: async ({ params, req, res }) => {
+      try { json(res, 200, pressEnd(db, params.id, await body(req))); } catch (e) { if (e instanceof PressError) throw httpError(e.status, e.message); throw e; }
+    } },
     { method: 'GET', path: '/api/questions/:ticket/chat', handler: ({ params, res }) => {
+      if (isPlanted(params.ticket)) return json(res, 200, { ticket: params.ticket, open: params.ticket === PLANTED_OPEN, messages: [] }); // planted: no ticket, no model
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
-      json(res, 200, { ticket: params.ticket, open: !!db.openQuestion(params.ticket), messages: readChat(db, params.ticket) });
+      try { json(res, 200, { ticket: params.ticket, open: !!db.openQuestion(params.ticket), messages: readChat(db, params.ticket) }); } catch (e) { console.error(chatErrorLine(params.ticket, null, e?.message)); throw e; }
     } },
     { method: 'POST', path: '/api/questions/:ticket/chat', handler: async ({ params, req, res, signal }) => {
+      if (isPlanted(params.ticket)) throw httpError(409, 'a planted question takes no message');
       if (!db.ticket(params.ticket)) throw httpError(404, 'no ticket');
       const b = await body(req);
-      const r = await sendChat(db, agent, params.ticket, { text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal });
+      const r = await sendChat(db, agent, params.ticket, { text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal }).catch(e => { console.error(chatErrorLine(params.ticket, null, e?.message)); throw e; });
       if (r.status !== 200) return json(res, r.status, { error: r.error, ...(r.id ? { id: r.id, messages: readChat(db, params.ticket) } : {}) });
       json(res, 200, { ticket: params.ticket, messages: r.messages });
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'answers a question');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const { round, choice = null, text = '' } = await body(req);
       const q = db.entries(params.id, 'question').find(e => e.round === round);
@@ -903,7 +980,20 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const q = db.entries(params.ticket, 'question').find(e => String(e.round) === params.round)?.body;
       if (!q?.page?.id) throw httpError(404, 'no page');
       const port = /:(\d+)$/.exec(req.headers.host ?? '')?.[1];
-      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port) });
+      json(res, 200, { title: q.page.title, entry: q.page.entry, files: q.page.count, bytes: q.page.bytes, url: pageUrl(q.page, port, pageName(db, params.ticket, q.page)) });
+    } },
+    // A press of Open page: the app calls it before it opens the browser. It writes the start record, checks the page with a real request for
+    // its own host name (starting the page server when it is not listening, up to 10 seconds) and answers { ok, url } or { ok: false, reason }.
+    { method: 'POST', path: '/api/questions/:ticket/:round/press', handler: async ({ params, req, res }) => {
+      const b = await body(req);
+      const port = Number(/:(\d+)$/.exec(req.headers.host ?? '')?.[1] ?? server.address()?.port) || undefined;
+      json(res, 200, await startPress(db, { ticket: params.ticket, round: params.round, place: b.place, planted: b.planted === true, port, startServer: pageServer?.start, stopping: () => closing }));
+    } },
+    // The end of a press: loaded (the new tab showed the page's own title at the recorded address), reason (the app showed the reason) or failed.
+    { method: 'POST', path: '/api/presses/:id/end', handler: async ({ params, req, res }) => {
+      const b = await body(req), p = endPress(db, Number(params.id), { result: b.result, title: b.title, url: b.url });
+      if (!p) throw httpError(404, 'no such press');
+      json(res, 200, { press: p.n, result: p.result });
     } },
     // A preview of the question's site at its commit. POST starts it (a second start gives the running one), GET reads its state
     // (starting, ready with its address, failed with the last lines of its output), DELETE stops it and removes its worktree.
@@ -1483,6 +1573,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     res.writeHead(200, { ...head, 'content-length': size });
     res.end(req.method === 'HEAD' ? undefined : data);
   }
+  let closing = false; // the engine is stopping: a press then answers with that reason
+  namePages(db); // a page kept before names existed gets its readable address now
   const server = createServer(async (req, res) => {
     let p = '';
     try {
@@ -1492,8 +1584,9 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       // A page the owner judges is served from its own origin, a host name of its own (<id>.page.localhost: browsers send *.localhost to
       // this machine): its script is another origin than the engine's, so it can read neither the token nor the API. Only a request
       // from this machine, with no proxy header, reaches it, and it holds no secret in its address.
-      const pageHost = PAGE_HOST.exec(req.headers.host ?? '');
-      if (pageHost) return servePage(req, res, p, pageHost[1]);
+      const hostName = String(req.headers.host ?? '').toLowerCase();
+      const oldHost = OLD_PAGE_HOST.exec(hostName), pageHost = oldHost ?? PAGE_HOST.exec(hostName);
+      if (pageHost) return servePage(req, res, p, oldHost ? pageHost[1] : pageIdOf(db, pageHost[1]) ?? '');
       const blob = req.method === 'GET' && /^\/api\/blobs\/[^/]+$/.test(p); // its SHA-256 is the capability: a link in a comment or an <img> works, on the public address too
       const picture = req.method === 'GET' && /^\/api\/notes\/pictures\/[^/]+\/[^/]+$/.test(p); // a public release file: an <img> on the What's new page needs no token
       const host = req.headers.host ?? '';
@@ -1545,8 +1638,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       const file = await realpath(join(root, p === '/' ? 'index.html' : p)).catch(e => { throw e.code === 'ENOENT' ? httpError(404, 'no such file') : e; });
       if (!inside(file)) return fail(res, httpError(403, 'path outside the web folder'));
       if (!(await stat(file)).isFile()) return fail(res, httpError(404, 'no such file'));
-      let data = await readFile(file);
-      if (token && file === join(root, 'index.html')) data = Buffer.from(String(data).replace(/<\/head>/i, `<meta name="of-token" content="${token}"></head>`));
+      const data = await readFile(file);
       res.writeHead(200, { 'content-type': TYPES[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache' });
       res.end(data);
     } catch (e) {
@@ -1563,6 +1655,6 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   server.configure = next => { L = layout(next.lanes ?? [], next.machineSlots ?? next.slots, next.pools ?? [], next.sideJobs); order = next.laneOrder ?? []; machine.configure(next.meters, next.guard); syncEngine(); watcher.config(); };
   server.routes = [...routes.map(({ method, path }) => ({ method, path })), ...hooks.names.map(n => ({ method: 'POST', path: `/hooks/${n}` }))];
   const close = server.close.bind(server);
-  server.close = cb => { watcher.close(); previews.stopAll(); return close(cb); };
+  server.close = cb => { closing = true; watcher.close(); previews.stopAll(); return close(cb); };
   return server;
 }

@@ -287,6 +287,25 @@ test('a job stopped at its time limit has no log: its annotation and a hang hint
   assert.equal(await mk(() => JSON.stringify([{ message: 'Process completed with exit code 1.' }])).failedLog(3), '');
 });
 
+// Replay of the stopped run: the gate failed with no step log, so each fix round went out with "log not read" and the build never learned the cause.
+test('a failed check with no step log gives its own annotation words to the fix round', async () => {
+  const red = { __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: 'https://github.com/o/r/actions/runs/5/job/95' };
+  const notes = [{ message: 'Process completed with exit code 1.' }, { message: 'gate: the pull request body has no Kind: line' }];
+  const g = github({ repo: 'o/r', run: async (cmd, args) => {
+    const line = [cmd, ...args].join(' ');
+    if (line.includes('api rate_limit')) return JSON.stringify({ resources: { core: { remaining: 5000, reset: 9e9 }, graphql: { remaining: 5000, reset: 9e9 } } });
+    if (line.includes('pr view')) return JSON.stringify({ statusCheckRollup: [red] });
+    if (line.includes('--log-failed')) return '';
+    if (line.includes('check-runs/95/annotations')) return JSON.stringify(notes);
+    return '';
+  } });
+  const log = await g.failedLog(3);
+  assert.match(log, /^== gate$/m);
+  assert.match(log, /has no Kind: line/);
+  assert.doesNotMatch(log, /exit code 1/);
+  assert.doesNotMatch(log, /never ends/);
+});
+
 // The pack check says what kind it refused and how often, never which line: the round is told how to find the lines (a repeating alarm).
 test('a pack refusal with a count and no line gets a hint to find the lines', () => {
   const log = 'pack\tRun\t2026-12-24T02:34:40.7162969Z spillproof ci: refused: hostname x10\npack\tRun\t2026-12-24T02:34:40.7205377Z ##[error]Process completed with exit code 1.';

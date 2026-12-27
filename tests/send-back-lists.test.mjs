@@ -17,7 +17,7 @@ const seenOne = more => ({ key: 'footer-gap', title: 'The footer overlaps the te
 const pair = { images: [{ label: 'Before', image: 'before.png', shows: 'screen' }, { label: 'After', image: 'after.png', shows: 'screen' }] };
 const hidden = n => ({ key: `slow-step-${n}`, title: `Step ${n} waits too long`, problem: `Impact: step ${n} is slow. ${LONG}`, visible: false });
 const THIRTEEN = [seenOne(), ...Array.from({ length: 12 }, (_, i) => hidden(i + 1))];
-const done = (findings, more = {}) => ({ status: 'done', result: 'found', findings, ...more });
+const done = (findings, more = {}) => ({ status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found', findings, ...more });
 // The list an instruction holds, read back as JSON: a list cut in the middle does not parse.
 const listIn = (text, mark) => JSON.parse(text.slice(text.indexOf(mark)).replace(/^.*?n full: /s, '').split(/\]\.(?: The engine holds|$)/)[0] + ']');
 
@@ -75,7 +75,7 @@ test('an open pick that goes back for its pairs at engine start holds its whole 
   db.startRun({ id: 'A#1', ticket: 'A', job: 'audit' });
   const { visible, ...old } = seenOne({ image: 'a'.repeat(64) });
   const round = ask(db, 'A', pickQuestion([old, ...THIRTEEN.slice(1)]));
-  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
+  db.setStep('A#1', 'audit/make', 'waiting', { picks: { round, out: { status: 'done', skill: 'skills/audit@pinned', parts: [{ part: 'all', ran: 'ran' }], result: 'found' } }, until: { kind: 'question', ticket: 'A', round } });
   db.moveRun('A#1', ['running'], 'waiting', { keepStage: true });
   assert.equal(reaskForPairs(db), 1);
   const text = db.entries('A', 'instruction').find(x => x.key.startsWith('pick-pairs:')).body.text;

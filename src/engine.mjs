@@ -42,7 +42,7 @@ import { cliAgent } from '../adapters/agent/cli.mjs';
 import { dropOldMarks } from './old-marks.mjs';
 import { remoteOf, reachOf } from '../adapters/agent/remote.mjs';
 import { burstOf } from './burst.mjs';
-import { jobNeedsOf } from './needs.mjs';
+import { jobNeedsOf, repoNeedsOf } from './needs.mjs';
 import { accountPool } from '../adapters/accounts/index.mjs';
 import { chat } from '../adapters/chat.mjs';
 import { cswapAccounts } from '../adapters/accounts/cswap.mjs';
@@ -271,6 +271,23 @@ export function screened(adapters, { screen = {}, db, names, approved = [], word
   // A head whose status failed is not posted again until the head changes or an hour passes: a write that fails the same way (a fork's
   // head GitHub cannot find) took a turn at every tick and never a pass.
   const failedStatus = new Map(), STATUS_RETRY = 60 * 60_000;
+  // A head the screen refuses only for text in earlier commits of its branch, while the files of the branch pass: no later commit clears it, and an
+  // agent may not force push, so the engine makes the one commit of the same files with REST (adapters/github.mjs oneCommit), as itself, with the
+  // title of the pull request. The files and that message are screened first; the new head carries no context, so the sweep screens it again
+  // before any merge. A branch that moved, a hit in the newest commit or in a protected path, and a repository that takes a squash merge are
+  // left to the build as before. true: the branch was made one commit.
+  const OWN = { name: 'Outcome Factory', email: 'noreply@outcome-factory.invalid' };
+  const squashRefused = async (g, pr, stops) => {
+    if (!(g.oneCommit && g.oneDiff && pr.title && pr.base)) return false;
+    const lines = stops.flatMap(s => (['private-words', 'secret'].includes(s.rule) ? s.lines : [null]));
+    if (!lines.length || lines.some(l => !l?.commit || l.commit === pr.commit)) return false;
+    try {
+      const words = await closed(g) ? [] : await listed(), opts = { ...screen, words, held: t => mask(t) !== t, pictures: pictureFolders(screen, g.slug) };
+      const diff = await g.oneDiff({ commit: pr.commit, base: pr.base, message: pr.title, author: OWN });
+      if ((await screenDiff(diff, opts)).length) return false;
+      return !!(await g.oneCommit(pr.number, { force: true, head: pr.commit, message: pr.title, author: OWN }))?.head;
+    } catch (e) { if (e?.retryAt || e?.rateLimited) throw e; return false; }
+  };
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
@@ -285,6 +302,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [], word
           await g.fetchPr?.(pr.number);
           const { stops } = await stopsOf(g, pr, () => pr.commit);
           const clean = !stops.length || (!!db && letOut(db, stops, id => branchFor(id, adapters.agent?.branchPrefix) === pr.branch)); // his yes to exactly these protected lines counts here too
+          if (!clean && await squashRefused(g, pr, stops)) { done.push({ repo: g.slug, number: pr.number, squashed: true }); continue; }
           await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
           done.push({ repo: g.slug, number: pr.number, clean });
         } catch (e) { failedStatus.set(fk, Date.now()); console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
@@ -376,12 +394,13 @@ const repoOf = (repos, name) => (Object.hasOwn(repos, name) ? repos[name] : unde
 export function routedAgent(repos, cfg) {
   const made = {};
   const forRepo = name => {
+    const placeNeeds = () => ({ jobNeeds, repoNeeds: repoNeedsOf(far ?? {}, repos) });
     // An outcome review has no repository of its own: it runs in a plain folder, one for each run, where it may write its report.
     const home = !name && cfg.remoteSlots?.home ? repoOf(repos, cfg.remoteSlots.home) : null;
-    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github }));
+    if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github, placeNeeds } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github, placeNeeds }));
     const r = repoOf(repos, name);
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, needs: r.needs }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, releaseNotes: r.releaseNotes ?? /\/outcome-factory$/.test(r.github ?? ''), needs: r.needs, placeNeeds }));
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
@@ -391,6 +410,8 @@ export function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
+    remote: cfg.remote, // the remote and base branch the design review and the landing read (adapters/agent/cli.mjs)
+    base: cfg.base,
     get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
     setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each

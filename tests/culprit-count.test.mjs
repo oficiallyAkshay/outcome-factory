@@ -30,12 +30,12 @@ function stored(over = {}) {
 const count = over => countCulprits(stored(over).read, NOW);
 const note = m => ({ 11: [{ title: 'broken-by', message: JSON.stringify(m) }] });
 
-test('a repository with no culprit workflow, and a week with no failed gate run to judge, count 1', async () => {
+test('a repository with no culprit workflow counts 1; a week with no failed gate run to judge counts 0', async () => {
   assert.equal(await count({ files: ['gate.yml'] }), 1);
-  assert.equal(await count({ red: [], ok: [] }), 1, 'nothing judged');
-  assert.equal(await count({ red: [{ head_sha: A, created_at: at(1 * H) }], ok: [] }), 1, 'a failure not yet due (within 90 minutes) is not judged');
-  assert.equal(await count({ red: [{ head_sha: A, created_at: at(10 * 24 * H) }], ok: [] }), 1, 'older than 7 days is not judged');
-  assert.equal(await count({ born: at(1 * H), red: [{ head_sha: A, created_at: at(5 * H) }], ok: [] }), 1, 'before the workflow existed is not judged');
+  assert.equal(await count({ red: [], ok: [] }), 0, 'nothing judged');
+  assert.equal(await count({ red: [{ head_sha: A, created_at: at(1 * H) }], ok: [] }), 0, 'a failure not yet due (within 90 minutes) is not judged');
+  assert.equal(await count({ red: [{ head_sha: A, created_at: at(10 * 24 * H) }], ok: [] }), 0, 'older than 7 days is not judged');
+  assert.equal(await count({ born: at(1 * H), red: [{ head_sha: A, created_at: at(5 * H) }], ok: [] }), 0, 'before the workflow existed is not judged');
 });
 
 test('an answer naming a commit of the range counts 0; one naming another commit, or answering another failure, counts 1', async () => {
@@ -83,4 +83,14 @@ test('a failed commit whose own gate run was run again and no longer failed coun
   st.s.red = [{ head_sha: A, created_at: at(5 * H) }];
   const read = async p => (p.includes('head_sha=') ? { workflow_runs: [{ head_sha: A, created_at: at(5 * H), conclusion: 'success' }] } : st.read(p));
   assert.equal(await countCulprits(read, NOW), 0);
+});
+
+test('failed commits from before the workflow first answered are not counted, and the reason is recorded', async () => {
+  const notes = [], old = { head_sha: B, created_at: at(30 * H) };
+  const st = stored({ red: [{ head_sha: A, created_at: at(5 * H) }, old] });
+  assert.equal(await countCulprits(st.read, NOW, t => notes.push(t)), 0, 'B has no answer and is from before the first answer');
+  assert.equal(notes.length, 1);
+  assert.match(notes[0], /not counted: 1 failed main gate run/);
+  const after = stored({ red: [{ head_sha: A, created_at: at(5 * H) }, { head_sha: B, created_at: at(4.5 * H) }] });
+  assert.equal(await countCulprits(after.read, NOW), 1, 'a failed commit after the first answer with no answer still counts');
 });

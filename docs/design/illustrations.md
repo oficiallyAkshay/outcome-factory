@@ -36,7 +36,7 @@ Rules:
 
 ### Worked examples
 
-The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (outcome-factory-web); these files are the same drawings on the card's picture area (16 by 9.6).
+The five pictures of the benchmark, one file each in [illustrations/](illustrations/). The app draws them in `web/views/whatsnew-art.js` (the web app repository); these files are the same drawings on the card's picture area (16 by 9.6).
 
 | Picture | Kind | What it shows |
 | -- | -- | -- |
@@ -95,6 +95,9 @@ The gate's `note` job (`scripts/note-check.mjs`) draws the pull request's note o
 * no outline or ring round a focus in a picture; one accent colour;
 * the drawing leaves room on the dot grid (bleed on one edge only);
 * text in a drawing is at least 10 px at the smallest card;
+* no text runs past the edge of the shape it sits in, or past the edge of the picture on a side that does not bleed; the fault names the text;
+* one amber mark: amber shapes and words that sit close together (within 60 units of the 640 wide picture) are one mark, and a second mark further off fails, counted as separate shapes or words and not as colours;
+* at most 16 words drawn as text (the most any benchmark or kept picture draws): the real section headings and the few words the note is about, every other word a grey bar;
 * every card in a row is the same height;
 * each walkthrough step's control exists: its target marks a control in [app-controls.html](app-controls.html), the app's controls as the app draws them. A step that marks a new control adds that control there;
 * each step that asks the user to do something (an action verb anywhere in its text: open, click, pick, press, select, tap, hover, hold, drag, write, choose or turn on, or a key combination such as Cmd+Z) has an `until` that names an action the app reports: `"click"` on a control the app reports a click on, or a part that shows once the action is done. An action with no part of its own (a text size, Cmd+Z, a Cmd+drag box, a dragged card, a kept note, a hovered line, Check now, Send report) marks the page, so its `until` is `[data-did~="<name>"]`. The list of actions is kept in [app-actions.json](app-actions.json), from the app's walkthrough; a step for a new action adds it there. A step that only tells says no ask ("A change takes effect at once", not "Your pick takes effect").

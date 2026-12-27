@@ -136,7 +136,7 @@ test('a timeout kills the whole process tree', async () => {
   await assert.rejects(runTree('sh', ['-c', 'sleep 30 & echo $!; wait'], { timeout: 300, grace: 200, onStdout: d => (pid ??= Number(String(d).trim())) }), e => e.timedOut === true);
   assert.ok(Date.now() - t0 < 5000);
   assert.ok(pid > 0);
-  await new Promise(r => setTimeout(r, 100));
+  for (const end = Date.now() + 5000; Date.now() < end; await new Promise(r => setTimeout(r, 25))) { try { process.kill(pid, 0); } catch { break; } } // a killed process stays listed until it is reaped, later on a busy machine
   assert.throws(() => process.kill(pid, 0), /ESRCH/);
 });
 

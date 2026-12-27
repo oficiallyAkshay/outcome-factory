@@ -1,0 +1,1 @@
+A release counts only the pull requests its commit holds, in its version and its notes, so a pull request merged while the gate ran goes to the next release and no What's new card loses its picture. A note whose committed picture is missing prints a warning that names its pull request, and the 0.140.0 card gets its drawing back.

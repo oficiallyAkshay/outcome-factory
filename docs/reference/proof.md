@@ -47,6 +47,7 @@ The one pass over the old proofs of open outcomes. It reuses the code reader of 
 - Code cannot read the source, or no selector gives the agent's number: the line's reason is recorded on its outcome. It names the source type or the selector it lacks, so the audit lists the line as an exception.
 - A line whose proof is locked by an open build ticket (a `judged-text` proof on a clock faster than a day) is left for the next pass.
 - A `judged-text` proof that stays and has no `measure` gets one, in the words of its line.
+- A judged yes proof that names no evidence (`proof audit --no-evidence`) gets the evidence its words name when code can read it (a pull request written `owner/name#12`, a web address). Otherwise the line's reason on its outcome says the proof lacks evidence, so the audit lists it as an exception.
 
 Without `--apply` it writes nothing and prints what it would do: one row for each line, then a summary row with the counts and the audit number before (and after, with `--apply`).
 

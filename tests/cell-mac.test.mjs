@@ -119,17 +119,52 @@ test('back returns to the previous version; back --off frees the port', async t 
 	assert.ok(!fs.existsSync(path.join(w.home, 'Library/LaunchAgents/dev.outcome-factory.cell.plist')));
 });
 
-test('a service that is not idle is not switched and no tool is installed', async t => {
+test('an update does not wait for a running job: the old service steps aside and the new version takes new jobs', async t => {
 	const w = world(t);
-	const { version: first } = await w.mac.install({}, w.config);
+	await w.mac.install({}, w.config);
 	put(path.join(w.root, 'state', 'jobs', 'abc.json'), '{"state":"running"}');
-	w.stuck = true;
 	w.release({ ...TOOLS, claudeCode: '2.1.0' });
 	assert.equal((await w.mac.status()).idle, false);
 	w.calls.length = 0;
-	await assert.rejects(w.mac.update(), /not idle/);
+	const started = Date.now();
+	const out = await w.mac.update();
+	assert.ok(Date.now() - started < 5000);
+	assert.equal(w.current(), out.version);
+	assert.equal(out.changed, true);
+	assert.equal(await w.probe(), 200);
+	assert.deepEqual(w.calls.filter(c => c.args[0] === 'kill').map(c => c.args[1]), ['SIGUSR2']);
+	assert.equal(fs.readFileSync(path.join(w.root, 'state', 'jobs', 'abc.json'), 'utf8'), '{"state":"running"}');
+});
+
+test('a service that does not step aside is not switched and no tool is installed', async t => {
+	const w = world(t);
+	const { version: first } = await w.mac.install({}, w.config);
+	w.stuck = true;
+	w.release({ ...TOOLS, claudeCode: '2.1.0' });
+	w.calls.length = 0;
+	await assert.rejects(w.mac.update(), /did not step aside/);
 	assert.equal(w.current(), first);
 	assert.ok(!w.calls.some(c => c.cmd === 'npm'));
+});
+
+test('serve passes the step-aside signal on and ends once the receiver has its own socket', async t => {
+	const w = world(t);
+	await w.mac.install({}, w.config);
+	const run = async (cmd, args, opts) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, args, opts);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	const signals = new EventEmitter();
+	const child = Object.assign(new EventEmitter(), { pid: 4242, sent: [], kill(s) { this.sent.push(s); if (s === 'SIGUSR2') setTimeout(() => put(path.join(w.root, 'state', 'retiring', '4242.sock'), ''), 20); } });
+	let opts;
+	const spawn = (cmd, args, o) => { opts = o; return child; };
+	const version = path.join(w.root, 'versions', w.current());
+	const ended = serve({ root: w.root, version, run, fetchImpl, spawn, signals, pollMs: 5, env: { PATH: '/usr/bin', HOME: w.home } });
+	while (!opts) await new Promise(r => setTimeout(r, 5));
+	await new Promise(r => setTimeout(r, 20));
+	signals.emit('SIGUSR2');
+	assert.equal(await ended, 0);
+	assert.deepEqual(child.sent, ['SIGUSR2']);
+	assert.equal(opts.detached, true);
+	assert.equal(opts.env.CELL_RETIRING_DIR, path.join(w.root, 'state', 'retiring'));
 });
 
 test('install refuses a taken port and a secret in the settings', async t => {

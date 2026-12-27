@@ -361,7 +361,7 @@ test('what is simply not there costs one call: 404 from a sign-in that reads the
   let t = Date.now();
   const gone = () => { throw fault('404 Not Found', 'Not Found (HTTP 404)'); };
   const { kernel, calls } = world(args => (args[2].includes('/variables/') ? gone() : answer({})), { pool: ['ghs_one'], now: () => t });
-  const variable = () => assert.rejects(kernel.get('repos/o/r/actions/variables/CI_RUNNER'), e => e.status === 404);
+  const variable = () => assert.rejects(kernel.get('repos/o/r/actions/variables/SOME_NAME'), e => e.status === 404);
   await variable();
   await variable();
   assert.deepEqual(who(calls), ['ghs_one', 'login', 'ghs_one'], 'the login said 404 too: not asked again this hour');

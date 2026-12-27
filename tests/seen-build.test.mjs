@@ -51,7 +51,7 @@ function build(outs, { files = ['site/index.html'], texts = {}, lines, burst, bo
 
 const SHOT = [{ label: 'Board', image: 'board.png', shows: 'screen' }];
 
-test('a seen build with no images is sent back until its tries are used, then the run ends as an engine fault', async () => {
+test('a seen build with no images is sent back until its tries are used, then the screens become a live check, never a fault or a question', async () => {
   const { go, calls, db } = build([{ status: 'done', result: 'Built.' }]);
   const res = await go();
   assert.equal(calls(), 4, 'sent back three times');
@@ -59,9 +59,9 @@ test('a seen build with no images is sent back until its tries are used, then th
   assert.match(sent[0].body.text, /no screenshots of the built app \("images"\)/);
   assert.match(sent[2].body.text, /new try with one job/);
   assert.equal(sent[2].body.session, '', 'the last try is fresh');
-  assert.equal(res.state, 'failed');
-  assert.match(res.error, /^blocked: the build changes something the owner sees and ended without its pictures/);
-  assert.equal(diagnose(db, { ticket: 'ABC-1', run: 'ABC-1#1', sid: 'build/make', error: res.error, kind: res.kind }).where, 'engine', 'an engine fix ticket, no question');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
+  assert.equal(db.openQuestion('ABC-1'), null, 'no question, and no engine fault: the screens are a live check');
+  assert.match(db.entries('ABC-1', 'note').find(x => x.key.startsWith('seen-handed:')).body.text, /checked on the engine machine after the merge/);
 });
 
 test('a run placed away that cannot take its pictures hands them over as a live check, and never moves to this machine', async () => {
@@ -87,7 +87,7 @@ test('a build that says "seen": true needs images even when its diff touches no 
   const { go, calls } = build([{ status: 'done', result: 'Built.', seen: true }], { files: ['src/count.mjs'] });
   const res = await go();
   assert.equal(calls(), 4);
-  assert.equal(res.state, 'failed');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
 });
 
 test('a seen build sent back gives its images and passes, and they are kept for the ticket', async () => {
@@ -121,7 +121,7 @@ test('an outcome with an approved mock sends back a seen build with images and n
 
 test('an image the engine cannot read is no image', async () => {
   const { go, calls } = build([{ status: 'done', result: 'Built.', images: [{ label: 'Board', image: 'gone.png' }] }]);
-  assert.equal((await go()).state, 'failed');
+  assert.equal((await go()).step, 'build/live-check');
   assert.equal(calls(), 4);
 });
 
@@ -197,7 +197,7 @@ test('a branch that adds a Swift data reader and its comparison ends done with n
   assert.equal(db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('seen-build:')).length, 0);
 });
 
-test('a branch that changes a Swift view with no pictures goes back three times, naming the file, then ends blocked', async () => {
+test('a branch that changes a Swift view with no pictures goes back three times, naming the file, then hands its screens over', async () => {
   const files = ['mac/Sources/CountView.swift', 'mac/Sources/LedgerReader.swift'];
   const { go, calls, db } = build([{ status: 'done', result: 'Built.' }], { files, texts: { [files[0]]: VIEW, [files[1]]: READER } });
   const res = await go();
@@ -205,8 +205,7 @@ test('a branch that changes a Swift view with no pictures goes back three times,
   const back = db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text;
   assert.match(back, /These changed files made the engine ask: mac\/Sources\/CountView\.swift\. /);
   assert.doesNotMatch(back, /LedgerReader|"seen": false/, 'a file that draws nothing is not named, and no way out is offered');
-  assert.equal(res.state, 'failed');
-  assert.match(res.error, /^blocked: the build changes something the owner sees/);
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
 });
 
 test('"seen": false on a branch that changes a view is refused', async () => {
@@ -215,7 +214,7 @@ test('"seen": false on a branch that changes a view is refused', async () => {
   const res = await go();
   assert.equal(calls(), 4);
   assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused: these files draw a view or a window/);
-  assert.equal(res.state, 'failed');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
   assert.equal(db.entries('ABC-1', 'note').filter(x => x.key.startsWith('seen-why:')).length, 0);
 });
 
@@ -272,8 +271,7 @@ test('a redo that changes a new app file after the earlier answer is asked about
   const go = () => runJob(db, { run: 'ABC-1#1', runbook: BUILD, ticket: db.ticket('ABC-1'), adapters, code: builtins(adapters).code, waits });
   assert.equal((await go()).redo, 'make');
   const res = await go();
-  assert.equal(res.state, 'failed');
-  assert.match(res.error, /^blocked: the build changes something the owner sees/);
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
   assert.equal(calls(), 5);
 });
 
@@ -295,7 +293,7 @@ test('a changed line inside a view in the same file still asks, and "seen": fals
   const res = await go();
   assert.equal(calls(), 4);
   assert.match(db.entries('ABC-1', 'instruction').find(x => x.key.startsWith('seen-build:')).body.text, /"seen": false is refused/);
-  assert.equal(res.state, 'failed');
+  assert.deepEqual([res.state, res.step], ['waiting', 'build/live-check']);
   assert.deepEqual(seenFiles(files, f => texts[f], () => [3]), { draws: [], maybe: files });
   assert.deepEqual(seenFiles(files, f => texts[f], () => [6]), { draws: files, maybe: [] }, 'a view declaration line counts');
 });
@@ -332,7 +330,7 @@ test('a build whose branch adds a review picture is sent back to take it off, an
   const sent = db.entries('ABC-1', 'instruction').filter(x => x.key.startsWith('picture-files:'));
   assert.equal(sent.length, 1);
   assert.match(sent[0].body.text, /docs\/screenshots\/board\.png.*never in the repository/);
-  assert.equal(res.state, 'failed', 'the same file again fails the step');
+  assert.equal(res.state, 'failed');
   assert.equal(calls(), 2);
   const ok = build([{ status: 'done', result: 'Built.', images: SHOT }], { added: ['.github/notes/run.svg', 'site/hero.png'] });
   assert.equal((await ok.go()).state, 'done', 'a release note picture and a product asset stay');
@@ -344,4 +342,13 @@ test('a Rust, Go or Python source file draws nothing, even in a folder named lik
   assert.deepEqual(seenFiles(files), { draws: [], maybe: [] });
   assert.equal(seenAsk({ status: 'done' }, files).ask, false);
   assert.equal(seenChange({ status: 'done' }, [...files, 'site/index.html']), true, 'a page still asks');
+});
+
+test('replay of a no-pictures stop: a seen build that gave no pictures after every send-back ends without a fault or a question', async () => {
+  const { go, db, calls } = build([{ status: 'done', result: 'Built.' }], { files: ['site/whats-new.html'] });
+  const res = await go();
+  assert.notEqual(res.state, 'failed', res.error);
+  assert.doesNotMatch(String(res.error ?? ''), /ended without its pictures/);
+  assert.equal(calls(), 4);
+  assert.equal(db.openQuestion('ABC-1'), null);
 });

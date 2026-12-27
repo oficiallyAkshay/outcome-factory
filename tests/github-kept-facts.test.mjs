@@ -7,7 +7,6 @@ import { github } from '../adapters/github.mjs';
 import { createKernel } from '../src/github-kernel.mjs';
 import { keptFacts, FACT_DAY } from '../src/kept-facts.mjs';
 import { githubPoll, QUIET_MS, RECENT_MS } from '../src/github-poll.mjs';
-import { runnerFallback } from '../src/runner-fallback.mjs';
 import { lookMain, noteMain } from '../src/main-red.mjs';
 import { readersOf } from '../src/moot.mjs';
 
@@ -178,25 +177,6 @@ test('a refused list beside a quiet repository that answers is no silence of Git
   assert.equal(db.alarms().length, 1, 'only the refusal has its alarm');
 });
 
-test('the runner watch reads the list of variables, and keeps the rights and the label over a restart until main moves', async () => {
-  let t = 1_800_000_000_000;
-  const db = open(':memory:', { now: () => t });
-  const k = answers({ 'repos/o/a': { permissions: { push: true } }, 'repos/o/a/actions/variables?per_page=30': { total_count: 0, variables: [] },
-    'repos/o/a/contents/.github/workflows': [{ name: 'ci.yml', path: '.github/workflows/ci.yml' }], 'repos/o/a/contents/.github/workflows/ci.yml': { content: '' } });
-  const pass = async () => { k.asked.length = 0; await runnerFallback(db, { repos: () => ({ a: { github: 'o/a' } }), kernel: k, now: () => t }).pass(); return k.asked.map(p => p.replace('repos/o/a', '')); };
-  assert.equal((await pass()).length, 4);
-  assert.deepEqual(await pass(), ['/actions/variables?per_page=30'], 'a new start asks the variables only');
-  noteMain(db, 'o/a', sha(1));
-  assert.deepEqual(await pass(), ['/actions/variables?per_page=30', '/contents/.github/workflows', '/contents/.github/workflows/ci.yml'], 'main moved');
-  t += FACT_DAY;
-  assert.equal((await pass()).length, 4, 'and all of it after a day');
-  // The variable set, and one that may be on a later page.
-  k.routes['repos/o/a/actions/variables?per_page=30'] = { total_count: 31, variables: [{ name: 'OTHER' }] };
-  k.routes['repos/o/a/actions/variables/CI_RUNNER'] = { name: 'CI_RUNNER' };
-  k.routes['repos/o/a/actions/runs?status=queued'] = { workflow_runs: [] };
-  assert.ok((await pass()).includes('/actions/runs?status=queued&per_page=50'));
-});
-
 test('a start looks at a main it has not seen for an hour, a red one, and one whose last look failed', async () => {
   let t = 1_800_000_000_000, reads = 0, fail = true;
   const db = open(':memory:', { now: () => t });
@@ -234,4 +214,19 @@ test('the hourly look at whether a pull request is still open reads the pull req
   const readers = readersOf({ db: { tickets: () => [] }, adapters: { github: github({ repo: 'o/r', kernel: k }) } });
   assert.equal(await readers.pr('o/r', 5), 'merged');
   assert.deepEqual(k.asked, ['repos/o/r/pulls/5']);
+});
+
+test('a read charged again after a token change is counted, and how many were about finished work', async () => {
+  const done = JSON.stringify({ check_runs: [{ status: 'completed' }] }), open = JSON.stringify({ check_runs: [{ status: 'in_progress' }] }), list = JSON.stringify([1]);
+  for (const [path, body, again, finished] of [['repos/o/r/commits/abc/check-runs', done, 1, 1], ['repos/o/r/commits/abd/check-runs', open, 1, 0], ['repos/o/r/labels', list, 1, 0]]) {
+    const w = twoSigns((_, token) => `"${token}"`, body);
+    await w.kernel.get(path); await w.kernel.get(path);
+    const c = w.kernel.counts();
+    assert.deepEqual([c.counted, c.again, c.againDone], [2, again, finished], path);
+    w.kernel.close();
+  }
+  const changed = twoSigns((_, token) => `"${token}"`, list); // one read is no read charged again
+  await changed.kernel.get('repos/o/r/labels');
+  changed.kernel.close();
+  assert.equal(changed.kernel.counts().again, 0);
 });

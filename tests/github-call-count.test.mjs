@@ -1,5 +1,5 @@
 // One busy hour of GitHub calls, counted: 43 repositories, 45 pull requests that their agents land and 50 merges in 10 of them, a push by
-// someone else now and then in three more, the rest quiet. The calls counted are the engine's own: the agents use their own gh. The real kernel, adapter, controller, landing check, GitHub poll, runner watch and
+// someone else now and then in three more, the rest quiet. The calls counted are the engine's own: the agents use their own gh. The real kernel, adapter, controller, landing check, GitHub poll and
 // hourly checks run on a stand-in GitHub that answers as GitHub does: each answer has an ETag of that token and that body (a file's or
 // folder's: of what it holds), a "not modified" answer costs nothing, a "not found" always costs one, every answer says what is left of
 // the token's hour, and the repository inside an answer changes with every push. The engine starts again every 12 minutes, as it does
@@ -20,7 +20,6 @@ import { createKernel, CALLS_KEY } from '../src/github-kernel.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
 import { watchRequired, lookMain } from '../src/main-red.mjs';
 import { githubPoll } from '../src/github-poll.mjs';
-import { runnerFallback } from '../src/runner-fallback.mjs';
 import { watchClonometer } from '../src/clonometer-check.mjs';
 import { keptFacts } from '../src/kept-facts.mjs';
 import { CLONOMETER_ACTION } from '../src/clonometer-check.mjs';
@@ -112,14 +111,11 @@ function standIn(checkouts) {
     let x;
     if (!rest) return [200, repoBody(r)];
     if (rest === 'rules/branches/main') return [200, [{ type: 'required_status_checks', parameters: { strict_required_status_checks_policy: r.strict, required_status_checks: [{ context: 'test' }] } }]];
-    // Files and folders; a repository without workflows answers "not found". The app of the pool has no access to the variables.
+    // Files and folders; a repository without workflows answers "not found".
     const file = path => ({ name: path.split('/').at(-1), path, download_url: `https://raw.example/${r.slug}/${path}?token=${token}` });
     if (rest === 'contents/.github/workflows') return r.flows ? [200, ['ci.yml', 'lint.yml', 'clones.yml'].map(n => file(`.github/workflows/${n}`))] : none;
     if ((x = /^contents\/(.+)$/.exec(rest))) return [200, { ...file(x[1]), content: Buffer.from(x[1].endsWith('clones.yml') ? `uses: ${CLONOMETER_ACTION}@v1` : 'on: push').toString('base64') }];
     if (rest === 'readme') return [200, { ...file('README.md'), content: Buffer.from('badges/clones.json').toString('base64') }];
-    if (/^actions\/variables/.test(rest) && token !== 'login') return [403, { message: 'Resource not accessible by integration' }];
-    if (rest === 'actions/variables') return [200, { total_count: 0, variables: [] }];
-    if (rest === 'actions/variables/CI_RUNNER') return none;
     if (rest === 'actions/workflows/clones.yml/runs') return [200, { total_count: 1, workflow_runs: [{ id: 1, conclusion: 'success' }] }];
     if (rest === 'pulls') {
       const all = [...r.pulls.values()].sort((a, b) => b.number - a.number);
@@ -233,7 +229,7 @@ test(`a busy hour of 43 repositories (${name}), 45 pull requests open at once an
   const repos = () => Object.fromEntries(gh.repos.map((r, i) => [`r${i}`, { github: r.slug, ...(i === 0 && { requiredCheck: 'test' }) }]));
   const facts = keptFacts(db, { now: () => t });
   // As the engine makes them (src/engine.mjs): a new adapter for each look at a ticket.
-  let kernel, poll, runner;
+  let kernel, poll;
   const hubOf = r => github({ repo: r.slug, cwd: `/x/${r.slug}`, run: gh.git(r), kernel, facts, limiter: writeLimiter(db), limits: { unknownMs: 1 } });
   const repoOf = name => gh.repos[Number(name.slice(1))];
   const hubs = [];
@@ -244,12 +240,11 @@ test(`a busy hour of 43 repositories (${name}), 45 pull requests open at once an
     kernel = createKernel({ run: gh.run, lend, db, keepDir, now: () => t, log: () => {} });
     hubs.splice(0, Infinity, ...gh.repos.map(hubOf));
     poll = githubPoll(watchedDb, { repos, kernel, now: () => t });
-    runner = runnerFallback(db, { repos, kernel, now: () => t });
     for (const hub of hubs) await lookMain({ db, hub, first: true, now: () => t, repoKey: hub.slug.slice(2) });
   }
   // The engine has run before this hour: its first start is ten minutes earlier.
   t = START - 10 * MIN;
-  await start(); await poll.pass(); await runner.pass(); await watchRequired(db, hubs);
+  await start(); await poll.pass(); await watchRequired(db, hubs);
   t = START;
   gh.sent.all = gh.sent.free = 0; gh.sent.by.clear();
   await start();
@@ -279,7 +274,7 @@ test(`a busy hour of 43 repositories (${name}), 45 pull requests open at once an
     if (step % 90 === 45) for (let i = 0; i < PUSHED; i++) gh.push(gh.repos[BUSY + i]); // every 15 minutes
     gh.advance();
     if ((step * STEP) % RESTART === 0) await start();
-    if (step % 3 === 0) { await poll.pass(); await runner.pass(); }
+    if (step % 3 === 0) await poll.pass();
     // Once an hour each (bin/of.mjs): the required checks, the clone counters and the stray pull requests.
     if (step === 3) await watchRequired(db, hubs);
     if (step === 6) await watchClonometer(db, hubs, { kernel });

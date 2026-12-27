@@ -23,7 +23,7 @@ function world({ methods = { allow_squash_merge: false, allow_merge_commit: fals
     if (/git\/ref\/heads\/main/.test(line)) return out({ object: { sha: 'main1' } });
     if (/compare\//.test(line)) return out({ behind_by: behind });
     if (/-f base=of\/b-1/.test(line)) { if (conflict) throw Object.assign(new Error('gh exited 1: Merge conflict (HTTP 409)'), { out: '' }); branch = 'merged1'; return out({ sha: 'merged1' }); }
-    if (/git\/commits\/(head1|merged1)$/.test(line)) return out({ tree: { sha: `tree-${line.split('/').at(-1)}` }, author: { name: 'Ada', email: 'ada@example.test' } });
+    if (/git\/commits\/(head1|merged1)$/.test(line)) return out({ tree: { sha: `tree-${line.split('/').at(-1)}` }, author: { name: 'Ada', email: 'noreply@example.test' } });
     if (/git\/commits /.test(line + ' ')) return out({ sha: 'one1' });
     if (/-X PATCH/.test(line)) { branch = 'one1'; return out({}); }
     throw new Error(`unexpected call: ${line}`);

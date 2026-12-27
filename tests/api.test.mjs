@@ -112,10 +112,11 @@ test('the dashboard counts slots like the planner: a run that only re-checks its
 test('stats give stage counts, slots per lane, and claim-to-done times', async () => {
   let t = 0;
   const db = open(':memory:', { now: () => t });
-  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
+  db.upsertTicket({ id: 'A', source: 't' });
   db.upsertTicket({ id: 'B', source: 't', intent: 'closed' });
   db.upsertTicket({ id: 'C', source: 't' });
   for (let i = 0; i < 10; i++) { t = i * 1000; db.startRun({ id: `d${i}`, ticket: 'A', job: 'build', lane: 'main' }); t += (i + 1) * 10; db.moveRun(`d${i}`, ['running','waiting'], 'done'); }
+  db.upsertTicket({ id: 'A', source: 't', intent: 'closed' });
   db.startRun({ id: 'live', ticket: 'C', job: 'build', lane: 'main' });
   const { srv, base } = await serve(db, { lanes: [{ id: 'main', catchAll: true, slots: 2 }], pools: [{ id: 'audits', jobs: ['audit'], slots: 1 }] });
   const s = await (await fetch(`${base}/api/stats`)).json();
@@ -1247,7 +1248,7 @@ test('GET /api/notes serves the feed entries newer than since, newest first, eac
   bare.srv.close();
 });
 
-test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with no token, reads it once, and refuses a name that is no svg or bytes that are no svg', async () => {
+test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with no token, and refuses a name that is no svg or bytes that are no svg', async () => {
   const files = { 'a.svg': '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>', 'b.svg': '<html><script>1</script></html>' };
   const reads = [];
   const picture = async (tag, name) => {
@@ -1266,7 +1267,7 @@ test('GET /api/notes/pictures/:tag/:name serves a release picture as an svg with
     assert.match(r.headers.get('content-security-policy'), /sandbox/);
     assert.equal(await r.text(), files['a.svg']);
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.svg`)).status, 200);
-    assert.deepEqual(reads, ['v0.32.4/a.svg'], 'the second call is served from memory');
+    assert.deepEqual(reads, ['v0.32.4/a.svg', 'v0.32.4/a.svg'], 'each call goes to the picture store, which answers from disk (tests/note-pictures.test.mjs)');
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/a.png`)).status, 400);
     assert.equal((await fetch(`${base}/api/notes/pictures/..%2F..%2Fx/a.svg`)).status, 400);
     assert.equal((await fetch(`${base}/api/notes/pictures/v0.32.4/b.svg`)).status, 502);
@@ -1429,4 +1430,16 @@ test('POST /api/tickets/:id/restart takes a done ticket back to work only with a
   assert.equal(db.ticket('D-1').stage, 'ready');
   assert.match(db.entries('D-1', 'note').at(-1).body.text, /live load/);
   srv.close();
+});
+
+test('GET / on the engine returns index.html as it is, with no token in the page', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-web-'));
+  const html = '<html><head></head><body>hi</body></html>';
+  writeFileSync(join(dir, 'index.html'), html);
+  const { srv, base } = await serve(open(), { web: dir, token: 'sekret-page-token' });
+  try {
+    const page = await (await fetch(`${base}/`)).text();
+    assert.equal(page, html);
+    assert.ok(!page.includes('of-token') && !page.includes('sekret-page-token'));
+  } finally { srv.close(); rmSync(dir, { recursive: true, force: true }); }
 });

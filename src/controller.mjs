@@ -2,8 +2,9 @@
 // A tick never waits on a job. Each job runs in its own process when `process` is set (in this process otherwise),
 // renews its claim with a heartbeat, and writes its own end state. A run whose job died resumes at its first
 // unfinished step: on the next tick when this controller saw the death, or when the claim runs out.
+import { holdNoHost } from './no-host.mjs';
 import { unstick, unfiledPass } from './unstick.mjs';
-import { reopenAgain, faultReturns } from './fault-watch.mjs';
+import { reopenAgain, faultReturns, landingFixReturns } from './fault-watch.mjs';
 import { markHandPark } from './hand-park.mjs';
 import { reapJob } from './proc-start.mjs';
 import { spawn } from 'node:child_process';
@@ -17,9 +18,12 @@ import { createHash } from 'node:crypto';
 import { recordStop as stopped, noteClears, restartCheck, RUNBOOK, THIS_MACHINE } from './restart-gate.mjs';
 import { SIDE_JOBS, OWN_CLOCK, SIDE_LIMIT } from './job-kinds.mjs';
 import { mayLand } from './landing.mjs';
-import { slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine } from './router.mjs';
+import { GOES, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
+import { markMacWait, recordMacStart } from './mac-starts.mjs';
+import { mayHost, OTHER } from './may-host.mjs';
+import { kindNeeds } from './job-kinds.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
 import { PLACE, BOUND } from '../adapters/agent/remote.mjs';
 import { cellGone, leaveFar, isAway, staysHere, burstCells } from '../adapters/agent/cells.mjs';
@@ -27,6 +31,7 @@ import { askSheets, putEngine, repoKeysAlarm, repoNamesOf, runnerVersion, ASK_NO
 import { ringOf, ringText, firstRing } from './ring.mjs';
 import { fixCrossings } from './old-links.mjs';
 import { buildJobOf, mendHung } from './hung-build.mjs';
+import { lookJobOf } from './design-gate.mjs';
 import { watchDue, holdsWork, missedLooks, missedDue, answerFindings, sendDeadlines } from './watch.mjs';
 import { proofLooks, proveLines } from './proof-watch.mjs';
 import { unservedPass } from './filing-check.mjs';
@@ -35,6 +40,7 @@ import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
+import { fromOwner } from './inputs.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -44,11 +50,11 @@ import { takeNote, repost, answer, ask, settleUnneeded, trackerCause } from './q
 import { parkInTracker } from './status-write.mjs';
 import { askFailure, holdFailure, heldFailure } from './failure.mjs';
 import { fileFix } from './diagnose.mjs';
-import { recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds } from './step-fails.mjs';
+import { recordFail, clearStuckAlarms, clearOldMergeAlarms, releaseOldLookHolds, releaseOldLandingHolds } from './step-fails.mjs';
 import { layoutOf, modeOf } from './lanes.mjs';
 import { createOutcome, isOutcomeHead, addGoal, keyLines, sendKeys } from './outcomes.mjs';
 import { lineLinksStep, LINKS_KEY } from './line-links.mjs';
-import { intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
+import { faultOf, intentOfStage, OPEN_RUN, ENDED_RUN, churned, CLOSED_STAGE, ticketOver } from './stage.mjs';
 import { FILING_JOB, pendingByHolder } from './filing.mjs';
 import { REPORT_JOB, reportsDue, reportStarted, wantReport, askConstraints } from './report.mjs';
 import { JOB as WATCH_JOB } from './posthog-watch.mjs';
@@ -105,6 +111,8 @@ const HEAT_ALARM_MS = 60 * 60_000, HEAT_ALARM_STOPS = 3;
 // A ticket whose runs were withdrawn this many times (a pause excepted: it stops every ticket) raises one alarm: a loop of stops and
 // restarts spends agent time and money (live, 2026-12-22: 213 withdrawn builds over 65 tickets in a day, about $160).
 export const WITHDRAWN_ALARM = 5;
+// The stops count only inside this window; the alarm recovers once the stops in it fall below the count.
+export const WITHDRAWN_WINDOW_MS = 24 * 60 * 60_000;
 export { THIS_MACHINE };
 // A job's wrapper holds about 100 MB each, 8 or more at once (OSS-6183): V8's young generation grows to 16 MB per half by default and its
 // collector runs helper threads, each with its own stacks. One small half and one thread keep the wrapper near the size of its code.
@@ -264,6 +272,10 @@ export function createController(db0, cfg) {
       // A build under an outcome that gained a sub-ticket stays a build, and its sub-outcome moves to the round (src/hung-build.mjs).
       const parentJob = adapters.tracker?.parentJob ?? 'review', stays = buildJobOf(db, t, prior, { parentJob, runbooks });
       if (stays) { t.job = stays; if (t.signed) t.signed = false; }
+      // A look ticket the tracker read as a plain build (a local board, or a feed made before the design job) takes the design job while no
+      // run has started on it and no `job:` label names another (src/design-gate.mjs lookJobOf), so the method runs as its steps.
+      const look = !stays && lookJobOf({ ...prior, ...t }, { tracker: adapters.tracker, runbooks, runs: db.runsOf(p.id) });
+      if (look) t.job = look;
       if (isOutcomeHead({ ...db.ticket(p.id), ...t }, runbooks)) createOutcome(db, t, { job: adapters.tracker?.parentJob });
       else db.upsertTicket(t);
       markHandPark(db, p.id, prior); // a started ticket a person moved to Backlog: asked about after a day only (src/hand-park.mjs)
@@ -701,7 +713,7 @@ export function createController(db0, cfg) {
     return where;
   }
   // A run that stays on this machine (no place, or STAYS) and goes back into work with no local cell free is placed again by the rule a
-  // new pick has (placeRun): the other machine, then a Railway cell. Its edits are committed and its branch is pushed first
+  // new pick has (placeRun): a Railway cell, then the other machine. Its edits are committed and its branch is pushed first
   // (adapters/agent/cli.mjs handOff); a push that fails keeps the run here, and the board says why. A ticket that must run on this Mac
   // (what it needs is here alone) is given no other place by placeRun, so it stays and waits (localCell); so does a run bound here (BOUND).
   async function placedAway(r, step) {
@@ -788,11 +800,12 @@ export function createController(db0, cfg) {
   // is no failure and counts nothing: the ticket is ready again, and its API data carries the stop as `stopped` until its next run starts (db.stops).
   // One alarm for a ticket withdrawn withdrawnAlarm times: raised once, never again for the same ticket while it stands.
   function noteWithdrawn(ticket) {
-    const n = churned(db.runsOf(ticket)).length, key = `withdrawn:${ticket}`;
+    const n = churned(db.runsOf(ticket), db.now() - WITHDRAWN_WINDOW_MS).length, key = `withdrawn:${ticket}`;
     if (n < withdrawnAlarm || db.alarmed(key).count > 0) return;
     db.alarm({ key, ticket, text: `${ticket} was withdrawn ${n} times: the engine stops and starts it again and again, and each start spends agent time. Check why it is stopped (heat, a changed order or a hold).` });
   }
   async function withdraw() {
+    for (const a of db.alarms()) if (a.key.startsWith('withdrawn:') && a.ticket && churned(db.runsOf(a.ticket), db.now() - WITHDRAWN_WINDOW_MS).length < withdrawnAlarm) db.clearAlarm(a.key); // the stops aged out: it recovers, and a new burst raises it again
     // A ready ticket that runs only here and has no free local cell takes no slot of this plan, as in the start plan (src/router.mjs
     // planState, L.seat): it stops no build that was started past it. The order is the plan at the Settings slots: heat stops a run
     // only on its own machine, below.
@@ -950,7 +963,7 @@ export function createController(db0, cfg) {
   }
 
   // The context of a read of one repository's main (src/main-red.mjs): the event of a finished run, a look at start, and the timed look (mainLooks).
-  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, ...more });
+  const mainCtx = (hub, more = {}) => ({ db, hub, now: () => db.now(), tracker: adapters.tracker, repoKey: Object.keys(rules.repoInfo ?? {}).find(k => String(rules.repoInfo[k].github).toLowerCase() === String(hub.slug).toLowerCase()), into: rules.filing?.alarms, prefix: adapters.agent?.branchPrefix, log, ...more });
   // A look at a repository's main the events never told about: once for each repository at start.
   const looked = new Set();
   const look = async (hub, first = false) => { try { return await lookMain(mainCtx(hub, { first })); } catch (e) { log(`main of ${hub?.slug}: ${e.message ?? e}`); return null; } };
@@ -995,6 +1008,8 @@ export function createController(db0, cfg) {
       movedNote(r, said);
       log(`${r.ticket} waiting run ${r.id} cancelled: the tracker stopped the ticket`);
     }
+    // A pick-wait mark ends with its ticket: a cancelled or finished ticket keeps none, or it would hide its missed-look question.
+    for (const k of db.kvKeys(PICK_WAIT)) { const t = db.ticket(k.slice(PICK_WAIT.length)); if (!t || t.intent === 'cancelled' || t.stage === 'done') db.kvDelete(k); }
     endCancels();
     await gap('repost');
     await slow('repost', () => bound(repost(db, adapters, { ...rules, skip: behindSign }))).catch(e => log(`questions not reposted: ${e.message ?? e}`));
@@ -1021,7 +1036,7 @@ export function createController(db0, cfg) {
     try { await slow('missed-looks', () => bound(missedLooks(db, adapters, rules, { ...DEFAULT_POLICY, ...policy }, resumed, pausedLanes(), t => ['kids', 'blocked', 'signed', 'intent'].includes(readyHold(db, t)?.code) || waitsOnlyForSlot(t.id)))); } catch (e) { log(`missed looks not checked: ${e.message ?? e}`); }
     try { await slow('deadlines', () => bound(sendDeadlines(db, adapters.tracker, { ...DEFAULT_POLICY, ...policy }))); } catch (e) { log(`look deadlines not sent: ${e.message ?? e}`); }
     await gap('proofs');
-    // Each proof line of a watched outcome is marked again: a lock that opened or a due date that passed shows with no check (src/proof-watch.mjs).
+    // Each proof line of a watched outcome is marked again: a lock that opened or an until date that passed shows with no check (src/proof-watch.mjs).
     try { await slow('proof-looks', () => bound(proofLooks(db, adapters))); } catch (e) { log(`proof lines not checked: ${e.message ?? e}`); }
     // The proof scheduler lists each open outcome whose unlocked proofs fell due, one pending check each (src/proof-schedule.mjs).
     // The owner's answers to a loosened proof (src/proof-why.mjs) are saved before the scheduler reads the proofs.
@@ -1234,6 +1249,7 @@ export function createController(db0, cfg) {
     for (const [id, [ticket, why]] of dead) if (!known.delete(`stuck:${id}`)) db.alarm({ key: `stuck:${id}`, ticket, text: `The run of ${ticket} cannot go on: ${why}. Give the ticket a repository or a job, or cancel the run.` });
     for (const key of known) db.clearAlarm(key);
     releaseOldLookHolds(db); // a hold from the old look-again shape fault ends now
+    releaseOldLandingHolds(db); // a landing held while its green pull request would not merge runs again once, under the one-commit step
     clearStuckAlarms(db); // a held step's alarm goes when the step passes or the ticket ends
     clearOldMergeAlarms(db);
     // A run that ended asks nothing more: the alarm that its failure could not be asked goes.
@@ -1253,9 +1269,15 @@ export function createController(db0, cfg) {
     } catch (e) { log(`stuck work not checked: ${e.message ?? e}`); }
     // A fault fix the engine ended unconfirmed opens again when the same fault comes again on a version that holds it (src/fault-watch.mjs).
     try { await faultReturns(db, adapters); } catch (e) { log(`fault returns not read: ${e.message ?? e}`); }
+    try { await landingFixReturns(db, adapters); } catch (e) { log(`landing fixes not read: ${e.message ?? e}`); }
     try { reopenAgain(db, adapters.tracker); } catch (e) { log(`fault fixes not reopened: ${e.message ?? e}`); }
     // When each ticket no work stream runs began to wait: the status lists one held more than a day (src/router.mjs noLineStatus).
     try { markNoLine(db, layoutOf(lanes, slots, pools)); } catch (e) { log(`no-line holds not marked: ${e.message ?? e}`); }
+    // A run only this machine can host that the heat cap holds: one log line when the wait starts (src/router.mjs markHeatWait).
+    try {
+      const tot = layoutOf(lanes, slots, pools).total, far = adapters.agent?.remoteSlots ?? null;
+      markHeatWait(db, heated(layoutOf(lanes, slots, pools)), { seat: () => seats(db, { remote: far, total: tot, held: farWas, caps: caps() }), remote: far, log });
+    } catch (e) { log(`heat waits not marked: ${e.message ?? e}`); }
     // The owner's answers on watch findings file their fix tickets before the picks (src/watch.mjs).
     try { const filing = answerFindings(db, adapters); if (filing) await bound(filing); } catch (e) { log(`watch findings not filed: ${e.message ?? e}`); }
     // The owner's answers on a build's findings file their fix tickets (src/build-findings.mjs).
@@ -1277,7 +1299,7 @@ export function createController(db0, cfg) {
     // The plan asks each ticket for a place before it gives it a slot (src/place.mjs seats): one with no free cell of its kind is
     // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
-    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor, onNone: (t, freeOther) => { try { markMacWait(db, t, far, freeOther > 0); } catch (e) { log(`mac wait not marked: ${e.message ?? e}`); } } });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     await gap('clears');
     try {
@@ -1287,6 +1309,7 @@ export function createController(db0, cfg) {
       await fullCheck.run('clears', ['tickets', 'runs', 'entries', 'lines'], () => noteClears(db, [...OWN_CLOCK]), changed);
     } catch (e) { log(`restart rule not prepared: ${e.message ?? e}`); }
     await gap('plan');
+    try { holdNoHost(db, far); } catch (e) { log(`tickets that no machine can host were not read: ${e.message ?? e}`); } // one alarm for each need no machine has (src/no-host.mjs)
     const { picks, refused } = scheduled(db, { ...hot, seat, ...(B && { extra: burstExtra() }) }, { busy: load?.busy || !!room || outage, held: heldRepos });
     try { await reportRefused(refused); } catch (e) { log(`refused starts not reported: ${e.message ?? e}`); }
     const laneSlots = id => [...layoutOf(lanes, slots, pools).lanes, ...layoutOf(lanes, slots, pools).pools].find(x => x.id === id)?.slots ?? null;
@@ -1308,10 +1331,13 @@ export function createController(db0, cfg) {
       const pickSince = Number(db.kv(`${PICK_WAIT}${ticket.id}`) ?? Infinity);
       const older = x => Number(db.kv(`${SLOT_WAIT}${x.r.id}`) ?? Infinity) < pickSince;
       const markPick = () => { if (db.kv(`${PICK_WAIT}${ticket.id}`) === null) db.kv(`${PICK_WAIT}${ticket.id}`, db.now()); };
-      const ahead = side ? [] : lacking.filter(x => mayLand(db, x.r.id) || (urgentTicket(ticket.id) ? urgentRun(x.r) : older(x)));
+      // A slot is left only to a run that would go on in it: one held back by its own stream, by heat or by another limit keeps no slot
+      // from the front ticket of another stream (live, 2026-12-25: such a run held a free local slot for two hours).
+      const goesNow = x => { const had = overRuns.has(x.r.id), m = mayGo(x.r, db.waitingStep(x.r.id)); if (!had) overRuns.delete(x.r.id); return m === true || (m === 'far' && where === 'remote'); };
+      const ahead = side ? [] : lacking.filter(x => mayLand(db, x.r.id) || ((urgentTicket(ticket.id) ? urgentRun(x.r) : older(x)) && goesNow(x)));
       // A waiting run that may use a free Railway cell goes there: it keeps no remote slot from a ticket that cannot use Railway.
       const onRailway = x => !!freeCell(db) && burstOk(db, db.ticket(x.r.ticket), far, longestFor(db.ticket(x.r.ticket) ?? ticket));
-      const keep = where === 'local' ? ahead.filter(x => hereOk(x.r)).length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far && !(!burstOk(db, ticket, far, longestMs) && onRailway(x))).length : 0;
+      const keep = where === 'local' ? ahead.filter(x => hereOk(x.r) && (x.at === 'local' || seatNow.needed(db.ticket(x.r.ticket) ?? { id: x.r.ticket }, longestOf(x.r)))).length : where === 'remote' ? ahead.filter(x => x.at === 'any' && x.far && !(!burstOk(db, ticket, far, longestMs) && onRailway(x))).length : 0;
       if (keep && where === 'local' && cells(db).local.length + keep >= Math.min(Math.max(0, layoutOf(lanes, slots, pools).total - (far?.slots ?? 0)), caps().local)) { markPick(); saidLeft(ticket.id, `local:${ahead.length}`, `${ticket.id} leaves a free local slot to ${ahead.length} waiting run${ahead.length === 1 ? '' : 's'}`); continue; }
       if (keep && where === 'remote' && seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps() }).free.remote <= keep) {
         // The slot stays for the waiting run; a new build that may use a free Railway cell takes that cell.
@@ -1330,6 +1356,7 @@ export function createController(db0, cfg) {
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
+        try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
       if (!began) continue;
@@ -1424,6 +1451,12 @@ export function createController(db0, cfg) {
   // each due proof gets the check-in "skipped: stream paused". A check whose run ended without counting (it failed or was cancelled)
   // ends, and its proofs are due again at once, twice in a row at most (src/proof-schedule.mjs checkFailed). No build and no heat cap
   // holds a check back (live, 2026-12-20: an every-6-hours look waited hours while the cap held the factory at 1 and a build held it).
+  // May the live check go to the other machine now: its sheet reports each need of a proof check and of the check itself, and a remote slot is free.
+  function liveFar(d) {
+    const far = adapters.agent?.remoteSlots ?? null;
+    if (!far || !mayHost(db, OTHER, { id: d.live.run, ticket: d.outcome, needs: [...kindNeeds(PROOF_JOB), ...(d.live.needs ?? [])] }, { remote: far }).ok) return false;
+    return seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farWas, caps: caps() }).hold('remote') === 'remote';
+  }
   function startProofChecks(busy) {
     if (!runbooks[PROOF_JOB]) return 0;
     const most = Math.max(1, sideJobs - 1);
@@ -1443,7 +1476,9 @@ export function createController(db0, cfg) {
       if (lane != null && cap === 0 && d.live) { db.kv(`${HELD_ON}${d.outcome}`, 'its work stream has no slot'); continue; }
       if (lane != null && cap === 0 && !d.manual) { skipCheck(db, d); log(`${d.outcome} proof check skipped: its work stream is paused`); continue; }
       beside ??= sideRuns(db).filter(r => r.job === PROOF_JOB).length;
-      if (!d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
+      // A live check with no free place here goes to the other machine when its sheet reports what the check declares it needs.
+      const away = !d.manual && !!d.live && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0) && liveFar(d);
+      if (!away && !d.manual && (beside >= most || sideRoom(db, { side: sideJobs }) <= 0)) {
         db.kv(`${HELD_ON}${d.outcome}`, beside >= most ? `${beside} proof checks run now, the most at once (the setting sideJobs is ${sideJobs})` : `${sideJobs} of ${sideJobs} side jobs run now (the setting sideJobs)`);
         continue;
       }
@@ -1452,12 +1487,13 @@ export function createController(db0, cfg) {
       const runId = `${d.outcome}#proof-${db.now()}-${++seq}`;
       const began = db.tx(() => {
         if (!db.startRun({ id: runId, ticket: d.outcome, job: PROOF_JOB, lane, ttl, owner, runbook: runbookOf(PROOF_JOB) })) return false;
+        if (away) { db.kv(`${PLACE}${runId}`, 'remote'); db.kv(`${GOES}${runId}`, db.now()); }
         checkStarted(db, d.outcome, runId, { quiet });
         proofWaited(db, d, runId, heldOn);
         return true;
       });
       if (!began) continue;
-      beside++;
+      if (!away) beside++;
       log(`${d.outcome} ${d.manual ? 'manual ' : ''}proof check ${runId}: line${d.lines.length > 1 ? 's' : ''} ${d.lines.join(', ')}`);
       launch(runId); n++;
     }
@@ -1593,6 +1629,8 @@ export function createController(db0, cfg) {
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     if (liveAnswered(db, held)) return true;
     const u = held.output?.until;
+    // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
+    if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }
@@ -1624,7 +1662,7 @@ export function createController(db0, cfg) {
   }
   // A step held by a tracker's rate limit (src/error-kind.mjs isTrackerLimit): an older step's words say it too.
   // The words of a fault with ids and numbers taken out, so the same fault on two tickets reads the same.
-  const faultKey = o => String(o.error ?? '').replace(/\b[A-Z]{2,}-\d+\b/g, '').replace(/^\d+ runs? (is|are)/, '#').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 120);
+  const faultKey = o => faultOf(o.error);
   const outageOf = (runs, now) => {
     const wide = runs.find(f => isMachineFault({ ...f.output, message: String(f.output.error ?? ''), claudeAuth: f.output.auth, claudeCredit: f.output.credit }));
     if (wide) return `held: ${wide.ticket} waits out a fault of the whole machine (${String(wide.output.error ?? 'no words').slice(0, 120)}), so no new run starts`;

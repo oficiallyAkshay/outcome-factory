@@ -23,7 +23,7 @@
 import { ENDED_RUN } from './stage.mjs';
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { dayGate } from './proof-print.mjs';
-import { backoffAt, ownReads } from './proof-unread.mjs';
+import { backoffAt, backoffWhy, ownReads, triggerEditAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
@@ -93,7 +93,7 @@ export const clockDue = (s, unlock, last = null, full = last) => {
 };
 
 // When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
-const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(ownReads(l, db.checkIns(outcome, l.line)), clock.every * MS[clock.unit]) ?? -Infinity);
+const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), backoffAt(ownReads(l, db.checkIns(outcome, l.line)), clock.every * MS[clock.unit]) ?? -Infinity);
 
 // A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
@@ -195,6 +195,7 @@ const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' 
 // GET /api/tickets/:id give. Null for a line with no trigger the scheduler reads, a met or locked line, and a closed outcome. Else
 // { kind, at, event?, line? }:
 //   - running: its outcome's pending check holds the line, or the owner asked to check it (`manual`); `at` is when the check was taken.
+//     `phase` says where it is: queued (no run yet), held (`holds` says on what) or running (`started`: when its run began).
 //   - due: due now, waiting for its outcome's check; `at` is the clock time it fell due, else now.
 //   - clock: `at` is the next clock time, counted from the unlock and the last check (clockAt), so a second read gives the same time.
 //   - daily: an event that cannot come again; `at` is a day after the last check.
@@ -218,9 +219,10 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   const pending = db.kv(PENDING + outcome), p = pending && JSON.parse(pending);
   if (p?.lines?.includes(l.line)) {
     const holds = !p.run && now - p.at > HELD_AFTER ? db.kv(HELD_ON + outcome) : null;
-    return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...(holds ? { holds: `waits: ${holds}` } : {}) };
+    const phase = holds ? { holds: `waits: ${holds}`, phase: 'held' } : p.run ? { phase: 'running', ...(p.started ? { started: p.started } : {}) } : { phase: 'queued' };
+    return { kind: 'running', at: p.at, ...(p.manual ? { manual: true } : {}), ...phase };
   }
-  if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true };
+  if (askedLines(db, outcome).includes(l.line)) return { kind: 'running', at: now, manual: true, phase: 'queued' };
   const unlock = num(db.kv(UNLOCK + lid(outcome, l))) ?? now, last = num(db.kv(LAST + lid(outcome, l)));
   const ev = t.event ? { event: t.event, ...(t.line ? { line: t.line } : {}) } : {};
   if (!lock.open && recheckDue(db, outcome, l)) return { kind: 'due', at: now, ...ev };
@@ -228,7 +230,8 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
     // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
     if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
-    return { kind: at <= now ? 'due' : 'clock', at }; }
+    const why = backoffWhy(ownReads(l, db.checkIns(outcome, l.line)), t.clock.every * MS[t.clock.unit]);
+    return { kind: at <= now ? 'due' : 'clock', at, ...(why && at > now ? { backoff: why } : {}) }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -240,7 +243,7 @@ export function listReads(db, tickets, lines) {
   const byId = new Map(tickets.map(t => [t.id, t])), kids = new Map();
   for (const t of tickets) if (t.parent) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
   const PREFIXES = ['proofsched:', 'proofwhy:', 'proofunread:open:', 'proofprint:'];
-  let kv, checkIns, events, released, runs, from;
+  let kv, checkIns, events, released, runs, from, done;
   const byPrefix = new Map();
   const kvAll = () => (kv ??= new Map(PREFIXES.flatMap(x => [...db.kvPrefixed(x)])));
   const kvOf = name => kvAll().get(name) ?? null;
@@ -264,6 +267,7 @@ export function listReads(db, tickets, lines) {
     },
     // The store keeps the last end of each ticket's runs until a run changes, so a list built after a note reads no run (heard).
     ...(db.lastEnds && { lastEnds: () => db.lastEnds() }),
+    firstDone: () => (done ??= db.firstDone(proofIds())),
     // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
     runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };

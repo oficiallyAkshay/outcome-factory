@@ -3,6 +3,7 @@
 import { NO_ROOM, resetOf, PLACE, DOWN, DOWN_WHY, FAILS, FAILS_IN_ROW, STAYWHY, BOUND } from './remote.mjs';
 import { CELL, LIMIT, LOST, SLOT, JOB, NOROOM, NOROOM_RECHECK_MS } from '../../src/burst.mjs';
 import { fault, healed } from '../../src/engine-alarm.mjs';
+import { REFUSED } from '../../src/start-check.mjs';
 
 export const placeOf = (db, id) => db.kv(`${PLACE}${id}`);
 // Is the run placed on the other machine or a burst cell now? A run that stays here is not: it has no place (staysHere).
@@ -149,6 +150,15 @@ export function cellGone(db, runId) {
 export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const at = String(placeOf(db, runId) ?? ''), lost = db.kv(`${LOST}${runId}`);
   if (!e?.remoteDown && lost === null) return null;
+  // A machine whose start check failed (src/start-check.mjs) takes no job: the ticket is placed again, one alarm names the machine and the
+  // reason, and no try is used. A Railway cell is not marked dead for it: it is sound and is asked again at the next job.
+  const sc = lost === null && !e?.refused ? REFUSED.exec(String(e?.reason ?? e?.message ?? '')) : null;
+  if (sc) {
+    fault(db, `start-check:${sc[1].trim()}`, String(e.reason ?? e.message).replace(/^[^:]*cannot take a job: /, '').slice(0, 500));
+    leaveFar(db, runId);
+    if (!at.startsWith('burst:')) farHold(db, downSec, e.reason ?? e.message, true);
+    return Object.assign(new Error(e.message), { kind: 'transient', remote: true, retryAt: db.now() });
+  }
   db.kv('sheets:ask', '1'); // a remote step call failed: the machines are asked for their sheets again (src/sheets.mjs)
   // A burst cell that got no address and answers from its own list runs an older job service: the cell is the fault, so it takes no new run
   // and stops once idle (older, behind), and the ticket is placed again (live, 2026-12-23: two tickets kept for one old cell).
@@ -208,6 +218,7 @@ function farHold(db, downSec, why, full = false) {
   if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
 }
 export function farUp(db) {
+  for (const a of db.alarms?.() ?? []) if (a.key.startsWith('engine:start-check:')) { try { db.clearAlarm(a.key); } catch {} }
   db.kvDelete(OUT);
   healed(db, 'remote-down');
 }

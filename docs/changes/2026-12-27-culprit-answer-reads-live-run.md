@@ -1,0 +1,1 @@
+A culprit answer of 'did not repeat' now reaches its repair ticket: the engine reads a culprit run by its workflow file, since its run name is 'culprit of' and the failed commit, and it logs a fault of the answer or close path instead of hiding it.

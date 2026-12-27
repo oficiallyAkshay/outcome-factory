@@ -26,7 +26,7 @@ export const DEFAULT_LIMITS = {
   watchCeilingMinutes: 1440, // and no later than this, unless its date comes first
   watchEarlySeconds: 120,  // a watch look may start this long before its next look, so a late start never makes a gap longer than the interval
   watchLooks: 12,          // at most this many watch looks per outcome in a day; the look at the date is not counted
-  watchDays: 30,           // a Done-when line with no date in its text is watched this many days from when it was stored
+  watchDays: 30,           // "Watch 30 more days": the owner's answer at a line's date moves it this many days out
   fixReleaseHours: 24,     // a watch's merged fix that no release holds this long after its merge comes back to the owner
   faultQuietHours: 24,     // an engine fault fix is confirmed this long after the broken step passed on a version that holds it (src/fault-watch.mjs)
   faultUnconfirmedDays: 7, // a fault fix whose broken step does not run in this many days after its merge ends unconfirmed

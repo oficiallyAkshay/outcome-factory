@@ -2,7 +2,7 @@
 // what is its tracker's own (sign-in, status defaults, poll timings, API calls, toTicket) and calls these parts.
 // How to write an adapter: README.md next to this file. The contract every adapter passes: tests/tracker-contract.test.mjs.
 import { createHash } from 'node:crypto';
-import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT } from '../../src/stage.mjs';
+import { intentOf as intentOfStage, OWED_INTENT, STAGE_OF_INTENT, WRITE_STAGES } from '../../src/stage.mjs';
 import { PUSH_TRIES } from '../../src/policy.mjs';
 import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
@@ -53,7 +53,7 @@ export const fitsOf = (all, status, alike = () => false) => {
 // GET /api/statuses: each tracker status (`all`: { name, type, team }) with its meaning (open, held, closed, cancelled, or null
 // when nothing maps it) now and by default, and each write with its status now and by default, the statuses it fits in each
 // team, and an ask for each write that fits two or more statuses in a team, with none picked.
-export const WRITES = ['ready', 'running', 'waiting', 'done', 'stopped'];
+export const WRITES = WRITE_STAGES;
 export function statusView(map, all, alike) {
   const means = (s, v) => (s.type === 'canceled' ? 'cancelled' : v === undefined ? null : map.intentOf(v)); // a cancelled type is closed for good
   const has = (m, k) => Object.keys(m ?? {}).some(x => statusKey(x) === statusKey(k));
@@ -310,11 +310,12 @@ export function recentStates(now = Date.now) {
 // returns { items, next }; `visit(item, since, mark)` returns the item's events, or null to leave it out (`since` is null on
 // a whole read; `mark` is the stored position either way). `linked(from)` returns { ids, newest }: more items to read
 // with `page(since, after, ids)`, ones changed in a way the position cannot see, found from their own position (`<name>:links-since`, the read position
-// until it has one, and again after each whole read, which covers them). A ticket's change is judged by its content, not its time: an upsert whose payload (less
+// until it has one, and again after each whole read). `partial`: a whole read that leaves some items out (closed ones) never moves the
+// position, or an item left out that changed before the newest one read would never be asked for again. A ticket's change is judged by its content, not its time: an upsert whose payload (less
 // `seen`) hashes the same as the last one stored writes nothing, and its event key is that hash. The position and the
 // hashes live in the work database (`<name>:since`, `<name>:hash:<ticket>`) and move only on `events.commit()`, once the
 // caller stored the events.
-export async function pullChanged({ db, name, full = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
+export async function pullChanged({ db, name, full = false, partial = false, page, visit, linked = null, changedAt = i => i.updatedAt, onCommit = () => {} }) {
   const key = `${name}:since`;
   const mark = db?.kv(key) ?? null, since = full ? null : mark;
   const events = [], hashes = new Map(), read = new Set();
@@ -338,7 +339,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
   };
   do {
     const { items, next } = await page(since, after);
-    for (const i of items) if (await take(i) && (!newest || changedAt(i) > newest)) newest = changedAt(i);
+    for (const i of items) { await take(i); if (!newest || changedAt(i) > newest) newest = changedAt(i); } // a dropped item moves the mark too: it is not asked for again
     after = next;
   } while (after);
   let links = null;
@@ -348,7 +349,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
     if (ids.length) { after = null; do { const { items, next } = await page(since, after, ids); for (const i of items) await take(i); after = next; } while (after); }
   }
   events.commit = () => {
-    if (db && newest && newest !== db.kv(key)) db.kv(key, newest);
+    if (db && newest && !partial && newest !== db.kv(key)) db.kv(key, newest);
     if (db && !since) db.kvDelete(`${name}:links-since`); else if (db && links?.newest) db.kv(`${name}:links-since`, links.newest);
     if (db) for (const [t, h] of hashes) db.kv(`${name}:hash:${t}`, h);
     onCommit();

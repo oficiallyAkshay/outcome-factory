@@ -7,7 +7,7 @@ import { OPEN_RUN } from './stage.mjs';
 import { ENGINE, OTHER, cellName } from './sheets.mjs';
 
 export { ENGINE, OTHER, cellName };
-export const ENDS = ['done', 'failed', 'lacked', 'cancelled', 'restart'];
+const ENDS = ['done', 'failed', 'lacked', 'cancelled', 'restart'];
 const HOUR_MS = 3_600_000;
 
 // The machine a step is sent to: this Mac, the other Mac, or the cell whose address the engine passes as `--host`.

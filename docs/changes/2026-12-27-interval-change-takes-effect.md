@@ -1,0 +1,1 @@
+Changing the interval of a backed-off unread check makes it due at once and starts its wait again from the new interval, and the card of a backed-off check says why its next read is later than its interval.

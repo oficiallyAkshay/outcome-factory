@@ -14,8 +14,45 @@ export const TYPES = {
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.webm': 'video/webm', '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf', '.txt': 'text/plain; charset=utf-8', '.vtt': 'text/vtt',
 };
 // The no-token address a question's page opens at: its own host name, which reaches only that page and plays its videos. Never stored:
-// the engine's port can change. `port` is the engine's port, or empty.
-export const pageUrl = (page, port = '') => `http://${page.id}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
+// the engine's port can change. `port` is the engine's port, or empty; `name` is the page's readable name (pageName).
+export const pageUrl = (page, port = '', name = page.id) => `http://${name}.page.localhost${port ? `:${port}` : ''}/${page.entry.split('/').map(encodeURIComponent).join('/')}`;
+
+// A readable host name for a kept page: `<ticket id>-<title>` in lower case, letters, digits and hyphens, one host part of at most 63
+// characters (a browser refuses a longer one). The map name -> page id and (ticket, page id) -> name is kept in the intake table, so a
+// page has the same name for ever and two pages never share one (a second one gets a number at the end).
+const LABEL = 63;
+const slug = t => String(t ?? '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
+// `base` cut at a hyphen (a word) to fit `room` characters; a single long word is cut hard.
+function fit(base, room) {
+  if (base.length <= room) return base;
+  const cut = base.slice(0, room), at = cut.lastIndexOf('-');
+  return (at > 0 ? cut.slice(0, at) : cut).replace(/-+$/, '');
+}
+export function pageNameBase(ticket, page) {
+  const id = fit(slug(ticket), 40) || 'page';
+  const title = slug(page.title) || slug(basename(String(page.entry ?? '')).replace(/\.[^.]*$/, ''));
+  return title ? `${id}-${title}` : `${id}-page`;
+}
+// The name of the page `page` asked on `ticket`: the one kept, else a new one written now.
+export function pageName(db, ticket, page) {
+  const had = db.kv(`page-of:${ticket}:${page.id}`);
+  if (had) return had;
+  const base = pageNameBase(ticket, page);
+  for (let n = 1; ; n++) {
+    const tail = n === 1 ? '' : `-${n}`;
+    const name = `${fit(base, LABEL - tail.length)}${tail}`;
+    if (db.kv(`page-name:${name}`) != null) continue;
+    db.kv(`page-name:${name}`, page.id);
+    db.kv(`page-of:${ticket}:${page.id}`, name);
+    return name;
+  }
+}
+// The page id a host name stands for, or null.
+export const pageIdOf = (db, name) => db.kv(`page-name:${name}`);
+// Names the pages of every question, oldest first: a page kept before names existed gets its own at engine start.
+export function namePages(db) {
+  for (const e of db.entriesAfter(0, { kind: 'question' })) if (e.body?.page?.id) pageName(db, e.ticket, e.body.page);
+}
 export const typeOfPage = f => TYPES[extname(f).toLowerCase()] ?? 'application/octet-stream';
 
 const REMOTE = /^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i;

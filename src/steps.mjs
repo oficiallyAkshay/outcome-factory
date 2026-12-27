@@ -12,7 +12,8 @@ import { choiceFaults, askAgain, reportFaults, settledFaults, askSettled } from 
 import { keep, isRef } from './pictures.mjs';
 import { isDocument, keepDocument, textOf, lostDocument } from './documents.mjs';
 import { budgetHold, budgetOver } from './actions-budget.mjs';
-import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, LAND, LAND_NEWS, STILL_RUNS_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { landingState, landingFault, openBefore, landNow, mayLand, mergesOf, needsLook, branchOf, landWait, holdLanding, endLandWait, landNews, freeRound, failsAsMain, afterNext, LAND, LAND_NEWS, STILL_RUNS_MS, CANCEL_WAIT_MS, QUIET_MS, START_MS, LONG_MS } from './landing.mjs';
+import { oneLook } from './one-look.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { redTests, waitMain, waitsMain, isRepair, MAIN_PASSED } from './main-red.mjs';
 import { fileChild, repoFrom } from './child.mjs';
@@ -29,6 +30,7 @@ import { planErrors, itemPlan, picksPlan, namePicksPlan, namesOf, picksTarget, p
 import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
+import { handledSince } from './step-fails.mjs';
 import { isFaultFix, testAnswer, watchFix, backToBuild, roundOf, endOf } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
@@ -155,7 +157,8 @@ export function builtins(adapters, rules = {}) {
       const { run, ticket } = ctx;
       const cwd = await adapters.agent?.dir?.({ run, ticket });
       const git = args => exec('git', args, { cwd: cwd ?? undefined, timeout: 60000 }).catch(() => '');
-      const base = (await git(['merge-base', 'HEAD', 'origin/HEAD'])).trim() || (await git(['merge-base', 'HEAD', 'origin/main'])).trim();
+      const remote = adapters.agent?.remote ?? 'origin', want = adapters.agent?.base; // the remote and base branch the landing reads
+      const base = (want ? (await git(['merge-base', 'HEAD', `${remote}/${want}`])).trim() : '') || (await git(['merge-base', 'HEAD', `${remote}/HEAD`])).trim() || (await git(['merge-base', 'HEAD', `${remote}/main`])).trim();
       const files = (await git(['diff', '--name-only', base || 'HEAD'])).split('\n').map(f => f.trim()).filter(Boolean);
       return pageFiles(files, f => SCREEN.test(f)).length > 0 && (!ctx.db || await unlanded(ctx)); // a landed change has nothing left to review
     },
@@ -276,7 +279,7 @@ export function builtins(adapters, rules = {}) {
   // What a merge leaves on the board: once for each run and pull request, so a second look adds nothing.
   const noteMerge = async ({ db, run, ticket, outputs }, own, { pr: n, p }) => {
     db.meta(`kind:${run}`, Object.values(outputs).findLast(v => v?.prKind)?.prKind ?? db.meta(`kind:${run}`) ?? 'fix');
-    if (p.head && !db.entrySeq(`ci:${run}:${p.head}`)) await noteCi(db, run, ticket, own, n);
+    if (p.head && !db.entrySeq(`ci:${run}:${p.head}`)) await noteCi(db, run, ticket, own, n, p.head);
     if (tracked(ticket, adapters.tracker?.name) && !db.entrySeq(`landed:${run}:${n}`)) {
       // The link of the pull request on the tracker ticket, with the screenshots the build gave and its differences from the mock.
       const kept = db.runInputs(run).filter(i => i.role === 'screens').at(-1), { screens = [], mock } = kept ? JSON.parse(String(db.blob(kept.hash).data)) : {};
@@ -299,7 +302,7 @@ export function builtins(adapters, rules = {}) {
     // The check of the landing: is the work of this ticket on main? Merged: the merge is recorded and the run goes on. Nothing that main
     // lacks: the run ends with no pull request. Anything else goes back to the agent that lands it, with the exact state (landingFault).
     // While the run waits here (a used-up Actions budget, or checks its agent was just sent back for) ctx.said names what for.
-    'github.pr.merged': wakesOn(LAND_NEWS, async ctx => {
+    'github.pr.merged': wakesOn(LAND_NEWS, ctx => oneLook(async () => {
       const { db, run, ticket } = ctx, had = db.pr(run), w = landWait(db, run), looked = db.now();
       // The engine waits for the checks (no slot, no agent): it asks GitHub only at a message about this commit, or after QUIET_MS of none.
       const holdOn = (more = {}) => {
@@ -313,12 +316,12 @@ export function builtins(adapters, rules = {}) {
       if (n !== null && n !== had && s.on !== 'nothing') db.setPr(run, n);
       if (n !== null && s.on !== 'nothing') recordPull(db, { ticket: ticket.id, repo: own.slug, branch: s.p.branch ?? s.branch, number: n, away: db.triesOf(run).some(t => t.machine !== 'engine Mac') });
       // One text for whoever lands it: what the agent of this run was told, whatever its runbook.
-      const back = (state, failure) => {
-        const free = freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
+      const back = (state, failure, after = false) => {
+        const free = !after && freeRound(db, { run, ticket, state, waited: !!w || waitsMain(db, run) });
         waitMain(db, run, null);
         landNow(db, run);
         endLandWait(db, run);
-        return landingFault(state, { failure, free, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
+        return landingFault(state, { failure, free, after, text: LAND({ branch: state.branch, fault: isFaultFix(db, ticket.id), guarded: rules.screen?.protected }) });
       };
       const earlier = async () => { const before = await openBefore({ ...ctx, adapters, pr: n }); if (before.length) throw back({ ...s, on: 'earlier', before }); };
       if (s.on === 'nothing') {
@@ -347,7 +350,7 @@ export function builtins(adapters, rules = {}) {
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };
       if (s.on === 'red') {
-        if (!db.entrySeq(`ci:${run}:${s.p.head}`)) await noteCi(db, run, ticket, own, n);
+        if (!db.entrySeq(`ci:${run}:${s.p.head}`)) await noteCi(db, run, ticket, own, n, s.p.head);
         // A refusal for the Actions budget is no failed test: the run waits at its check, with no agent (src/actions-budget.mjs).
         try { await own.checks?.(n); }
         catch (e) {
@@ -357,33 +360,60 @@ export function builtins(adapters, rules = {}) {
           ctx.said = { pr: n, on: 'budget' }; ctx.soon = soon; ctx.until = until;
           return false;
         }
+        // Only cancelled jobs, and no newer run: they run again once, CANCEL_WAIT_MS after the cancel. A second cancel at the same commit goes back to the agent.
+        const cutAt = s.p.checks?.cancelledAt;
+        if (n !== null && cutAt) {
+          const key = `cancel-rerun:${run}:${s.p.head}`, mark = db.entries(ticket.id, 'finding').find(x => x.key === key)?.body;
+          const hold = next => holdOn({ pr: n, head: s.p.head ?? null, next });
+          if (!mark) {
+            if (looked < cutAt + CANCEL_WAIT_MS) return hold(cutAt + CANCEL_WAIT_MS);
+            await rerunOf(ticket.id, n);
+            db.addEntry({ ticket: ticket.id, kind: 'finding', key, body: { at: looked, cancelledAt: cutAt } });
+            return hold(looked + START_MS);
+          }
+          if (cutAt <= mark.cancelledAt && looked < mark.at + CANCEL_WAIT_MS) return hold(looked + START_MS); // the rerun is not shown yet
+        }
         // The failing tests and the log go with the send-back. One that cannot be read never fails the step.
         const tests = (await Promise.resolve(own.failedTests?.(n)).catch(() => null) ?? []).filter(t => t?.name).slice(0, 20);
         if (forMain(tests)) return false;
         const log = String(await Promise.resolve(own.failedLog?.(n)).catch(() => null) ?? '');
+        // The fix ticket of this step closed and the check is still red, and no fix ticket is filed twice: the work goes back to its agent
+        // with the failing log, in rounds counted apart from the first ones, with a wait between them that doubles.
+        const sid = ctx.key?.slice(run.length + 1);
+        if (sid && handledSince(db, ticket.id, sid, 'fix').some(h => { const f = db.ticket(h.body?.fix); return !f || ended(f); })) {
+          const next = afterNext(db, ticket.id, run);
+          if (next && looked < next) { ctx.soon = next - looked; return false; }
+          throw back(s, { tests, log }, true);
+        }
         throw back(s, { tests, log });
       }
       // Checks that are no budget refusal: when the probe's started, the waiting pull requests run again, the oldest first.
       if (n !== null) await budgetOver(db, { ticket, rerun: rerunOf });
-      if (w) {
-        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
-        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
-      }
       // A branch GitHub cannot rebase-merge (it holds a merge commit, in a repository that takes only rebase merges): the engine makes its
-      // one commit with REST only, on any machine, with no agent and no slot, once for each head. The checks then run on the new head.
-      if (s.on === 'green' && n !== null && own.oneCommit && !s.p.checks?.missing?.length && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
+      // one commit with REST only, on any machine, with no agent and no slot, once for each head, as soon as a head with a merge commit is seen: while its checks still run, so they run once, on the new head.
+      if ((s.on === 'checks' || (s.on === 'green' && !s.p.checks?.missing?.length)) && n !== null && own.oneCommit && s.p?.head && !db.entrySeq(`own-commit:${run}:${s.p.head}`)) {
         const note = body => db.addEntry({ ticket: ticket.id, kind: 'finding', key: `own-commit:${run}:${s.p.head}`, body: { run, ...body } });
         const made = await Promise.resolve(own.oneCommit(n)).catch(err => { if (err?.retryAt || err?.rateLimited) throw err; note({ error: String(err?.message ?? err) }); return null; });
         if (made?.head) { note({ head: made.head }); return holdOn({ pr: n, head: made.head, next: looked + START_MS }); }
         if (made === false) note({ same: true });
+      }
+      if (w) {
+        const age = looked - w.began, c = s.p?.checks ?? {}, unbegun = s.on === 'green' && (c.none ? START_MS : c.missing?.length ? QUIET_MS : 0);
+        if ((s.on === 'checks' && age < LONG_MS) || age < unbegun) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + (age < unbegun ? unbegun - age : QUIET_MS) });
       }
       if (forMain()) return false;
       if (s.on === 'checks' && !w) {
         const last = db.entries(ticket.id, 'instruction').findLast(x => x.key.startsWith(`redo:${run}:`) && x.body?.free)?.at ?? -Infinity;
         if (db.now() < last + STILL_RUNS_MS) { ctx.soon = last + STILL_RUNS_MS - db.now(); return false; }
       }
+      // A clean pull request its agent was already sent back for, at the same commit, and still not merged: the engine merges it, with the head it read, rather than send it back again and again.
+      const sent = db.entries(ticket.id, 'instruction').filter(x => x.key.startsWith(`redo:${run}:`) && x.body?.landing === 'green' && (x.body.head ?? null) === (s.p?.head ?? null)).length;
+      if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
+        const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; return false; });
+        if (done) return holdOn({ pr: n, head: s.p.head, next: looked + START_MS });
+      }
       throw back(s);
-    }),
+    })),
     'github.deploy.done': async ({ db, run, ticket, outputs }) => {
       // A fault fix (or one that changed nothing) waits after its deploy until the fault is shown gone: no agent runs and no slot is held.
       const watched = isFaultFix(db, ticket.id);
@@ -432,6 +462,11 @@ const lastAudit = (db, id) => { const e = db.entries(id, 'note').filter(e => e.k
 // An error the review step is sent back for once: `reask` is the instruction its agent reads on the second try.
 const reask = (message, text) => Object.assign(new Error(message), { reask: text });
 // The fields a review's ticket may carry; the engine sets every other one (id, stage, parent) itself.
+// The only role a review plan may give a ticket it files; any other role (revert, engine, main-repair) is the engine's to set.
+const PLAN_ROLES = Object.freeze(['owner-review']);
+const planRoles = t => (Array.isArray(t.roles) ? t.roles : []).filter(r => PLAN_ROLES.includes(r));
+// A review's plan keeps only the roles planRoles allows, on every node and leaf, children included.
+const planClean = n => !n || typeof n !== 'object' ? n : { ...n, ...(n.roles ? { roles: planRoles(n) } : {}), ...(Array.isArray(n.children) ? { children: n.children.map(planClean) } : {}) };
 const TICKET_FIELDS = ['title', 'body', 'line', 'blockedBy', 'job', 'kind', 'repo', 'roles', 'outcome', 'covered', 'separate', 'again'];
 const reviewRedo = e => `The engine could not apply your review: ${String(e?.message ?? e).slice(0, 3000)}. You only judge and plan: do not change files, commit or file tickets yourself; the engine files the tickets of your plan. Send the whole RESULT line again with a corrected verdict and plan. A ticket carries only ${TICKET_FIELDS.join(', ')}.`;
 
@@ -625,7 +660,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     for (const [i, f] of items.entries()) {
       const errors = f?.children?.length ? planErrors(f, { machines: withEngine(rules.filing?.machines), repoInfo: rules.repoInfo }) : [];
       if (errors.length && !asked) throw reask(`the filing plan is invalid: ${errors.join('; ')}`, `The engine refused your filing plan: ${errors.join('; ')}. Send the whole RESULT line again with a valid plan (schemas/plan.json: title, goal, lines, line, repo, reuse, children; a leaf has title, body, done, repo, line, needs).`);
-      plans.push({ plan: f?.children?.length && !errors.length ? f : itemPlan(f), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
+      plans.push({ plan: planClean(f?.children?.length && !errors.length ? f : itemPlan(f)), line: f?.line, answer: f?.answer ?? null, i, ok: !errors.length });
     }
     // Every picked finding must be accounted for: covered by a ticket (`covers`), left out (`skipped`) or asked about (`ask`). A plan
     // that uses `covers` and leaves a pick out is sent back once; after that the fallback files the missing ones.
@@ -716,7 +751,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
   // A line review never closes the outcome: its met lines are ticked above, and the whole review closes it.
   if (r.verdict === 'met' && part) return { verdict: 'lines', lines: [...part], keepOpen: true };
   if (r.verdict === 'met') {
-    if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit (see "Completion audit" in your instructions). Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
+    if (missed.length) throw reask(`the review said met with no completion audit of: ${missed.join(', ')}`, `This outcome merged work, so met needs the completion audit: "audit":{"reviewers":["<who audited what>"],"checks":[{"group":"works|trusted|finished|lean|holds","lines":[1],"did":"<the command, record or live run>","result":"<what it showed>"}]}, at least one check for each of the five groups, with every done line in a \`works\` check that observed it live, made by helpers that wrote none of this work. Missing checks for: ${missed.join(', ')}. Run them, file what they find with verdict more, or send the whole RESULT line again with "audit".`);
     const { gates, released } = await closeOutcome(db, ticket, adapters.tracker?.name);
     return { verdict: 'met', closed: gates, released };
   }
@@ -883,7 +918,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     const later = laterHead(db, ticket.id, t.outcome);
     // One cause, one ticket (src/fixes.mjs coveredBy): a fix that an open build ticket of the whole outcome already covers (the
     // review names it in `covered`, or its title is a near-copy) is not filed again under another line. That ticket takes the line.
-    const plain = !later && !t.kind && !t.roles?.length && t.line != null && ![t.line].flat().some(n => fresh.has(n)) && !db.entries(ticket.id, 'made').some(e => e.key === `made:${run}:${i}`);
+    const plain = !later && !t.kind && !planRoles(t).length && t.line != null && ![t.line].flat().some(n => fresh.has(n)) && !db.entries(ticket.id, 'made').some(e => e.key === `made:${run}:${i}`);
     const had = plain ? coveredBy(db, ticket.id, t) : null, on = had ? [t.line].flat().map(n => linkLine(db, ticket.id, had, n)) : [];
     if (on.length && on.every(Boolean)) {
       db.addEntry({ ticket: ticket.id, kind: 'note', key: `covered:${run}:${i}`, body: { text: `Not filed: "${String(t.title).slice(0, 120)}". ${had} is open in this outcome and already covers the cause, so line ${[t.line].flat().join(', ')} is linked to ${on[0]}.` } });
@@ -892,7 +927,7 @@ async function applyReview(db, run, ticket, outputs, adapters, rules, { rounds =
     }
     const moved = later ? await moveLine(db, adapters, ticket.id, later, t.line) : null;
     if (moved) gone.push(moved.from);
-    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: withReasons(t), blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(t.roles?.length ? { roles: t.roles } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
+    const id = await fileChild(db, adapters, ticket.id, { title: moved?.key ? withKey(t.title, moved.key) : t.title, body: withReasons(t), blockers, job: t.job ?? adapters.tracker?.defaultJob ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.repo ? { repo: t.repo } : {}), ...(planRoles(t).length ? { roles: planRoles(t) } : {}), line: later ? moved?.line ?? null : t.line ?? null, key: `made:${run}:${i}`, ...([t.line].flat().some(n => fresh.has(n)) ? { session: true } : {}), ...(later ? { under: later } : {}) });
     if (later) db.addEntry({ ticket: ticket.id, kind: 'note', key: `later:${run}:${i}`, body: { text: `Filed ${id} under ${later}, which waits on this outcome${moved ? `, and moved the line "${moved.from.text}" there` : ''}.` } });
     if (t.covers?.length && !db.entries(id, 'covers').length) db.addEntry({ ticket: id, kind: 'covers', key: `covers:${id}`, body: { keys: t.covers.map(String), source: ticket.id } });
     at.set(i, id); ids.push(id);
@@ -1057,7 +1092,7 @@ function gapAnswer(db, run, outcome, r, outputs, { redo, judges, repos }) {
 async function watchLook(db, run, ticket, judged, now, adapters, rules) {
   const open = judged.filter(l => l.state === 'open').map(l => l.line);
   if (open.length) throw reask(`the review waits but did not judge line${open.length > 1 ? 's' : ''} ${open.join(', ')}`, `Your answer waits, but it gives no result for line${open.length > 1 ? 's' : ''} ${open.join(', ')}. Give a result for every Done-when line. Send the whole RESULT line again.`);
-  const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due <= now);
+  const waiting = judged.filter(l => l.state === 'wait'), late = waiting.filter(l => l.due != null && l.due <= now);
   if (late.length) {
     const n = late.map(l => l.line), s = late.length > 1 ? 's' : '';
     await raise(db, ticket.id, { need: { kind: 'ticket' }, ...titleBody(`Done-when line${s} ${n.join(', ')} ${late.length > 1 ? 'have' : 'has'} reached ${late.length > 1 ? 'their' : 'its'} date and ${late.length > 1 ? 'are' : 'is'} still not there. Watch 30 more days, or stop watching?`, 'Watch the late Done-when lines 30 more days, or stop watching?'),
@@ -1076,10 +1111,10 @@ async function watchLook(db, run, ticket, judged, now, adapters, rules) {
 
 // Once a pull request's checks finish, the run record adds the CI minutes and spend of its head, once per head.
 // A failed read never fails the wait.
-async function noteCi(db, run, ticket, hub, n) {
+async function noteCi(db, run, ticket, hub, n, at) {
   if (!db || !run || !hub.ciUsage) return;
   try {
-    const { head, minutes, cost } = await hub.ciUsage(n);
+    const { head, minutes, cost } = await hub.ciUsage(n, at);
     if (db.addEntry({ ticket: ticket.id, kind: 'ci', key: `ci:${run}:${head}`, body: { run, pr: n, head, minutes, cost } }))
       db.noteRun(run, { ciMinutes: minutes, ciCost: cost });
   } catch {}

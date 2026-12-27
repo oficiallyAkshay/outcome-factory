@@ -5,6 +5,8 @@ import { recordPull, ticketOfPull } from '../src/pull-record.mjs';
 import { settleStrays } from '../src/strays.mjs';
 import { githubHook, prEvent } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { landNews, landingFault } from '../src/landing.mjs';
 
 const REPO = 'acme/app';
 const board = () => {
@@ -69,4 +71,30 @@ test('the engine writes the record when the landing check finds the pull request
   await assert.rejects(waits['github.pr.merged'](ctx), e => e.landing === 'green'); // not merged yet: back to its agent
   assert.equal(db.pr('T-1#1'), 41);
   assert.equal(ticketOfPull(db, 'zz/')('whatever', 'no id', { repo: REPO, number: 41 }), 'T-1');
+});
+
+// The pull request was closed and opened again, then its check passed on the same commit, before any look of the landing wrote a record.
+test('a check on an engine digest branch with no record reaches its ticket by the digest', () => {
+  const db = board();
+  const branch = branchFor('T-1');
+  const run = { ...finished, workflow_run: { ...finished.workflow_run, head_branch: branch, pull_requests: [] } };
+  assert.equal(hook(db, 'workflow_run', run).ticket, 'T-1');
+  assert.equal(hook(db, 'workflow_run', { ...run, workflow_run: { ...run.workflow_run, head_branch: 'of/b-000000000000' } }).ticket, null, 'a digest of no ticket stays unmatched');
+});
+
+test('a check that passed after a close and a reopen is news for the waiting landing of its commit, and an older commit is not', () => {
+  const db = board();
+  const branch = branchFor('T-1');
+  const run = { ...finished, workflow_run: { ...finished.workflow_run, head_branch: branch, head_sha: 'h1', pull_requests: [] } };
+  const ev = hook(db, 'workflow_run', run);
+  db.addEvent({ key: ev.key, source: 'github', type: ev.type, ticket: ev.ticket, payload: ev.payload });
+  assert.equal(landNews(db, 'T-1', { since: 0, head: 'h1' }), true);
+  assert.equal(landNews(db, 'T-1', { since: 0, head: 'h2' }), false, 'a run of an older commit says nothing');
+});
+
+test('a red landing names the jobs cut at their time limit', () => {
+  const state = { on: 'red', pr: 49, branch: 'b', p: { head: 'h', checks: { failing: ['ci'], pending: [], cut: [{ name: 'test (a)', minutes: 15 }, { name: 'test (b)', minutes: 15 }] } } };
+  const err = landingFault(state, { text: 'x' });
+  assert.match(err.sendBack, /cancelled at their time limit.*test \(a\) \(after 15 minutes\), test \(b\) \(after 15 minutes\)/);
+  assert.doesNotMatch(landingFault({ ...state, p: { ...state.p, checks: { failing: ['ci'], pending: [] } } }, { text: 'x' }).sendBack, /time limit/);
 });
