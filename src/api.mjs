@@ -292,7 +292,7 @@ function parseUrl(target) {
   try { return new URL(target, 'http://x'); } catch { throw httpError(400, 'bad request target'); }
 }
 
-export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
+export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, pools = [], laneOrder = [], configFile = null, web = null, token = process.env.OF_TOKEN, cors = [], proxy = {}, tailscaleRun = null, pageServer = null, pushFetch = undefined, hooks: hookOpts, repos = null, agent = null, log = console.error, jobs = [], outcomeJob = undefined, tools = integrations(), stream = {}, changes = null, light = null, limits = {}, paused = () => false, onSettings = () => {}, updates = null, githubFor = null, tracker: trackerOpt = null, rules = {}, browserApps = [], meters = {}, guard = {}, impactReaders = null, windowTimes = null, reportCommands = {}, caller = callerOf, machine = createMeters({ config: meters, guard, base: configFile ? dirname(resolve(configFile)) : process.cwd() }) } = {}) {
   // An engine passes the memory it holds (the pause, the layout, the agent, the updater, the meters); a process with only the database passes none.
   // Either way every answer below reads these facts from the record (src/engine-facts.mjs): the engine writes the record before it answers.
   const given = arguments[1] ?? {};
@@ -507,6 +507,14 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
   // are the same; GET /api/tickets/:id gives the whole ticket. A closed ticket a run works on now keeps its whole row.
   const closedRow = t => (!CLOSED_STAGE.includes(t.stage) || t.now ? t
     : { id: t.id, title: t.title, stage: t.stage, intent: t.intent, parent: t.parent, line: t.line, created: t.created, opened: t.opened, updated: t.updated, blockers: t.blockers, short: true });
+  // The reading of one served short page: its rows are the full rows at their places, a closed row keeps every short field as it
+  // was and has no text, an open row is whole.
+  const lightDiff = (full, sent) => {
+    const keys = ['id', 'title', 'stage', 'intent', 'parent', 'line', 'created', 'opened', 'updated', 'blockers'];
+    let d = sent.length === full.length ? 0 : 1;
+    sent.forEach((r, i) => { const t = full[i]; if (!t || r.id !== t.id) d++; else if (r.short ? keys.some(k => JSON.stringify(r[k]) !== JSON.stringify(t[k])) || ['body', 'lines', 'reasons'].some(k => k in r) : JSON.stringify(r) !== JSON.stringify(JSON.parse(JSON.stringify(t)))) d++; });
+    return { ok: d === 0, detail: `${d} difference(s) between the short list and a full read`, each: true };
+  };
   const listPage = (offset, limit, short = false) => {
     const ctx = placeCtx(), list = placedAll(), key = `${offset}:${limit}${short ? ':short' : ''}`;
     const pages = (ctx.pages ??= new Map());
@@ -686,7 +694,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     { method: 'GET', path: '/api/tickets', handler: ({ url, res }) => {
       const { limit, offset } = page(url, 100), closed = url.searchParams.get('closed');
       if (closed !== null && closed !== 'short') throw httpError(400, 'closed must be short');
-      const { total, body } = listPage(offset, limit, closed === 'short');
+      // With the `light-window` change (`light`: { on, reading }) the short list is sent only while it is on; off, a full read answers.
+      // Each short page sent adds one live reading: the short rows equal the full ones in the fields they keep, and carry no text.
+      const short = closed === 'short' && (!light || light.on());
+      const { total, body } = listPage(offset, limit, short);
+      if (short && light) { try { light.reading(lightDiff(placedAll().slice(offset, offset + limit), JSON.parse(body))); } catch (e) { light.reading({ ok: false, detail: `the reading failed: ${String(e?.message ?? e).slice(0, 120)}` }); } }
       res.writeHead(200, { 'content-type': 'application/json', 'x-total-count': total });
       res.end(body);
     } },
