@@ -12,3 +12,4 @@ tests/job-leaves-nothing.test.mjs # a killed job's processes are gone within 10 
 tests/job-cancel-watch.test.mjs # a cancel from another process is seen in under a second (2026-12-27)
 tests/cell-gh-lend.test.mjs # a lent token read through a job's gh, with timed child processes (2026-12-27)
 tests/remote-slots.test.mjs # a remote job's worktree and its clone, with timed child processes (2026-12-27)
+tests/test-runner.test.mjs # its nested runs sweep the shared temp folder, and so delete the folders of tests that run at the same time (2026-12-27)
