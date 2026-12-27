@@ -16,7 +16,7 @@ test('a local run deletes its temp folder and is not repeated on the same code',
     writeFileSync(join(dir, 'repo', 'tests', 'a.test.mjs'),
       `import { writeFileSync, mkdtempSync } from 'node:fs';\nimport { tmpdir } from 'node:os';\nwriteFileSync(${JSON.stringify(seen)}, mkdtempSync(tmpdir() + '/left-'));\n`);
     execFileSync('git', ['init', '-q', join(dir, 'repo')]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     delete env.OF_TEST_AGAIN;
     const run = () => spawnSync(process.execPath, [runner], { cwd: join(dir, 'repo'), encoding: 'utf8', env });
     assert.equal(run().status, 0);
@@ -46,7 +46,7 @@ test('the files not on the isolated list share one process; a listed file runs i
     for (const n of ['a', 'b', 'c']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), pidOf(n));
     writeFileSync(join(repo, 'tests', 'isolated.txt'), 'tests/c.test.mjs # made-up reason\n');
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, 'tests/a.test.mjs', 'tests/b.test.mjs', 'tests/c.test.mjs'], { cwd: repo, encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const pid = Object.fromEntries(readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' ')));
@@ -69,7 +69,7 @@ test('with OF_SHARED_PROCS the shared files run in several processes at once, an
     mkdirSync(join(repo, 'tests'), { recursive: true });
     for (const n of ['a', 'b', 'c', 'd']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), `import { appendFileSync } from 'node:fs';\nappendFileSync(${JSON.stringify(join(dir, 'pids'))}, '${n} ' + process.pid + '\\n');\n`);
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '2' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '2' };
     const r = spawnSync(process.execPath, [runner, ...['a', 'b', 'c', 'd'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const rows = readFileSync(join(dir, 'pids'), 'utf8').trim().split('\n').map(l => l.split(' '));
@@ -88,7 +88,7 @@ test('a file on the timed list runs after every other file, one at a time, each 
     for (const n of ['t1', 'a', 't2', 'b']) writeFileSync(join(repo, 'tests', `${n}.test.mjs`), timed(n));
     writeFileSync(join(repo, 'tests', 'timed.txt'), '# made-up list\ntests/t1.test.mjs # a time limit\ntests/t2.test.mjs\n');
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, ...['t1', 'a', 't2', 'b'].map(n => `tests/${n}.test.mjs`)], { cwd: repo, encoding: 'utf8', env });
     assert.equal(r.status, 0, r.stdout + r.stderr);
     const rows = readFileSync(log, 'utf8').trim().split('\n').map(l => l.split(' '));
@@ -108,7 +108,7 @@ const sandbox = (files, env = {}) => {
   mkdirSync(join(repo, 'tests'), { recursive: true });
   for (const [n, body] of Object.entries(files)) writeFileSync(join(repo, 'tests', n), body);
   execFileSync('git', ['init', '-q', repo]);
-  return { dir, repo, env: { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1', ...env } };
+  return { dir, repo, env: { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1', ...env } };
 };
 
 test('a test that never ends fails at the time limit and the run ends', () => {
@@ -178,7 +178,7 @@ function planted(body, { name = 'p' } = {}) {
     mkdirSync(join(repo, 'tests'), { recursive: true });
     writeFileSync(join(repo, 'tests', `${name}.test.mjs`), `import test, { before, after, describe } from 'node:test';\n${body}\n`);
     execFileSync('git', ['init', '-q', repo]);
-    const env = { ...process.env, HOME: dir, USERPROFILE: dir, OF_SHARED_PROCS: '1' };
+    const env = { ...process.env, HOME: dir, USERPROFILE: dir, TMPDIR: dir, OF_SHARED_PROCS: '1' };
     const r = spawnSync(process.execPath, [runner, `tests/${name}.test.mjs`], { cwd: repo, encoding: 'utf8', env });
     return { status: r.status, out: r.stdout + r.stderr };
   } finally { rmSync(dir, { recursive: true, force: true }); }

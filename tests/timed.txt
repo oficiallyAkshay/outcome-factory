@@ -6,10 +6,3 @@ tests/serve-idle-live.test.mjs # the live board and app keep the engine under 60
 tests/tick-live-board-budget.test.mjs # one tick on 3,200 tickets reads under 19,500 rows and runs under 19,500 statements (counted)
 tests/stop-update.test.mjs # a stop while the timed update runs
 tests/load-live-board.test.mjs # the window of a 6,400-ticket board with 8 jobs writing waits within 5 loops at the slowest 1 in 100 (reports only until the switch-on ticket)
-tests/cell-client.test.mjs # a cancel answers inside a 600 ms wait; on a loaded macOS runner it took longer (2026-12-27)
-tests/wedged-job.test.mjs # a job that stops heartbeating is killed and resumed within a ttl; it took 21 s on a loaded macOS runner (2026-12-27)
-tests/job-leaves-nothing.test.mjs # a killed job's processes are gone within 10 s; on a loaded macOS runner they were not (2026-12-27)
-tests/job-cancel-watch.test.mjs # a cancel from another process is seen in under a second (2026-12-27)
-tests/cell-gh-lend.test.mjs # a lent token read through a job's gh, with timed child processes (2026-12-27)
-tests/remote-slots.test.mjs # a remote job's worktree and its clone, with timed child processes (2026-12-27)
-tests/test-runner.test.mjs # its nested runs sweep the shared temp folder, and so delete the folders of tests that run at the same time (2026-12-27)
