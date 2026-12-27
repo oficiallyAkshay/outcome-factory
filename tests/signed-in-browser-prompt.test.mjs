@@ -54,7 +54,7 @@ test('no shipped file tells a worker the old way', () => {
   }
 });
 test('a run on another machine reads the same text, and the need names the engine machine browser', () => {
-  assert.match(needsNote({ has: { here: ['mac'], other: ['mac'] } }, 'other'), /signed-in-browser/);
+  assert.match(needsNote(null, 'other'), /signed-in-browser/);
   assert.equal(composeIndex({ file: file('build.md'), browser: { need: false, apps } }).text, composeIndex({ file: file('build.md'), browser: { need: false, apps } }).text);
 });
 test('the doctor line reads the newest import and start rows, and says none yet when a file is missing', () => {

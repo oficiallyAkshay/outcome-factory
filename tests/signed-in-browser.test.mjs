@@ -48,11 +48,11 @@ test('a question names its browser cause from its title, body or evidence', () =
   assert.equal(browserCause({ body: 'No Chrome answers on port 9333; the job is not running' }), 'no chrome answers on port 9333');
   assert.equal(browserCause({ text: 'Which colour?' }), null);
 });
-test('the shipped agent instructions read the browser reason before other work and ask with it', async () => {
-  const { readFileSync } = await import('node:fs');
+test('a run with the browser need is told to end blocked with the browser reason when it is set', async () => {
+  const { composeIndex, SHIPPED } = await import('../src/instructions.mjs');
   for (const f of ['build', 'review', 'audit']) {
-    const md = readFileSync(join(import.meta.dirname, `../template/index/${f}.md`), 'utf8');
-    assert.match(md, /Before any other work, read `OF_BROWSER_ERROR`[^\n]*End blocked at once with that reason, word for word, in your question's evidence/, f);
+    const md = composeIndex({ file: join(SHIPPED, `${f}.md`), browser: { need: true, apps: [] } }).text;
+    assert.match(md, /When \`OF_BROWSER_ERROR\` is set[^\n]*end blocked at once with that reason, word for word, in your question's evidence/, f);
   }
 });
 
