@@ -12,7 +12,7 @@ import { parseResult, replyJson, contractFor } from './result.mjs';
 import { runTree } from '../exec.mjs';
 import { DEFAULT_POLICY } from '../../src/policy.mjs';
 import { worktrees as makeWorktrees, branchFor, ticketBranch, useTicketBranches } from './worktree.mjs';
-import { keepFolder, dropKept } from './save-work.mjs';
+import { keepFolder, dropKept, dropEndedKept } from './save-work.mjs';
 import { privateWords, screenDiff, logArgs, pictureFolders } from '../../src/screen.mjs';
 import { foldSaved, recordFolded } from './fold-saved.mjs';
 import { keptNotes } from './notes.mjs';
@@ -966,6 +966,8 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const there = !ctx.done ? await remoteSaved(ctx.db, ctx.run, ctx.ticket, true) : null;
       return withRemote(await this.finishLocal(ctx), there);
     },
+    // The sweep's removal of the kept folders of tickets that are over (over: ticket id -> true when done, cancelled or gone).
+    sweepKept({ over }) { return wt ? wt.dropEndedKept(over) : scratch ? dropEndedKept(join(dirname(scratch), 'kept'), over) : []; },
     async save(ctx) { return withRemote(await this.saveLocal(ctx), await remoteSaved(ctx.db, ctx.run, ctx.ticket, false)); },
     async finishLocal({ run: runId, done = false, ticket }) {
       if (runId) removeRunTmp(runId); // its process group is gone: the call that ran it has ended
