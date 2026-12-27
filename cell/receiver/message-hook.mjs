@@ -15,11 +15,17 @@ export function takeLines(file, offsetFile) {
 	if (!fs.existsSync(file)) return [];
 	let offset = 0;
 	try { offset = Number.parseInt(fs.readFileSync(offsetFile, 'utf8'), 10) || 0; } catch { /* first read */ }
-	const buf = fs.readFileSync(file);
-	const end = buf.lastIndexOf(0x0a) + 1;
-	if (end <= offset) return [];
-	fs.writeFileSync(offsetFile, String(end), { mode: 0o600 });
-	return buf.subarray(offset, end).toString('utf8').split('\n').filter(Boolean);
+	const fd = fs.openSync(file, 'r');
+	try {
+		const size = fs.fstatSync(fd).size;
+		if (size <= offset) return [];
+		const buf = Buffer.alloc(size - offset);
+		const got = fs.readSync(fd, buf, 0, buf.length, offset);
+		const end = buf.subarray(0, got).lastIndexOf(0x0a) + 1;
+		if (!end) return [];
+		fs.writeFileSync(offsetFile, String(offset + end), { mode: 0o600 });
+		return buf.subarray(0, end).toString('utf8').split('\n').filter(Boolean);
+	} finally { fs.closeSync(fd); }
 }
 const parse = line => { try { return JSON.parse(line); } catch { return null; } };
 
