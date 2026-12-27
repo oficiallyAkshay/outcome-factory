@@ -664,6 +664,15 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       seen.readme = text(await json('api', `${api}/readme?${ref}`).catch(missing));
       return seen;
     },
+    // The text of a file on the default branch; null when the file is not there. Any other fault throws, so a read that failed is never "absent".
+    async fileText(path) {
+      if (!repo) return null;
+      const ref = `ref=${encodeURIComponent((await mainName()) ?? 'main')}`;
+      try {
+        const f = await json('api', `${api}/contents/${path}?${ref}`);
+        return typeof f?.content === 'string' ? Buffer.from(f.content, 'base64').toString('utf8') : null;
+      } catch (e) { if (/\b404\b|not found/i.test(String(e?.message ?? e))) return null; throw e; }
+    },
     // Idempotent: read the remote branch, then push with that value as the lease, so a branch that moved since the read
     // is refused; a branch that is not there yet must still not be. Same tip: nothing to push.
     // Pushes the screened commit to the named branch, never HEAD or what the branch name points at now.

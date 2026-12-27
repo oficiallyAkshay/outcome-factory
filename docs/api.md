@@ -503,6 +503,12 @@ checkout), `commit` and `branch` (from the page's `page.json`, else from git), a
 After the merge of page work (a pull request that changes `web/` in the repository whose `web/page.json` holds the app page), the
 build's report says `Not live` in place of `Done` while the served page does not hold the merge commit, and names both.
 
+## npm setup
+
+A build that needs npm setup asks once, with typed fields, when its release is ready. A package that is set up or put off raises no card.
+
+`POST /api/npm-setup/start` with `{ package }` is Set up npm on the quiet row of a package the owner put off. It clears the put-off, records the setup as running and opens again each ticket that ended for it, so the release runs after the setup. It answers `200 { package, opened }`, 400 without a package name, or 404 when the package is not put off and no ticket ended for it.
+
 ## Refused calls
 
 A timed call (the GitHub poll, the Clonometer check, the required-checks watch, the stray sweep, the screen status, the update check, the tracker pull and push, the filing of an off-tracker ticket) that GitHub or the tracker answers with a refusal no retry can clear (an HTTP 403 with no rate or write limit sign, a 404 or 410 for a thing the settings name, "Repository not found") is made once. The engine stores the call's inputs (a hash of the settings it reads, the id of this engine start and the sign-in it uses) and skips that call for that target while they stay the same. A rate or write limit, a 5xx answer, a timeout, a network fault and a 401 are no refusals and keep their timed retry. A read refused to the pool's sign-in is made once with the login in the same attempt. One alarm `engine:refused:<name>:<target>` names the call, the target and the answer; it clears at the next success, and a new refusal counts from 1.
