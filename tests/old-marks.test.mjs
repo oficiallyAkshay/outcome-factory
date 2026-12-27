@@ -9,6 +9,9 @@ import { staysHere } from '../adapters/agent/cells.mjs';
 import { ENGINE, OTHER, hashOf } from '../src/sheets.mjs';
 import { inputsHash } from '../src/tries.mjs';
 import { remoteOf } from '../adapters/agent/remote.mjs';
+import { recordNeed, dropNeeds } from '../src/needs.mjs';
+import { routedAgent } from '../src/engine.mjs';
+import { tmpdir } from 'node:os';
 
 const clock = { t: 1_800_000_000_000 };
 const mk = () => open(':memory:', { now: () => clock.t });
@@ -89,4 +92,41 @@ test('a side run and a runbook step need read as the engine recorded them, so a 
   db.refusalNote({ ticket: 'A-1', machine: OTHER, reason: 'x' });
   assert.equal(checkOldMarks(db, { free: [OTHER], settings: { runbooks } }), 0);
   assert.ok(checkOldMarks(db, { free: [OTHER] }) >= 1, 'without the runbook the second table differs');
+});
+
+test('the check reads what counted when a try began: a need named again after an answer, one dropped, and no name off the list', () => {
+  const db = mk();
+  db.upsertTicket(T('A-1'));
+  const run = start(db, 'A-1');
+  const tried = needs => { clock.t += 1000; db.tryEnd(db.tryOpen({ run, step: 'make', ticket: 'A-1', machine: ENGINE, needs, inputs: 'x' })?.id ?? db.triesOf(run).at(-1).id, 'done', null); clock.t += 1000; };
+  const left = () => checkOldMarks(db, { free: [] });
+  db.addEntry({ ticket: 'A-1', kind: 'note', key: 'needs:A-1:made-up-name', body: { text: 'x' } });
+  tried([]);
+  assert.equal(left(), 0, 'a name off the list is no need');
+  recordNeed(db, 'A-1', ['mac'], { step: 'make' });
+  tried(['mac']);
+  db.addEntry({ ticket: 'A-1', kind: 'answer', key: 'a:A-1:1', body: { choice: 'yes' } });
+  dropNeeds(db, () => false);
+  tried([]);
+  recordNeed(db, 'A-1', ['mac'], { step: 'make' }); // the same list: no second note
+  tried(['mac']);
+  db.upsertTicket(T('A-1', { title: 'Another title' }));
+  dropNeeds(db, () => false);
+  tried([]);
+  assert.equal(left(), 0);
+  tried(['mac']);
+  assert.equal(left(), 1, 'a try with a need that no longer counted is still found');
+  clock.t += 3 * 86_400_000;
+  dropNeeds(db, () => false);
+  assert.equal(db.kv('needlog:A-1'), null, 'the log goes away two days after the last need ended');
+});
+
+test('a try of a review records the need of its kind of job', async () => {
+  const db = mk();
+  const agent = routedAgent({ r: { path: '/x', github: 'o/r' } }, { cwd: tmpdir(), run: async () => 'RESULT: {"status":"done","result":"ok"}', output: 'text', remoteSlots: { cmd: ['x'], slots: 1, repos: ['r'] } });
+  agent.setRunbooks({ review: { id: 'review', steps: [{ id: 'judge', kind: 'agent' }] } });
+  db.upsertTicket(T('H-1', { job: 'review', repo: null }));
+  assert.ok(db.startRun({ id: 'H-1#1', ticket: 'H-1', job: 'review', lane: 'l', ttl: 60_000, runbook: { id: 'review', steps: [{ id: 'judge', kind: 'agent' }] } }));
+  await agent.run({ db, run: 'H-1#1', step: { id: 'judge' }, ticket: db.ticket('H-1'), outputs: {} }).catch(() => null);
+  assert.deepEqual(db.triesOf('H-1#1').map(t => t.needs), [['board-data']]);
 });

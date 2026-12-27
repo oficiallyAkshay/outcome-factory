@@ -33,20 +33,30 @@ export function jobNeedsOf(runbooks = {}) {
 
 // need:<ticket id> = { needs, why, step, at, text, answers }: what a step of the ticket said it needs. It counts for every later run of
 // the ticket, until the ticket is over, its text changes or a person answers on it (dropNeeds): then the ticket is judged anew.
-export const NEED = 'need:';
+// needlog:<ticket id> = [{ at, needs }], the newest last: each time that row was written (its names) or dropped (none), so a later look
+// knows what counted at a time (src/old-marks.mjs). The note below is written once for each list, so it cannot say that.
+export const NEED = 'need:', NEED_LOG = 'needlog:';
+const LOG_ROWS = 20, LOG_KEPT_MS = 2 * 86_400_000;
+export function needLog(db, id) { try { return JSON.parse(db.kv(`${NEED_LOG}${id}`) ?? 'null'); } catch { return null; } }
+const logNeed = (db, id, needs) => db.kv(`${NEED_LOG}${id}`, JSON.stringify([...(needLog(db, id) ?? []), { at: db.now(), needs }].slice(-LOG_ROWS)));
 const textOf = t => (t ? createHash('sha1').update(`${t.title}\n${t.body ?? ''}`).digest('hex').slice(0, 12) : null);
 const answersOf = (db, id) => db.entries(id, 'answer').length;
 export function needRow(db, id) { try { return JSON.parse(db.kv(`${NEED}${id}`) ?? 'null'); } catch { return null; } }
 export function recordNeed(db, id, names, { why = '', step = null } = {}) {
   const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
   db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));
+  logNeed(db, id, needs);
   // The ticket says it too, once for each list of names, also after another machine took the run.
   db.addEntry({ ticket: id, kind: 'note', key: `needs:${id}:${needs.join(',')}`, body: { text: `${step ? `The step ${step}` : 'A step'} needs ${names.join(', ')}, which its machine lacks${why ? `: ${String(why).slice(0, 500)}` : ''}` } });
 }
 export function dropNeeds(db, over) {
   for (const key of db.kvKeys(NEED)) {
     const id = key.slice(NEED.length), row = needRow(db, id);
-    if (!row || over(id) || row.text !== textOf(db.ticket(id)) || answersOf(db, id) > row.answers) db.kvDelete(key);
+    if (!row || over(id) || row.text !== textOf(db.ticket(id)) || answersOf(db, id) > row.answers) { db.kvDelete(key); logNeed(db, id, []); }
+  }
+  for (const key of db.kvKeys(NEED_LOG)) {
+    const last = needLog(db, key.slice(NEED_LOG.length))?.at(-1);
+    if (!last || (!last.needs.length && last.at < db.now() - LOG_KEPT_MS)) db.kvDelete(key);
   }
 }
 
