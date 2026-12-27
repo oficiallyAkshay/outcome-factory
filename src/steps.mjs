@@ -412,7 +412,7 @@ export function builtins(adapters, rules = {}) {
       // A rule of the repository that blocks a clean pull request (a review, a ruleset) is no work of the agent either: it waits for GitHub's message.
       // Checks that fail on main too (the agent was told to end its turn): another send-back at the same commit changes nothing, so the run waits for main to pass.
       // GitHub has not yet said whether it merges (mergeability unsettled): the agent can do nothing and the engine cannot merge, so it looks again.
-      if (s.on === 'green' && n !== null && sent && (s.p?.checks?.missing?.length || s.p?.refused === 'blocked' || s.p?.unknown || s.p?.checks?.onMain?.length)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
+      if (s.on === 'green' && n !== null && sent && (s.p?.checks?.missing?.length || s.p?.refused === 'blocked' || s.p?.refused === 'draft' || s.p?.behind || s.p?.unknown || s.p?.checks?.onMain?.length)) return holdOn({ pr: n, head: s.p.head ?? null, next: looked + QUIET_MS });
       if (s.on === 'green' && n !== null && s.p?.head && sent && !s.p.refused && !s.p.behind && !s.p.unknown && !s.p.checks?.missing?.length && !s.p.checks?.onMain?.length && own.mergePr) {
         let mergeError = null;
         const done = await Promise.resolve(own.mergePr(n, s.p.head)).then(() => true, e => { if (e?.retryAt || e?.rateLimited) throw e; mergeError = String(e?.message ?? e).slice(0, 400); return false; });
