@@ -140,7 +140,7 @@ test('the workflow runs after the gate on main, names the failed commit and has 
   const jobs = [...workflow.slice(workflow.indexOf('\njobs:')).matchAll(/^  ([\w-]+):$/gm)].map((m) => m[1]);
   assert.deepEqual(jobs, ['plan', 'again', 'decide', 'range', 'range-macos', 'culprit']);
   for (const bad of ['gate', 'test', 'pack']) assert.ok(!jobs.includes(bad), bad);
-  assert.match(workflow, /max-parallel: 2/);
+  assert.match(workflow, /max-parallel: 5/); // a 15-commit macOS range at 2 legs took over 3 hours, never inside the 90 minutes the proof allows
   assert.match(workflow, /OF_LEAK_WORDS: \$\{\{ secrets\.OF_LEAK_WORDS \}\}/);
   assert.match(workflow, /contents: read\n  actions: read\n  checks: read\n  pull-requests: read/);
 });
