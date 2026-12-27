@@ -6,10 +6,11 @@ import { readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join, extname } from 'node:path';
 import { chromePath } from '../scripts/chrome.mjs';
 
-const SITE = new URL('../site/', import.meta.url).pathname;
+const SITE = fileURLToPath(new URL('../site/', import.meta.url));
 const TYPES = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml' };
 
 async function measure(chrome, port, width) {
