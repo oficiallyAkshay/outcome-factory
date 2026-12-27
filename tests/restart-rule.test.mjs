@@ -325,3 +325,32 @@ test('a review the engine takes back (reopenDone by the engine) or opens by setI
   put(db, 'R', { intent: 'open' }); // a person opened it
   assert.equal(restartCheck(db, db.ticket('R'), {}).rule, 'f');
 });
+
+test('a ticket heat stopped starts again on a machine that is not hot, and waits when only the hot machine fits (OSS-5911)', async () => {
+  const h = factory();
+  put(h.db, 'W');
+  await h.ctl.tick();
+  const hr = open1(h.db);
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['this machine'] });
+  withdraw(h.db, hr, 'heat', ['this machine'], { cap: 1 });
+  const t = h.db.ticket('W');
+  const held = restartCheck(h.db, t, { elsewhere: () => false });
+  assert.equal(held.ok, false, 'tied to the hot machine: it waits');
+  assert.match(held.cause, /this machine/, 'the card names the hot machine');
+  assert.equal(restartCheck(h.db, t, { elsewhere: on => on.includes('this machine') }).rule, 'c', 'a free slot elsewhere: it starts');
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['the other machine'] });
+  assert.equal(restartCheck(h.db, t, { elsewhere: () => false }).rule, 'c', 'the machine that stopped it is cool now');
+});
+
+test('the start of a heat-stopped ticket is refused on the hot machine and allowed elsewhere (OSS-5911)', async () => {
+  const h = factory();
+  put(h.db, 'W');
+  await h.ctl.tick();
+  withdraw(h.db, open1(h.db), 'heat', ['this machine'], { cap: 1 });
+  h.db.setHeat({ total: 1, reason: 'hot', machines: ['this machine'] });
+  const t = h.db.ticket('W');
+  const at = where => restartCheck(h.db, t, { placed: true, elsewhere: on => (on.includes('this machine') ? where !== 'local' : where === 'local') }).ok;
+  assert.equal(at('local'), false, 'not placed on the hot machine again');
+  assert.equal(at('remote'), true);
+  assert.equal(at('burst'), true);
+});

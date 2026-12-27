@@ -1,0 +1,1 @@
+The engine's timer step no longer asks a slot question of a waiting run whose wait is not over. Before, after every pass it asked each such run again whether it fits a slot, which read the sheets, places and cells again for each run and kept the engine near half a core with many runs waiting. Now it lists the run's time as it is, and the pass at that time asks.

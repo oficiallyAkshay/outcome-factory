@@ -12,7 +12,7 @@ const opts = { installId: ID, version: '0.3.0', os: '22.13.0', isTest: true };
 
 // A sample value for every field, from the allowlist itself.
 const sample = f => f.type === 'number' ? 3 : f.type === 'boolean' ? true : f.type === 'version' ? '1.2.3'
-  : f.type === 'source' ? 'src/engine.mjs' : f.type === 'symbol' ? 'Object.tick'
+  : f.type === 'source' ? 'src/engine.mjs' : f.type === 'app_source' ? 'mac/Board.swift' : f.type === 'symbol' ? 'Object.tick'
   : f.type === 'word' ? f.values[0] : f.type === 'counts' ? Object.fromEntries(f.keys.map(k => [k, 1]))
   : Object.fromEntries(Object.entries(f.fields).map(([k, x]) => [k, sample(x)]));
 
@@ -111,4 +111,19 @@ test('a PostHog fault or refusal is reported, never thrown, and the default cons
   const no = async () => ({ ok: false, status: 401 });
   assert.equal((await send('engine_started', {}, { consentFile: file, key: 'phc_test', fetch: no })).error, 'PostHog answered 401');
   assert.equal(consentFile('/h'), join('/h', 'consent.json'));
+});
+
+test('an app fault may carry the exit code, the problem and the wider kind, step and error lists', () => {
+  const out = buildEvent('app_fault', {
+    kind: 'engine_exit', step: 'doctor', exit_code: 1, problem: 'port', error_name: 'typeerror', error_code: 'other',
+  }, opts);
+  assert.equal(out.properties.exit_code, 1);
+  assert.equal(out.properties.problem, 'port');
+  for (const bad of [{ exit_code: 'x' }, { exit_code: -1 }, { problem: 'a private message' }])
+    assert.throws(() => buildEvent('app_fault', { kind: 'crash', ...bad }, opts));
+});
+
+test('an app fault of kind update (a failed automatic update) is accepted', () => {
+  const out = buildEvent('app_fault', { kind: 'update' }, opts);
+  assert.equal(out.properties.kind, 'update');
 });

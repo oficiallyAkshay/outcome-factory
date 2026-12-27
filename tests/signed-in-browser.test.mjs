@@ -140,3 +140,92 @@ test('the config schema accepts app in adapters.agent.browser', async () => {
   const errs = check(SCHEMAS.config, cfg).filter(e => /browser/.test(e.path));
   assert.deepEqual(errs, []);
 });
+
+// --- tabs that jobs leave open ---
+import { closeStaleTabs, tabCloser, portRefused, staleTabMs } from '../src/signed-in-browser.mjs';
+const page = (id, url, title = id) => ({ id, type: 'page', url, title });
+// A fake browser with tabs, on record as started by the engine (unless `record` is false). Ports in `dead` refuse.
+async function withTabs(tabs, run, { record = true } = {}) {
+  const home = mk(join(tmpdir(), 'of-t-'));
+  const b = { home, cfg: withApp(home), tabs: [...tabs], dead: new Set(), closed: [], clock: 1000, failList: false, failClose: false };
+  b.deps = {
+    home, now: () => b.clock,
+    refused: async (hosts, port) => b.dead.has(port),
+    command: async () => ({ processInfo: [{ type: 'browser', id: process.pid }] }),
+    execFile: async () => ({ stdout: `Chrome --user-data-dir=${home}/profile` }),
+    fetchImpl: async url => {
+      const { pathname } = new URL(url);
+      if (pathname === '/json/version') return { ok: true, json: async () => ({ webSocketDebuggerUrl: 'ws://x' }) };
+      if (pathname === '/json/list') { if (b.failList) throw new Error('list failed'); return { ok: true, json: async () => [...b.tabs] }; }
+      const id = pathname.replace('/json/close/', '');
+      if (b.failClose) return { ok: false, status: 500 };
+      b.closed.push(id); b.tabs = b.tabs.filter(t => t.id !== id);
+      return { ok: true };
+    },
+  };
+  try {
+    if (record) writeFileSync(recordFile(b.cfg, home), JSON.stringify({ pid: process.pid, at: 1, used: 1 }));
+    await run(b);
+  } finally { rmSync(home, { recursive: true, force: true }); }
+}
+const remote = page('r', 'https://example.com/');
+
+test('a tab on a dead port closes after two looks, not one', () => withTabs([remote, page('a', 'http://localhost:4100/')], async b => {
+  const state = new Map();
+  b.dead.add(4100);
+  assert.deepEqual(await closeStaleTabs(b.cfg, state, b.deps), []);
+  b.dead.clear(); await closeStaleTabs(b.cfg, state, b.deps); // it answered again: the count starts over
+  b.dead.add(4100); await closeStaleTabs(b.cfg, state, b.deps);
+  assert.deepEqual(b.closed, []);
+  await closeStaleTabs(b.cfg, state, b.deps);
+  assert.deepEqual(b.closed, ['a']);
+}));
+
+test('a local tab unchanged for an hour closes; a younger or a changed one stays', () => withTabs([remote, page('old', 'http://127.0.0.1:4101/'), page('moved', 'http://[::1]:4102/')], async b => {
+  const state = new Map();
+  await closeStaleTabs(b.cfg, state, b.deps);
+  b.clock += staleTabMs / 2; b.tabs.push(page('young', 'http://localhost:4103/')); b.tabs.find(t => t.id === 'moved').title = 'next';
+  await closeStaleTabs(b.cfg, state, b.deps);
+  b.clock += staleTabMs / 2;
+  await closeStaleTabs(b.cfg, state, b.deps);
+  assert.deepEqual(b.closed, ['old']);
+}));
+
+test('remote pages, the browser\'s own pages and the last page stay', async () => {
+  const keep = [remote, page('c', 'chrome://newtab/'), page('l', 'http://localhost.example.com:4100/')];
+  await withTabs(keep, async b => {
+    const state = new Map(); b.dead.add(4100);
+    await closeStaleTabs(b.cfg, state, b.deps); b.clock += staleTabMs; await closeStaleTabs(b.cfg, state, b.deps);
+    assert.deepEqual(b.closed, []);
+  });
+  await withTabs([page('a', 'http://localhost:4100/'), page('z', 'http://localhost:4100/x'), { id: 'w', type: 'service_worker', url: 'http://localhost:4100/w.js' }], async b => {
+    const state = new Map(); b.dead.add(4100);
+    await closeStaleTabs(b.cfg, state, b.deps); await closeStaleTabs(b.cfg, state, b.deps); await closeStaleTabs(b.cfg, state, b.deps);
+    assert.deepEqual(b.closed, ['a']);
+  });
+});
+
+test('a browser the engine has no record of, or whose process is another, keeps its tabs', async () => {
+  const tabs = [remote, page('a', 'http://localhost:4100/')];
+  for (const other of [false, true]) await withTabs(tabs, async b => {
+    const state = new Map(); b.dead.add(4100);
+    if (other) b.deps.command = async () => ({ processInfo: [{ type: 'browser', id: process.pid + 1 }] });
+    await closeStaleTabs(b.cfg, state, b.deps); await closeStaleTabs(b.cfg, state, b.deps);
+    assert.deepEqual(b.closed, []);
+  }, { record: other });
+});
+
+test('a list or a close that fails is logged and the next look still runs', () => withTabs([remote, page('a', 'http://localhost:4100/')], async b => {
+  const logs = []; const look = tabCloser(() => b.cfg, { ...b.deps, log: m => logs.push(m) });
+  b.dead.add(4100);
+  b.failList = true; await look(); assert.match(logs[0], /list failed/);
+  b.failList = false; b.failClose = true; await look(); await look(); assert.match(logs[1], /did not close/);
+  b.failClose = false; await look(); assert.deepEqual(b.closed, ['a']); assert.equal(logs.length, 2);
+}));
+
+test('a port is dead only when every address of the name refuses', async () => {
+  const say = codes => async host => codes[host];
+  assert.equal(await portRefused(['127.0.0.1', '::1'], 1, say({ '127.0.0.1': 'ECONNREFUSED', '::1': null })), false);
+  assert.equal(await portRefused(['127.0.0.1', '::1'], 1, say({ '127.0.0.1': 'ECONNREFUSED', '::1': 'EADDRNOTAVAIL' })), true);
+  assert.equal(await portRefused(['127.0.0.1'], 1, say({ '127.0.0.1': 'ETIMEDOUT' })), false);
+});

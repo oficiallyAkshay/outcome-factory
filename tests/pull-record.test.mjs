@@ -1,14 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { open } from '../src/db.mjs';
 import { recordPull, ticketOfPull } from '../src/pull-record.mjs';
 import { settleStrays } from '../src/strays.mjs';
-import { githubHook, github, prEvent } from '../adapters/github.mjs';
+import { githubHook, prEvent } from '../adapters/github.mjs';
 import { builtins } from '../src/steps.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
+import { landNews, landingFault } from '../src/landing.mjs';
 
 const REPO = 'acme/app';
 const board = () => {
@@ -65,22 +63,38 @@ test('a stray on a branch with no ticket number is settled by its record, and an
   assert.equal(db.alarmed(`pull-unmatched:${REPO}#8`).count, 2, 'the same alarm repeats, never a second one');
 });
 
-test('the engine writes the record when it opens the pull request', async () => {
-  const d = mkdtempSync(join(tmpdir(), 'rec-'));
-  const g = (cwd, ...a) => execFileSync('git', a, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  const repo = join(d, 'repo');
-  g(d, 'init', '-q', '-b', 'main', 'repo');
-  g(repo, 'config', 'user.name', 'a'); g(repo, 'config', 'user.email', 'noreply@example.invalid');
-  writeFileSync(join(repo, 'a.txt'), 'hi\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'base');
-  g(d, 'clone', '-q', '--bare', 'repo', 'remote.git'); g(repo, 'remote', 'add', 'origin', join(d, 'remote.git')); g(repo, 'fetch', '-q', 'origin');
-  g(repo, 'checkout', '-q', '-b', 'of/T-1'); writeFileSync(join(repo, 'new.txt'), 'new\n'); g(repo, 'add', '.'); g(repo, 'commit', '-qm', 'new');
-  const real = github({ cwd: repo, base: 'main' });
-  const hub = { ...real, slug: REPO, openPr: async () => `https://github.com/${REPO}/pull/41` };
-  const { code } = builtins({ github: hub });
+test('the engine writes the record when the landing check finds the pull request the agent opened', async () => {
+  const pr = { state: 'open', conflicting: false, behind: false, checks: { failing: [], pending: [], cancelled: [] }, branch: 'of/zz9', head: 'h' };
+  const { waits } = builtins({ github: { slug: REPO, findPr: async () => ({ number: 41 }), pr: async () => pr } });
   const db = board();
-  const outputs = {};
-  outputs.push = await code['github.push']({ ticket: { id: 'T-1' }, outputs, step: { base: 'main', cwd: repo } });
-  await code['github.pr.open']({ db, run: 'T-1#1', ticket: { id: 'T-1' }, outputs, step: {} });
+  const ctx = { db, run: 'T-1#1', ticket: db.ticket('T-1'), outputs: { make: { branch: 'of/zz9' } }, step: {} };
+  await assert.rejects(waits['github.pr.merged'](ctx), e => e.landing === 'green'); // not merged yet: back to its agent
   assert.equal(db.pr('T-1#1'), 41);
   assert.equal(ticketOfPull(db, 'zz/')('whatever', 'no id', { repo: REPO, number: 41 }), 'T-1');
+});
+
+// The pull request was closed and opened again, then its check passed on the same commit, before any look of the landing wrote a record.
+test('a check on an engine digest branch with no record reaches its ticket by the digest', () => {
+  const db = board();
+  const branch = branchFor('T-1');
+  const run = { ...finished, workflow_run: { ...finished.workflow_run, head_branch: branch, pull_requests: [] } };
+  assert.equal(hook(db, 'workflow_run', run).ticket, 'T-1');
+  assert.equal(hook(db, 'workflow_run', { ...run, workflow_run: { ...run.workflow_run, head_branch: 'of/b-000000000000' } }).ticket, null, 'a digest of no ticket stays unmatched');
+});
+
+test('a check that passed after a close and a reopen is news for the waiting landing of its commit, and an older commit is not', () => {
+  const db = board();
+  const branch = branchFor('T-1');
+  const run = { ...finished, workflow_run: { ...finished.workflow_run, head_branch: branch, head_sha: 'h1', pull_requests: [] } };
+  const ev = hook(db, 'workflow_run', run);
+  db.addEvent({ key: ev.key, source: 'github', type: ev.type, ticket: ev.ticket, payload: ev.payload });
+  assert.equal(landNews(db, 'T-1', { since: 0, head: 'h1' }), true);
+  assert.equal(landNews(db, 'T-1', { since: 0, head: 'h2' }), false, 'a run of an older commit says nothing');
+});
+
+test('a red landing names the jobs cut at their time limit', () => {
+  const state = { on: 'red', pr: 49, branch: 'b', p: { head: 'h', checks: { failing: ['ci'], pending: [], cut: [{ name: 'test (a)', minutes: 15 }, { name: 'test (b)', minutes: 15 }] } } };
+  const err = landingFault(state, { text: 'x' });
+  assert.match(err.sendBack, /cancelled at their time limit.*test \(a\) \(after 15 minutes\), test \(b\) \(after 15 minutes\)/);
+  assert.doesNotMatch(landingFault({ ...state, p: { ...state.p, checks: { failing: ['ci'], pending: [] } } }, { text: 'x' }).sendBack, /time limit/);
 });

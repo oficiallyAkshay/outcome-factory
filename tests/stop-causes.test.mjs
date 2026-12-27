@@ -214,12 +214,15 @@ test('the stops count reads above 0, and each of its parts adds to it', async ()
 
 test('a database it cannot read prints no number and exits 1', async () => {
   const { spawnSync } = await import('node:child_process');
-  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { mkdtempSync, writeFileSync, rmSync } = await import('node:fs');
   const { join } = await import('node:path');
-  const dir = mkdtempSync('/tmp/stops-');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'stops-'));
   writeFileSync(join(dir, 'x.db'), 'this is not a database file, only text that is long enough to be read as a bad header'.repeat(80));
   writeFileSync(join(dir, 'of.json'), JSON.stringify({ db: 'x.db' }));
-  const r = spawnSync(process.execPath, ['bin/of.mjs', 'stops', '--no-cause', '--config', join(dir, 'of.json')], { encoding: 'utf8' });
-  assert.equal(r.status, 1);
-  assert.equal(r.stdout.trim(), '');
+  try {
+    const r = spawnSync(process.execPath, ['bin/of.mjs', 'stops', '--no-cause', '--config', join(dir, 'of.json')], { encoding: 'utf8' });
+    assert.equal(r.status, 1);
+    assert.equal(r.stdout.trim(), '');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
 });

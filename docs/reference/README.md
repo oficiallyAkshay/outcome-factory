@@ -24,10 +24,11 @@ One page per command of the `outcome-factory` CLI.
 | [trial](trial.md) | Prints `1` when a memory change is on with a valid trial record and clean live readings, else `0`; `--unproved` counts the changes on without a valid record. |
 | [lane](lane.md) | Sets one lane's mode in the config. |
 | [slots](slots.md) | Sets one slot count (total, other Mac, Railway) with a change record, and checks the counts. |
+| [slots holds](holds.md) | Lists the tickets that may not go to every machine, with each reason, and lets go of those with a given text in it. |
 | [restart](restart.md) | Sends a stopped ticket back to ready. |
 | [report](report.md) | Writes the done report of one closed outcome again; lists and backfills the closed outcomes with no report. |
 | [instructions](instructions.md) | `instructions check` prints how many lines the agents of the last 24 hours lacked of the shipped and the local instructions; `0` is clean. |
-| [alarms](alarms.md) | Prints one number: how many repositories the runner watch has not read back lately, plus 1 while a refused read stands. |
+| [alarms](alarms.md) | Prints one number for an alarm check: what the alarm pass left undone, refused calls asked again, or alarms not told. |
 | [faults](faults.md) | Prints one number: how many fault records, fix tickets and events lack their type or evidence. |
 | [questions](questions.md) | Prints one number: how often one cause raised more than one question. |
 | [releases](releases.md) | Prints one number: the failed gate runs of main with no right culprit answer. |
@@ -39,6 +40,7 @@ One page per command of the `outcome-factory` CLI.
 | [claude](claude.md) | Finds Claude Code and checks that it is signed in, on any setup; `claude login` signs in, `--check` proves it with one real call. |
 | [webhooks](webhooks.md) | Registers the Linear and GitHub webhooks that make the tracker pull a slow fallback. |
 | [releases](releases.md) | Prints one number: the engine changes that passed the gate on main and no release holds yet. |
+| [files](files.md) | Shows the stored files beside the work database; `files empty` drops their second copy from the database, `files keep` puts it back, `files shrink` returns the freed space to the disk. |
 | [update](update.md) | Checks for a newer release and installs it; `version` prints the installed one. |
 
 Back to the [README](../../README.md)

@@ -1,0 +1,1 @@
+A feature note can say `Steps: none, <where the control is>` for a control outside the app window, such as the menu bar, and the feed entry then carries no steps; a plain `none` with no place is still refused, and a build result may give `steps` as the string `none, <where the control is>`.

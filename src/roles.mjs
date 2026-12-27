@@ -5,7 +5,7 @@
 export const ROLE_HOST = 'https://board-role.invalid/';
 const ROLE_LINK = /^https:\/\/[a-z0-9-]+-role\.invalid\//;
 
-// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed (owner, 2026-12-09).
+// The roles that make an audit ticket's findings go to the owner as a pick before anything is filed.
 export const PICK_ROLES = Object.freeze(['audit-pick', 'owner-review']);
 
 const written = url => Number(/[?&]at=(\d+)/.exec(url)?.[1] ?? 0);
@@ -37,10 +37,10 @@ const ASKS = [
   /\band ask (?:which|what to build|whether to build)\b/i,
   /\bbring (?:the owner|him) (?:the |a |an |two |three |four |five |\d+ )?(?:options|directions|ways|designs)\b/i,
   /\bbring (?:it|them) to (?:the owner|him)\b/i,
-  /^[^\n]*\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
+  /^[^\n]*(?<!\bwait(?:s|ed|ing)? )\bfor (?:his|the owner's|your) pick\b/i, // the title only: in the body it often tells of another ticket's pick
   /^\s*[-*]\s*\[[ xX]\]\s*(?:The owner|He) (?:picks?|picked|chooses|chose)\b/im,
   // His ruling from a written finding is the goal ("The owner rules keep or drop on X from one written finding"); "until he rules",
-  // "the owner ruled", "per his ruling" and "a goal that says the owner rules" only tell of a ruling.
+  // the owner ruled, per his ruling and "a goal that says the owner rules" only tell of a ruling.
   /(?<!\b(?:says|said|that) )\b(?:the owner|he) (?:rules|decides)\b[^.\n]*?\bfrom (?:a|one|the|this) (?:short |written )*(?:finding|report)\b/i,
   /\bgoes to (?:the owner|him) as a ruling\b/i,
   /^[^\n]*\b(?:send|put) (?:the owner|him) (?:one |a )?(?:review )?question\b/i, // the title only, as "for his pick"
@@ -48,6 +48,10 @@ const ASKS = [
 // The "## Today" part tells what happens now, not what this ticket does: it is left out with the quoted text and quoted lines.
 const unquoted = s => String(s ?? '').replace(/^##\s*Today\b[\s\S]*?(?=^##\s|(?![\s\S]))/gim, '').replace(/^\s*>.*$/gm, ' ').replace(/"[^"\n]*"|“[^”\n]*”|`[^`\n]*`/g, ' ');
 export const asksOwner = t => ASKS.some(re => re.test(unquoted(`${t?.title ?? ''}\n${t?.body ?? ''}`)));
+// Is the ticket's result a look a person looks at and picks or approves, with or without a pull request? Its text asks the owner
+// (src/roles.mjs asksOwner) and names a thing seen. Pure.
+const SEEN = /\b(?:mock-?ups?|designs?|looks?|screens?|pages?|layouts?|logos?|palettes?|pictures?|wireframes?|windows?)\b/i;
+export const asksLook = t => asksOwner(t) && SEEN.test(`${t?.title ?? ''}\n${t?.body ?? ''}`);
 
 // Does an audit's own text rule that the owner gets no pick ("The owner gets no pick for this audit (ruled 2026-12-22): fix every
 // finding", "Owner review: no")? Such an audit is not for his look, whatever its role record or its parent says: a round filed with

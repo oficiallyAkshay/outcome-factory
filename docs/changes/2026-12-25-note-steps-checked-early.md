@@ -1,0 +1,1 @@
+A feature note whose walkthrough step waits for a click or a part the app does not report now goes back to the build when the pull request is opened. Before, it passed to CI, failed the gate twice and stopped the run with a checks-failed fault. The step is checked against the actions the app lists.

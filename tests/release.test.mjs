@@ -5,30 +5,8 @@ import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { pickTests } from '../scripts/prepush.mjs';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const tests = {
-  'tests/core.test.mjs': "import { open } from '../src/db.mjs';",
-  'tests/wiring.test.mjs': "import { open } from '../src/db.mjs';\nimport x from '../adapters/github.mjs';\njoin(root, 'bin/of.mjs')",
-};
-const read = f => tests[f];
-
-test('prepush runs only the tests that import a changed module', () => {
-  assert.deepEqual(pickTests(['adapters/github.mjs'], Object.keys(tests), read), ['tests/wiring.test.mjs']);
-  assert.deepEqual(pickTests(['src/db.mjs'], Object.keys(tests), read), ['tests/core.test.mjs', 'tests/wiring.test.mjs']);
-  assert.deepEqual(pickTests(['bin/of.mjs'], Object.keys(tests), read), ['tests/wiring.test.mjs']);
-});
-
-test('prepush runs a changed test file itself and skips docs-only changes', () => {
-  assert.deepEqual(pickTests(['tests/core.test.mjs', 'README.md'], Object.keys(tests), read), ['tests/core.test.mjs']);
-  assert.deepEqual(pickTests(['README.md', '.github/workflows/gate.yml'], Object.keys(tests), read), []);
-});
-
-test('prepush leaves a changed module that no test names to CI, never running the whole suite', () => {
-  const all = Object.keys(tests);
-  for (const changed of [['src/steps.mjs'], ['package.json']]) assert.notDeepEqual(pickTests(changed, all, read), all);
-});
 
 test('the npm package ships the engine and leaves out tests and repo scripts', () => {
   const [pack] = JSON.parse(execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }));
@@ -131,4 +109,23 @@ test('a release waits for the gate on the same commit and runs no test suite its
   assert.match(wf, /^\s+if: .*workflow_run\.conclusion == 'success'/m, 'a red or cancelled gate skips the release');
   assert.doesNotMatch(wf, /macos|npm test|scripts\/test\.mjs|\bmac:/, 'the suite runs in the gate only');
   assert.doesNotMatch(wf, /GITHUB_SHA/, 'no step uses the latest main commit in place of the gated one');
+});
+
+test('a pull request merged after the commit being released is in neither its version nor its notes, and in the next release once', async () => {
+  const { mergedPulls, mergedKinds, released } = await import('../scripts/next-version.mjs');
+  // v0.140.0 is commit c1 at 02:45; pull request 1433 merged at 03:02, while the gate ran, so c1 does not hold it.
+  const pulls = [
+    { number: 1433, merged_at: '2026-12-26T03:02:26Z', updated_at: '2026-12-26T03:02:27Z', merge_commit_sha: 'c2', body: 'Kind: feature' },
+    { number: 1432, merged_at: '2026-12-26T02:44:00Z', updated_at: '2026-12-26T02:44:01Z', merge_commit_sha: 'c1', body: 'Kind: fix' },
+    { number: 1431, merged_at: '2026-12-26T02:30:00Z', updated_at: '2026-12-26T02:30:01Z', merge_commit_sha: 'c0', body: 'Kind: fix' }];
+  const gh = a => a[1].includes('/commits/') ? 'c0 2026-12-26T02:20:00Z\n' : JSON.stringify(pulls);
+  const holds = held => sha => held.includes(sha);
+  const first = mergedPulls('o/r', '2026-12-26T02:20:00Z', gh, null, holds(['c0', 'c1']));
+  assert.deepEqual(first.map(p => p.number), [1432, 1431]);
+  assert.deepEqual(mergedKinds('o/r', '2026-12-26T02:20:00Z', gh, null, holds(['c0', 'c1'])), ['fix', 'fix'], 'the later feature does not raise the version');
+  // The next release, from commit c2 and the tag of c1: 1433 counts, and nothing before is counted twice.
+  const second = mergedPulls('o/r', '2026-12-26T02:45:00Z', gh, 'c1', holds(['c0', 'c1', 'c2']));
+  assert.deepEqual(second.map(p => p.number), [1433]);
+  assert.deepEqual([...first, ...second].map(p => p.number).sort(), [1431, 1432, 1433], 'each is in exactly one release');
+  assert.equal(released('o/r', '0.140.0', gh).sha, 'c0');
 });

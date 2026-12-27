@@ -119,6 +119,45 @@ test('held-rows: a reconnect that missed a change, or one from before a restart,
   } finally { first.close(); await new Promise(r => s.srv.close(r)); }
 });
 
+// Does a client that comes back with this change number get a `reset`?
+async function resetAt(base, since) {
+  const ac = new AbortController(), r = await fetch(`${base}/api/stream?since=${since}`, { signal: ac.signal }), reader = r.body.getReader();
+  let text = '';
+  for (const until = Date.now() + 500; Date.now() < until && !text.includes('event: reset');) {
+    const { value } = await Promise.race([reader.read(), new Promise(ok => setTimeout(() => ok({ value: new Uint8Array() }), 100))]);
+    text += new TextDecoder().decode(value);
+  }
+  ac.abort();
+  return text.includes('event: reset');
+}
+
+test('held-rows: after a restart, each client that comes back with the newest number gets a reset', async () => {
+  const s = await serve();
+  try {
+    const latest = Number(s.db.meta('change')); // no change since: only the settings, which carry no number, may be new
+    assert.equal(await resetAt(s.base, latest), true, 'the first one');
+    const other = await window(s.base, s.full);
+    assert.equal(await resetAt(s.base, latest), true, 'one that comes back after another client');
+    other.close();
+  } finally { await new Promise(r => s.srv.close(r)); }
+});
+
+test('held-rows: a client that was away while a clock time moved rows gets a reset, though no number is new', async () => {
+  const s = await serve(), w = await window(s.base, s.full);
+  try {
+    await new Promise(r => setTimeout(r, 100));
+    s.db.setCapacityUntil(s.clock.get() + 60_000);
+    s.db.upsertTicket(T('A-5', { parent: 'G-1', outcome: 'G-1', line: 1 }));
+    await same(w, s.full, 'a capacity wait');
+    const latest = Number(s.db.meta('change'));
+    assert.equal(await resetAt(s.base, latest), false, 'nothing moved since');
+    s.clock.set(s.clock.get() + 61_000);
+    await same(w, s.full, 'the wait ended');
+    assert.equal(Number(s.db.meta('change')), latest);
+    assert.equal(await resetAt(s.base, latest), true);
+  } finally { w.close(); await new Promise(r => s.srv.close(r)); }
+});
+
 test('held-rows: off, a change still sends a board signal and no moved row of another ticket', async () => {
   const s = await serve({ on: false });
   const w = await window(s.base, s.full);
@@ -129,4 +168,26 @@ test('held-rows: off, a change still sends a board signal and no moved row of an
     assert.ok(w.seen.some(e => e.event === 'board'), 'the board signal asks for a full read');
     assert.ok(!w.seen.some(e => e.event === 'ticket' && e.id === 'A-1'), 'the blocked ticket is not sent');
   } finally { w.close(); await new Promise(r => s.srv.close(r)); }
+});
+
+test('a busy database during a stream read does not switch the changes change off; another fault still does', async () => {
+  for (const [message, faults] of [['database is locked', false], ['table is corrupt', true]]) {
+    const db = open(':memory:', { now: () => 1_000_000, log: () => {} });
+    db.upsertTicket(T('Z-1'));
+    const seen = [];
+    const srv = createApi(db, { lanes: LANES, slots: 2, stream: { catchupMs: 50 }, log: () => {}, changes: { on: () => true, fault: e => seen.push(e.message) } }).listen(0, '127.0.0.1');
+    await new Promise(r => srv.once('listening', r));
+    const ac = new AbortController();
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/stream`, { signal: ac.signal });
+    const reader = r.body.getReader();
+    await reader.read();
+    const top = db.topChange;
+    db.topChange = () => { throw new Error(message); };
+    db.upsertTicket(T('Z-2'));
+    await new Promise(r => setTimeout(r, 200));
+    db.topChange = top;
+    ac.abort();
+    srv.close();
+    assert.equal(seen.length > 0, faults, message);
+  }
 });

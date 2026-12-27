@@ -2,7 +2,6 @@
 // schedule carry AUDIT_SHAPE word for word (tests/audit-shape.test.mjs). `proof shape` reads the open tickets under a parent
 // "<name> is audited on a schedule" and flags the exact words of OLD_SHAPE below, so two reads of one board give one count.
 export const AUDIT_SHAPE = 'Audit shape: find faults, rank them, and file the fixes grouped by root cause, with a typed proof on every Done-when line. The owner gets no pick of findings. Ask the owner only about money, client data or secrets, a new name or look, a release, or a step only he can do.';
-export const SHAPE_MARK = 'Audit shape:';
 export const SCHEDULE_PARENT = /\bis audited on a schedule\b/i;
 
 // The words of the old shape (the owner picks the findings). Each is one regular expression; a "no" before it (as in "no owner pick") clears it.

@@ -2,7 +2,8 @@
 // rules, with no agent. `GET /api/filing/check/:outcome` answers it and `scripts/check-filing.mjs <outcome id>` prints that answer.
 // Each fault is data: { ticket, rule, text, line? }. A work stream that is off is no fault: it is a note. Each Done-when line also
 // carries the reason nothing of it runs (`lines`), and a failing outcome says "Not fully filed" with the lines at fault.
-import { doneWhenDetail } from './stage.mjs';
+import { shownOf } from './lanes.mjs';
+import { doneWhenDetail, CLOSED_STAGE } from './stage.mjs';
 import { crossingAdvice, ringOf } from './ring.mjs';
 import { sourceText } from './proof-typed.mjs';
 
@@ -12,12 +13,16 @@ const HEAD = /^\s*parent:/i;
 const repoLabels = t => (t.labels ?? []).map(String).filter(l => l.startsWith('repo:'));
 const linesOf = t => [t.line].flat().flatMap(l => (typeof l === 'string' ? l.split(',') : [l])).map(Number).filter(n => Number.isInteger(n) && n > 0);
 
-// The title rules of a Done-when line: a 2 to 5 word title with its sentence indented under it.
+// The most words in a Done-when line's title. The title is the proof in words, the claim plus its target ("Blocks nothing wrong on 100
+// real pushes"), so it needs room for both. The filing check and a review's plan (src/filing.mjs) read this one limit.
+export const LINE_WORDS = 16;
+
+// The title rules of a Done-when line: a title of 2 to LINE_WORDS words with its sentence indented under it.
 export function lineTitleFaults(lines) {
   const out = [];
   lines.forEach((l, i) => {
     const words = l.text.split(/\s+/).length, line = i + 1;
-    if (words > 5) out.push({ line, text: `line ${line} title is over 5 words: "${l.text}"` });
+    if (words > LINE_WORDS) out.push({ line, text: `line ${line} title is over ${LINE_WORDS} words: "${l.text}"` });
     if (words < 2) out.push({ line, text: `line ${line} title is under 2 words` });
     if (!l.detail) out.push({ line, text: `line ${line} has no description under it` });
   });
@@ -58,8 +63,11 @@ export function watchingText(l, next = null) {
 // The numbers of the Done-when lines no session ticket serves. lines: [{ line, state?, proof? }]; a line already met, or watched, needs
 // no ticket. The router holds an outcome with any (src/router.mjs holdReason): the engine never writes an outcome's first tickets.
 export function unservedLines(lines, tickets) {
-  const served = new Set(sessionTickets(tickets).flatMap(linesOf));
-  return lines.filter(l => l.state !== 'met' && !served.has(l.line) && !watchedLine(l, lines)).map(l => l.line);
+  const open = lines.filter(l => l.state !== 'met' && !watchedLine(l, lines));
+  if (!open.length) return []; // every line is met or watched: no ticket is read
+  const served = new Set();
+  for (const c of tickets) if (c.line != null && c.intent !== 'cancelled' && c.kind !== 'gate' && !isEngineTicket(c)) for (const n of linesOf(c)) served.add(n);
+  return open.filter(l => !served.has(l.line)).map(l => l.line);
 }
 
 // The rules of one ticket under an outcome, read from the ticket alone: it serves one of the outcome's lines, has one repository with a
@@ -95,7 +103,7 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
   const off = new Set();
   const stream = t => {
     const s = streamOf(t);
-    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', stream: s.id, text: `work stream ${s.id} is off: nothing in it starts until it is live again` }); }
+    if (s && s.mode === 'off' && !off.has(s.id)) { off.add(s.id); notes.push({ ticket: t.id, rule: 'stream-off', stream: s.id, text: `work stream ${shownOf(s)} is off: nothing in it starts until it is live again` }); }
     return s;
   };
   const lines = doneWhenDetail(outcome.body);
@@ -117,8 +125,8 @@ export function checkFiling(outcome, tickets, { streamOf = () => null, repos = [
     const ring = ringOf(every.map(x => (x.id === c.id ? { ...x, blockers: (x.blockers ?? []).filter(y => y !== b) } : x)), c.id, b);
     const key = ring && [...ring.outcomes].sort().join(' ');
     if (ring && !rings.has(key)) { rings.add(key); fault(c.id, 'ring', `waits on ${b}, and ${ringWords(ring.outcomes)}: none of them can ever start until one link is taken off`); }
-    const w = byId.get(b), s = w && !['done', 'stopped'].includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
-    if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${s.id}, which is off: the wait ends only when that work stream is live again` }); }
+    const w = byId.get(b), s = w && !CLOSED_STAGE.includes(w.stage) && w.intent !== 'cancelled' ? streamOf(w) : null, o = topOf(b)?.id;
+    if (s?.mode === 'off' && o !== outcome.id && !offWaits.has(o)) { offWaits.add(o); notes.push({ ticket: c.id, rule: 'wait-off', stream: s.id, waitsOn: o, text: `waits on ${o}, in work stream ${shownOf(s)}, which is off: the wait ends only when that work stream is live again` }); }
   }
   const session = sessionTickets(tickets);
   const watched = new Set(rows.filter(r => watchedLine(r, rows)).map(r => r.line));
@@ -162,7 +170,7 @@ function lineReasons(lines, faults, session, home, streamOf, watched) {
       const ss = session.filter(c => (c.intent ?? 'open') === 'open' && linesOf(c).includes(line)).map(c => streamOf(c));
       return ss.length && ss.every(s => s?.mode === 'off') ? ss[0] : null;
     })();
-    return { line, reason: off ? { code: 'stream-off', stream: off.id, text: `work stream ${off.id} is off: it starts nothing` } : null };
+    return { line, reason: off ? { code: 'stream-off', stream: off.id, text: `work stream ${shownOf(off)} is off: it starts nothing` } : null };
   });
 }
 
@@ -224,9 +232,37 @@ export function looseFaults(t) {
 // leaves the goal's lines with no ticket (live, 2026-12-24: a goal waited with two lines no ticket served).
 const OWES_FILING = /\bfil(?:e|es|ed|ing)\b[^.\n]{0,80}\btickets?\b/i;
 // A line that says no ticket is filed, or that has no ruling, yes or approval in it, owes nothing (an alarm-fix ticket says "files no other ticket").
-const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b/i;
+const NOT_OWED = /\b(?:files?|filing|filed)\s+(?:no|nothing|not)\b|\bnever\s+files?\b|\btests?\b/i;
+// A line that names a test is about what the code does, not a promise to file (live, 2026-12-25: two code tickets failed 15 times).
 const AFTER_RULING = /\b(?:ruling|rules?|ruled|yes|approv\w*|answer\w*|decision|decides?|picks?)\b/i;
 export const owesFiling = ticket => doneWhenDetail(ticket?.body).some(l => { const t = `${l.text} ${l.detail ?? ''}`; return OWES_FILING.test(t) && !NOT_OWED.test(t) && AFTER_RULING.test(t); });
+
+// Is filing this ticket's own job? One of its Done-when lines (its text, when it has none) says that this ticket files tickets or an
+// outcome, with or without a ruling first. Only such a build may give a filing plan (src/end-checks.mjs filePlan): every other gap is the
+// review's to file. A line counts in one of four shapes: an order (file one ticket for each gap), the ticket as the one that files, the work
+// named as filed (the fixes are filed as tickets), or a ticket that each thing has (each fault has its own ticket). The noun "file" is none
+// of them, and neither is a line on what the product or a test does (a test files a ticket).
+const CLAUSE = String.raw`(?:^|[.;:,]\s*|\b(?:and|then)\s+)(?:(?:and|then)\s+)*`, WORK = '(?:tickets?|outcomes?)';
+const ONE = '(?:one|two|an?|the|each|every|all|any|its|their|new|separate|fix|follow-up)';
+const FILES_WORK = [
+  new RegExp(String.raw`${CLAUSE}file\s+(?:${WORK}|(?:${ONE}|them|what|findings?|gaps?|faults?|fixes|\d+)\b[^.\n]{0,80}?(?<!\bon (?:the|this|its) )\b${WORK})\b`, 'i'),
+  new RegExp(String.raw`${CLAUSE}(?:open|create|write)\s+(?:${ONE}\s+){0,3}(?:[\w-]+\s+)?${WORK}\s+(?:for|per|under|on the board)\b`, 'i'),
+  new RegExp(String.raw`\b(?:it|(?:this|the) (?:ticket|build|audit|session))\s+(?:files|opens|creates)\s[^.\n]{0,80}?\b${WORK}\b`, 'i'),
+];
+const FILED_WORK = [
+  /\b(?:tickets?|outcomes?|findings?|gaps?|faults?|fix(?:es)?|follow-ups?)\b[^.\n]{0,60}?\b(?:is|are)\s+(?:all\s+|each\s+)?(?:filed|created on the board|on the board)\b/i,
+  /\b(?:tickets?|outcomes?|findings?|gaps?|faults?|fix(?:es)?|follow-ups?)\b[^.\n]{0,60}?(?<!\b(?:is|was|were) )\bfiled(?=\s*(?:$|[.,;]|(?:as|under|per|on the board|for (?:each|every))\b))/i,
+  /\b(?:each|every|all)\b[^.\n]{0,60}?\b(?:has|have|gets?)\s+(?:its|their|an?)\s+own\s+(?:[\w-]+\s+)?tickets?\b/i,
+  /\b(?:a|one) (?:[\w-]+ )?ticket exists for (?:each|every)\b/i,
+];
+const PRODUCT = /^\W*(?:an?|the|each|live:?)\s+(?:[\w-]+\s+)?tests?\b|\bthe engine\b|,\s*with an? test\b/i; // a line on what is built, not on what this ticket files
+const saysFiles = t => !NOT_OWED.test(t) && !PRODUCT.test(t) && [...FILES_WORK, ...FILED_WORK].some(re => re.test(t));
+export const filesTickets = ticket => {
+  if (owesFiling(ticket)) return true;
+  const lines = doneWhenDetail(ticket?.body);
+  if (lines.length) return lines.some(l => [l.text, l.detail].some(t => t && saysFiles(t)));
+  return String(ticket?.body ?? '').split('\n').some(t => { const l = t.replace(/^\s*(?:[-*]|\d+\.)\s+/, ''); return !NOT_OWED.test(l) && FILES_WORK.some(re => re.test(l)); });
+};
 
 // A line whose text says no ticket builds it is left out of the unserved list.
 const NO_TICKET = /\bno tickets? (?:builds?|serves?|is filed)\b/i;
@@ -255,5 +291,17 @@ export function unservedPass(db, opts) {
     if (db.alarms().find(a => a.key === key)?.text !== text) db.alarm({ key, ticket: g.goal, text });
   }
   for (const a of db.alarms()) if (a.key.startsWith('unserved:') && !keys.has(a.key)) db.clearAlarm(a.key);
+  clearFilingOwed(db);
   return now;
+}
+
+// The filing-owed alarm (src/end-checks.mjs filingOwed) is raised once and nothing cleared it: one raised before the owed rule was
+// narrowed stood for good. It clears when its ticket owes no filing by the rule now, or when its goal has no line left unserved.
+export function clearFilingOwed(db) {
+  for (const a of db.alarms()) {
+    if (!a.key.startsWith('filing-owed:')) continue;
+    const t = db.ticket(a.key.slice('filing-owed:'.length));
+    const goal = t?.parent ? db.ticket(t.parent) : null;
+    if (!t || !owesFiling(t) || (goal && !unservedLines(db.lines(goal.id), db.children(goal.id)).length)) db.clearAlarm(a.key);
+  }
 }

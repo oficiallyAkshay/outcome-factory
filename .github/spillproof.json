@@ -1,0 +1,29 @@
+{
+  "pathAllow": [
+    {
+      "glob": ".github/notes/*.mp4",
+      "rules": ["binary-file", "disallowed-file"],
+      "reason": "Release note recordings drawn by the product and shown on the What's new page; they hold no private data."
+    },
+    {
+      "glob": "site/assets/inter/*.woff2",
+      "rules": ["binary-file", "disallowed-file"],
+      "reason": "The Inter web font under its open licence, served by the website."
+    },
+    {
+      "glob": ".claude/**",
+      "rules": ["disallowed-dir", "disallowed-file"],
+      "reason": "Project config for Claude Code: one hook that checks tickets before they are filed and one skill; both are public text."
+    },
+    {
+      "glob": "cell/VERSION",
+      "rules": ["disallowed-file"],
+      "reason": "One number that the cell image build and the receiver read to know which receiver version they hold."
+    },
+    {
+      "glob": "tests/fixtures/claude-stream.jsonl",
+      "rules": ["disallowed-file"],
+      "reason": "Test fixture: a made-up agent stream with fake ids and paths, read by the stream parser tests."
+    }
+  ]
+}

@@ -24,7 +24,7 @@
   "line":{"type":"object","additionalProperties":false,"required":["text","state","evidence"],"properties":{
    "line":{"type":"integer","minimum":1},"key":{"type":"string","minLength":1,"maxLength":200},
    "text":{"$ref":"#/$defs/text"},"detail":{"type":"string","maxLength":4000},
-   "state":{"type":"string","enum":["met","not met","wait","open","dropped","waived"]},
+   "state":{"type":"string","enum":["met","not met","wait","open","dropped","waived","skipped"]},
    "evidence":{"$ref":"#/$defs/text"},
    "repos":{"type":"array","items":{"type":"string","minLength":1,"maxLength":200}},
    "now":{"type":"string","maxLength":4000},

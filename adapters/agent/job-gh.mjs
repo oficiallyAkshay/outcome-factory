@@ -9,11 +9,14 @@ import { SHIM_FILE } from './gh-shim.mjs';
 export const jobToken = apiToken => createHmac('sha256', String(apiToken)).update('limiter').digest('hex');
 
 // `folder`: a folder of the engine's own; `limiter`: { url, token } (token: the job token). Returns the variables to add to a job's env.
-export function ghEnv({ folder, limiter, env = process.env, node = process.execPath }) {
+export function ghEnv({ folder, limiter, spillproof, env = process.env, node = process.execPath }) {
   if (!limiter?.url) return {};
   mkdirSync(folder, { recursive: true });
   const q = s => `'${String(s).replace(/'/g, `'\\''`)}'`;
   writeFileSync(join(folder, 'gh'), `#!/bin/sh\nexec ${q(node)} --no-warnings ${q(SHIM_FILE)} "$@"\n`);
   chmodSync(join(folder, 'gh'), 0o755);
-  return { OF_LIMITER_URL: limiter.url, OF_LIMITER_TOKEN: limiter.token, OF_GH_SHIM_DIR: folder, PATH: [folder, ...String(env.PATH ?? '').split(delimiter).filter(p => p && p !== folder)].join(delimiter) };
+  return { OF_LIMITER_URL: limiter.url, OF_LIMITER_TOKEN: limiter.token, OF_GH_SHIM_DIR: folder, ...spillVars(spillproof), PATH: [folder, ...String(env.PATH ?? '').split(delimiter).filter(p => p && p !== folder)].join(delimiter) };
 }
+
+// The Spillproof setting of the config, as the variables the shim reads. On is the default: only `enabled: false` writes OF_SPILLPROOF=off.
+export const spillVars = c => (c?.enabled === false ? { OF_SPILLPROOF: 'off' } : { ...(c?.command && { OF_SPILLPROOF_CMD: c.command }), ...(c?.privateList && { OF_SPILLPROOF_LIST: c.privateList }) });

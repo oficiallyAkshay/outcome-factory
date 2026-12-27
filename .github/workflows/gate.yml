@@ -21,6 +21,7 @@ jobs:
     outputs:
       legs: ${{ steps.legs.outputs.legs }}
       mac: ${{ steps.legs.outputs.mac }}
+      run: ${{ steps.newest.outputs.run }}
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 2 }
@@ -28,8 +29,28 @@ jobs:
         run: node scripts/gate-legs.mjs >> "$GITHUB_OUTPUT"
         env:
           EVENT: ${{ github.event_name }}
+      # On a push to main the tests (Linux and macOS) run for the newest main commit and for every fourth one. An older run skips them,
+      # and a skipped job counts as passed in the gate job (a stopped one would read as a failed check on main). A skipped run is not
+      # a tested commit: the release and the culprit search read it as not known (scripts/release-scope.mjs, scripts/culprit.mjs).
+      # Every fourth: main moves about every 6 minutes and this step starts 15 minutes or more after the push, so on a busy day no run is
+      # the newest any more, and with that rule alone nothing would be tested or released. A pull request always runs its tests.
+      # It is a step here, not a job: each job in a row waits for a runner again, about 16 minutes on 2026-12-25.
+      - id: newest
+        run: |
+          run() { echo "$2"; echo "run=$1" >> "$GITHUB_OUTPUT"; exit 0; }
+          if [ "$EVENT" != push ]; then run true "a pull request: the tests run"; fi
+          head=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha) || run true "main unreadable: the tests run"
+          if [ "$head" = "$GITHUB_SHA" ]; then run true "the newest main commit: the tests run"; fi
+          count=$(gh api -i "repos/$GITHUB_REPOSITORY/commits?sha=$GITHUB_SHA&per_page=1" | sed -nE 's/.*[?&]page=([0-9]+)>; rel="last".*/\1/p')
+          if [ -z "$count" ]; then run true "the commit count is unreadable: the tests run"; fi
+          if [ $((count % 4)) = 0 ]; then run true "main commit $count, a fourth one: the tests run"; fi
+          run false "a newer main commit exists: the tests are skipped"
+        env:
+          EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }}
   test:
-    needs: scope
+    needs: [scope]
+    if: needs.scope.outputs.run == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -46,11 +67,16 @@ jobs:
       # matrix.files: the changed test files of a pull request's one macOS leg (scripts/gate-legs.mjs), names matched by a fixed pattern.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
         env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
-  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner. The legs
-  # are the same as before; this job only waits. It is skipped when a Linux leg failed or the pull request gets no macOS leg.
+  # A pull request's macOS legs start only after every Linux leg passed: one that fails on Linux takes no macOS runner.
   test-mac:
     needs: [scope, test]
     if: needs.test.result == 'success' && needs.scope.outputs.mac != '[]'
+    # On main one commit's macOS tests run (or waits for a runner) and only the newest commit waits behind it: GitHub ends the one
+    # that waited before as cancelled, and the gate job below reads that as replaced. On 2026-12-25 ten main runs waited for a macOS
+    # runner at once and releases were 1 h 40 min behind. A pull request's legs each have their own group, so they wait for nobody.
+    concurrency:
+      group: test-mac-${{ github.event_name == 'push' && format('main-{0}', matrix.shard) || format('{0}-{1}', github.run_id, matrix.shard) }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       matrix:
@@ -61,8 +87,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with: { node-version: '${{ matrix.node }}' }
+      # OF_SHARED_PROCS: the shared test files run in 3 processes at once on the runner's 3 cores. The files mostly wait (a timer, a poll, a
+      # child), and one process left two cores idle: main's whole macOS run took 17 minutes in one.
       - run: node scripts/test.mjs --shard=${{ matrix.shard }} $TEST_FILES
-        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}' }
+        env: { OF_TEST_AGAIN: 1, TEST_FILES: '${{ matrix.files }}', OF_SHARED_PROCS: 3 }
   pack:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -76,7 +104,7 @@ jobs:
       - run: npm pack --dry-run
       # Spillproof, the leak guard of every public repository: one step in this required job, never a job of its own. It screens
       # only the commits a pull request or push adds, by its general rules, and takes no private list, hash or secret.
-      - uses: oficiallyAkshay/spillproof@f111f517e6447d79d2fe1494180a2c7cb52fae0e # v0.2.0
+      - uses: oficiallyAkshay/spillproof@0d75456e6d075f2447c77567db00dee024f2349d # v0.3.1
   # Each pull request says its kind, "Kind: feature" or "Kind: fix" (scripts/pr-kind.mjs); the release sets the version from it.
   # The check is the base's: a pull request cannot weaken the rule it is judged by (and the one that adds it is not judged).
   kind:
@@ -86,12 +114,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { ref: '${{ github.event.pull_request.base.sha }}' }
+      # The pull request's own files, read only for the list of app actions and controls it may add.
+      - uses: actions/checkout@v4
+        with: { path: head, persist-credentials: false }
       # The latest notes feed, so a title it already holds is refused; no release or no feed yet checks against none.
       - run: curl -fsSL -o "$RUNNER_TEMP/notes.json" "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/notes.json" || echo "no notes feed yet"
       - run: if [ -f scripts/pr-kind.mjs ]; then node scripts/pr-kind.mjs; else echo "the base has no kind check yet"; fi
         env:
           PR_BODY: ${{ github.event.pull_request.body }}
           NOTES_FEED: ${{ runner.temp }}/notes.json
+          HEAD_DIR: head
   # A feature's note, drawn on the What's new page at 1440, 1000 and 700 px in headless Chrome and held to the release note
   # guide's checks (scripts/note-check.mjs, docs/design/illustrations.md). The check is the base's, as above; the pull
   # request's own files are read only for its picture.
@@ -116,7 +148,18 @@ jobs:
     needs: [scope, test, test-mac, pack, kind, note]
     runs-on: ubuntu-latest
     timeout-minutes: 2
+    permissions: { contents: read, actions: read } # actions: the jobs of this run, read by the next step
     steps:
+      # A macOS test on main that a newer commit replaced never got a runner. One that got a runner and was stopped (its time ran out, or by
+      # hand) is a failed gate, and so is an answer that cannot be read. A replaced commit is not a tested one (scripts/release-scope.mjs).
+      - id: replaced
+        if: github.event_name == 'push' && needs.test-mac.result == 'cancelled'
+        run: |
+          left=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" --jq '[.jobs[] | select(.name | startswith("test-mac"))] | [.[] | select(.conclusion == "cancelled")] as $c | if length > 0 and ($c | length) > 0 and all($c[]; (.runner_id // 0) == 0) then "never started" else "started" end') || left=unread
+          echo "the macOS test: $left"
+          if [ "$left" = "never started" ]; then echo "mac=skipped" >> "$GITHUB_OUTPUT"; fi
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: |
-          if [ "${{ needs.scope.result }}" = success ] && [ "${{ needs.test.result }}" = success ] && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
+          if [ "${{ needs.scope.result }}" = success ] && { [ "${{ needs.test.result }}" = success ] || [ "${{ needs.test.result }}" = skipped ]; } && { [ "${{ needs.test-mac.result }}" = success ] || [ "${{ needs.test-mac.result }}" = skipped ] || [ "${{ steps.replaced.outputs.mac }}" = skipped ]; } && [ "${{ needs.pack.result }}" = success ] && { [ "${{ github.event_name }}" != pull_request ] || { [ "${{ needs.kind.result }}" = success ] && [ "${{ needs.note.result }}" = success ]; }; }; then exit 0; fi
           echo "gate failed: scope=${{ needs.scope.result }} test=${{ needs.test.result }} test-mac=${{ needs.test-mac.result }} pack=${{ needs.pack.result }} kind=${{ needs.kind.result }} note=${{ needs.note.result }}"; exit 1

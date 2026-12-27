@@ -10,6 +10,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
+import { branchFor } from '../adapters/agent/worktree.mjs';
 import { createApi } from '../src/api.mjs';
 import { claim, release } from '../src/claim.mjs';
 import { holdReason } from '../src/router.mjs';
@@ -106,7 +107,7 @@ test('a start on a database with an open engine-only ticket files it in the trac
   const first = await fileOffTracker(db, tracker, { prefix: 'of/' });
   assert.deepEqual(first, [{ from: 'G-1', to: 'OSS-1' }, { from: 'DL-a1', to: 'OSS-2' }]);
   assert.equal(tracker.made[1].parent, 'OSS-1', 'the child goes under the parent\'s new ticket');
-  assert.match(tracker.made[1].body, /Branch: of\/DL-a1/);
+  assert.ok(tracker.made[1].body.includes(`Branch: ${branchFor('DL-a1')}.`));
   assert.match(tracker.made[1].body, /Open question: Which route first\?/);
   assert.deepEqual([db.ticket('OSS-2').parent, db.ticket('OSS-2').line, db.ticket('OSS-2').source], ['OSS-1', 1, 'linear']);
   assert.equal(db.ticket('DL-a1').intent, 'cancelled');
@@ -172,4 +173,18 @@ test('with only the local board, every door works as before', async () => {
   assert.deepEqual(db.pendingEvents().map(e => e.type), ['ticket.upsert', 'goal', 'goal']);
   assert.deepEqual(await fileOffTracker(db, { name: 'local', create: async () => { throw new Error('never'); } }), []);
   db.close();
+});
+
+test('a goal filed through POST /api/goals picks the team with most open outcomes of its work stream', async () => {
+  const db = open(), tracker = fakeLinear();
+  db.setTracker('linear');
+  const mk = (id, team, intent) => db.upsertTicket({ id, source: 'linear', team, title: `Parent: ${id}`, body: '## Done when\n\n- Done\n      It is done.\n', job: 'review', intent, labels: ['stream:web'], repo: 'r' });
+  mk('AAA-1', 'AAA', 'closed'); mk('AAA-2', 'AAA', 'closed'); mk('BBB-1', 'BBB', 'open');
+  const srv = createApi(db, { token: 's', tracker, lanes: [{ id: 'web', slots: 1 }, { id: 'main', catchAll: true, slots: 1 }] }).listen(0);
+  await new Promise(r => srv.once('listening', r));
+  try {
+    const r = await fetch(`http://127.0.0.1:${srv.address().port}/api/goals`, { method: 'POST', headers: { authorization: 'Bearer s' }, body: JSON.stringify({ text: 'Ship the dark mode', stream: 'web' }) });
+    assert.equal(r.status, 201, await r.clone().text());
+    assert.equal(tracker.made.at(-1).teamFrom, 'BBB');
+  } finally { srv.close(); }
 });

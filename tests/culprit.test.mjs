@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { parseFailed, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen } from '../scripts/culprit.mjs';
+import { parseFailed, splitRerun, runCheck, shardHolding, pickRange, findCulprit, investigate, annotation, rangeEntries, label, newerGreen, testedPasses } from '../scripts/culprit.mjs';
 
 const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
 
@@ -184,4 +184,77 @@ test('a failed commit whose red is repaired still gets an answer from the culpri
   assert.match(workflow, /needs\.plan\.result == 'success'[^\n]*needs\.plan\.outputs\.again == '\[\]'/, 'the culprit job runs after a stale plan');
   assert.match(workflow, /REPAIRED_BY: \$\{\{ needs\.plan\.outputs\.green \}\}/);
   assert.match(readFileSync(fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'utf8'), /out\('green', green\)/);
+});
+
+test('a passed run that skipped its tests is not a pass: the range reaches back to the last tested commit and still names the culprit', async () => {
+  // main, newest first: F failed; S2 and S1 passed the gate with their tests skipped; B broke it; P was tested and green.
+  const commits = ['F', 'S2', 'S1', 'B', 'P'], passed = ['S2', 'S1', 'P'];
+  const asked = [];
+  const tested = async (sha) => { asked.push(sha); return sha === 'P'; };
+  const order = pickRange(commits, await testedPasses(commits.slice(1), passed, tested));
+  assert.deepEqual(order, ['B', 'S1', 'S2']);
+  assert.deepEqual(asked, ['S2', 'S1', 'P'], 'a commit that is not a pass is never asked');
+  const at = async (sha) => ['B', 'S1', 'S2', 'F'].includes(sha);
+  const a = await investigate({ failed: 'F', checks: [check], order, again: async () => true, at });
+  assert.equal(a.culprit, 'B', 'the bad commit among the skipped ones');
+});
+
+test('a skipped run is never a newer green, and an unreadable answer is not a pass', async () => {
+  const main = ['E', 'D', 'C', 'B'];
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => false)), null);
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => { throw new Error('x'); })), null);
+  assert.equal(newerGreen(main, 'C', await testedPasses(main.slice(0, 3), ['D'], async () => true)), 'D');
+});
+
+test('a failed test-mac job of every name the gate emits becomes a check', async () => {
+  const jobs = [
+    { id: 1, name: 'test-mac (macos-latest, 22, 1/1, 25)', conclusion: 'failure' },
+    { id: 2, name: 'test-mac (macos-latest, 24, 1/1, tests/a.test.mjs tests/b.test.mjs, 5)', conclusion: 'timed_out' },
+    { id: 3, name: 'test-mac (macos-latest, 24, 3/5)', conclusion: 'failure' },
+  ];
+  const r = await parseFailed(jobs, async () => '');
+  assert.deepEqual(r.unrunnable, []);
+  assert.deepEqual(r.checks.map((c) => [c.os, c.node, c.shard]), [['macos-latest', 22, '1/1'], ['macos-latest', 24, '1/1'], ['macos-latest', 24, '3/5']]);
+  assert.ok(r.checks.every((c) => c.job === 'test'));
+});
+
+test('a failed leg that passed on a later attempt splits off as rerun, one that did not stays open', () => {
+  const first = [{ id: 1, name: 'test (ubuntu-latest, 22, 4/5)', conclusion: 'failure' }, { id: 2, name: 'test (ubuntu-latest, 22, 1/5)', conclusion: 'failure' }, { id: 3, name: 'pack', conclusion: 'success' }];
+  const second = [{ id: 4, name: 'test (ubuntu-latest, 22, 4/5)', conclusion: 'success' }, { id: 5, name: 'test (ubuntu-latest, 22, 1/5)', conclusion: 'cancelled' }];
+  const r = splitRerun(first, [second]);
+  assert.deepEqual(r.rerun.map((j) => j.id), [1]);
+  assert.deepEqual(r.open.map((j) => j.id), [2, 3]);
+});
+
+test('plan reads the attempt the event names and answers "did not repeat" when a later attempt passed the leg', async () => {
+  const { mkdtempSync, writeFileSync, chmodSync, readFileSync: read } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const dir = mkdtempSync(`${tmpdir()}/culprit-plan-`);
+  const reply = (re, body) => `if echo "$*" | grep -Eq '${re}'; then printf '%s' '${JSON.stringify(body)}'; exit 0; fi\n`;
+  const leg = 'test (ubuntu-latest, 22, 4/5)';
+  writeFileSync(`${dir}/gh`, '#!/bin/sh\n'
+    + reply('attempts/1/jobs', [{ id: 1, name: leg, conclusion: 'failure' }, { id: 2, name: 'gate', conclusion: 'failure' }])
+    + reply('attempts/2/jobs', [{ id: 3, name: leg, conclusion: 'success' }])
+    + reply('actions/runs/9 ', 2) + reply('actions/runs/9$', 2)
+    + reply('actions/jobs/1/logs', '')
+    + reply('gate.yml/runs', [])
+    + reply('commits\\?sha=main', ['F', 'E'])
+    + 'exit 1\n');
+  chmodSync(`${dir}/gh`, 0o755);
+  const outFile = `${dir}/out`;
+  writeFileSync(outFile, '');
+  const r = spawnSync('node', [fileURLToPath(new URL('../scripts/culprit.mjs', import.meta.url)), 'plan'], {
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_REPOSITORY: 'o/r', FAILED_SHA: 'F', RUN_ID: '9', RUN_ATTEMPT: '1', GITHUB_OUTPUT: outFile }, encoding: 'utf8',
+  });
+  assert.equal(r.status, 0, r.stderr);
+  const lines = read(outFile, 'utf8');
+  assert.match(lines, /^again=\[\]$/m);
+  assert.match(lines, /^checks=\[\{"job":"test"/m, 'the answer still names the leg');
+});
+
+test('the workflow hands the event attempt to plan and the plan result to the answer', () => {
+  const workflow = readFileSync(fileURLToPath(new URL('../.github/workflows/culprit.yml', import.meta.url)), 'utf8');
+  assert.match(workflow, /RUN_ATTEMPT: \$\{\{ github\.event\.workflow_run\.run_attempt \}\}/);
+  assert.match(workflow, /UNRUNNABLE: \$\{\{ needs\.plan\.outputs\.unrunnable \}\}/);
 });

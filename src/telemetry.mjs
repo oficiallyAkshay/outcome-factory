@@ -22,9 +22,12 @@ const notListed = at => { throw new Error(`${at} is not on the telemetry allowli
 // A file of our own code, relative to the source folder (src/engine.mjs): never absolute, never up a folder, never a space.
 const SOURCE = /^(?:src|bin|adapters)(?:\/[a-z0-9][a-z0-9_-]*)+\.m?js$/;
 const SYMBOL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
+// A file of the Mac app or its pages (mac/Board.swift, web/views/status.js): the app's own type, since `source` refuses these folders.
+const APP_SOURCE = /^(?:mac|web)(?:\/[A-Za-z0-9][\w-]*)*\/[A-Za-z0-9][\w-]*\.(?:swift|m?js|html|css)$/;
 
 function check(f, v, at) {
   if (f.type === 'source') { if (typeof v !== 'string' || !SOURCE.test(v)) refuse(at, 'is not a file of our own code'); return v; }
+  if (f.type === 'app_source') { if (typeof v !== 'string' || !APP_SOURCE.test(v)) refuse(at, 'is not a file of the app\'s own code'); return v; }
   if (typeof v === 'string' && personal(v)) refuse(at, 'holds a path, an email or a title');
   switch (f.type) {
     case 'symbol': if (typeof v !== 'string' || v.length > 80 || !SYMBOL.test(v)) refuse(at, 'is not a function name'); return v;
@@ -46,6 +49,19 @@ function check(f, v, at) {
     }
     default: return refuse(at, `has an unknown type ${f.type}`);
   }
+}
+
+/** Whether a received property set holds a key the event does not list or a value its type refuses (keys in `skip`, PostHog's own, pass). */
+export function refusedProps(name, props, skip = []) {
+  const ev = ALLOWLIST.events[name];
+  if (!ev) return true;
+  for (const [k, v] of Object.entries(props ?? {})) {
+    if (skip.includes(k) || v === null) continue;
+    const f = ev.fields[k] ?? ALLOWLIST.common[k];
+    if (!f) return true;
+    try { check(f, v, k); } catch { return true; }
+  }
+  return false;
 }
 
 const testBuild = () => Boolean(process.env.NODE_TEST_CONTEXT) || process.env.OF_TELEMETRY_TEST === '1';

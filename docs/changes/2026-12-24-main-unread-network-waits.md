@@ -1,0 +1,1 @@
+A push that cannot read the remote main because the network is down now waits and tries again. Before, the step failed with a fault and stopped the ticket. Any other failure to read the remote main still refuses the push.

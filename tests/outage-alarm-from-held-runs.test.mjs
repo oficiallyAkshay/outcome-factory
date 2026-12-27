@@ -29,6 +29,20 @@ test('the outage alarm stands while any waiting step has waited out twelve fault
   assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
 });
 
+test('runs held by a failing GitHub token pool command raise no outage alarm: the pool has its own', async () => {
+  const db = open(':memory:');
+  const hold = (id, faults) => {
+    db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults, kind: 'transient', error: 'the GitHub token pool command `lend github-reads` failed (exit 3)', until: { kind: 'time', at: db.now() + 3.6e6 } });
+    db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
+  };
+  hold('A-1', 12); hold('B-1', 20);
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
+  await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
+});
+
 test('a run held on a lost Claude login raises a plain alarm at once, and it ends when the run leaves the hold', async () => {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A-1', source: 'test', title: 't', job: 'build', intent: 'open' });
@@ -61,4 +75,36 @@ test('a typed lost login or an empty credit balance raises its own alarm at once
   db.raw.prepare(`UPDATE steps SET state='done'`).run();
   await ctl.tick();
   assert.deepEqual(db.alarms().filter(a => a.key.startsWith('engine:claude')), []);
+});
+
+test('the outage alarm is raised once while the same fault holds, though its count and retry time change', async () => {
+  const db = open(':memory:');
+  const hold = (id, error) => {
+    db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 12, kind: 'transient', error, until: { kind: 'time', at: db.now() + 3.6e6 } });
+    db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
+  };
+  hold('A-1', 'pull requests go out one at a time: the next try is at 01:37 UTC.');
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
+  await ctl.tick();
+  hold('B-1', 'pull requests go out one at a time: the next try is at 01:38 UTC.');
+  db.raw.prepare(`UPDATE steps SET output=json_set(output,'$.error','pull requests go out one at a time: the next try is at 01:39 UTC.') WHERE run='A-1#1'`).run();
+  await ctl.tick();
+  assert.equal(db.alarmed('engine:outage').count, 1);
+});
+
+test('runs waiting for a turn to open a pull request raise no outage alarm: a turn is no fault', async () => {
+  const db = open(':memory:');
+  const hold = (id, error) => {
+    db.upsertTicket({ id, source: 'test', title: 't', job: 'build', intent: 'open' });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build' });
+    db.setStep(`${id}#1`, 'build/push', 'waiting', { retryAt: db.now() + 3.6e6, tries: 0, faults: 14, kind: 'transient', error, until: { kind: 'time', at: db.now() + 3.6e6 } });
+    db.raw.prepare(`UPDATE runs SET state='waiting' WHERE id=?`).run(`${id}#1`);
+  };
+  hold('A-1', 'New pull requests go out one at a time, so GitHub does not refuse them: the next try is at 03:09 UTC.');
+  hold('B-1', 'GitHub takes no new pull requests for now: the next try is at 03:10 UTC.');
+  const ctl = createController(db, { lanes: [{ id: 'm', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [{ id: 'push', kind: 'code', run: 'push' }] } }, code: { push: () => 'x' } });
+  await ctl.tick();
+  assert.equal(db.alarms().filter(a => a.key === 'engine:outage').length, 0);
 });

@@ -1,0 +1,1 @@
+A build whose gate failed but whose result names its open work in leftOut no longer stops the step; the undone check files or waits for each part, as it does for a gate that gave an empty findings list.

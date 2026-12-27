@@ -2,7 +2,7 @@
 // Starting the session that checks them is not done here; a check that ends calls checkEnded.
 //   - Only unlocked proofs of open outcomes count. Open build tickets under a line lock its proof only when its reads cost an agent: a
 //     judged-text proof on a clock faster than a day (the engine's one lock rule, src/proof-look.mjs lockOn). Every other proof is read
-//     on its clock through open tickets, and the clock keeps the time it was first watched (owner, 2026-12-24).
+//     on its clock through open tickets, and the clock keeps the time it was first watched.
 //   - Clock: due when its clock time comes, counted from the unlock ("every 2 hours" is due 2, 4, 6 hours after the unlock).
 //   - Event: due when its typed event (src/proof-typed.mjs EVENTS) arrives after the proof's last check. The events are what the
 //     engine already stores: the tracker's pull (ticket done), GitHub (pull request merged, CI finished, release published), its own
@@ -20,13 +20,15 @@
 //   - A check whose run ended with no count (it crashed or was stopped) read nothing: its proofs are due again at once, RETRIES times
 //     in a row, then at their own trigger (checkFailed).
 //   - One pending check for each outcome: a proof that falls due while its outcome's check is pending adds nothing.
+import { ENDED_RUN } from './stage.mjs';
 import { EVENTS, DAYS } from './proof-typed.mjs';
 import { dayGate } from './proof-print.mjs';
-import { backoffAt } from './proof-unread.mjs';
+import { backoffAt, backoffWhy, ownReads, triggerEditAt } from './proof-unread.mjs';
 import { lockOn, recheckDue, rechecked, recheckOn, dropStaleMethod } from './proof-look.mjs';
 
 export const PROOF_MET = 'proof.met', REPORT_LANDED = 'report.landed';
-const DAY = 86_400_000, PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
+import { DAY } from './time.mjs';
+const PENDING = 'proofsched:pending:', UNLOCK = 'proofsched:unlock:', LAST = 'proofsched:last:';
 // The last check at the proof's own clock time: the extra readings between (MAX_GAP) never move that clock.
 const FULL = 'proofsched:full:';
 const BORN = 'proofsched:born:', HELD = 'proofsched:held:', SHUT = 'proofsched:shut:', TRIES = 'proofsched:tries:', REPOS = 'ghpoll:repos';
@@ -35,13 +37,13 @@ export const SKEW = 60_000; // GitHub gives whole seconds, by its own clock
 export const FIRST_AFTER = 30 * 60_000;
 // A clock proof slower than an hour is also read once this long after it unlocked, so a new line never waits hours for a number.
 export const FIRST_CLOCK = 5 * 60_000;
-// No clock proof waits longer than this between check-ins, whatever interval it names (owner, 2026-12-22).
+// No clock proof waits longer than this between check-ins, whatever interval it names.
 export const MAX_GAP = 6 * 3_600_000;
 // The names a proof may call a workflow run by.
 export const workflowNames = r => { const file = r.path?.split('/').at(-1).replace(/\.ya?ml$/, ''); return [r.name, file, file && `${file}.yml`].filter(Boolean); };
 export const GITHUB_EVENTS = ['pr-merged', 'ci-finished', 'release-published'];
 const lid = (outcome, l) => `${outcome}:${l.key ?? `#${l.line}`}`;
-const ENDED = new Set(['done', 'failed', 'cancelled', 'superseded']);
+const ENDED = new Set(ENDED_RUN);
 
 // A stored event as a typed event name, or null. A ticket read from the tracker as closed is a ticket done.
 export function typedEvent(ev) {
@@ -91,7 +93,7 @@ export const clockDue = (s, unlock, last = null, full = last) => {
 };
 
 // When a Clock line is read next: its clock time (clockDue), and no sooner than the doubled wait of an unread run (src/proof-unread.mjs).
-const clockNext = (db, outcome, l, clock, unlock, last, full) => Math.max(clockDue(clock, unlock, last, full), backoffAt(db.checkIns(outcome, l.line), clock.every * MS[clock.unit]) ?? -Infinity);
+const clockNext = (db, outcome, l, clock, unlock, last, full) => triggerEditAt(l) > (last ?? -Infinity) ? triggerEditAt(l) : Math.max(clockDue(clock, unlock, last, full), backoffAt(ownReads(l, db.checkIns(outcome, l.line)), clock.every * MS[clock.unit]) ?? -Infinity);
 
 // A line is met when it closed, or its proof is met and no build ticket under it is open. A met proof with a ticket open waits at the
 // close gate (src/proof-watch.mjs closeMet): it is still read, so a miss sets its count to 0, and it fires no proof-met event. When
@@ -100,7 +102,7 @@ const met = l => l.state === 'met' || (l.mark?.state === 'met' && !l.mark.lock);
 const open = (db, id) => { const t = db.ticket(id); return t?.intent === 'open' && t.stage !== 'done'; };
 const num = v => (v == null ? null : Number(v));
 
-// The time a line's clock began, kept in the store. Open build tickets never move it (owner, 2026-12-24): the clock runs on.
+// The time a line's clock began, kept in the store. Open build tickets never move it: the clock runs on.
 function unlockOf(db, outcome, l, now) {
   const key = UNLOCK + lid(outcome, l);
   if (db.kv(key) === null) db.kv(key, String(now));
@@ -132,12 +134,14 @@ function sameRepo(names, want, slug) {
 // When the engine first watched line `l`'s proof. A lock never moves it: an event that came while the proof was locked still counts.
 export const countingFrom = (db, outcome, l) => num(db.kv(BORN + lid(outcome, l)) ?? l.mark?.since);
 
+// What fromRepo reads of a line, read once at the first event that asks: a line is held against every event since its last check.
+const repoFacts = (db, outcome, l) => { let f; return () => (f ??= { born: countingFrom(db, outcome, l), names: repoNames(db), repos: proofRepos(db, outcome, l) }); };
+
 // Whether GitHub event `ev` is the one line `l`'s proof waits for. A release has no ticket, so it is matched by repository; a
 // pull request proof by its repository and number; a CI check proof by repository, workflow and branch; else by the outcome's tickets.
-function fromRepo(db, outcome, ids, l, ev) {
-  const p = ev.payload ?? {}, source = l.proof?.source ?? {};
-  const repo = () => { const names = repoNames(db); return proofRepos(db, outcome, l).some(r => sameRepo(names, r, p.repo)); };
-  const born = countingFrom(db, outcome, l);
+function fromRepo(facts, ids, l, ev) {
+  const p = ev.payload ?? {}, source = l.proof?.source ?? {}, { born, names, repos } = facts();
+  const repo = () => repos.some(r => sameRepo(names, r, p.repo));
   if (p.at != null && born != null && p.at < born - SKEW) return false; // it happened before the proof was first watched
   if (ev.type === 'release.published') return repo();
   if (source.type === 'pull-request' && ev.type === 'pr.merged') return repo() && String(p.number) === String(source.number).replace(/^#/, '');
@@ -150,10 +154,13 @@ function fromRepo(db, outcome, ids, l, ev) {
 // Whether an event that wakes line `l`'s trigger `t` arrived after `since`: in the store for the outcome or a ticket under it (a
 // GitHub event, by fromRepo), or a run of one of them that ended.
 function heard(db, outcome, ids, t, since, l) {
-  if (t.event === 'run-ended') return ids.some(id => db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)); // a proof check's own run never wakes one
-  const github = GITHUB_EVENTS.includes(t.event);
+  if (t.event === 'run-ended') { // a proof check's own run never wakes one
+    const last = db.lastEnds?.();
+    return ids.some(id => (last ? last.get(id) > since : db.runsOf(id).some(r => r.job !== 'proof-check' && ENDED.has(r.state) && r.ended > since)));
+  }
+  const github = GITHUB_EVENTS.includes(t.event), facts = repoFacts(db, outcome, l);
   return db.eventsOf(github ? null : ids, since).some(ev => typedEvent(ev) === t.event
-    && (!github || fromRepo(db, outcome, ids, l, ev))
+    && (!github || fromRepo(facts, ids, l, ev))
     && (t.event !== 'proof-met' || (ev.ticket === outcome && [ev.payload?.key, String(ev.payload?.line)].includes(t.line))));
 }
 
@@ -179,7 +186,7 @@ export function spent(db, outcome, l) {
 }
 
 // A line whose last ticket was done after its last check, with no ticket holding it: it is read at once, so the one good reading the
-// close gate wants never waits for the proof's own clock (owner, 2026-12-24). That reading counts but files nothing (an extra one).
+// close gate wants never waits for the proof's own clock. That reading counts but files nothing (an extra one).
 const afterMerge = (l, last, lock) => last != null && l.mark?.merged != null && l.mark.merged > last && !lock.holding;
 
 const firstDue = (t, unlock, last, now) => !!t.event && t.event !== 'proof-met' && last == null && unlock + FIRST_AFTER <= now;
@@ -221,7 +228,8 @@ export function nextCheckOf(db, outcome, l, { lock = lockOn(db, outcome, l), now
   if (t.clock) { let at = clockNext(db, outcome, l, t.clock, unlock, last, num(db.kv(FULL + lid(outcome, l))) ?? last);
     // A judged proof read once with no fingerprint is skipped until a day after that read: no run starts sooner (src/proof-print.mjs decideRead).
     if (l.proof?.source?.type === 'judged-text') at = Math.max(at, dayGate(db, outcome, l) ?? -Infinity);
-    return { kind: at <= now ? 'due' : 'clock', at }; }
+    const why = backoffWhy(ownReads(l, db.checkIns(outcome, l.line)), t.clock.every * MS[t.clock.unit]);
+    return { kind: at <= now ? 'due' : 'clock', at, ...(why && at > now ? { backoff: why } : {}) }; }
   if (heard(db, outcome, [outcome, ...db.children(outcome).map(c => c.id)], t, last ?? -Infinity, l) || db.kv(HELD + lid(outcome, l)) !== null || (last != null && last < unlock) || firstDue(t, unlock, last, now)) return { kind: 'due', at: now, ...ev };
   if (last != null && spent(db, outcome, l)) { const at = last + DAY; return { kind: at <= now ? 'due' : 'daily', at, ...ev }; }
   return { kind: 'event', at: null, ...ev };
@@ -250,25 +258,38 @@ export function listReads(db, tickets, lines) {
     kvPrefixed: prefix => byPrefix.get(prefix) ?? byPrefix.set(prefix, new Map([...kvAll()].filter(([k]) => k.startsWith(prefix)))).get(prefix),
     checkIns: (outcome, line, opts) => { const l = lines.get(outcome)?.find(x => x.line === line); return l ? (checkIns ??= db.allCheckIns())(outcome, l, opts) : []; },
     eventsOf: (ids, since = -Infinity) => {
+      if (db.shared) return db.shared.eventsOf(ids, since); // the store keeps the events by ticket
       if (!ids) return (released ??= db.eventsOf(null, floor())).filter(e => e.at > since);
       const want = new Set(ids);
       return (events ??= db.eventsOf(proofIds(), floor())).filter(e => e.at > since && want.has(e.ticket));
     },
+    // The store keeps the last end of each ticket's runs until a run changes, so a list built after a note reads no run (heard).
+    ...(db.lastEnds && { lastEnds: () => db.lastEnds() }),
     // Grouped by ticket once: a proof line asks for each ticket under it, and each ask went through every ended run.
     runsOf: id => (runs ??= Map.groupBy(db.endedRunMarks(Number.isFinite(floor()) ? floor() : -1), r => r.ticket)).get(id) ?? [],
   };
 }
 
+// The proof-met events this process has written, for each store: events are never deleted (src/db.mjs events_never_deleted), so one
+// that is committed stands, and the pass does not write it again on every tick.
+const writtenMet = new WeakMap();
+const writtenFor = db => writtenMet.get(db) ?? writtenMet.set(db, new Set()).get(db);
+// The full check (src/pass-gate.mjs) writes them all again, so nothing rests on the memory of the process for long.
+export const forgetMet = db => writtenMet.delete(db);
 // One pass, on each tick: a proof-met event for each met line, then each open outcome's due proofs. An outcome with due proofs and no
 // pending check gets one. Returns the checks this pass added, [{ outcome, at, lines }].
 export function scheduleProofs(db, now = db.now(), { paused = () => false } = {}) {
-  const added = [];
-  for (const [outcome, lines] of db.proofLines()) {
+  const added = [], proofs = db.proofLines(), written = writtenFor(db);
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
-    for (const l of lines) if (met(l) && l.proof)
-      db.addEvent({ key: `engine:${PROOF_MET}:${lid(outcome, l)}`, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+    for (const l of lines) if (met(l) && l.proof) {
+      const key = `engine:${PROOF_MET}:${lid(outcome, l)}`;
+      if (written.has(key)) continue;
+      db.addEvent({ key, source: 'engine', type: PROOF_MET, ticket: outcome, payload: { line: l.line, ...(l.key ? { key: l.key } : {}) } }, { handled: true });
+      if (db.inTx?.() === false) written.add(key);
+    }
   }
-  for (const [outcome, lines] of db.proofLines()) {
+  for (const [outcome, lines] of proofs) {
     if (!open(db, outcome)) continue;
     const kids = db.children(outcome), ids = [outcome, ...kids.map(c => c.id)], due = [];
     for (const l of lines) {

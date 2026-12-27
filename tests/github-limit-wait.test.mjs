@@ -9,7 +9,6 @@ import { execFileSync } from 'node:child_process';
 import { open } from '../src/db.mjs';
 import { hold, release, settle } from '../src/limiter.mjs';
 import { githubWait } from '../src/limit-wait.mjs';
-import { rankOf } from '../src/pr-limit.mjs';
 import { replay } from '../scripts/replay-github-limit.mjs';
 
 const MIN = 60_000;
@@ -48,17 +47,6 @@ test('the unused turns of a quiet stretch carry over a little, within the caps, 
   assert.ok(times.every((t, i) => !i || t - times[i - 1] >= 10_000));
 });
 
-test('a rank is the ask of the run: a ticket under an urgent outcome is urgent, one that made many issues is bulk', () => {
-  const f = mk(), db = f.db;
-  db.upsertTicket({ id: 'O', title: 'o', body: '', blockers: [], job: 'build', priority: 1, source: 'local' }, { by: 'engine' });
-  db.upsertTicket({ id: 'T', title: 't', body: '', blockers: [], job: 'build', parent: 'O', source: 'local' }, { by: 'engine' });
-  db.upsertTicket({ id: 'B', title: 'b', body: '', blockers: [], job: 'build', source: 'local' }, { by: 'engine' });
-  assert.equal(rankOf(db, db.ticket('T')), 'urgent');
-  assert.equal(rankOf(db, db.ticket('B')), 'normal');
-  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'B', kind: 'made', body: { id: `C${i}` }, key: `made:r:${i}` });
-  assert.equal(rankOf(db, db.ticket('B')), 'bulk');
-});
-
 // ---- status --github-limit wait
 function opened(f, run, waitMin) { ask(f, run); f.at(waitMin * MIN); settle(f.db, 'github', 'pr.new', run, 'pass'); }
 
@@ -90,12 +78,13 @@ test('a given-back turn is no wait, and a refused run keeps its first ask time',
   assert.ok(first >= f.db.limitAsks('github', 'pr.new')[0].asked);
 });
 
-test('the replay of a busy day keeps 9 in 10 at 15 minutes or less and the turns under what GitHub refused at', () => {
+test('the replay of a busy day keeps 9 in 10 at 15 minutes or less and an hour under the most GitHub took', () => {
   const t0 = Date.UTC(2026, 11, 23, 4), arrivals = [];
-  for (let i = 0; i < 60; i++) arrivals.push({ t: t0 + i * 60_000 }); // 60 an hour for an hour: more than the pace
+  for (let i = 0; i < 180; i++) arrivals.push({ t: t0 + i * 40_000 }); // 90 an hour for two hours: more than the pace
   const r = replay(arrivals, {});
-  assert.equal(r.n, 60);
-  assert.ok(r.hour <= 41 && r.twoHours <= 100, `${r.hour} in an hour, ${r.twoHours} in two`);
+  assert.equal(r.n, 180);
+  assert.ok(r.hour <= 64 && r.twoHours <= 124, // it took 82 in an hour on 2026-12-25
+    `${r.hour} in an hour, ${r.twoHours} in two`);
   const calm = replay(arrivals.filter((_, i) => i % 2 === 0), {});
   assert.ok(calm.p90 <= 15, `p90 ${calm.p90}`);
 });

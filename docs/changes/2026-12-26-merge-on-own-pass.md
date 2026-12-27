@@ -1,0 +1,1 @@
+A pull request merges as soon as its own checks pass. It is no longer tested a second time because main changed one of its files, and a red main no longer holds it; the engine still files the Urgent repair of a red main. The push check runs no test: it scans for leaks, checks the kind line and checks that each changed code file parses.

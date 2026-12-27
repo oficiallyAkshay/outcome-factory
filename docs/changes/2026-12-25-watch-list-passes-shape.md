@@ -1,0 +1,1 @@
+A look-again result may list what it watches. Before, a list in "watches" failed the result shape check after every resend and stopped the build, though the engine already reads a list of one; a list of several goes back with the one-thing rule named.

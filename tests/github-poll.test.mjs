@@ -7,6 +7,7 @@ import { githubPoll, watched } from '../src/github-poll.mjs';
 import { scratch } from '../src/proof-scenarios.mjs';
 import { tellStuckProofs } from '../src/proof-schedule.mjs';
 import { githubHook } from '../adapters/github.mjs';
+import { kernelOn } from './fake-gh.mjs';
 
 const MIN = 60_000, HOUR = 60 * MIN, DAY = 24 * HOUR;
 const on = (event, repo) => ({ target: 'yes', window: null, trigger: { type: 'event', event },
@@ -37,7 +38,9 @@ function github() {
     merge: (name, number, branch) => of(name).pulls.push({ number, merged_at: iso(), head: { ref: branch } }),
     run: (name, id, branch) => of(name).runs.push({ id, name: 'ci', path: '.github/workflows/ci.yml', head_branch: branch, updated_at: iso(), conclusion: 'success' }) };
 }
-const poller = gh => db => githubPoll(db, { fetch: gh.fetch, token: async () => 't' });
+// Each poll has a kernel of its own, so no kept answer passes from one test to another.
+const polls = (db, fetch, { lend, now, ...o } = {}) => githubPoll(db, { kernel: kernelOn(fetch, { lend }), ...(now && { now }), ...o });
+const poller = gh => db => polls(db, gh.fetch);
 
 test('a release wakes only the proofs of its repository, once, and an unchanged list answers 304', async () => {
   const gh = github(), read = [];
@@ -94,15 +97,15 @@ test('a poll follows the next page of CI runs while the oldest run is newer than
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
   await w.pass();
   for (let id = 1; id <= 4; id++) gh.run('o/a', id, 'main');
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   assert.equal(await p.pass(), 4);
-  assert.deepEqual(gh.asked.map(a => a.page), [1, 2]);
+  assert.deepEqual(gh.asked.map(a => a.page), [1, 2, 3], 'a full page asks for the next; the empty one ends it');
   // The cap: more newer pages than MAX_PAGES say so in the log.
   gh.of('o/a').runs.length = 0;
   for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
   const w2 = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w2.pass();
-  const q = githubPoll(w2.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const q = polls(w2.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   assert.equal(await q.pass(), 10);
   assert.ok(said.some(t => /stopped at 5 pages/.test(t)));
   assert.equal(w2.db.alarms().filter(a => a.key === 'ghpoll:short:o/a ci-finished').length, 1, 'one alarm for the list that stopped short');
@@ -115,7 +118,7 @@ test('a read pages back only to the last full read, and the short-read alarm cle
   gh.pageSize.set('o/a', 2);
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w.pass();
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   // Every item is newer than since, so the first read pages to the cap and alarms.
   for (let id = 1; id <= 14; id++) gh.run('o/a', id, 'main');
   await p.pass();
@@ -143,7 +146,7 @@ test('a list that stopped at the page cap goes on from where it stopped until it
   gh.pageSize.set('o/a', 2);
   const w = scratch({ lines: ['CI is green [a]'], proofs: { 1: on('ci-finished', 'o/a') }, clock: { get now() { return Date.now(); } } });
   await w.pass();
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', log: t => said.push(t) });
+  const p = polls(w.db, gh.fetch, { perPage: 2, log: t => said.push(t) });
   // 24 runs newer than since, the newest first: the first cycle reads 5 pages of 2 and stops short.
   for (let id = 1; id <= 24; id++) gh.run('o/a', id, 'main');
   gh.of('o/a').runs.forEach((r, i) => { r.updated_at = new Date(Date.now() + (24 - i) * 5 * MIN).toISOString(); });
@@ -266,7 +269,7 @@ test('a paused stream raises no new stuck-proof alarm', async () => {
 
 test('the runs of a push are read for each repository with a required check, with no proof waiting: one page, each run and each rerun once', async () => {
   const gh = github(), w = scratch({ lines: ['A line [a]'], proofs: {}, read: () => ({ value: 1 }), clock: { get now() { return Date.now(); } } });
-  const p = githubPoll(w.db, { fetch: gh.fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b' } }) });
+  const p = polls(w.db, gh.fetch, { repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b' } }) });
   const finished = () => w.db.pendingEvents().filter(e => e.type === 'check.finished').map(e => [e.payload.repo, e.payload.run, e.payload.attempt]);
   gh.run('o/a', 1, 'main'); gh.run('o/b', 2, 'main');
   assert.equal(await p.pass(), 1);
@@ -290,7 +293,7 @@ test('with no webhook, the poll of a red repository lists the culprit workflow r
     const runs = culprit ? [{ id: 9, name: 'culprit', display_title: 'culprit of c1', head_branch: 'main', updated_at: iso, conclusion: 'success' }, { id: 8, name: 'other', updated_at: iso, conclusion: 'success' }] : [];
     return new Response(JSON.stringify({ workflow_runs: runs }), { headers: { 'x-ratelimit-remaining': '4000' } });
   };
-  const p = githubPoll(w.db, { fetch, token: async () => 't', repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
+  const p = polls(w.db, fetch, { repos: () => ({ a: { github: 'o/a', requiredCheck: 'gate' }, b: { github: 'o/b', requiredCheck: 'gate' } }) });
   const listed = repo => urls.filter(u => u.includes(`repos/${repo}/`) && u.includes('event=workflow_run'));
   w.db.kv('mainred:o/a', JSON.stringify({ red: true, sha: 'c1' }));
   await p.pass();
@@ -330,7 +333,7 @@ test('a lent sign-in with 100 calls left does not stop the lists, and the next r
   const g = byToken({ lentA: 100 }), spent = [];
   const queue = ['lentA', 'lentB'];
   const lend = async () => { const token = queue[0]; return { token, spent: () => { spent.push(token); queue.shift(); }, low: () => {} }; };
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
+  const p = polls(w.db, g.fetch, { lend, repos: () => ({ a: { github: 'o/a' }, b: { github: 'o/b' } }) });
   await p.pass();
   await p.pass();
   assert.deepEqual(spent, ['lentA'], 'the pool is told the sign-in is spent');
@@ -344,28 +347,41 @@ test('a request that never answers ends at its time limit and the next pass runs
   const w = waiting('o/a', 'release-published');
   await w.pass();
   const hang = new Set(['login']), g = byToken({}, hang);
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', requestMs: 20 });
-  await assert.rejects(p.pass(), e => e.timedOut && /no answer/.test(e.message));
+  const p = polls(w.db, g.fetch, { requestMs: 20 });
+  await assert.rejects(p.pass(), e => e.timedOut && /no answer|timed out/.test(e.message));
   hang.clear();
   await p.pass();
   assert.equal(g.used.length, 2, 'the second pass made its request');
   w.db.close();
 });
 
-test('a poll with no answer for 5 minutes raises an alarm that names the cause and starts again by itself', async () => {
+test('a spent limit raises no silent alarm, however long it lasts', async () => {
   const w = waiting('o/a', 'release-published');
   await w.pass();
   let t = Date.now();
   const g = byToken({ login: 100 });
-  const p = githubPoll(w.db, { fetch: g.fetch, token: async () => 'login', now: () => t });
-  await p.pass(); // answered: the login has 100 left and holds its own reads
+  const p = polls(w.db, g.fetch, { now: () => t });
+  await p.pass(); // answered: the login has 100 left, so the kernel holds its next reads
+  t += MIN;
+  await p.pass(); // the spent limit waits and is no failure
   t += 6 * MIN;
   await p.pass();
+  assert.ok(!w.db.alarms().some(a => a.key === 'ghpoll:silent'), 'no alarm is raised');
+  assert.equal(g.used.length, 1, 'no call is made while the limit is spent');
+  w.db.close();
+});
+
+test('a poll with no answer for over 5 minutes raises an alarm that names the cause', async () => {
+  const w = waiting('o/a', 'release-published');
+  await w.pass();
+  let t = Date.now();
+  const p = polls(w.db, async () => { throw new Error('socket closed'); }, { now: () => t });
+  await assert.rejects(p.pass());
+  t += 6 * MIN;
+  await assert.rejects(p.pass());
   const alarm = w.db.alarms().find(a => a.key === 'ghpoll:silent');
   assert.ok(alarm, 'an alarm is raised');
-  assert.match(alarm.text, /no answer for \d+ minutes: the login sign-in held by its allowance; it starts again/);
-  await p.pass();
-  assert.equal(g.used.length, 2, 'the poll read again after the restart');
+  assert.match(alarm.text, /no answer for \d+ minutes: the last failure was: .*socket closed.*; it keeps asking/);
   w.db.close();
 });
 
@@ -407,5 +423,33 @@ test('a poll event of a stream that is off survives an engine restart and is rea
   assert.equal(w.reads().length, 1, 'read once after the restart');
   await p.pass(); await w.pass();
   assert.equal(w.reads().length, 1);
+  w.db.close();
+});
+
+test('a change another reader saw first still reaches the poll, though GitHub then answers it 304', async () => {
+  const gh = github(), w = waiting('o/a', 'release-published');
+  await w.pass();
+  const kernel = kernelOn(gh.fetch), p = githubPoll(w.db, { kernel });
+  assert.equal(await p.pass(), 0);
+  gh.release('o/a', 3);
+  const other = await kernel.get('repos/o/a/releases?per_page=100');
+  assert.equal(other.changed, true);
+  gh.asked.length = 0;
+  assert.equal(await p.pass(), 1, 'the poll had not handled this answer');
+  assert.deepEqual(gh.asked.map(a => a.status), [304], 'GitHub said not modified to the poll');
+  assert.equal(await p.pass(), 0, 'handled once');
+  w.db.close();
+});
+
+test('a read whose events could not be stored is handled again, though GitHub then answers it 304', async () => {
+  const gh = github(), w = waiting('o/a', 'release-published');
+  await w.pass();
+  const p = poller(gh)(w.db);
+  gh.release('o/a', 4);
+  const tx = w.db.tx;
+  w.db.tx = () => { throw new Error('the database is locked'); };
+  await assert.rejects(p.pass(), /locked/);
+  w.db.tx = tx;
+  assert.equal(await p.pass(), 1);
   w.db.close();
 });

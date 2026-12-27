@@ -7,6 +7,8 @@
 //  - A failure in an owner class (money, client data, brand, security, accounts, deletion, release, owner) is asked at once.
 
 // A class the failed step stored (src/runner.mjs failStep: classOf keeps only the install's own list, else 'other'): any class but 'other' is his.
+import { ticketOver } from './stage.mjs';
+import { OLD_MERGE_ALARM } from './alarm-classes.mjs';
 export const ownerClass = cls => !!cls && cls !== 'other';
 // A step the owner refused with Stop on the outbound screen is not retried.
 export const OWNER_STOP = /^outbound screen refused: [\s\S]*the owner refused/;
@@ -28,6 +30,10 @@ const mine = (db, prefix, ticket) => db.keyed(prefix).filter(e => e.ticket === t
 export const failsSince = (db, ticket, sid) => { const p = lastPass(db, ticket, sid); return mine(db, failKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p); };
 export const handledSince = (db, ticket, sid, how) => { const p = lastPass(db, ticket, sid); return mine(db, handledKey(ticket, sid), ticket).filter(e => (e.body?.at ?? 0) > p && (!how || e.body.how === how)); };
 
+// How many times the step failed with this same error since it last passed (the current failure counts: it is stored first).
+export const sameFails = (db, ticket, sid, error) => { const e = String(error ?? '').slice(0, 500); return failsSince(db, ticket, sid).filter(x => x.body?.error === e).length; };
+export const SAME_SHAPE_FAILS = 3;
+
 // Store the failed step, before anything handles it.
 export function recordFail(db, { ticket, run, sid, class: cls, error }) {
   const n = mine(db, failKey(ticket, sid), ticket).length + 1;
@@ -40,6 +46,11 @@ export function recordHandled(db, { ticket, sid }, how, extra = {}) {
   db.addEntry({ ticket, kind: 'stephandled', key: `${handledKey(ticket, sid)}${n}`, body: { text: `The failure of ${sid} was handled: ${how}.`, how, step: sid, at: db.now(), ...extra } });
   return n;
 }
+
+// The agent's own verdict on a failed step: the work cannot be done as written, is not reachable, or needs more sessions. A retry or a new
+// ticket cannot change it, so it is held on the ticket with its reason (src/runner.mjs unknownFault).
+const VERDICT = /(?:still )?cannot finish|no code or tests? can fix|cannot be (?:done|built|made|reached) as written|can ?not be done as written|not reachable|unreachable|needs? more (?:than one )?sessions?|more than one session|too (?:big|large) for one session/i;
+export const isVerdict = failed => !!failed && (failed.verdict === true || VERDICT.test(`${failed.reason ?? ''} ${failed.suggestion ?? ''}`));
 
 // The instruction an automatic retry gives the step: the try, the last reason, what was tried, what the agent suggested.
 export function retryText({ n, max, error, failed }) {
@@ -68,10 +79,17 @@ const failingNow = (db, ticket, sid, since) => {
   const mine = db.runsOf(ticket).flatMap(r => db.runSteps(r.id)).filter(s => s.id === sid && (s.at ?? 0) >= since);
   return !mine.some(s => s.state === 'running' || (s.state === 'waiting' && !s.output?.failure));
 };
+// One rule for when a ticket has ended: closed or cancelled, or Done or stopped, or gone. Both the stuck-step and the merge-wait alarms read it.
 export function clearStuckAlarms(db) {
   for (const a of db.alarms().filter(x => x.key.startsWith('engine:stuck:'))) {
     const t = db.ticket(a.ticket), sid = a.key.slice(`engine:stuck:${a.ticket}:`.length);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage) || lastPass(db, a.ticket, sid) > (a.first ?? 0) || !failingNow(db, a.ticket, sid, a.first ?? 0)) db.clearAlarm(a.key);
+    const passed = !!t && lastPass(db, a.ticket, sid) > (a.first ?? 0);
+    const over = ticketOver(t);
+    // Only a pass of the step, or the ticket ending as Done, is a recovery. A step that only runs again, or a ticket that is stopped,
+    // closed or cancelled with its step still failing, has not recovered: counting it filed a fix ticket for the alarm again and again.
+    if (passed || t?.stage === 'done') db.clearAlarm(a.key);
+    else if (over) db.clearAlarm(a.key, { counted: false });
+    else if (!failingNow(db, a.ticket, sid, a.first ?? 0)) db.clearAlarm(a.key, { counted: false });
   }
 }
 
@@ -89,11 +107,26 @@ export function releaseOldLookHolds(db) {
   return n;
 }
 
-// A merge-stuck alarm belongs to a ticket whose pull request waits. When the ticket ends (Done, closed or cancelled, by any path,
-// not only the merge wait seeing the merge), the alarm is out of date and goes by itself.
-export function clearEndedMergeAlarms(db) {
-  for (const a of db.alarms().filter(x => x.key.startsWith('merge-stuck:'))) {
-    const id = a.ticket ?? a.key.slice('merge-stuck:'.length), t = db.ticket(id);
-    if (!t || ['closed', 'cancelled'].includes(t.intent) || ['done', 'stopped'].includes(t.stage)) db.clearAlarm(a.key);
+// The alarms of the merges an older engine made: nothing raises or clears them now, so the first tick takes them away.
+export function clearOldMergeAlarms(db) {
+  // The rows go with their history: a clear would count as a recovery, and three of them file the fix ticket of a cause nothing raises.
+  for (const a of db.alarmRows()) if (OLD_MERGE_ALARM.test(a.key)) db.dropAlarms(a.key);
+}
+
+// A landing held for a pull request that was open, green and not merged (a branch with a merge commit in a repository that merges only by
+// rebase, before the engine made its own one commit) ran up to a day before it looked again, past the fix. Each ticket is freed once, so
+// the step runs under the current code; a step that fails the same way afterwards keeps its hold.
+const OLD_LANDING_HOLD = /is open and not merged/;
+const FREED_LANDING = 'landing-hold-freed:';
+export function releaseOldLandingHolds(db) {
+  let n = 0;
+  for (const r of db.runsIn('waiting')) {
+    const held = db.waitingStep(r.id), u = held?.output?.until;
+    if (!held || u?.kind !== 'time' || u.at <= db.now() || !OLD_LANDING_HOLD.test(String(held.output?.failure?.error ?? ''))) continue;
+    if (db.kv(`${FREED_LANDING}${r.ticket}`)) continue;
+    db.kv(`${FREED_LANDING}${r.ticket}`, String(db.now()));
+    db.setStep(r.id, held.id, 'waiting', { ...held.output, until: { ...u, at: db.now() } });
+    n++;
   }
+  return n;
 }

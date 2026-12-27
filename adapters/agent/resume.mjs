@@ -1,6 +1,7 @@
 // The start of a run from saved work (the ticket's newest `saved:` entry, written by src/controller.mjs recordSaved). The branch comes
 // from ./worktree.mjs open (local and remote copies, main taken in); this file puts the kept files back, builds the handover the prompt
 // holds with no model call, and writes the `resumed:<run>:<n>` entry. The daily test stop (src/stops-unsaved.mjs) runs the same path.
+import { fenced } from './fence.mjs';
 import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RUN_FOLDERS } from '../../src/documents.mjs';
@@ -34,9 +35,8 @@ export const notesHow = saved => ((saved?.files ?? []).some(f => f.where === 'ke
 // The run's newest `resumed` entry says how the notes went once the step is placed (adapters/agent/cli.mjs).
 export function setNotesHow(db, ticket, run, how) {
   const e = db?.entries?.(ticket, 'resumed')?.filter(x => x.body.run === run).at(-1);
-  if (!e || e.body.notes === how || !db.raw) return false;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...e.body, notes: how }), e.key);
-  return true;
+  if (!e || e.body.notes === how) return false;
+  return db.rewriteEntry(e.key, { ...e.body, notes: how });
 }
 
 // One instruction in the handover, whole up to INSTRUCTION_CHARS. An answer (src/questions.mjs answerInstruction) puts the choice and the
@@ -70,6 +70,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     info.brought?.length ? `main brought in ${info.brought.length} commit${info.brought.length > 1 ? 's' : ''}: ${list(info.brought, 8)}` : null,
     info.conflicts?.length ? `taking in main conflicted and was undone, so the branch stays at the saved work; the conflicting files are ${list(info.conflicts)}. Settle them first` : null,
     info.reachedMain ? 'the work of the branch already reached main, so this run starts from main' : null,
+    info.dropped?.length ? `${info.dropped.length} commit${info.dropped.length > 1 ? 's' : ''} of an earlier save were dropped from the branch: ${info.dropped.map(d => d.why).join('; ')}` : null,
     info.parted?.length ? `a second copy of the branch was kept under ${list(info.parted)}` : null,
   ].filter(Boolean);
   const files = (saved.files ?? []).map(f => `${f.path} (${f.where})`);
@@ -80,7 +81,7 @@ export function handoverText({ saved, info = {}, restored = { put: [], missing: 
     since.length ? since.join('; ') : 'none',
     `commits ${commits.length ? list(commits) : saved.head ? String(saved.head).slice(0, 12) : 'none'}; files ${list(files)}${start ? `; this run starts at ${String(start).slice(0, 12)}` : ''}${restored.put.length ? `; put back uncommitted: ${list(restored.put)}` : ''}${restored.missing.length ? `; could not be put back: ${list(restored.missing)}` : ''}`,
     list(notes),
-    last ? String(last).slice(0, 1500) : 'none',
+    last ? `\n${fenced(String(last).slice(0, 1500))}` : 'none',
   ];
   return `Handover from the run that stopped before this one: go on from here, do not redo what these commits hold.\n${HANDOVER_PARTS.map((n, i) => `${i + 1}. ${n}: ${parts[i]}`).join('\n')}\n`;
 }
@@ -96,27 +97,48 @@ export const unbegunWhy = (db, ticket, saved) => (saved?.run && cutSessionOf(db.
 // Opens the worktree through the real resume path. db: when given, the entry is written and the alarm is raised. Returns
 // { path, handover, entry } (handover and entry are null when the ticket has no saved entry, or this start was already written).
 // open: (saved) => path; wt: the worktrees object.
-export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newestSaved(db, ticket.id) : null, copy, instructions = [], last = null }) {
+export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newestSaved(db, ticket.id) : null, copy, instructions = [], last = null, recordFault }) {
   let path;
   // An entry with no commit and no file has nothing to find on a branch.
   const empty = saved && !saved.commits?.length && !(saved.files ?? []).length;
+  const newest = saved;
+  const alarmKey = k => `saved:missing:${k}`;
   try { path = await wt.open(run, ticket.id, note, saved && empty ? { ...saved, head: null } : saved); }
   catch (e) {
-    if (e?.missingSaved && db?.alarm) db.alarm({ key: `saved:missing:${saved?.key ?? e.missingSaved}`, ticket: ticket.id, text: `${ticket.id}: the saved commit ${e.missingSaved} is on neither the local branch nor the remote branch, so the run does not start. The work may be lost.` });
-    throw e;
+    if (!e?.missingSaved) throw e;
+    // The newest saved commit is on no branch: the run goes on from the newest older entry whose commit is reachable.
+    const lost = e;
+    for (const old of db?.entries ? db.entries(ticket.id, 'saved').filter(x => x.key !== saved?.key).reverse() : []) {
+      const older = { key: old.key, at: old.at, ...old.body };
+      if (!older.head) continue;
+      try { path = await wt.open(run, ticket.id, note, older); saved = older; break; }
+      catch (again) { if (!again?.missingSaved) throw again; }
+    }
+    if (path) {
+      if (db?.clearAlarm && lost.missingSaved) db.clearAlarm(alarmKey(newest?.key ?? lost.missingSaved));
+    } else {
+      // No older entry is reachable: the lost commit cannot be found again, so the run goes on from the branch or main and the loss is named.
+      path = await wt.open(run, ticket.id, note, { ...saved, head: null });
+      if (db) {
+        const text = `the saved commit ${lost.missingSaved} of ${ticket.id} is on neither the local branch nor the remote branch; the run goes on without it`;
+        // `recordFault` comes from the engine (src/engine.mjs): an adapter imports no engine file but a leaf.
+        recordFault?.(db, { code: 'saved-commit-missing', ticket: ticket.id, run, sid: 'resume/start', e: Object.assign(new Error(text), { notThrown: true }), key: `fault:${run}:resume/start:saved-missing`, source: 'saved-missing' });
+        db.alarm?.({ key: alarmKey(saved?.key ?? lost.missingSaved), ticket: ticket.id, text: `${ticket.id}: the saved commit ${lost.missingSaved} is on neither the local branch nor the remote branch, and no older saved entry is reachable. The run goes on from the branch without it. The work may be lost.` });
+      }
+    }
   }
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};
   // A rebase wrote the saved commits again: the new ids go on the saved entry, so a later start still finds them.
-  if (info.rewritten && db?.raw) {
+  if (info.rewritten && db?.rewriteEntry) {
     const map = new Map(info.rewritten.from.length === info.rewritten.to.length ? info.rewritten.from.map((c, i) => [c, info.rewritten.to[i]]) : []);
     const tip = info.rewritten.from.at(-1);
-    const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(saved.key);
+    const row = db.entries(ticket.id, 'saved').find(e => e.key === saved.key);
     if (row) {
-      const body = JSON.parse(row.body);
+      const body = { ...row.body };
       body.commits = (body.commits ?? []).map(c => map.get(c) ?? c);
       if (body.head && (map.has(body.head) || body.head === tip)) body.head = map.get(body.head) ?? info.rewritten.to.at(-1);
-      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), saved.key);
+      db.rewriteEntry(saved.key, body);
       saved = { ...saved, commits: body.commits, head: body.head };
     }
   }
@@ -200,10 +222,9 @@ export function ensureResumed({ db, run, ticket, saved, instructions = [], last 
 }
 
 // The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
-export function patchResumed(db, key, patch) {
-  const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(key);
-  if (!row) return;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+export function patchResumed(db, entry, patch) {
+  const now = db.entries(entry.ticket, 'resumed').find(e => e.key === entry.key); // read again: another writer may have patched it since
+  if (now) db.rewriteEntry(now.key, { ...now.body, ...patch });
 }
 
 // The newest `resumed` entry of a run: { key, body } or null.

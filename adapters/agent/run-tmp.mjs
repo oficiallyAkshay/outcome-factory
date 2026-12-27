@@ -3,7 +3,7 @@
 // own scratch point inside it, and the folder goes when the run ends (finish), after its process group is gone. A run that waits or
 // is resumed keeps it (the path comes from the run id alone). At an engine start the folders of runs that are no longer open go.
 // The path is short: a socket path holds at most 104 characters on macOS.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { delimiter, join } from 'node:path';
 
@@ -17,14 +17,47 @@ export function makeRunTmp(runId, root = tmpRoot()) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }
-export const removeRunTmp = (runId, root = tmpRoot()) => rmSync(runTmpPath(runId, root), { recursive: true, force: true });
+// Sets owner rwx on a folder and everything under it (a tool can leave a mode-000 subfolder that rmSync cannot enter).
+function unlock(path) {
+  let st;
+  try { st = lstatSync(path); } catch { return; }
+  if (st.isSymbolicLink()) return;
+  try { chmodSync(path, st.isDirectory() ? 0o700 : st.mode | 0o600); } catch { return; }
+  if (!st.isDirectory()) return;
+  try { for (const name of readdirSync(path)) unlock(join(path, name)); } catch { /* left for the remove to report */ }
+}
+
+// Removes one folder. A permission or not-empty failure sets owner rwx down the tree and removes again. Never throws:
+// returns null when the folder is gone, else the error.
+function removeTree(path) {
+  const rm = () => rmSync(path, { recursive: true, force: true });
+  try { rm(); return null; } catch (e) {
+    if (!['EACCES', 'EPERM', 'ENOTEMPTY'].includes(e?.code)) return e;
+  }
+  unlock(path);
+  try { rm(); return null; } catch (e) { return e; }
+}
+
+// Returns true when the run's folder is gone; a failure is logged and never thrown to the run-end path.
+export function removeRunTmp(runId, root = tmpRoot(), log = console.error) {
+  const path = runTmpPath(runId, root);
+  const err = removeTree(path);
+  if (err) log(`run temp folder ${path} not removed: ${err.message ?? err}`);
+  return !err;
+}
 
 // Removes the folders of runs that are not open. `openIds`: the ids of the open runs. Returns how many went.
-export function sweepRunTmp(openIds, root = tmpRoot()) {
+// A folder that cannot be removed is logged and skipped, and the sweep goes on.
+export function sweepRunTmp(openIds, root = tmpRoot(), log = console.error) {
   if (!existsSync(root)) return 0;
   const keep = new Set([...openIds].map(nameOf));
   let n = 0;
-  for (const name of readdirSync(root)) if (/^[0-9a-f]{8}$/.test(name) && !keep.has(name)) { rmSync(join(root, name), { recursive: true, force: true }); n++; }
+  for (const name of readdirSync(root)) {
+    if (!/^[0-9a-f]{8}$/.test(name) || keep.has(name)) continue;
+    const path = join(root, name);
+    const err = removeTree(path);
+    if (err) log(`run temp folder ${path} not removed: ${err.message ?? err}`); else n++;
+  }
   return n;
 }
 

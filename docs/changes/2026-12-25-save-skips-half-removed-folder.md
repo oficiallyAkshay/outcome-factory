@@ -1,0 +1,1 @@
+The save of a stopped run commits no deletion when its folder is half removed (its git link gone, or most of its tracked files); it keeps what is there and records the save as not whole with the count.

@@ -35,7 +35,7 @@ const stubRun = (seen, result, write = true) => async (cmd, args, { cwd, input }
   return `RESULT: ${JSON.stringify(result)}`;
 };
 
-const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'push', kind: 'code', run: 'github.push' }, { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+const BUILD = { id: 'build', steps: [{ id: 'make', kind: 'agent', index: 'i.md' }, { id: 'landed', kind: 'wait', until: 'github.pr.merged' }] };
 async function build(agentRun, { github, ticket = {}, githubFor = false } = {}) {
   const db = open(':memory:');
   db.upsertTicket({ id: 'A', source: 's', title: 'Research the install', job: 'build', intent: 'open', ...ticket });
@@ -45,7 +45,8 @@ async function build(agentRun, { github, ticket = {}, githubFor = false } = {}) 
   const adapters = { agent, tracker: local({ db }), github: { changed: async () => false, push: async a => { pushed.push(a); return 'pushed'; }, openPr: async () => { pushed.push('pr'); return 'x/pull/1'; }, ...github } };
   if (githubFor) adapters.githubFor = () => { throw new Error('ticket A has no known repo'); };
   const { code, waits } = builtins(adapters);
-  const result = await runJob(db, { run: 'A#1', runbook: BUILD, ticket: db.ticket('A'), adapters, code, waits });
+  let result;
+  do result = await runJob(db, { run: 'A#1', runbook: BUILD, ticket: db.ticket('A'), adapters, code, waits }); while (result.redo);
   return { db, dir, heard, result, pushed };
 }
 const blocked = (q, files) => { throw Object.assign(new Error('blocked'), { blocked: true, question: { text: 'Read the report. What should happen with it?', choices: WAYS, suggestion: WAYS[0].label, evidence: ['the report'], ...q, files } }); };
@@ -95,19 +96,22 @@ test('an agent that says noChange pushes nothing and opens no pull request, also
   const { result, pushed } = await build(done);
   assert.equal(result.state, 'done');
   assert.deepEqual(pushed, []);
-  const bare = await build(done, { github: { changed: async () => { throw new Error('no repo'); }, push: async () => { throw new Error('ticket A has no known repo'); } } });
+  const bare = await build(done, { github: { changed: async () => { throw new Error('no repo'); }, } });
   assert.equal(bare.result.state, 'failed', 'a read that fails is never taken as no change');
   const none = await build(done, { ticket: {}, github: { changed: async () => { throw new Error('never read'); } }, githubFor: true });
   assert.equal(none.result.state, 'done', 'a ticket with no repository has nothing to push');
   assert.equal(parseResult('RESULT: {"status":"done","result":"r","noChange":true}').noChange, true);
 });
 
-test('an agent that says noChange while its branch holds commits goes on to the push with the newest commit', async () => {
-  const { result, heard, pushed } = await build(() => ({ status: 'done', result: 'r', noChange: true }), { github: { changed: async () => true, tip: async () => 'abc1234def' } });
+test('an agent that says noChange while its branch holds commits is sent to land them', async () => {
+  let merged = false;
+  const github = { changed: async () => !merged, tip: async () => 'abc1234def', findPr: async () => null,
+    branchFacts: async () => ({ tip: null, prs: merged ? [{ number: 1, state: 'MERGED', head: 'abc1234def' }] : [] }),
+    pr: async () => ({ state: 'merged', head: 'abc1234def', branch: null, checks: { failing: [], pending: [], cancelled: [] } }) };
+  const { result, heard } = await build(({ n }) => { merged = n > 1; return { status: 'done', result: 'r', noChange: true }; }, { github });
   assert.equal(result.state, 'done');
-  assert.equal(heard.length, 1, 'the agent is not sent back');
-  assert.equal(pushed[0].commit ?? pushed[0], pushed[0].commit ?? pushed[0]);
-  assert.ok(pushed.length >= 1, 'the push and the pull request go out');
+  assert.equal(heard.length, 2, 'work with no pull request goes back to its agent');
+  assert.match(heard[1], /no pull request is open for it/);
 });
 
 test('an unfinished run never commits the report folder to its branch', async () => {
@@ -118,16 +122,16 @@ test('an unfinished run never commits the report folder to its branch', async ()
   const wt = worktrees({ repo, dir: join(folder(), 'wt') });
   report(await wt.open('A#1', 'A'));
   await wt.close('A#1', { done: false, ticket: 'A' });
-  assert.equal(git('log', '--oneline', 'main..of/A').trim(), '', 'a report alone makes no commit');
+  assert.equal(git('log', '--oneline', 'main..of/b-559aead08264').trim(), '', 'a report alone makes no commit');
   const dir = await wt.open('A#2', 'A');
   report(dir); writeFileSync(join(dir, 'b.txt'), 'b');
   await wt.close('A#2', { done: false, ticket: 'A' });
-  assert.equal(git('diff', '--name-only', 'main..of/A').trim(), 'b.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-559aead08264').trim(), 'b.txt');
   // A repository that ignores the folder itself saves its other work the same way.
   const again = await wt.open('A#3', 'A');
   writeFileSync(join(again, '.gitignore'), '.report/\n'); report(again);
   await wt.close('A#3', { done: false, ticket: 'A' });
-  assert.equal(git('diff', '--name-only', 'main..of/A').trim(), '.gitignore\nb.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-559aead08264').trim(), '.gitignore\nb.txt');
 });
 
 test('a run with no repository gets a folder of its own, where a blocked report is found, and it is removed after', async () => {
@@ -235,5 +239,5 @@ test('an unfinished run with files in .proof saves its work, and the saved commi
   for (const f of ['card.png', 'dom.html']) { mkdirSync(join(dir, '.proof'), { recursive: true }); writeFileSync(join(dir, '.proof', f), 'x'); }
   report(dir); writeFileSync(join(dir, 'b.txt'), 'b');
   await wt.close('P#1', { done: false, ticket: 'P' });
-  assert.equal(git('diff', '--name-only', 'main..of/P').trim(), 'b.txt');
+  assert.equal(git('diff', '--name-only', 'main..of/b-5c62e091b8c0').trim(), 'b.txt');
 });

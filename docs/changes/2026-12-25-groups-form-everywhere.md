@@ -1,0 +1,1 @@
+Green pull requests now merge as a group in a repository that does not ask for branches up to date. Before, a group could form only where GitHub asks for that. The group is checked once. If main changes one of its files meanwhile, it is checked again, and then each pull request is merged on GitHub under its own number.

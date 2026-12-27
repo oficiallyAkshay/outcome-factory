@@ -12,10 +12,16 @@ import { runJob, executeRun, kindOf, backoff } from '../src/runner.mjs';
 import { DEFAULT_POLICY } from '../src/policy.mjs';
 import { createController } from '../src/controller.mjs';
 import { isReady } from './fixtures/router-view.mjs';
-import { worktrees, branchFor } from '../adapters/agent/worktree.mjs';
-import { github, rateGuard } from '../adapters/github.mjs';
+import { worktrees, branchFor, ticketBranch } from '../adapters/agent/worktree.mjs';
+import { github as realGithub, useKernel } from '../adapters/github.mjs';
 import { classify as errorKind } from '../src/error-kind.mjs';
 import { builtins } from '../src/steps.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
+import { viaPrView } from './fixtures/gh-rest.mjs';
+
+useKernel(createKernel);
+// The fakes here are written in the words of `gh pr view`: the adapter reads over REST.
+const github = opts => realGithub({ ...opts, ...(opts.run && { run: viaPrView(opts.run) }) });
 
 const mail = ['t', 'example.invalid'].join('@'); // a test author, split so the leak scan sees no address
 const tmp = p => mkdtempSync(join(tmpdir(), p));
@@ -46,11 +52,12 @@ test("a run's worktree branches from a fresh fetch of the remote's default branc
   assert.equal(git(repo, 'log', '-1', '--format=%s', 'main'), 'one', 'the local main is left as it was');
 });
 
-test('one branch per ticket: named from the ticket id with the configured prefix, sanitized for git', () => {
-  assert.equal(branchFor('T-1'), 'of/T-1');
-  assert.equal(branchFor('T-1', 'build/'), 'build/T-1');
-  assert.equal(branchFor('team a/..x y.lock'), 'of/team-a-.x-y-lock');
-  assert.equal(branchFor('.hidden.'), 'of/hidden');
+test('one branch per ticket: the configured prefix and a digest of the ticket id, with no ticket number in the name', () => {
+  assert.equal(branchFor('T-1'), 'of/b-cd4a8a25abc2');
+  assert.match(branchFor('T-1', 'build/'), /^build\/b-[0-9a-f]{12}$/);
+  assert.match(branchFor('team a/..x y.lock'), /^of\/b-[0-9a-f]{12}$/);
+  assert.equal(ticketBranch('team a/..x y.lock'), 'of/team-a-.x-y-lock');
+  assert.equal(ticketBranch('.hidden.'), 'of/hidden');
 });
 
 test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commits and takes in fresh main; a resumed run keeps its own commits', async () => {
@@ -58,7 +65,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   const dir = tmp('of-builds-wt-');
   const wt = worktrees({ repo, dir, prefix: 'work/' });
   const p1 = await wt.open('T-2#1-1', 'T-2');
-  assert.equal(git(p1, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p1, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   git(p1, 'commit', '-q', '--allow-empty', '-m', 'first try');
   // The worktree vanished under the same run: it opens again with its commits.
   git(repo, 'worktree', 'remove', '--force', p1);
@@ -66,7 +73,7 @@ test('a retry run of a ticket reuses its branch, keeps the earlier run\'s commit
   assert.equal(git(again, 'log', '-1', '--format=%s'), 'first try');
   // A new run of the ticket (the first one left its worktree behind) gets the same branch, which keeps the first try and takes in fresh main.
   const p2 = await wt.open('T-2#2-1', 'T-2');
-  assert.equal(git(p2, 'branch', '--show-current'), 'work/T-2');
+  assert.equal(git(p2, 'branch', '--show-current'), branchFor('T-2', 'work/'));
   const subjects = git(p2, 'log', '--format=%s');
   assert.match(subjects, /two/);
   assert.match(subjects, /first try/);
@@ -80,11 +87,11 @@ test('a run that ends removes its worktree; a done run whose branch reached the 
   git(p, 'commit', '-q', '--allow-empty', '-m', 'work');
   await wt.close('T-3#1-1', { done: false, ticket: 'T-3' });
   assert.ok(!existsSync(p));
-  assert.ok(git(repo, 'branch', '--list', 'of/T-3'), 'a failed run keeps the branch for its open pull request');
+  assert.ok(git(repo, 'branch', '--list', 'of/b-ad567e4e8cd1'), 'a failed run keeps the branch for its open pull request');
   const p2 = await wt.open('T-3#1-1', 'T-3');
-  await github({ run: (c, a, o) => Promise.resolve(execFileSync(c, a, o).toString()) }).push({ branch: 'of/T-3', cwd: p2 });
+  await github({ run: (c, a, o) => Promise.resolve(execFileSync(c, a, o).toString()) }).push({ branch: 'of/b-ad567e4e8cd1', cwd: p2 });
   await wt.close('T-3#1-1', { done: true, ticket: 'T-3' });
-  assert.equal(git(repo, 'branch', '--list', 'of/T-3'), '', 'a done run that pushed its work drops the local branch');
+  assert.equal(git(repo, 'branch', '--list', 'of/b-ad567e4e8cd1'), '', 'a done run that pushed its work drops the local branch');
 });
 
 // A git runner for the push tests: real git, in the given folder.
@@ -96,18 +103,18 @@ test('a push over a remote branch that is its ancestor fast-forwards it under th
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
   git(repo, 'fetch', '-q');
-  git(repo, 'checkout', '-q', '-b', 'of/T-4', 'origin/main');
+  git(repo, 'checkout', '-q', '-b', 'of/b-e51a27ff6c90', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'a');
-  await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/T-4: ')), 'a new branch must not exist yet');
-  const first = git(remote, 'rev-parse', 'of/T-4');
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
+  assert.ok(calls.some(c => c.startsWith('push --force-with-lease=refs/heads/of/b-e51a27ff6c90: ')), 'a new branch must not exist yet');
+  const first = git(remote, 'rev-parse', 'of/b-e51a27ff6c90');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'b');
   calls.length = 0;
-  await hub.push({ branch: 'of/T-4' });
-  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/T-4:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-4`), calls.join('\n'));
-  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-4'), 'b');
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
+  assert.ok(calls.some(c => c === `push --force-with-lease=refs/heads/of/b-e51a27ff6c90:${first} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/b-e51a27ff6c90`), calls.join('\n'));
+  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/b-e51a27ff6c90'), 'b');
   calls.length = 0;
-  await hub.push({ branch: 'of/T-4' });
+  await hub.push({ branch: 'of/b-e51a27ff6c90' });
   assert.ok(!calls.some(c => c.startsWith('push')), 'nothing to push');
 });
 
@@ -117,32 +124,32 @@ test("a retry's push replaces the ticket branch's earlier work with the value it
   const run = (c, a, o) => { calls.push(a.join(' ')); return realGit(c, a, o); };
   const hub = github({ run, cwd: repo });
   git(repo, 'fetch', '-q');
-  git(repo, 'checkout', '-q', '-b', 'of/T-5', 'origin/main');
+  git(repo, 'checkout', '-q', '-b', 'of/b-96100a003ac1', 'origin/main');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'first run');
-  await hub.push({ branch: 'of/T-5' });
-  const old = git(remote, 'rev-parse', 'of/T-5');
+  await hub.push({ branch: 'of/b-96100a003ac1' });
+  const old = git(remote, 'rev-parse', 'of/b-96100a003ac1');
   // The retry starts the branch again from main, with no tracking copy of the remote branch.
-  git(repo, 'checkout', '-q', '-B', 'of/T-5', 'origin/main');
-  git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/T-5');
+  git(repo, 'checkout', '-q', '-B', 'of/b-96100a003ac1', 'origin/main');
+  git(repo, 'update-ref', '-d', 'refs/remotes/origin/of/b-96100a003ac1');
   git(repo, 'commit', '-q', '--allow-empty', '-m', 'second run');
-  await hub.push({ branch: 'of/T-5' });
-  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/T-5:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/T-5`), calls.join('\n'));
-  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/T-5'), 'second run');
+  await hub.push({ branch: 'of/b-96100a003ac1' });
+  assert.ok(calls.includes(`push --force-with-lease=refs/heads/of/b-96100a003ac1:${old} origin ${git(repo, 'rev-parse', 'HEAD')}:refs/heads/of/b-96100a003ac1`), calls.join('\n'));
+  assert.equal(git(remote, 'log', '-1', '--format=%s', 'of/b-96100a003ac1'), 'second run');
 });
 
 test('a refused push carries a kind: a stale lease is transient, a hook that declines is refused', async () => {
   const fake = err => async (c, a) => {
     if (a[0] === 'rev-parse') return 'aaa\n';
     if (a[0] === 'rev-list') return 'r0\n';
-    if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/T-6\n';
+    if (a[0] === 'ls-remote') return 'bbb\trefs/heads/of/b-7d1326668317\n';
     if (a[0] === 'push') throw new Error(err);
     return '';
   };
-  const stale = await github({ run: fake('git exited 1: ! [rejected] of/T-6 -> of/T-6 (stale info)') }).push({ branch: 'of/T-6' }).catch(e => e);
+  const stale = await github({ run: fake('git exited 1: ! [rejected] of/b-7d1326668317 -> of/b-7d1326668317 (stale info)') }).push({ branch: 'of/b-7d1326668317' }).catch(e => e);
   assert.equal(stale.kind, 'transient');
-  const hook = await github({ run: fake('git exited 1: ! [remote rejected] of/T-6 -> of/T-6 (pre-receive hook declined)') }).push({ branch: 'of/T-6' }).catch(e => e);
+  const hook = await github({ run: fake('git exited 1: ! [remote rejected] of/b-7d1326668317 -> of/b-7d1326668317 (pre-receive hook declined)') }).push({ branch: 'of/b-7d1326668317' }).catch(e => e);
   assert.equal(hook.kind, 'refused');
-  assert.match(hook.message, /push of of\/T-6 refused/);
+  assert.match(hook.message, /push of of\/b-7d1326668317 refused/);
 });
 
 test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate limit are transient', async () => {
@@ -162,7 +169,7 @@ test('GitHub errors carry a kind: network, 5xx, GraphQL and the secondary rate l
   assert.equal(errorKind({ checksFailed: true }), 'checks-failed');
   // The adapter puts the kind on the error it throws.
   const run = async (c, a) => { if (a.includes('rate_limit')) return '{}'; throw new Error('gh exited 1: GraphQL: Something went wrong while executing your query'); };
-  const e = await github({ repo: 'o/r', run, guard: rateGuard(), sleep: async () => {} }).pr(9).catch(x => x);
+  const e = await github({ repo: 'o/r', run }).pr(9).catch(x => x);
   assert.equal(e.kind, 'transient');
 });
 
@@ -280,7 +287,8 @@ test('a run ended outside its job loses its worktree', async () => {
 });
 
 test('a worktree removal that failed is retried on a later sweep, and a done run whose removal never ran is swept too', async () => {
-  const db = open(':memory:');
+  let t = 1_000_000_000;
+  const db = open(':memory:', { now: () => t });
   const calls = [];
   let fail = true;
   const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { calls.push(run); if (fail && run === 'T-21#1') throw new Error('index.lock'); } };
@@ -293,8 +301,15 @@ test('a worktree removal that failed is retried on a later sweep, and a done run
   const c = createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks, adapters: { agent } });
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-22#1'), 'a done run is swept');
+  // Each failed try waits longer than the one before: a pass can come many times a minute, and each try is a push.
+  const tries = [];
+  for (let s = 5; s <= 8 * 3600; s += 5) { t += 5000; calls.length = 0; await c.tick(); await c.settle(); if (calls.includes('T-21#1')) tries.push(s); }
+  assert.deepEqual(tries.slice(0, 4), [60, 180, 420, 900]);
+  assert.ok(tries.length < 14, `eight hours of a failing removal make few tries, not ${tries.length}`);
+  assert.ok(tries.at(-1) - tries.at(-2) <= 3605, 'and never more than an hour apart');
   fail = false;
   calls.length = 0;
+  t += 3_600_000;
   await c.tick(); await c.settle();
   assert.ok(calls.includes('T-21#1'), 'the failed removal is tried again');
   calls.length = 0;
@@ -381,59 +396,6 @@ test('a billing refusal stops new claims for its repository and tells once, with
   assert.equal(isReady(db, db.ticket('T-2')), true);
 });
 
-test('the first failure on a head no fix round has touched re-runs the failed jobs once; a fix round that leaves the head unchanged does not run them again', async () => {
-  const db = open(':memory:');
-  let rounds = 0, head = 'aaa';
-  const reruns = [];
-  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { rerunFailed: async n => reruns.push(n) } };
-  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
-  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head }); } };
-  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  // The first failure: the failed jobs run again, with no agent round after the build.
-  const first = await go();
-  assert.equal(rounds, 1);
-  assert.equal(first.state, 'waiting');
-  assert.equal(first.redo, undefined);
-  assert.deepEqual(reruns, [4]);
-  assert.deepEqual(db.entries('T-1', 'finding').map(f => f.body), [{ rerun: 4, after: 'aaa' }]);
-  // Once only: the same head failing again takes a fix round.
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-  // The fix round ends and the head did not change: no second rerun, an ordinary fix round.
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-  // A round that changes the head is an ordinary fix round.
-  head = 'bbb';
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(reruns, [4]);
-});
-
-test('a red check on a branch behind main brings the branch up to date once before any fix round', async () => {
-  const db = open(':memory:');
-  let rounds = 0, behind = true;
-  const updated = [];
-  const adapters = { agent: { run: async () => { rounds++; return 'built'; } }, github: { behindBase: async () => behind, updateBranch: async n => updated.push(n), rerunFailed: async () => {} } };
-  const runbook = { id: 'b', steps: [{ id: 'build', kind: 'agent', index: 'build.md' }, { id: 'checks', kind: 'wait', until: 'c', onConflict: 'build', maxRedo: 5 }] };
-  const waits = { c: () => { throw Object.assign(new Error('checks failed on pull request 4: gate'), { checksFailed: true, kind: 'checks-failed', pr: 4, head: 'aaa' }); } };
-  const go = () => runJob(db, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  const first = await go();
-  assert.equal(first.state, 'waiting');
-  assert.equal(first.redo, undefined, 'no fix round yet');
-  assert.deepEqual(updated, [4]);
-  assert.equal(rounds, 1, 'only the build step ran');
-  // Once only for the head: the same head failing again runs its failed jobs once (an untouched head), then takes its fix round.
-  assert.equal((await go()).redo, undefined, 'the failed jobs run again first');
-  assert.equal((await go()).redo, 'build');
-  assert.deepEqual(updated, [4]);
-  // A branch that is not behind is not updated: its failed jobs run again, then it takes the fix round.
-  const db2 = open(':memory:');
-  behind = false;
-  const second = () => runJob(db2, { run: 'r', runbook, ticket: { id: 'T-1' }, waits, adapters });
-  assert.equal((await second()).redo, undefined);
-  assert.equal((await second()).redo, 'build');
-  assert.deepEqual(updated, [4]);
-});
-
 test('a capacity pause lists no claim or wait deadline that its early return cannot settle, so the engine does not spin', async () => {
   let t = 1_000_000;
   const db = open(':memory:', { now: () => t });
@@ -461,6 +423,27 @@ test('the sweep moves its watermark only after it has handled the runs, so a cra
   await createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } }).tick();
   assert.deepEqual(seen, ['1'], 'while the removal ran the watermark still held its old value');
   assert.ok(Number(db.meta('swept_at')) > 1);
+});
+
+test('one pass spends a bounded time on the folders of ended runs, and later passes remove the rest', async () => {
+  const db = open(':memory:'), gone = [];
+  const agent = { run: async () => ({ status: 'done', result: 'x' }), finish: async ({ run }) => { gone.push(run); await new Promise(ok => setTimeout(ok, 30)); } };
+  for (const n of [1, 2, 3]) {
+    db.upsertTicket({ id: `T-${n}`, source: 'test', job: 'build', outcome: 'a', intent: 'cancelled' });
+    db.startRun({ id: `T-${n}#1`, ticket: `T-${n}`, job: 'build' });
+    db.moveRun(`T-${n}#1`, ['running'], 'cancelled');
+  }
+  db.meta('swept_at', 1);
+  const ctl = () => createController(db, { lanes: [{ id: 'all', catchAll: true, slots: 1 }], slots: 1, sweepPassMs: 20, runbooks: { build: { id: 'build', steps: [] } }, adapters: { agent } });
+  const first = ctl();
+  await first.tick();
+  assert.equal(gone.length, 1, 'the first pass stops at its limit');
+  assert.equal(JSON.parse(db.meta('unswept')).length, 2, 'and keeps the rest, also over a restart');
+  const next = ctl();
+  await next.tick();
+  await next.tick();
+  assert.deepEqual([...gone].sort(), ['T-1#1', 'T-2#1', 'T-3#1'], 'each is removed once');
+  assert.equal(db.meta('unswept'), null);
 });
 
 test('a failed worktree removal, and the sweep watermark, survive an engine restart', async () => {
@@ -498,3 +481,4 @@ test('a build worktree commits as the board, never as the identity of the machin
   const again = await wt.open('T-9#2-1', 'T-9');
   assert.equal(execFileSync('git', ['-C', again, 'config', 'user.name']).toString().trim(), 'Outcome Factory');
 });
+

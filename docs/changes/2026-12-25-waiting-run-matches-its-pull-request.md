@@ -1,0 +1,1 @@
+A waiting run is compared with the pull request state the merge look read: a run whose wait says checks while a check failed is woken again, a failed reaction to a wait always leaves a next time on the waiting step, and the card words follow the last read.

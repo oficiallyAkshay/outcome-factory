@@ -1,0 +1,1 @@
+When the engine cannot clear the folder of an ended run, it now waits a minute before the next try, then twice as long each time, up to an hour. Before, it tried again at every pass. Each try is a push, so one branch that a push check refused was pushed over 180 times in half an hour, and every other push waited behind it.

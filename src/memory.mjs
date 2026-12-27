@@ -27,7 +27,9 @@ export function parseXpc(text) {
 }
 
 // A short name for a process: the script or package a runtime runs, else the program's own name.
+const WATCHER_SH = /\bof-group-watcher (\d+)\b/; // the job's own watcher, a shell (adapters/group-track.mjs)
 export function nameOf(command) {
+  if (WATCHER_SH.test(command)) return 'group watcher';
   if (SHELL.test(command)) return 'command';
   const words = command.split(/\s+/);
   const exe = basename(words[0]);
@@ -41,7 +43,7 @@ export function nameOf(command) {
 }
 
 // The program path may hold a space ("Application Support"), so it is read up to the first flag.
-const isAgent = p => /(^|\/)claude$/.test(p.command.split(/\s+-/)[0].trim());
+const isAgent = p => /(^|\/)(claude|codex|gemini)(\s+\w+)?$/.test(p.command.split(/\s+-/)[0].trim());
 const isJob = p => /job-process\.mjs(\s|$)/.test(p.command);
 
 // Group a process list into parts. `serve` is the serve pid; `app` the app pid (default: serve's parent, unless that is launchd);
@@ -63,14 +65,20 @@ export function groupMemory(procs, { serve, app, web = [] } = {}) {
     const run = j.command.match(/--run\s+(\S+)/)?.[1] ?? String(j.pid);
     const rows = [part('wrapper', take([j]))];
     const helpers = [], tools = new Map(), commands = [];
-    let agent = null;
+    // An agent may start under a wrapper (an account's launcher) or be a second one in the job (a review beside a build), and may be
+    // codex or gemini: each of these is the agent's, never a wrapper helper. What sits between the wrapper and an agent counts with it.
+    const agentProcs = [], tops = [];
     for (const c of kids.get(j.pid) ?? []) {
-      if (!agent && isAgent(c)) { agent = c; continue; }
-      helpers.push(...tree(c.pid));
+      const t = tree(c.pid), ags = t.filter(isAgent);
+      if (!ags.length) { helpers.push(...t); continue; }
+      const top = ags.filter(a => !ags.some(o => o !== a && tree(a.pid).includes(o))); // the innermost: a launcher above it counts with it
+      tops.push(...top);
+      const below = new Set(top.flatMap(a => tree(a.pid).filter(x => x !== a).map(x => x.pid)));
+      agentProcs.push(...t.filter(x => !below.has(x.pid)));
     }
-    if (agent) {
-      rows.push(part('agent (claude)', take([agent])));
-      for (const c of kids.get(agent.pid) ?? []) {
+    if (tops.length) {
+      rows.push(part('agent (claude)', take(agentProcs)));
+      for (const a of tops) for (const c of kids.get(a.pid) ?? []) {
         const n = nameOf(c.command);
         if (n === 'command') commands.push(...tree(c.pid));
         else (tools.get(n) ?? tools.set(n, []).get(n)).push(...tree(c.pid));
@@ -82,8 +90,8 @@ export function groupMemory(procs, { serve, app, web = [] } = {}) {
     jobs.push({ run, pid: j.pid, parts: rows, rss: sum(rows) });
   }
   // A group watcher outlives its spawn: it may sit at pid 1 with the job pid in its arguments.
-  for (const w of procs.filter(p => !seen.has(p.pid) && /const job = Number\(process\.argv\[1\]\)/.test(p.command))) {
-    const pid = +(w.command.match(/\s(\d+)\s*$/)?.[1] ?? 0), job = jobs.find(x => x.pid === pid);
+  for (const w of procs.filter(p => !seen.has(p.pid) && (/const job = Number\(process\.argv\[1\]\)/.test(p.command) || WATCHER_SH.test(p.command)))) {
+    const pid = +(w.command.match(WATCHER_SH)?.[1] ?? w.command.match(/\s(\d+)\s*$/)?.[1] ?? 0), job = jobs.find(x => x.pid === pid);
     if (!job) continue;
     const r = part('wrapper helpers (group watcher)', take([w])), h = job.parts.find(x => x.part.startsWith('wrapper helpers'));
     if (!h) job.parts.push(r);

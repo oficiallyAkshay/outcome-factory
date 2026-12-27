@@ -85,6 +85,8 @@ test('work: one build ticket under the line and a locked proof; a second red fil
   assert.ok(String(t.body ?? t.text ?? '').includes(PROOF_TICKET_RULE), 'the body carries the shared sentence');
   assert.doesNotMatch(JSON.stringify(t), /locked until this\s+ticket/, 'the body does not say the proof is locked');
   assert.equal(w.db.lines('G')[0].mark.lock, 1, 'the proof is locked until the ticket is done');
+  assert.match(notes(w.db).join('\n'), new RegExp(`${t.id} is filed under the line\\. ${PROOF_TICKET_RULE.slice(0, 30)}`), 'the note carries the shared sentence');
+  assert.doesNotMatch(notes(w.db).join('\n') + JSON.stringify(t) + PROOF_TICKET_RULE, /locked until|locks until/, 'no note, body or rule says the proof is locked');
   await w.hour();
   assert.equal(whys(w).length, 1, 'a locked proof is not checked, so no second why');
   // A second red on the same line while its ticket is open files nothing more.
@@ -363,9 +365,26 @@ test('a stated gap files one ticket while an earlier fix is open, and the same g
   assert.match(notes(db).join('\n'), /already holds this gap/);
 });
 
+test('a review that filed for the line after the count read its open tickets leaves nothing for the why step to file', async () => {
+  const db = gapWorld();
+  db.upsertTicket({ id: 'G-f', source: 's', intent: 'closed' });
+  const red = [{ line: 1, state: 'not met', reason: 'x', source: 'desk', open: [] }];
+  db.upsertTicket({ id: 'G-r', source: 's', job: 'build', intent: 'open', parent: 'G', line: 1, title: 'Store the reads' });
+  const why = { why: [{ line: 1, pick: 'work', reason: 'no reads are kept', ticket: { title: 'Keep a record of each view', body: 'None is kept.' } }] };
+  const { explained } = await explainRed(db, 'G#1', db.ticket('G'), { count: { red }, why }, { tracker: local({ db }) }, {}, 0);
+  assert.equal(explained[0].filed, null);
+  assert.deepEqual(work(db).filter(t => t.stage !== 'done').map(t => t.id), ['G-r'], 'one ticket serves the line');
+  assert.match(notes(db).join('\n'), /G-r was filed under the line after this check/);
+});
+
 test('the why prompt and the ticket body carry one shared sentence and never say the proof locks until the ticket is done', async () => {
   const { readFileSync } = await import('node:fs');
   const md = readFileSync(new URL('../template/index/proof-why.md', import.meta.url), 'utf8');
   assert.ok(md.includes(PROOF_TICKET_RULE.replace(/^The/, 'the')));
   assert.doesNotMatch(md, /locks until that ticket is done/);
+});
+
+test('the why step source never says the proof is locked', async () => {
+  const { readFileSync } = await import('node:fs');
+  assert.doesNotMatch(readFileSync(new URL('../src/proof-why.mjs', import.meta.url), 'utf8'), /locked until|locks until/);
 });

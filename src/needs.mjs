@@ -1,33 +1,102 @@
-// The one list of needs that steps and machines share. A need is one thing a step requires of a machine; a sheet is what one
-// machine says it has. Pure code: no board access, nothing stored. The engine builds the needs again at each ask (needsOf), so
-// they are never a setting and never typed by an agent. Nothing calls this yet except the runbook check (src/workflows.mjs).
-import { macSeen, signedInSeen, engineSeen } from './seen-build.mjs';
-import { SIDE_JOBS } from './burst.mjs';
+// Where a job may run. A job declares what it needs, a place declares what it has, and there is one rule: a job may run where `has`
+// covers `needs`. A name is only text here: no code knows one. Pure data in, except the need a step gave in its own answer (NEED).
+//   has: what each place has by name. The engine machine has the signed-in browser, the board data, the live engine, a Mac, its desktop apps and time for a long run; the other machine is a Mac too (its sheet says so);
+//   a cell has only the repositories railwayOnly names. The sheet of each machine (src/sheets.mjs) says the rest. No setting writes a list.
+//   needs: only from a declared field: `needs` of a kind of job (src/job-kinds.json), of a runbook step or of a repository
+//   (adapters.repos), a ticket label `needs:<name>`, and `needs` of a step's own blocked answer. Never from the words of a message.
+// remoteSlots.railwayOnly is read as the same data: each repository named needs `repo:<name>`, and only the cells have it.
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { kindNeeds } from './job-kinds.mjs';
 
-// The fixed kinds, in the order meets() tests them. No other kind exists.
-export const KINDS = ['repo', 'os', 'browser', 'board', 'minutes', 'rewrite', 'vault', 'work'];
-export const SHEET_FIELDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
-const FLAGS = ['browser', 'board', 'rewrite', 'vault'];
+export const PLACES = { here: 'this machine', other: 'the other machine', cells: 'a Railway cell' };
+const HAS = JSON.parse(readFileSync(new URL('./places.json', import.meta.url), 'utf8')); // what each place has by name: data, never a name in code
+const only = repos => (repos ?? []).map(r => `repo:${r}`);
 
-// facts: { repo, repoKeys, job, text, macSendBack, longestMs, rewriteDue, vaultLacks, workOn }
-//   repo: the ticket's repository key or null; repoKeys: the keys of adapters.repos; job: the run's job; text: the ticket text;
-//   macSendBack: a waiting `seen-mac` send-back; longestMs: the longest time limit of the agent steps left (0 for none);
-//   rewriteDue: a rewrite instruction not yet taken; vaultLacks: the next agent step names an item the repository's grant lacks;
-//   workOn: the machine that alone holds work of this run (the `left:<run>` row or a failed push), or null.
-export function needsOf(facts = {}) {
-  const { repo = null, repoKeys = [], job = null, text = '', macSendBack = false, longestMs = 0, rewriteDue = false, vaultLacks = false, workOn = null } = facts;
-  if (repo != null && !repoKeys.includes(repo)) throw new Error(`unknown repository key: ${repo}`);
-  const needs = { repo: repo ?? 'none' };
-  if ((job !== 'review' && macSeen(text)) || macSendBack) needs.os = 'mac';
-  if (signedInSeen(text)) needs.browser = true;
-  if (engineSeen(text) || SIDE_JOBS.has(job)) needs.board = true;
-  if (Number(longestMs) > 0) needs.minutes = Math.ceil(Number(longestMs) / 60_000);
-  if (rewriteDue) needs.rewrite = true;
-  if (vaultLacks) needs.vault = true;
-  if (workOn) needs.work = String(workOn);
-  return needs;
+export const hasOf = (r = {}) => Object.fromEntries(Object.keys(PLACES).map(p => [p, [...HAS[p], ...(p === 'cells' ? only(r.railwayOnly) : [])]]));
+// The needs of each repository, by its key: its own setting and railwayOnly.
+export const repoNeedsOf = (r = {}, repos = {}) => {
+  const out = Object.fromEntries((r.railwayOnly ?? []).map(k => [k, only([k])]));
+  for (const [k, x] of Object.entries(repos ?? {})) if (x?.needs?.length) out[k] = [...(out[k] ?? []), ...x.needs];
+  return out;
+};
+// The needs of each job, by its runbook id: those of its kind and of its agent steps, and of the runbooks it reaches through workflow steps. One place
+// is chosen for a whole run, so one step's need is the run's.
+export function jobNeedsOf(runbooks = {}) {
+  const of = (id, seen) => {
+    if (seen.has(id) || !Object.hasOwn(runbooks, id)) return [];
+    seen.add(id);
+    return [...kindNeeds(id), ...(runbooks[id].steps ?? []).flatMap(s => (s.kind === 'workflow' ? of(s.workflow, seen) : s.needs ?? []))];
+  };
+  return Object.fromEntries(Object.keys(runbooks).map(id => [id, [...new Set(of(id, new Set()))]]).filter(([, n]) => n.length));
 }
 
+// need:<ticket id> = { needs, why, step, at, text, answers }: what a step of the ticket said it needs. It counts for every later run of
+// the ticket, until the ticket is over, its text changes or a person answers on it (dropNeeds): then the ticket is judged anew.
+// needlog:<ticket id> = [{ at, needs }], the newest last: each time that row was written (its names) or dropped (none), so a later look
+// knows what counted at a time (src/old-marks.mjs). The note below is written once for each list, so it cannot say that.
+export const NEED = 'need:', NEED_LOG = 'needlog:';
+const LOG_ROWS = 20, LOG_KEPT_MS = 2 * 86_400_000;
+export function needLog(db, id) { try { return JSON.parse(db.kv(`${NEED_LOG}${id}`) ?? 'null'); } catch { return null; } }
+const logNeed = (db, id, needs) => db.kv(`${NEED_LOG}${id}`, JSON.stringify([...(needLog(db, id) ?? []), { at: db.now(), needs }].slice(-LOG_ROWS)));
+const textOf = t => (t ? createHash('sha1').update(`${t.title}\n${t.body ?? ''}`).digest('hex').slice(0, 12) : null);
+const answersOf = (db, id) => db.entries(id, 'answer').length;
+export function needRow(db, id) { try { return JSON.parse(db.kv(`${NEED}${id}`) ?? 'null'); } catch { return null; } }
+export function recordNeed(db, id, names, { why = '', step = null } = {}) {
+  const needs = [...new Set([...(needRow(db, id)?.needs ?? []), ...names])];
+  db.kv(`${NEED}${id}`, JSON.stringify({ needs, why: String(why).slice(0, 500), step, at: db.now(), text: textOf(db.ticket(id)), answers: answersOf(db, id) }));
+  logNeed(db, id, needs);
+  // The ticket says it too, once for each list of names, also after another machine took the run.
+  db.addEntry({ ticket: id, kind: 'note', key: `needs:${id}:${needs.join(',')}`, body: { text: `${step ? `The step ${step}` : 'A step'} needs ${names.join(', ')}, which its machine lacks${why ? `: ${String(why).slice(0, 500)}` : ''}` } });
+}
+export function dropNeeds(db, over) {
+  for (const key of db.kvKeys(NEED)) {
+    const id = key.slice(NEED.length), row = needRow(db, id);
+    if (!row || over(id) || row.text !== textOf(db.ticket(id)) || answersOf(db, id) > row.answers) { db.kvDelete(key); logNeed(db, id, []); }
+  }
+  for (const key of db.kvKeys(NEED_LOG)) {
+    const last = needLog(db, key.slice(NEED_LOG.length))?.at(-1);
+    if (!last || (!last.needs.length && last.at < db.now() - LOG_KEPT_MS)) db.kvDelete(key);
+  }
+}
+
+// What the runs of this ticket need. remote: the remote slots as the engine reads them (adapters/agent/remote.mjs remoteOf, reachOf).
+// A `needs:<name>` label that is off the list is dropped, and the ticket gets one note that names the label (the same list as a step's answer).
+export const needsOf = (db, ticket, remote) => [...new Set([
+  ...(remote?.repoNeeds?.[ticket?.repo] ?? []), ...(remote?.jobNeeds?.[ticket?.job] ?? []),
+  ...labelNeeds(db, ticket, remote),
+  ...(ticket?.id ? rowNeeds(db, remote, ticket.id) : [])])];
+function labelNeeds(db, ticket, remote) {
+  const names = (ticket?.labels ?? []).filter(l => /^needs:\S/.test(l)).map(l => l.slice('needs:'.length));
+  if (!remote?.has) return names;
+  const odd = names.filter(n => !listedNeeds(remote).has(n));
+  if (odd.length && ticket?.id) { try { for (const n of odd) db.addEntry({ ticket: ticket.id, kind: 'note', key: `needs-label:${ticket.id}:${n}`, body: { text: `The label "needs:${n}" is off the list of needs, so it is ignored. Name a need from the list.` } }); } catch {} }
+  return names.filter(n => !odd.includes(n));
+}
+// The one list of needs: every name a place has. A step names a need only from it; any other name is refused with the name.
+export const listedNeeds = remote => new Set(Object.values(remote?.has ?? {}).flat());
+// The same list without a machine at hand: every name a place has by name, and any `repo:<name>` (a name only a cell has, by railwayOnly).
+const KNOWN = new Set(Object.values(HAS).flat());
+export const knownNeed = n => KNOWN.has(n) || String(n).startsWith('repo:');
+export const unlisted = (remote, needs) => [needs].flat().filter(n => !listedNeeds(remote).has(n));
+export const lacking = (remote, place, needs) => needs.filter(n => !(remote?.has?.[place] ?? []).includes(n));
+// The ticket has a pull request that is not merged (a run recorded it, and the engine has not recorded it as merged).
+export function hasOpenPull(db, id) {
+  const runs = db.runsOf(id), merged = new Set(runs.flatMap(r => db.eventsKeyed(`engine:merged:${r.id}:`)).map(e => Number(e.key.split(':').at(-1))));
+  return runs.some(r => { const n = db.pr(r.id); return n !== null && n !== undefined && !merged.has(Number(n)); });
+}
+// What a step of the ticket named. A name no place has never holds a ticket that has an open pull request: its failed check goes to the agent.
+const rowNeeds = (db, remote, id) => {
+  const names = needRow(db, id)?.needs ?? [];
+  return remote && names.length && hasOpenPull(db, id) ? names.filter(n => Object.keys(PLACES).some(p => !lacking(remote, p, [n]).length)) : names;
+};
+// The rule. With remote slots off there is one place, and nothing is placed.
+export const mayRun = (db, ticket, remote, place) => !remote || !lacking(remote, place, needsOf(db, ticket, remote)).length;
+export const placeKind = at => (at === 'remote' ? 'other' : String(at ?? '').startsWith('burst:') ? 'cells' : 'here');
+
+// ---- The check of a sheet: what one machine says it can host (src/sheets.mjs). A sheet places nothing.
+export const SHEET_FIELDS = ['os', 'repos', 'minutes', 'browser', 'board', 'rewrite', 'vault', 'build'];
+const FLAGS = ['browser', 'board', 'rewrite', 'vault'];
 const bad = (field, why) => { throw new Error(`sheet field "${field}" ${why}`); };
 
 // Refuses the whole sheet and names the field: an unknown field, a missing field, an empty `repos` or a value that names nothing real.
@@ -42,44 +111,4 @@ export function checkSheet(sheet, { repos = [] } = {}) {
   for (const k of FLAGS) if (typeof sheet[k] !== 'boolean') bad(k, 'is not true or false');
   if (typeof sheet.build !== 'string' || !sheet.build.trim()) bad('build', 'is empty');
   return sheet;
-}
-
-// Why one need is not met, or null. An unknown kind or repository key throws.
-function lack(machine, sheet, kind, value, repos) {
-  switch (kind) {
-    case 'repo':
-      if (typeof value !== 'string' || !value) throw new Error(`unknown repository key: ${value}`);
-      if (value === 'none') return null;
-      if (repos && !repos.includes(value)) throw new Error(`unknown repository key: ${value}`);
-      return sheet.repos.includes(value) ? null : `${machine} does not hold the repository ${value}`;
-    case 'os': return sheet.os === value ? null : `${machine} is not a ${value}`;
-    case 'browser': return sheet.browser ? null : `${machine} has no signed-in browser`;
-    case 'board': return sheet.board ? null : `${machine} cannot read the board`;
-    case 'minutes': return sheet.minutes === null || sheet.minutes >= value ? null : `${machine} stops a step after ${sheet.minutes} minutes, the run needs ${value}`;
-    case 'rewrite': return sheet.rewrite ? null : `${machine} cannot rewrite a branch`;
-    case 'vault': return sheet.vault ? null : `${machine} cannot read the vault items of the step`;
-    case 'work': return machine === value ? null : `the work of this run is only on ${value}`;
-    default: throw new Error(`unknown need kind: ${kind}`);
-  }
-}
-
-// { ok: true }, or { ok: false, need, reason } for the first need not met, in the order of KINDS.
-export function meets(machine, sheet, needs, { repos } = {}) {
-  for (const k of Object.keys(needs ?? {})) if (!KINDS.includes(k)) throw new Error(`unknown need kind: ${k}`);
-  for (const kind of KINDS) {
-    if (!(kind in needs)) continue;
-    const reason = lack(machine, sheet, kind, needs[kind], repos);
-    if (reason) return { ok: false, need: kind, reason };
-  }
-  return { ok: true };
-}
-
-// The needs that no sheet of the set ({ machine: sheet }) meets together. [] when one sheet meets them all. A need that no sheet meets
-// alone is named; when each is met by some sheet but never by one sheet, every need of the set is named.
-export function unmeetable(needs, sheets, opts = {}) {
-  const set = Object.entries(sheets ?? {});
-  if (set.some(([m, s]) => meets(m, s, needs, opts).ok)) return [];
-  const kinds = KINDS.filter(k => k in needs);
-  const alone = kinds.filter(k => !set.some(([m, s]) => meets(m, s, { [k]: needs[k] }, opts).ok));
-  return alone.length ? alone : kinds;
 }

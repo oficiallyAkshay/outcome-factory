@@ -26,8 +26,7 @@ const REVIEW = { id: 'review', steps: [
   { id: 'apply', kind: 'code', run: 'outcome.apply', onFail: 'review', maxRedo: 1 }] };
 const BUILD = { id: 'build', steps: [
   { id: 'make', kind: 'agent', index: '/build.md' },
-  { id: 'push', kind: 'code', run: 'github.push' },
-  { id: 'pr', kind: 'code', run: 'github.pr.open' }] };
+  { id: 'landed', kind: 'wait', until: 'github.pr.merged', onConflict: 'make' }] };
 const LANES = [{ id: 'l', catchAll: true, slots: 4 }];
 const MIN = 60_000, DAY = 86_400_000, T0 = Date.UTC(2026, 11, 12, 12), LOOK = 240; // a look every 4 hours
 const BODY = line => `Goal\n\n## Done when\n- ${line}`;
@@ -55,17 +54,15 @@ async function watcher(cmd, args, opts) {
       detail: `seen ${measure} times with key ${VALUE}`, state: world.version, ...(world.holdsFix ? { holdsFix: true } : {}) })) });
 }
 
-// Everything that leaves the engine: tickets filed, comments, pushes (with their commit messages) and pull requests.
+// Everything that leaves the engine: tickets filed and comments.
 const sent = [], logs = [];
 let n = 0;
 const tracker = { name: 'fake', create: async t => { sent.push(['ticket', t.title, t.body]); return { id: `N-${++n}`, title: t.title, body: t.body, parent: t.parent, blockers: t.blockers ?? [], job: t.job ?? 'build', ...(t.kind ? { kind: t.kind } : {}), ...(t.roles ? { roles: t.roles } : {}) }; },
   comment: async (id, text) => { sent.push(['comment', id, text]); } };
-let pr = 40;
+// The agent of a fix pushes its branch, opens its pull request and merges it (src/landing.mjs): the engine finds it merged.
 const github = {
-  tip: async () => 'c0ffee1',
-  diff: async a => `\0aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\nEngine <e@x>\nEngine <e@x>\nFix ${a.ticket}\n\0\0\ndiff --git a/a.js b/a.js\n--- a/a.js\n+++ b/a.js\n@@ -0,0 +1 @@\n+const a = 1;`,
-  push: async a => { sent.push(['push', a.branch]); return a.branch; },
-  openPr: async a => { sent.push(['pull request', a.title, a.body]); return `https://github.com/o/r/pull/${++pr}`; },
+  findPr: async () => null, branchFacts: async () => ({ tip: 'c0ffee1', prs: [{ number: 41, state: 'MERGED', head: 'c0ffee1' }] }),
+  pr: async () => ({ state: 'merged', head: 'c0ffee1', checks: { failing: [], pending: [] } }), changed: async () => false,
   mergedIn: async () => ({ commit: 'c0ffee1', version: null }),
 };
 
@@ -183,9 +180,9 @@ test('a test watcher on a moved clock files, asks once across a restart, brings 
     assert.deepEqual(dated?.body.watch, [1]);
     assert.deepEqual(dated.body.choices.map(x => x.label), [WATCH_MORE, WATCH_STOP]);
 
-    // 10. The test item's value is in no log, commit, ticket, question or pull request body.
+    // 10. The test item's value is in no log, ticket or question.
     assert.ok(saw.length > 8 && saw.every(v => v === VALUE), 'every look read the test item');
-    assert.ok(sent.some(s => s[0] === 'pull request') && sent.some(s => s[0] === 'push'), 'a push and a pull request left');
+    assert.ok(sent.some(s => s[0] === 'ticket'), 'a ticket left'); // the agent's own push is screened by its hooks (tests/protected-push.test.mjs)
     db.close();
     // Every row of every table of the database (questions, tickets, run logs and transcripts), the engine's log, and what left.
     const raw = new DatabaseSync(file, { readOnly: true });

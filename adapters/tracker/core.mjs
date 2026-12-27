@@ -8,6 +8,8 @@ import { signOf } from '../../src/sign.mjs';
 import { exec } from '../exec.mjs';
 import { writeStatus, stopNote, PARKED, STOP_WHY, STOP_CAUSES } from '../../src/status-write.mjs';
 import { http } from '../outbound.mjs';
+import { asksLook } from '../../src/roles.mjs';
+import { knownRepo } from '../../src/repo-key.mjs';
 
 export const ADAPTER_STAGES = ['alpha', 'stable'];
 export const MAX_ADAPTER_LINES = 250; // an adapter longer than this has tracker-neutral code that belongs here
@@ -66,17 +68,19 @@ export function statusView(map, all, alike) {
 }
 
 // Job, gate and skip rules from labels and titles, the same for every tracker.
-export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
+export function ticketRules({ jobLabels = {}, defaultJob = 'build', designJob = null, skipTitles = [], gateTitles = [], gateLabels = [] } = {}) {
   const skips = skipTitles.map(x => new RegExp(x)), gates = gateTitles.map(x => new RegExp(x));
   return {
     gated: gates.length > 0 || gateLabels.length > 0,
     isGate: (title, labels) => gates.some(r => r.test(title ?? '')) || labels.some(l => gateLabels.includes(l)),
     skipped: title => skips.some(r => r.test(title ?? '')),
     // A label picks the job: one named in jobLabels, then a `job:` label, then the default.
-    jobOf(labels) {
+    // With no label: a ticket whose result is a look the owner picks or approves takes the design job, when the config names one
+    // (`designJob`, src/roles.mjs asksLook); it needs no pull request.
+    jobOf(labels, text = null) {
       for (const n of labels) if (Object.hasOwn(jobLabels, n)) return jobLabels[n];
       const tagged = labels.find(n => n.startsWith('job:'));
-      return tagged ? tagged.slice(4) : defaultJob;
+      return tagged ? tagged.slice(4) : designJob && text && asksLook(text) ? designJob : defaultJob;
     },
   };
 }
@@ -86,13 +90,17 @@ export function ticketRules({ jobLabels = {}, defaultJob = 'build', skipTitles =
 // runs `parentJob`, the outcome review, never a build; its repository is its own repo: label only, never the team default, and it
 // may name several (src/router.mjs places it by them). A ticket to build with two repo: labels is refused. A missing repository is
 // not an unknown one (src/unstick.mjs finds it or asks). `tail` goes last in the ticket, so its content hash keeps its key order.
-export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, parentJob }) {
-  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5));
+const REPO_NAME = /^[A-Za-z0-9_.-]+$/;
+export function ticketParts({ title, body, labels, kids, parent, teamRepo, state, gone = false, rules, map, repos, repoInfo, parentJob }) {
+  // A label that is the GitHub name of a known repository stands for its key; any other name is kept, so it is held with its reason.
+  const repoLabels = labels.filter(n => n.startsWith('repo:')).map(n => n.slice(5)).map(r => knownRepo(r, repos, repoInfo) ?? r);
   const gate = !kids && !!parent && rules.isGate(title, labels);
   const head = !!kids || (!gate && /^\s*parent:/i.test(title ?? '') && /^\s*(#+\s*)?done when\b/im.test(body ?? ''));
-  const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : null;
-  const repo = repoLabels.length > 1 ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
-  const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels);
+  // A repo: name the ticket schema cannot hold (a slash, a space) is no repository: it would fail every upsert of the ticket.
+  const badRepo = repoLabels.find(r => !REPO_NAME.test(r));
+  const refused = repoLabels.length > 1 && !head ? `two repo labels: ${repoLabels.join(', ')}` : badRepo !== undefined ? `repo label ${JSON.stringify(badRepo.slice(0, 60))} is no repository name` : null;
+  const repo = repoLabels.length > 1 || badRepo !== undefined ? undefined : repoLabels[0] ?? (head ? undefined : teamRepo);
+  const job = head ? parentJob : gate || refused || rules.skipped(title) || (repos && repo && !repos.includes(repo)) ? null : rules.jobOf(labels, { title, body });
   const stage = gone ? 'stopped' : map.stageOf(state), unmapped = !gone && map.unmapped(state);
   // Canceled and Duplicate: closed for good, whatever the config maps them to.
   const tail = { ...(rules.gated ? { kind: gate ? 'gate' : 'work' } : {}), intent: state?.type === 'canceled' ? 'cancelled' : map.intentOf(stage),
@@ -183,7 +191,7 @@ export function callCounter(now = Date.now, hourMs = 3600_000) {
   };
 }
 
-// Reads with a key a pool lends, writes with the install's own key (owner, 2026-12-22). `readKey.column` names the pool's
+// Reads with a key a pool lends, writes with the install's own key. `readKey.column` names the pool's
 // column: `poolshark lend <column>` prints one JSON line { secret, lease, lease_ends_at }, and `poolshark report <lease>
 // --remaining <n> --reset-at <time>` tells the pool each lent key's budget, so it lends the one with the most room. A lent key
 // the tracker limits is reported with 0 left and the read goes on at once with the next lease; the engine keeps no list of keys.
@@ -351,7 +359,7 @@ export async function pullChanged({ db, name, full = false, page, visit, linked 
 // A stop sign is the Backlog state (by type or name). Triage, whatever its type, and every unmapped state hold a ticket but are no sign.
 export const isBacklog = s => !/triage/i.test(s?.name ?? '') && (s?.type === 'backlog' || /^backlog$/i.test(s?.name ?? ''));
 
-// Only the owner parks (owner, 2026-12-13): a ticket filed under another straight into Backlog, by an agent's call that named no
+// Only the owner parks: a ticket filed under another straight into Backlog, by an agent's call that named no
 // status, was never moved there, so it goes to the ready status. One he moved there stays, and so does one made before
 // `<name>:unpark-from` (the first pull that knew this rule). `moved()` asks the tracker whether its status ever changed.
 export async function unpark({ db, name, issue, map, moveTo, moved }) {
@@ -405,7 +413,10 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
   const move = async (id, status, owned = false, why = {}) => {
     if (await asked(id, status)) { if (!owned) owe(id); return false; }
     const now = read ? await read(id) : null;
-    if (now && held(id) && now.intent !== held(id)) {
+    // Done after a merge is the engine's own write: a tracker that already reads Done (its own link to the pull request closed it) is no
+    // owner move. The write is made and recorded all the same, so the engine's Done never depends on the tracker's.
+    const doneAgain = statusKey(status) === statusKey(out.done) && now?.intent === 'closed';
+    if (now && held(id) && now.intent !== held(id) && !doneAgain) {
       apply(id, now);
       db.addEntry({ ticket: id, kind: 'note', key: `kept:${id}:${status}:${Date.now()}:${n}`, body: { text: `The owner moved this ticket in the tracker since the last read. That status is kept: "${status}" is not written.` } });
       return true;
@@ -435,6 +446,7 @@ export async function pushStages({ db, name, out, intentOut = {}, pushFrom = 'no
       // An entry that keeps failing (a status the team lacks, a deleted item) must not block every later one: each try
       // is counted on an alarm row, so a restart keeps the count; after a few it is skipped and recorded on its ticket.
       if (db.alarm({ key: `pf:${e.seq}` }) < PUSH_TRIES) throw err;
+      if (e.body?.stage === 'done') db.alarm({ key: `done-write:${e.ticket}`, ticket: db.ticket(e.ticket) ? e.ticket : null, text: `${e.ticket}: the engine could not write Done in ${name} after the merge, tried ${PUSH_TRIES} times: ${err.message ?? err}. It is owed and checked again.` });
       db.addEntry({ ticket: e.ticket, kind: 'finding', key: `push:${e.seq}`, body: { error: `${name}: could not write ${e.kind} back: ${err.message ?? err}` } });
       owe(e.ticket); // owed a level check against its derived stage
     }

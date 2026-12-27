@@ -6,6 +6,8 @@ import { existsSync } from 'node:fs';
 import { resolve, dirname, basename } from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { fileChild } from './child.mjs';
+import { knownNeed } from './needs.mjs';
+import { KINDS } from './job-kinds.mjs';
 // An index file the engine ships (template/index) is read from there when the board has none of its own (src/instructions.mjs).
 const shipsIndex = f => basename(dirname(f)) === 'index' && existsSync(fileURLToPath(new URL(`../template/index/${basename(f)}`, import.meta.url)));
 
@@ -164,13 +166,14 @@ export function checkConfig(cfg, { code = {}, waits = {} } = {}) {
     const at = `${rb.id}/${s.id}`;
     if ((rb.steps ?? []).filter(x => x.id === s.id).length > 1) problems.push(`${at}: duplicate step id`);
     for (const k of ['onFail', 'onConflict']) if (s[k] != null && !(rb.steps ?? []).some(x => x.id === s[k])) problems.push(`${at}: ${k} names no step in this runbook: ${s[k]}`);
+    for (const n of s.needs ?? []) if (!knownNeed(n)) problems.push(`${at}: needs "${n}", which is not on the list of needs`);
     if (s.kind === 'code' && !(s.run in code) && s.run !== 'workflow.file') problems.push(`${at}: no code step: ${s.run}`);
     if (s.kind === 'wait' && !(s.until in waits)) problems.push(`${at}: no wait check: ${s.until}`);
     if (s.kind === 'workflow' && !known(s.workflow)) problems.push(`${at}: no runbook or workflow: ${s.workflow}`);
-    if ('needs' in s) problems.push(`${at}: a step never carries "needs": only the engine writes needs`);
     if (Array.isArray(s.secrets)) for (const x of s.secrets) if (x && typeof x.vault === 'string' && !(cfg.adapters?.agent?.secretVaults ?? []).includes(x.vault)) problems.push(`${at}: names a 1Password item in vault "${x.vault}", which is not in secretVaults`);
     if (s.kind === 'agent' && cfg.base && s.index && !existsSync(resolve(cfg.base, s.index)) && !shipsIndex(resolve(cfg.base, s.index))) problems.push(`${at}: no index file: ${s.index}`);
   }
+  for (const [kind, k] of Object.entries(KINDS)) for (const n of k.needs ?? []) if (!knownNeed(n)) problems.push(`job kind ${kind}: needs "${n}", which is not on the list of needs`);
   for (const wf of Object.values(workflows)) {
     for (const r of wf.runbooks ?? []) if (!known(r)) problems.push(`${wf.id}: no runbook or workflow: ${r}`);
     const files = (wf.files ?? []).map((f, i) => ({ ...f, key: keyOf(f, i) }));

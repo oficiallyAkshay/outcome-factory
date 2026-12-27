@@ -1,0 +1,1 @@
+A build that ends a second time with a new left-out part is sent back once with the tickets it already filed (id, part, state, stopped or cancelled ones too). An entry that names one with `ticket` files nothing, and a part still given as new is filed. Before, a part worded differently at the second end was filed again.

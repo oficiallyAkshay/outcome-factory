@@ -3,6 +3,7 @@
 // as the environment variable `env`. The read never prompts: it needs a service account token (OP_SERVICE_ACCOUNT_TOKEN), and with
 // none it fails with a plain reason instead of opening the 1Password app. Every value read is remembered in this process, and mask()
 // replaces it in any text before the text leaves: a log line, a transcript, a comment, a question, a pull request, a commit message.
+import { DAY } from './time.mjs';
 export const MASK = '[secret]';
 export const TOKEN_VAR = 'OP_SERVICE_ACCOUNT_TOKEN';
 const MIN = 4; // a shorter value is too common a string to mask by its text, so it is refused
@@ -50,7 +51,6 @@ export function secretFaults(list, vaults = []) {
 }
 
 // The reads made in the last 24 hours, by reader and item name: { at, by, item }, never a value. Shown in the engine's status.
-const DAY = 24 * 3600_000;
 const reads = [];
 const trim = now => { while (reads.length && reads[0].at < now - DAY) reads.shift(); };
 export function readCounts(now = Date.now()) {

@@ -2,9 +2,11 @@
 // names a ticket and never asks for work. One table on the board keeps them (machine_sheets): machine, hash of the needs fields and
 // build, body, whether the machine sent it, time. A new hash adds a row; the same hash moves the time; rows older than 30 days go.
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { basename } from 'node:path';
 import { checkSheet, SHEET_FIELDS } from './needs.mjs';
 import { CELL } from './burst.mjs';
+import { sleep } from './time.mjs';
 
 export const ENGINE = 'engine Mac', OTHER = 'other Mac', RAILWAY = 'railway'; // RAILWAY: a Railway slot with no running cell
 export const cellName = id => `cell:${id}`;
@@ -12,6 +14,7 @@ export const FRESH_MS = 3_600_000; // a sent sheet counts for an hour
 export const ASK_EVERY_MS = 600_000, ASK_LIMIT_MS = 30_000;
 export const ASK_NOW = 'sheets:ask'; // kv: a time (ms) or 1: something changed (settings, a cell turned healthy, a remote call failed), ask at the next tick
 export const NO_FRESH = 'no fresh sheet';
+export const UP_STALE_MS = 900_000; // a cell record that says up, whose health was last read longer ago than this, is not running: the cell tick reads it every minute
 export const alarmKey = machine => `sheet:${machine}`;
 export const REPOS_ALARM = 'sheet:repos';
 
@@ -24,37 +27,44 @@ export function repoNamesOf(repos = {}) {
   for (const [key, r] of Object.entries(repos ?? {})) out[key] = [...new Set([key, r?.github && basename(String(r.github)), r?.path && basename(String(r.path))].filter(Boolean).map(s => s.replace(/\.git$/, '')))];
   return out;
 }
-const keyOfName = (name, far, names) => (far.repos ?? []).find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
+// The repository keys a machine may take (adapters/agent/remote.mjs reachOf): one list for the other Mac, one for the cells. A machine that
+// gets an address with each job (anyRepo) takes every key of its list, whatever list it holds itself.
+const reposOf = (machine, far) => (machine === OTHER ? far.repos : far.cellRepos ?? far.repos) ?? [];
+const anyRepo = (machine, far) => !!far.byAddress?.[machine === OTHER ? 'other' : 'cells'];
+const keyOfName = (name, list, names) => list.find(k => (names?.[k] ?? [k]).includes(name)) ?? null;
 
 // The engine's own sheet: every repository key and `none`, no time limit, everything yes.
-export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
+export const engineSheet = ctx => ({ os: ctx.platform === 'darwin' || (!ctx.platform && process.platform === 'darwin') ? 'mac' : 'linux', repos: keysOf(ctx).filter(k => !(ctx.far?.railwayOnly ?? []).includes(k)), minutes: null, browser: true, board: true, rewrite: true, vault: true, build: String(ctx.version || 'unknown') });
 
 // The other Mac holds `none` when remoteSlots.home is set, and stops a step at timeoutMin; a cell never holds `none`.
 function shape(sheet, machine, far) {
   const repos = sheet.repos.filter(r => r !== 'none');
   if (machine === OTHER) {
+    for (const k of far.railwayOnly ?? []) if (repos.includes(k)) repos.splice(repos.indexOf(k), 1);
     if (far.home) repos.push('none');
     return { ...sheet, repos, minutes: sheet.minutes === null || sheet.minutes > far.timeoutMin ? far.timeoutMin : sheet.minutes };
   }
   return { ...sheet, repos };
 }
 
-// A sheet a machine sent: runner names become keys through remoteSlots.repos (an unmapped name is left out), then the whole sheet is
-// checked. Throws the field it refuses.
-export function fromRunner(body, machine, ctx) {
+// A sheet a machine sent: runner names become keys through remoteSlots.repos (an unmapped name is left out), or, for a machine that takes
+// any address, the engine's own list stands and `repos` may be missing; then the whole sheet is checked. Throws the field it refuses.
+export function fromRunner(body, machine, ctx, build = null) {
   const far = ctx.far;
+  if (build && body && typeof body === 'object' && !Array.isArray(body) && typeof body.build === 'string' && !body.build.trim()) body = { ...body, build }; // a cell runner that does not know its build: the cell's own commit stands for it
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('sheet is not an object');
   const known = Object.fromEntries(Object.entries(body).filter(([k]) => !SHEET_FIELDS.includes(k)));
   if (Object.keys(known).length) throw new Error(`sheet field "${Object.keys(known)[0]}" is not a known field`);
-  if (Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
-  const mapped = Array.isArray(body.repos) ? [...new Set(body.repos.map(n => keyOfName(n, far, ctx.repoNames)).filter(Boolean))] : body.repos;
+  const list = reposOf(machine, far), any = anyRepo(machine, far);
+  if (!any && Array.isArray(body.repos) && body.repos.some(r => typeof r !== 'string')) throw new Error('sheet field "repos" names a repository that does not exist');
+  const mapped = any ? [...list] : Array.isArray(body.repos) ? [...new Set(body.repos.map(n => keyOfName(n, list, ctx.repoNames)).filter(Boolean))] : body.repos;
   return checkSheet(shape({ ...body, repos: mapped }, machine, far), { repos: keysOf(ctx) });
 }
 
 // A machine that never sent a sheet: the engine composes one and marks it not sent.
 export function composed(machine, ctx, { names = null } = {}) {
-  const far = ctx.far, listed = names ? new Set(names.map(n => keyOfName(n, far, ctx.repoNames)).filter(Boolean)) : null;
-  const repos = (far.repos ?? []).filter(k => !listed || listed.has(k));
+  const far = ctx.far, list = reposOf(machine, far), listed = names && !anyRepo(machine, far) ? new Set(names.map(n => keyOfName(n, list, ctx.repoNames)).filter(Boolean)) : null;
+  const repos = list.filter(k => !listed || listed.has(k));
   return shape({ os: machine === OTHER ? 'mac' : 'linux', repos, minutes: far.timeoutMin, browser: false, board: false, rewrite: false, vault: false, build: String(ctx.runner || 'unknown') }, machine, far);
 }
 
@@ -87,9 +97,16 @@ export function repoKeysAlarm(db, far, repoKeys) {
   return bad;
 }
 
+// A repos name of a sent sheet that remoteSlots.repos leaves out is left out of the stored sheet. That is the owner's choice of which
+// repositories a burst machine takes, so it is no fault and raises no alarm. The alarm the older code raised is cleared when seen.
+const clearNamesAlarm = (db, machine) => db.clearAlarm?.(`sheet-names:${machine}`);
+// An alarm of a machine that is gone (a cell that was stopped) is never asked again, so its row is dropped at every ask. A clear would
+// count as a recovery, and many of them file a fix ticket for a cause that no longer exists.
+const sweepNamesAlarms = db => db.dropAlarms?.('sheet-names:');
+
 // The sheet of one machine: asked of its job runner (`ask(host)` gives { code, out } or null), refused whole with one alarm that names
 // the field, or composed when the runner does not know the verb.
-async function one(db, machine, host, ctx, ask) {
+async function one(db, machine, host, ctx, ask, build = null) {
   const a = await ask(host).catch(() => null);
   let body = null;
   if (a && a.code === 0) { const line = String(a.out ?? '').trim().split('\n').filter(Boolean).pop(); try { body = line ? JSON.parse(line) : null; } catch { body = null; } }
@@ -97,21 +114,28 @@ async function one(db, machine, host, ctx, ask) {
     if (!lastSent(db, machine)) put(db, machine, composed(machine === OTHER ? OTHER : 'cell', ctx, { names: await Promise.resolve(ctx.runnerRepos?.()).catch(() => null) }), false);
     return;
   }
-  try { put(db, machine, fromRunner(body, machine, ctx), true); db.clearAlarm?.(alarmKey(machine)); }
+  try { put(db, machine, fromRunner(body, machine, ctx, build), true); db.clearAlarm?.(alarmKey(machine)); clearNamesAlarm(db, machine); }
   catch (e) { if (!db.alarmed(alarmKey(machine)).count) db.alarm({ key: alarmKey(machine), text: `the sheet of ${machine} is refused: ${e.message}. The last good sheet stays until it is an hour old.` }); }
 }
 
 // One ask of every machine: the engine's own sheet, the other Mac and each Railway cell that is up. Each ask has its own 30 second limit.
 // ctx: { far, repoKeys, repoNames, version, runner, runnerRepos(): names|null, cells: [{id, url}] }; ask(host): the job runner's `sheet`.
+// A machine whose ask hangs (the runner, its repository list) is let go after ASK_LIMIT_MS * 2, so one machine never holds the others
+// and the next ask always starts.
+const within = (p, ms) => { const nap = sleep(ms); Promise.resolve(p).catch(() => {}).finally(() => nap.wake()); return nap; };
+export const putEngine = (db, ctx) => put(db, ENGINE, engineSheet(ctx), true); // the engine Mac's own sheet, sent again at every tick
 export async function askSheets(db, ctx, ask) {
-  put(db, ENGINE, engineSheet(ctx), true);
+  putEngine(db, ctx);
+  sweepNamesAlarms(db);
   if (!ctx.far) return;
-  const cells = (ctx.cells ?? []).filter(c => c.state === 'up' && c.url);
-  await Promise.allSettled([one(db, OTHER, undefined, ctx, ask), ...cells.map(c => one(db, cellName(c.id), c.url, ctx, ask))]);
+  const cells = (ctx.cells ?? []).filter(c => isUp(c, db.now()) && c.url), ms = ctx.limitMs ?? ASK_LIMIT_MS * 2;
+  await Promise.allSettled([within(one(db, OTHER, undefined, ctx, ask), ms), ...cells.map(c => within(one(db, cellName(c.id), c.url, ctx, ask, c.ref ?? ctx.runner ?? 'cell'), ms))]);
 }
 
-// The cells of the engine's records that are up.
-export const upCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(c => c && c.state === 'up');
+// A cell record is up when it says so and its health was read lately: a record nobody reads any more (the burst is off, Railway
+// gave no answer) is not a running cell, and no sheet is expected of it.
+export const isUp = (c, now) => !!c && c.state === 'up' && ((c.checkedAt ?? c.upAt) === undefined || now - (c.checkedAt ?? c.upAt) <= UP_STALE_MS);
+export const upCells = db => db.kvKeys(CELL).map(k => { try { return JSON.parse(db.kv(k)); } catch { return null; } }).filter(c => isUp(c, db.now()));
 
 // `slots check --counts`'s sibling: the expected machines (the engine Mac, the other Mac when its count is over 0, each cell that is up)
 // with no sheet of their own sent in the last hour, plus 1 when the counts or the cell records cannot be read.
@@ -122,4 +146,20 @@ export function checkSheets(db, now = db.now()) {
   const sent = new Set(db.sheetRows().filter(r => r.sent && now - r.at <= FRESH_MS).map(r => r.machine));
   const expected = [ENGINE, ...(otherMac > 0 ? [OTHER] : []), ...cells.map(c => cellName(c.id))];
   return n + expected.filter(m => !sent.has(m)).length;
+}
+
+// The job runner's version: the first line `<cmd> --version` prints, or null when it prints none within a few seconds. The sheet of the
+// other machine carries it (askSheets, `runner`).
+export function runnerVersion(cmd, { spawner = spawn, waitMs = 5000 } = {}) {
+  return new Promise(resolve => {
+    let out = '', timer;
+    const end = v => { clearTimeout(timer); resolve(v); };
+    try {
+      const c = spawner(cmd[0], [...cmd.slice(1), '--version'], { stdio: ['ignore', 'pipe', 'ignore'] });
+      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
+      c.stdout.on('data', d => { out += d; });
+      c.on('error', () => end(null));
+      c.on('close', code => end(code === 0 ? out.trim().split('\n')[0].slice(0, 80) || null : null));
+    } catch { end(null); }
+  });
 }

@@ -1,0 +1,1 @@
+The engine answers sooner after each update. Its first planning pass used to open every event on the board to find the few that a proof can wait for, which took several seconds on a large board; two small indexes now give them directly. A planning pass also no longer reads every run to list the tickets that have one, and a run's runbook is read from its file once.

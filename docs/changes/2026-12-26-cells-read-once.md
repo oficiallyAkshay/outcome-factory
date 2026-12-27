@@ -1,0 +1,1 @@
+The engine reads which runs hold a cell once until a table it reads changes, not once for each ask in a pass; a profile of the live engine showed these reads using a fifth of its time while runs waited for a slot.

@@ -80,6 +80,7 @@ An adapter is a plain object made by a factory: `linear(options) -> adapter`.
 | `maintainer` | yes | Who keeps the adapter working. A stable adapter names one. |
 | `parentJob`, `defaultJob` | yes | The job a parent ticket runs (the outcome review) and the job of any other ticket. |
 | `pollSeconds` | no | Seconds between pulls when the config sets no `pullEverySeconds`; 30 when neither is set. |
+| `setsPriority` | no | `true` when `create` takes a `priority` and sets it in the same write. Without it the filing door files the ticket and says the priority was not set. |
 | `pull()` | yes | Returns new events since the last pull (see below). Must be safe to call again: every event has a stable `key`, and the engine ignores a key it has seen. |
 | `attach(ticketId, { name, type, data })` | no | Uploads a file the person added in the app (`POST /api/tickets/:id/attachments`, src/attachments.mjs) to the ticket and returns its address in the tracker. Linear: `fileUpload`, the bytes put at the signed address (`putFile` in core.mjs), then `attachmentCreate`. Without it the file is kept in the engine only; the agent gets it either way. |
 | `comment(ticketId, text, key)` | yes | Posts a comment. `key` is a stable id: a repeat with the same key posts once. |

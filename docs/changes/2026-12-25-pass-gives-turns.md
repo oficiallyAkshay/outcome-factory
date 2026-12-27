@@ -1,0 +1,1 @@
+A planning pass now gives other requests a turn inside its withdraw plan, after the events and before the start plan, and it reads the restart marks of all tickets in one query. Before, one part could hold every reply of the engine for a long stretch on a board of 6,400 tickets.

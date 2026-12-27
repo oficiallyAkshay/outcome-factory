@@ -1,0 +1,1 @@
+A cell can read its Claude logins from 1Password Connect at start. `CELL_LOGIN_ITEMS` lists their names in order. The cell takes no job until every login is read, and `/health` names the missing one. Without the setting, the logins come from the same variables as before.

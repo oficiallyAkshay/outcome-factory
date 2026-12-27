@@ -1,0 +1,1 @@
+A pull request that changes no files no longer stops a run while it waits to merge. When the host refuses to arm or merge it in the wait, the engine closes it, deletes its branch and ends the step as merged, as main already holds the work. Before, only the arm and merge steps did this, so the same refusal broke the merged step four times.

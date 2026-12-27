@@ -1,0 +1,1 @@
+Railway cells take jobs again. Since the receiver's version got three parts, the engine took each new cell for one from an old upload and sent its jobs with the token of the other machine, so every cell refused its first job and was replaced. The engine now reads a version with three parts as a cell from the published image.

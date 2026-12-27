@@ -9,7 +9,7 @@ import { join, dirname } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { open } from '../src/db.mjs';
-import { serial, fault, healed, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
+import { serial, fault, healed, endingTick, tickFinished, tickProgress, tickAge, watchTick } from '../src/intake.mjs';
 import { local } from '../adapters/tracker/local.mjs';
 import { watchConfig, droppedRepos } from '../src/config.mjs';
 import { bootFailed, bootWorked, engineFaults } from '../src/setup.mjs';
@@ -169,7 +169,7 @@ test('status and doctor list every live alarm, a tracker one once (tracker healt
     const cfg = join(dir, 'outcome-factory.json');
     const db = open(join(dir, 'work.db'));
     db.alarm({ key: 'event:e1', text: 'event note failed 5 times and was dropped' });
-    db.alarm({ key: 'disarm:r1:a', text: 'gave up disarming the merge' });
+    db.alarm({ key: 'unserved:r1', text: 'gave up disarming the merge' });
     db.alarm({ key: 'tracker:pull', text: 'the tracker pull failed 5 times in a row' });
     db.close();
     const listed = engineFaults(join(dir, 'work.db'));
@@ -231,6 +231,20 @@ test('a tick that takes longer than the limit but finishes each part is not stal
   assert.deepEqual(reasons(db), ['engine:stalled']);
 });
 
+test('a restarted engine is not a hung tick: the first beat of a new watch starts the clock at the start, and a real hang still raises the alarm', () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 3600_000; // the engine was down for an hour (an update, a restart): the stored tick mark is old
+  const watch = {};
+  watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), []);
+  for (let i = 0; i < 19; i++) { t += 30_000; watchTick(db, 10 * 60_000, watch); }
+  assert.deepEqual(reasons(db), []);
+  t += 60_000; watchTick(db, 10 * 60_000, watch);
+  assert.deepEqual(reasons(db), ['engine:stalled']);
+});
+
 test('each bounded call of the controller tick that ends moves the stalled clock, so many slow calls in one tick are not a hang', async () => {
   const { createController } = await import('../src/controller.mjs');
   let t = 1_000_000;
@@ -259,4 +273,24 @@ test('an outbound call of the tracker turn that ends moves the stalled clock, an
   const at = Number(db.meta('tick'));
   await late();
   assert.equal(Number(db.meta('tick')), at, 'a call made after the turn ended moves nothing');
+});
+
+test('a tick that throws has ended: it restarts the stalled clock and leaves only its own tick fault', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  tickFinished(db);
+  t += 9 * 60_000;
+  await serial(e => fault(db, 'tick', e))(() => endingTick(db, async () => { throw new Error('boom'); }))();
+  t += 2 * 60_000;
+  watchTick(db, 10 * 60_000);
+  assert.deepEqual(reasons(db), ['engine:tick']);
+});
+
+test('ticks that keep failing keep one standing tick alarm that counts up, with no recovery between them', async () => {
+  let t = 1_000_000;
+  const db = open(':memory:', { now: () => t });
+  const pass = serial(e => fault(db, 'tick', e))(() => endingTick(db, async () => { throw new Error('boom'); }));
+  for (let i = 0; i < 6; i++) { t += 1000; await pass(); }
+  const a = db.alarms().find(x => x.key === 'engine:tick');
+  assert.deepEqual([a.count, a.recovered_at], [6, null]);
 });

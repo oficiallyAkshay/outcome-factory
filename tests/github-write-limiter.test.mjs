@@ -6,10 +6,13 @@ import { open } from '../src/db.mjs';
 import { hold, SERVICES } from '../src/limiter.mjs';
 import { writeKind, refuseSkipped, write } from '../src/github-write.mjs';
 import { writeLimiter } from '../src/pr-limit.mjs';
-import { github } from '../adapters/github.mjs';
+import { github, useKernel } from '../adapters/github.mjs';
+import { createKernel } from '../src/github-kernel.mjs';
 import { githubIssues } from '../adapters/tracker/github-issues.mjs';
 import { fakeGithubIssues } from './fixtures/fake-github-issues.mjs';
 import { screened } from '../src/engine.mjs';
+
+useKernel(createKernel);
 
 const mk = () => { let t = 1_000_000_000_000; const db = open(':memory:', { now: () => t }); return { db, at: ms => { t += ms; } }; };
 
@@ -75,6 +78,12 @@ test('a merge or a status is held by the shared caps only, never behind a queue 
   assert.ok(held.at - g.db.now() > 50_000 && held.at - g.db.now() <= 60_000);
 });
 
+test('450 writes go out in an hour, under the 500 GitHub allows, and the next one waits', () => {
+  const f = mk();
+  for (let i = 0; i < 450; i++) { assert.equal(hold(f.db, 'github', 'status', `s${i}`), null, `write ${i + 1} goes at once`); f.at(7_000); }
+  assert.equal(hold(f.db, 'github', 'status', 'one more')?.kind, 'pace');
+});
+
 // A gh that answers every call, and keeps what it was asked.
 const fakeRun = () => { const calls = []; const run = async (cmd, args) => { calls.push([cmd, ...args]); return args[0] === 'release' && args[1] === 'view' ? Promise.reject(new Error('release not found')) : args[0] === 'api' && !args.some(a => a === '-X' || a === '-f') ? '{"allow_squash_merge":true}' : args[0] === 'pr' ? '{"state":"OPEN"}' : ''; }; return { run, calls }; };
 
@@ -85,11 +94,9 @@ test('each write of the GitHub adapter takes its turn, and is on the limiter rec
   await hub.startRelease();
   await hub.deleteBranch('b');
   await hub.release({ tag: 'v1' });
-  await hub.rerun('https://github.com/o/r/actions/runs/9/job/1');
-  await hub.disarmMerge(4);
-  await hub.updateBranch(4);
+  await hub.rerunMain(9);
   const turns = f.db.limitLogs({ service: 'github', event: 'turn' }).map(x => x.kind);
-  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun', 'pr.merge', 'pr.update']);
+  assert.deepEqual(turns, ['status', 'pr.close', 'workflow.run', 'branch.delete', 'release.create', 'run.rerun']);
   assert.equal(r.calls.filter(c => c[1] === 'pr' || c[1] === 'api' || c[1] === 'workflow' || c[1] === 'release' || c[1] === 'run').length > 0, true);
 });
 

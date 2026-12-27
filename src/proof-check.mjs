@@ -9,10 +9,11 @@
 import { existsSync } from 'node:fs';
 import { join, delimiter } from 'node:path';
 import { homedir } from 'node:os';
-import { run as outboundRun, http } from '../adapters/outbound.mjs';
+import { http } from '../adapters/outbound.mjs';
 import { proofFaults, withEngine, selectFault, sourceText } from './proof-typed.mjs';
 import { lockOn } from './proof-look.mjs';
 import { byCode } from './proof-read.mjs';
+import { processKernel, asksWho } from './github-process.mjs';
 import { settled, isGate } from './router.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { names } from './proof-unread.mjs';
@@ -174,4 +175,4 @@ export function reachOf({ repos = {}, fetch = globalThis.fetch, exists = existsS
     } catch (e) { return String(e.message ?? e).split('\n')[0]; }
   };
 }
-const ghRead = path => outboundRun({ call: 'proof-reach', target: path, named: true }, 'gh', ['api', path, '--silent'], { timeout: 20_000 }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);
+const ghRead = path => processKernel().gh(['api', path], { timeout: 20_000, own: asksWho(path) }).then(() => null, e => String(e.err || e.message).trim().split('\n')[0]);

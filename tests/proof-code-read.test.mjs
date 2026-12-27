@@ -224,3 +224,184 @@ test('the usage line of a release that knew only the wait form is option-unrelea
   const { causeOf } = await import('../src/proof-unread.mjs');
   assert.equal(causeOf({ reason: err.message }), 'option-unreleased');
 });
+
+test('a command that gives tar the GNU option --wildcards still reads its source', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const d = mkdtempSync(join(tmpdir(), 'tarw-'));
+  writeFileSync(join(d, 'a.txt'), 'x');
+  const command = `cd ${d} && tar -cf t.tar a.txt && tar -tf t.tar --wildcards '*.txt' | wc -l`;
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 1, got.reason);
+});
+
+test('on a Mac the GNU tar options are dropped from the command text, so an absolute tar path reads too', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  assert.equal(dropGnuTarOptions("/usr/bin/tar -tf t.tar --wildcards '*.txt' | wc -l", 'darwin'), "/usr/bin/tar -tf t.tar '*.txt' | wc -l");
+  assert.equal(dropGnuTarOptions('tar --no-wildcards -tf t.tar', 'darwin'), 'tar -tf t.tar');
+  assert.equal(dropGnuTarOptions('tar -tf t.tar --wildcards x', 'linux'), 'tar -tf t.tar --wildcards x');
+  const script = "python3 - <<'EOF'\nfor f in fs:\n    if ok(f):\n        n += 1\nEOF";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+  assert.equal(dropGnuTarOptions(`${script}\ntar --wildcards -tf t`, 'darwin'), `${script}\ntar -tf t`);
+  // An option that starts its own line takes only itself: the blanks before it are the indent of that line.
+  assert.equal(dropGnuTarOptions('for f in a; do\n    --wildcards x\ndone', 'darwin'), 'for f in a; do\n     x\ndone');
+});
+
+test('on a Mac a script with nested indexes and a loop body keeps its indent', async () => {
+  const { dropGnuTarOptions } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4]]\nfor j in range(1):\n    if late(j, k[j + 1][1]): break\nPY";
+  assert.equal(dropGnuTarOptions(script, 'darwin'), script);
+});
+
+test('a command that prints its count and exits 1 with no error text (a zero count) is read, not unread', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  const src = command => ({ readOn: 'engine Mac', source: { type: 'command', command, select: 'number' } });
+  assert.equal((await readByCode(src('printf 0; exit 1'), ctx)).value, 0);
+  assert.match((await readByCode(src('printf 3; echo broke >&2; exit 1'), ctx)).reason, /could not be read/);
+  assert.match((await readByCode(src('exit 1'), ctx)).reason, /could not be read/);
+});
+
+test('a command that exits 1 with no output and no error text is counted as none for a match selector, and says why otherwise', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const ctx = defaultContext({ machine: 'engine Mac' });
+  const src = (command, select) => ({ readOn: 'engine Mac', source: { type: 'command', command, select } });
+  assert.equal((await readByCode(src('exit 1', 'match:x'), ctx)).value, 0);
+  assert.match((await readByCode(src('exit 1', 'number'), ctx)).reason, /exited 1 with no output and no error text/);
+});
+
+test('the git shim skips an engine folder that is no repository and reads the managed checkout', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, plain, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'a.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'a.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain, repo]), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'a.txt');
+});
+
+test('the git shim reads any managed checkout when the engine has no repository of its own', async () => {
+  const { GIT_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'gitshim-'));
+  const bin = join(base, 'bin'), plain = join(base, 'installed'), managed = join(base, 'repos'), repo = join(managed, 'other'), home = join(base, 'home');
+  for (const d of [bin, plain, managed, repo, home]) mkdirSync(d);
+  execFileSync('git', ['init', '-q', repo]);
+  writeFileSync(join(repo, 'b.txt'), 'x');
+  execFileSync('git', ['-C', repo, 'add', 'b.txt']);
+  writeFileSync(join(bin, 'git'), GIT_SHIM([plain], managed), { mode: 0o755 });
+  const out = execFileSync('/bin/sh', ['-c', 'git ls-files'], { cwd: home, env: { ...process.env, GIT_CEILING_DIRECTORIES: base, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' });
+  assert.equal(out.trim(), 'b.txt');
+});
+
+test('the git shim names the configured repository folders after the engine folders', async () => {
+  const { ownCommandDir } = await import('../src/proof-code-read.mjs');
+  const { readFileSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const dir = ownCommandDir(['/srv/configured/repo one']);
+  assert.match(readFileSync(join(dir, 'git'), 'utf8'), /'\/srv\/configured\/repo one'/);
+  assert.doesNotMatch(readFileSync(join(ownCommandDir(), 'git'), 'utf8'), /configured/);
+});
+
+test('a command that says only some of its things are measured yet is unread with the code source-pending', async () => {
+  const { readByCode } = await import('../src/proof-code-read.mjs');
+  const err = Object.assign(new Error('/bin/sh exited 1: only 0 of 214 things left alone have a size yet'), { code: 1 });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'x count' } }, { machine: 'm', shell: async () => { throw err; } });
+  assert.equal(r.unread, true);
+  assert.equal(r.code, 'source-pending');
+});
+
+test('the node shim finds a relative script of an engine folder when the command runs from the home folder', async () => {
+  const { NODE_SHIM } = await import('../src/proof-code-read.mjs');
+  const { mkdtempSync, writeFileSync, mkdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { execFileSync } = await import('node:child_process');
+  const base = mkdtempSync(join(tmpdir(), 'nodeshim-'));
+  const bin = join(base, 'bin'), repo = join(base, 'checkout'), home = join(base, 'home');
+  for (const d of [bin, repo, home, join(repo, 'tools')]) mkdirSync(d);
+  writeFileSync(join(repo, 'tools', 'n.mjs'), 'console.log(42)');
+  writeFileSync(join(bin, 'node'), NODE_SHIM(process.execPath, [join(base, 'none'), repo]), { mode: 0o755 });
+  const run = c => execFileSync('/bin/sh', ['-c', c], { cwd: home, env: { ...process.env, NODE_TEST_CONTEXT: undefined, PATH: `${bin}:${process.env.PATH}` }, encoding: 'utf8' }).trim();
+  assert.equal(run('node tools/n.mjs'), '42');
+  assert.equal(run('node --no-warnings tools/n.mjs'), '42');
+  assert.equal(run('node -e "console.log(7)"'), '7');
+  writeFileSync(join(home, 'own.mjs'), 'console.log(1)');
+  assert.equal(run('node own.mjs'), '1');
+  writeFileSync(join(repo, 'tools', 'a.test.mjs'), "import t from 'node:test'; t('a', () => {});");
+  writeFileSync(join(repo, 'tools', 'b.test.mjs'), "import t from 'node:test'; t('b', () => {});");
+  assert.match(run('node --test --test-name-pattern a tools/a.test.mjs tools/b.test.mjs 2>&1'), /checkout\/tools\/b\.test\.mjs/);
+  assert.match(run('node --test tools/a.test.mjs tools/b.test.mjs 2>&1'), /pass 2\b/);
+});
+
+test('an unread reason names the module node could not find, which the cut error text loses', async () => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const err = "Error: Cannot find module '/x/none.mjs'\n" + 'at y\n'.repeat(5);
+  const ctx = defaultContext({ machine: 'm', shell: async () => { throw Object.assign(new Error('/bin/sh exited 1: es/cjs/loader'), { err }); } });
+  const r = await readByCode({ readOn: 'm', source: { type: 'command', command: 'node none.mjs', select: 'number' } }, ctx);
+  assert.match(r.reason, /Cannot find module '\/x\/none\.mjs'/);
+});
+
+test('a command whose brackets were escaped by the tracker is read again without the escapes', async () => {
+  const { readByCode, defaultContext, unescapeMarkdown } = await import('../src/proof-code-read.mjs');
+  assert.equal(unescapeMarkdown('k\\[j+1\\]\\[1\\]'), 'k[j+1][1]');
+  const command = "python3 -c 'k=[[1,2],[3,4]]; print(k\\[1\\]\\[1\\])'";
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  assert.equal(got.value, 4);
+});
+
+test('a command source that pipes an indented python script into the interpreter is read through the real shell', async t => {
+  const { readByCode, defaultContext } = await import('../src/proof-code-read.mjs');
+  const script = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nn = 0\nfor j in range(len(k)):\n    if k[j][1] > 4: break\n    n += 1\nprint(n)\nPY";
+  const got = await readByCode({ readOn: 'engine Mac', source: { type: 'command', command: script, select: 'number' } }, defaultContext({ machine: 'engine Mac' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
+});
+
+test('a heredoc script whose loop body lost its indent is read again with the body indented', async t => {
+  const { readByCode, defaultContext, indentLostBody } = await import('../src/proof-code-read.mjs');
+  const command = "python3 - <<'PY'\nk = [[1, 2], [3, 4], [5, 6]]\nfor j in range(len(k)):\nif k[j][1] > 4: break\nprint(j)\nPY";
+  const err = 'File "<stdin>", line 3\n    if k[j][1] > 4: break\n    ^^\nIndentationError: expected an indented block after \'for\' statement on line 2';
+  assert.equal(indentLostBody(command, err).split('\n')[3], '    if k[j][1] > 4: break');
+  assert.equal(indentLostBody('echo hi', err), null);
+  assert.equal(indentLostBody(command, 'SyntaxError: x'), null);
+  const got = await readByCode({ readOn: 'm', source: { type: 'command', command, select: 'number' } }, defaultContext({ machine: 'm' }));
+  if (got.unread && /python3: not found|command not found/.test(got.reason)) return t.skip('no python3 here');
+  assert.equal(got.value, 2);
+});
+
+test('a process that reads a proof leaves no new of-own folder, a killed one included', async () => {
+  const { mkdtempSync, readdirSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { spawnSync } = await import('node:child_process');
+  const root = mkdtempSync(join(tmpdir(), 'own-count-'));
+  const src = new URL('../src/proof-code-read.mjs', import.meta.url).href;
+  const code = `import(${JSON.stringify(src)}).then(m => { console.log(m.ownCommandDir()); if (process.env.KILL_ME) process.kill(process.pid, 'SIGKILL'); })`;
+  const run = env => spawnSync(process.execPath, ['-e', code], { env: { ...process.env, TMPDIR: root, ...env }, encoding: 'utf8' });
+  const first = run({}).stdout.trim();
+  const killed = run({ KILL_ME: '1' }).stdout.trim();
+  const last = run({}).stdout.trim();
+  assert.equal(first, killed);
+  assert.equal(first, last);
+  assert.equal(readdirSync(root).filter(n => n.startsWith('of-own-')).length, 1);
+});
+
+test('a command source gets five minutes to read, not the one minute of a web or GitHub read', async () => {
+  const { COMMAND_TIMEOUT, CODE_TIMEOUT, defaultContext } = await import('../src/proof-code-read.mjs');
+  assert.ok(COMMAND_TIMEOUT >= 5 * 60_000 && COMMAND_TIMEOUT > CODE_TIMEOUT);
+  await assert.rejects(defaultContext({ commandTimeout: 300 }).shell('sleep 3'), /timed out after 300 ms/);
+  assert.equal((await defaultContext({ commandTimeout: 5000 }).shell('sleep 1; echo 7')).trim(), '7');
+});

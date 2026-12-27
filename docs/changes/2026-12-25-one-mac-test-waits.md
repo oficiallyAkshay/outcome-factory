@@ -1,0 +1,1 @@
+On a busy day, releases no longer wait behind a long line of old macOS tests. On main, one macOS test runs at a time and only the newest commit waits behind it. A commit that was replaced this way does not count as failed, and it is never released as tested.

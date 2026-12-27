@@ -1,0 +1,1 @@
+The log of a failed check is read from GitHub once. Before, a pull request with a failed check had its log read again at every look, at four or more requests each time. A rerun is read as a new log. The list of recent merges that a build starts with is read at most once in five minutes.
