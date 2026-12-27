@@ -18,7 +18,7 @@ function machine(t, more = {}) {
 	const bin = path.join(dir, 'real');
 	fs.mkdirSync(bin);
 	// The fake gh says which token it got; a route with "refused" is refused to a lent token.
-	fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *refused*) case "$GH_TOKEN" in lent-*) echo "HTTP 403" >&2; exit 1;; esac;; *no-pull-request*) echo "no pull requests found for branch b" >&2; echo "$GH_TOKEN" >> "$HOME/asked"; exit 1;; esac\necho "$GH_TOKEN"\n', { mode: 0o755 });
+	fs.writeFileSync(path.join(bin, 'gh'), '#!/bin/sh\ncase "$*" in *refused*) case "$GH_TOKEN" in lent-*) echo "HTTP 403" >&2; exit 1;; esac;; *no-branch*) echo "could not determine current branch: HEAD" >&2; echo "$GH_TOKEN" >> "$HOME/asked"; exit 1;; *no-repo*) echo "fatal: not a git repository (or any of the parent directories): .git" >&2; echo "$GH_TOKEN" >> "$HOME/asked"; exit 1;; *no-pull-request*) echo "no pull requests found for branch b" >&2; echo "$GH_TOKEN" >> "$HOME/asked"; exit 1;; esac\necho "$GH_TOKEN"\n', { mode: 0o755 });
 	const env = { PATH: `${bin}:${process.env.PATH}`, HOME: dir, TMPDIR: dir, GH_TOKEN: 'gh-own-value', OP_CONNECT_HOST: 'http://127.0.0.1:1', OP_CONNECT_TOKEN: 'connect-value', OP_VAULT: 'Cells', CELL_GH_READ_APPS: '{"reader":"Reader App"}', ...more };
 	const pool = { token: FIRST, fail: null, calls: [] };
 	const fake = async (cmd, args, options) => {
@@ -110,6 +110,20 @@ test('a branch with no pull request is an answer: the own token is not asked aga
 	assert.match(r.stderr, /no pull requests found/);
 	assert.equal(fs.readFileSync(path.join(m.dir, 'asked'), 'utf8'), `${FIRST}\n`);
 	assert.equal(fs.readFileSync(reads, 'utf8'), 'lent\n');
+});
+
+test('a gh read that fails on the machine before any request is no fallback and is not sent again', async t => {
+	const m = machine(t);
+	const { file } = await m.lender.lend();
+	for (const [word, said] of [['no-branch', /could not determine current branch/], ['no-repo', /not a git repository/]]) {
+		const reads = path.join(m.dir, `reads-${word}`);
+		fs.rmSync(path.join(m.dir, 'asked'), { force: true });
+		const r = await exec(path.join(m.lender.bin, 'gh'), ['pr', 'view', word], { env: { ...m.env, CELL_GH_TOKEN_FILE: file, CELL_GH_READS: reads } });
+		assert.equal(r.code, 1);
+		assert.match(r.stderr, said);
+		assert.equal(fs.readFileSync(path.join(m.dir, 'asked'), 'utf8'), `${FIRST}\n`);
+		assert.equal(fs.existsSync(reads), false);
+	}
 });
 
 test('a token that ends while a job runs is replaced, and the new one is hidden too', async t => {
