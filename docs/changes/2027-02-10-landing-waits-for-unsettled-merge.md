@@ -1,1 +1,0 @@
-A clean pull request whose mergeability GitHub has not yet settled no longer sends its agent back again and again to finish the landing: after the first send-back the run waits for the next message from GitHub, and the pull request merges once GitHub answers.

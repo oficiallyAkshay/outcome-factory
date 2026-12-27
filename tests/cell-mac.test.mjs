@@ -243,6 +243,19 @@ test('repos is optional in the settings', async t => {
 	assert.deepEqual([env.CELL_REPOS, env.CELL_REPO_KEYS], ['{}', '{}']);
 });
 
+test('startCheck in the settings reaches the receiver, and a wrong one is refused', async t => {
+	const w = world(t);
+	put(w.config, JSON.stringify({ ...SETTINGS, startCheck: { command: 'node ready.mjs', machine: 'second Mac' } }));
+	await w.mac.install({}, w.config);
+	const fetchImpl = async url => ({ ok: true, json: async () => /items\?/.test(url) ? [{ id: 'i' }] : { fields: [{ id: 'credential', value: 'v' }] } });
+	const run = async (cmd, ...a) => cmd === 'security' ? { code: 0, stdout: 'sign-in' } : w.run(cmd, ...a);
+	const read = () => serviceEnv({ root: w.root, version: path.join(w.root, 'versions', w.current()), env: { HOME: w.home, CELL_START_CHECK: 'from outside' }, run, fetchImpl });
+	const env = await read();
+	assert.deepEqual([env.CELL_START_CHECK, env.CELL_MACHINE], ['node ready.mjs', 'second Mac']);
+	for (const startCheck of ['node ready.mjs', {}, { command: ' ' }, { command: 'x', machine: 1 }, { command: 'x', file: 'y' }]) assert.throws(() => checkSettings({ ...SETTINGS, startCheck }), /startCheck must be/);
+	assert.deepEqual(checkSettings({ ...SETTINGS, startCheck: { command: 'x' } }).startCheck, { command: 'x' });
+});
+
 test('one item can hold every key, the vault goes by name, and the sign-in may be a private file', async t => {
 	const w = world(t), file = path.join(w.base, 'sign-in');
 	fs.writeFileSync(file, `${SECRETS.connect}\n`, { mode: 0o600 });
