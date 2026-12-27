@@ -1973,6 +1973,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       if (moved && FINISHED_RUN.includes(to)) release(api, 'github', id); // a run that ended gives its unused turn back
       // Every cut is written, with its cause.
       if (moved && was && was !== 'cancelling') { const { reason: why, ...more } = stop ?? {}; api.cutRun(id, why ?? (reason === 'withdrawn' ? by ?? 'withdrawn' : 'cancel'), more); }
+      // What was kept for the run's later agent starts and its merge check goes with it (src/runner.mjs mergesOnce, src/landing.mjs).
+      if (moved && ENDED_RUN.includes(to)) st('DELETE FROM meta WHERE key IN (?,?)').run(`merges:${id}`, `seenmerged:${id}`);
       if (moved && ENDED_RUN.includes(to)) api.noteEnd(id);
       if (moved) { changed('run'); if (to !== 'running' || !keepStage && !from.every(f => f === 'running')) api.refreshStage(api.run(id).ticket); }
       return moved;

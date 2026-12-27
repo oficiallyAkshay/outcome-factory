@@ -14,10 +14,11 @@ import { httpError } from './http-error.mjs';
 import { choiceFaults, pairFaults, askAgain, isThing, reportFaults, settledFaults, askSettled, engineActs, askEngineAct, skipsCheck, SKIP_BACK } from './choice-rules.mjs';
 import { keepPage, PAGE_BACK, PAGE_BYTES, pageLack, PAGE_ASK, changedHtml } from './pages.mjs';
 import { run as outboundRun } from '../adapters/outbound.mjs';
+import { sleep } from './time.mjs';
 import { previewLack } from './preview.mjs';
 import { isDocument, keepDocument, documentsOf, lostDocument, textOf } from './documents.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK } from './landing.mjs';
+import { landingText, landsLater, landerOf, landingWait, holdLanding, endLandWait, landWait, onlyLands, MERGE_WAIT, LAND_MARK, SEEN_MERGED } from './landing.mjs';
 import { deleteLeftovers } from './leftover-branches.mjs';
 import { stayHere, isAway, placeOf, movedHere } from '../adapters/agent/cells.mjs';
 import { REMOTE_GRACE, REWRITE_WHY } from '../adapters/agent/remote.mjs';
@@ -369,7 +370,7 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // names (a failed read leaves them out; the run goes on); lessons the agent returns are proposed for its repository.
           // An outcome review has no repository of its own: its run package then holds no recent merges.
           const hub = (() => { try { return adapters.githubFor?.(ticket) ?? adapters.github; } catch { return null; } })();
-          const merges = await Promise.resolve(hub?.recentMerges?.(namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`))).catch(() => []) ?? [];
+          const merges = await mergesOnce(db, run, hub, namedPaths(`${live.title ?? ''}\n${live.body ?? ''}`));
           // How this step's work reaches main: the agent lands it itself, or ends first for a look at it (src/landing.mjs).
           landing = scope ? null : landingText(db, { runbook, step, ticket: live, run, rules, branch: branchFor(ticket.id, adapters.agent.branchPrefix) });
           if (landing) endLandWait(db, run); // the agent goes on: what the engine waited for is over
@@ -384,8 +385,10 @@ export async function runJob(db, { run, runbook, ticket, runbooks = {}, code = {
           // A deadline that fires aborts the agent's process group, so a retry never runs beside a live agent.
           const stop = new AbortController();
           // The base branch tip on the remote before and after the step: a move with no merged pull request is an agent's
-          // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing.
-          const baseAt = await Promise.resolve(hub?.baseHead?.()).catch(() => null);
+          // own push (a hook skipped with --no-verify). The run stops with a fault; a failed read checks nothing. A base that takes
+          // changes only through pull requests, from everybody, cannot get such a push: nothing is read.
+          const closed = await closedBase(hub);
+          const baseAt = closed ? null : await Promise.resolve(hub?.baseHead?.()).catch(() => null);
           let threw = null;
           since = db.entrySeq();
           try { out = await withDeadline(() => adapters.agent.run({ db, runbook, step: does, index: step.index, ticket: live, run, outputs, instructions, landing, resume, follows, lessons: db.lessonsFor(ticket).map(l => l.text), merges, signal: stop.signal }), agentLimit > 0 ? agentLimit + 2 * (policy.killGrace ?? DEFAULT_POLICY.killGrace) + farGrace : 0, `agent step ${step.id}`, () => { cutByLimit(db, run); stop.abort(); }, 'transient', { agentTimeout: true }); }
@@ -1175,6 +1178,31 @@ function unknownFault(db, { ticket, run, sid, error, failed, shape, class: cls, 
     db.setStep(run, sid, 'waiting', { retryAt, kind: 'retry', retry: n + 1, error: String(error ?? ''), until: time(retryAt) });
   });
   return { res: { state: 'waiting', step: sid, retryAt, kind: 'retry' } };
+}
+
+// The recent merges on the paths a run's ticket names, read once for the run and kept for its later agent starts, in every process:
+// only the matches the prompt takes. Read again when the ticket names other paths. A failed read gives none and is not kept.
+const MERGES = 'merges:';
+async function mergesOnce(db, run, hub, paths) {
+  if (!hub?.recentMerges) return [];
+  const asked = JSON.stringify([hub.slug ?? null, paths]);
+  const had = JSON.parse(db.meta(`${MERGES}${run}`) ?? 'null');
+  if (had?.asked === asked) return had.list;
+  try {
+    const list = await hub.recentMerges(paths) ?? [];
+    db.meta(`${MERGES}${run}`, JSON.stringify({ asked, list }));
+    return list;
+  } catch { return []; }
+}
+
+// Whether nobody can push to the base (adapters/github.mjs pullRequestsOnly). An agent start never waits long for GitHub: a read that
+// fails or takes longer than this says no, so the direct push check stays; a late answer is still kept for the next start.
+const CLOSED_BASE_MS = 3_000;
+async function closedBase(hub) {
+  const late = sleep(CLOSED_BASE_MS);
+  try { return await Promise.race([Promise.resolve(hub?.pullRequestsOnly?.()), late]) === true; }
+  catch { return false; }
+  finally { late.stop(); }
 }
 
 // Move a run that is still live to its end state, and its ticket's stage with it in one transaction. Only a cancel ends as cancelled:
