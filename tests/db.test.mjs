@@ -524,3 +524,20 @@ test('the cached ticket list drops a ticket renumbered onto a stored number, wit
   assert.equal(db.renumber('R-1', 'R-2'), true);
   assert.deepEqual(db.tickets().map(t => t.id), ['R-2']);
 });
+
+test('keyed parses the bodies of a stored list once, and a write to that list parses it again', () => {
+  const db = open(':memory:');
+  db.upsertTicket({ id: 'K', source: 's', job: 'build', intent: 'open', title: 'K' });
+  for (let i = 0; i < 5; i++) db.addEntry({ ticket: 'K', kind: 'note', key: `kp:${i}`, body: { text: 't', read: { n: i } } });
+  const real = JSON.parse; let parses = 0;
+  JSON.parse = (...a) => { parses++; return real(...a); };
+  try {
+    for (let i = 0; i < 4; i++) assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4]);
+    assert.equal(parses, 5, 'five bodies parsed for four reads');
+    const a = db.keyed('kp:'); a.pop(); a[0].key = 'changed';
+    assert.equal(db.keyed('kp:').length, 5, 'a caller that edits its list leaves the next read alone');
+    assert.equal(db.keyed('kp:')[0].key, 'kp:0');
+    db.addEntry({ ticket: 'K', kind: 'note', key: 'kp:5', body: { text: 't', read: { n: 5 } } });
+    assert.deepEqual(db.keyed('kp:').map(e => e.body.read.n), [0, 1, 2, 3, 4, 5]);
+  } finally { JSON.parse = real; }
+});

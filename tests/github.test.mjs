@@ -113,7 +113,7 @@ test('the adapter hands the steps a pull request with no host words in it', asyn
     statusCheckRollup: [{ __typename: 'CheckRun', name: 'gate', status: 'COMPLETED', conclusion: 'CANCELLED', detailsUrl: 'https://x/runs/1' },
       { __typename: 'CheckRun', name: 'lint', status: 'IN_PROGRESS' }] };
   assert.deepEqual(await gh([['pr view', raw]]).g.pr(3), { state: 'open', conflicting: true, behind: true,
-    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
+    checks: { failing: ['gate'], pending: ['lint'], cancelled: ['https://x/runs/1'], cut: [{ name: 'gate' }] }, branch: 'of/b-cd4a8a25abc2', head: 'abc' });
 });
 
 test('a check of an older run that a newer run of the same workflow replaced is not counted or run again', async () => {
@@ -124,7 +124,7 @@ test('a check of an older run that a newer run of the same workflow replaced is 
   // The newer one passed, and the older one failed on a description that has changed since: the pull request is green.
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), check('SUCCESS', '2/job/8'), check('CANCELLED', '1/job/6')])).checks, { failing: [], pending: [], cancelled: [] });
   // A cancelled check of the newest run is named by its run, the same for each attempt, so its one rerun stays one.
-  assert.deepEqual((await pr([check('SUCCESS', '1/job/7'), check('CANCELLED', '2/job/9')])).checks, { failing: ['gate'], pending: [], cancelled: ['https://x/runs/2'] });
+  assert.deepEqual((await pr([check('SUCCESS', '1/job/7'), check('CANCELLED', '2/job/9')])).checks, { failing: ['gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'gate' }] });
   // The same check name in another workflow is another check.
   assert.deepEqual((await pr([check('FAILURE', '1/job/7'), { ...check('SUCCESS', '2/job/8'), workflowName: 'mac' }])).checks.failing, ['gate']);
 });
@@ -157,7 +157,7 @@ test('a run that still runs beats a finished run of its workflow that holds canc
   assert.deepEqual(checks, { failing: [], pending: ['test 1/5'], cancelled: [] });
   // A newer run with cancelled jobs and no other run still running is as before: it fails and its cancel is rerun.
   const alone = rollup.filter(x => x.detailsUrl.includes('/runs/2/'));
-  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'] });
+  assert.deepEqual((await gh([['pr view', { state: 'OPEN', statusCheckRollup: alone }]]).g.pr(3)).checks, { failing: ['test 1/5', 'gate'], pending: [], cancelled: ['https://x/runs/2'], cut: [{ name: 'test 1/5' }] });
 });
 
 test('failed checks go back for a fix once every check has finished', async () => {
@@ -761,6 +761,19 @@ test('a failed aggregate beside cancelled jobs that are not required checks name
   const checks = (await g.pr(3)).checks;
   assert.deepEqual(checks.cancelled, ['https://x/runs/1']);
   assert.deepEqual(checks.failing, ['gate']);
+});
+
+// Replay of a stopped landing: two test jobs hit their 15 minute limit and the required check ended red. The jobs and the minutes they ran reach the agent.
+test('jobs cancelled at their time limit are named with the minutes they ran, and a run a newer commit replaced names none', async () => {
+  const c = (name, conclusion, end, run = 1) => ({ __typename: 'CheckRun', name, workflowName: 'ci', status: 'COMPLETED', conclusion, startedAt: '2026-12-26T23:25:00Z', completedAt: end, detailsUrl: `https://x/runs/${run}/job/${name.length}` });
+  const rollup = [c('test (a)', 'CANCELLED', '2026-12-26T23:40:00Z'), c('test (bb)', 'CANCELLED', '2026-12-26T23:40:10Z'), c('ci', 'FAILURE', '2026-12-26T23:40:20Z')];
+  const checks = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: rollup }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.deepEqual(checks.failing, ['ci']);
+  assert.deepEqual(checks.cut, [{ name: 'test (a)', minutes: 15 }, { name: 'test (bb)', minutes: 15 }]);
+  // A newer run of the workflow is still going: the cut run speaks for nothing.
+  const going = [...rollup, { ...c('test (a)', '', '', 2), status: 'IN_PROGRESS' }];
+  const none = (await gh([['pr view', { state: 'OPEN', statusCheckRollup: going }]], { requiredCheck: 'ci' }).g.pr(3)).checks;
+  assert.equal('cut' in none, false);
 });
 
 test('a required check with no entry at the head is named as missing, and a present one is not', async () => {

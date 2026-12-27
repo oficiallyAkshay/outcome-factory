@@ -271,6 +271,23 @@ export function screened(adapters, { screen = {}, db, names, approved = [], word
   // A head whose status failed is not posted again until the head changes or an hour passes: a write that fails the same way (a fork's
   // head GitHub cannot find) took a turn at every tick and never a pass.
   const failedStatus = new Map(), STATUS_RETRY = 60 * 60_000;
+  // A head the screen refuses only for text in earlier commits of its branch, while the files of the branch pass: no later commit clears it, and an
+  // agent may not force push, so the engine makes the one commit of the same files with REST (adapters/github.mjs oneCommit), as itself, with the
+  // title of the pull request. The files and that message are screened first; the new head carries no context, so the sweep screens it again
+  // before any merge. A branch that moved, a hit in the newest commit or in a protected path, and a repository that takes a squash merge are
+  // left to the build as before. true: the branch was made one commit.
+  const OWN = { name: 'Outcome Factory', email: 'noreply@outcome-factory.invalid' };
+  const squashRefused = async (g, pr, stops) => {
+    if (!(g.oneCommit && g.oneDiff && pr.title && pr.base)) return false;
+    const lines = stops.flatMap(s => (['private-words', 'secret'].includes(s.rule) ? s.lines : [null]));
+    if (!lines.length || lines.some(l => !l?.commit || l.commit === pr.commit)) return false;
+    try {
+      const words = await closed(g) ? [] : await listed(), opts = { ...screen, words, held: t => mask(t) !== t, pictures: pictureFolders(screen, g.slug) };
+      const diff = await g.oneDiff({ commit: pr.commit, base: pr.base, message: pr.title, author: OWN });
+      if ((await screenDiff(diff, opts)).length) return false;
+      return !!(await g.oneCommit(pr.number, { force: true, head: pr.commit, message: pr.title, author: OWN }))?.head;
+    } catch (e) { if (e?.retryAt || e?.rateLimited) throw e; return false; }
+  };
   const screenOpen = async () => {
     const done = [];
     for (const g of (adapters.githubs ?? [adapters.github]).filter(x => x?.prHeads && x.status)) {
@@ -285,6 +302,7 @@ export function screened(adapters, { screen = {}, db, names, approved = [], word
           await g.fetchPr?.(pr.number);
           const { stops } = await stopsOf(g, pr, () => pr.commit);
           const clean = !stops.length || (!!db && letOut(db, stops, id => branchFor(id, adapters.agent?.branchPrefix) === pr.branch)); // his yes to exactly these protected lines counts here too
+          if (!clean && await squashRefused(g, pr, stops)) { done.push({ repo: g.slug, number: pr.number, squashed: true }); continue; }
           await g.status({ ...pr, context: screen.status, state: clean ? 'success' : 'failure', description: clean ? 'clean (Outcome Factory outbound screen)' : 'the outbound screen stopped this head; run it from the engine' });
           done.push({ repo: g.slug, number: pr.number, clean });
         } catch (e) { failedStatus.set(fk, Date.now()); console.error(`screen status: ${g.slug ?? 'repository'} pull request ${pr.number}: ${e.message}`); }
