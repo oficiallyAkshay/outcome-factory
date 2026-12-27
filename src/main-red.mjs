@@ -24,7 +24,7 @@
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { ENGINE_ROLE, engineLine } from './filing-check.mjs';
 import { ended } from './board-facts.mjs';
-import { ticketOf, isCulpritRun } from '../adapters/github.mjs';
+import { ticketOf, isCulpritRun, PASSED } from '../adapters/github.mjs';
 import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
 import { kvJson } from './kv-json.mjs';
@@ -34,7 +34,6 @@ export const FLAKY = Object.freeze({ count: 3, days: 7 });
 export const LOOK_GAP_MS = 60_000;
 export const SAME_TIP_MS = 60 * 60_000; // a tip that stays is read again after this long, for a finished check no event told about
 export const isRepair = t => (t?.roles ?? []).includes(REPAIR_ROLE);
-const PASSED = new Set(['success', 'neutral', 'skipped']);
 const LOG_CHARS = 3000;
 
 // The required checks of a hub: what it reads from GitHub or the setting, as a list (a hub with no such read has only the setting).

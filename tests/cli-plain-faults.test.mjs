@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -143,5 +143,22 @@ test('bad input to six commands ends in one plain line, exit 1, no stack trace',
       assert.match(r.stderr, re);
       assert.doesNotMatch(r.stderr, /\n\s+at |node:internal|\^/);
     }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a TypeError inside a command prints its stack, while a usage fault still prints one line', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'of-stack-'));
+  try {
+    const home = join(dir, 'home');
+    const env = { ...process.env, OF_HOME: home, NODE_OPTIONS: '' };
+    assert.equal(spawnSync(process.execPath, [bin, 'init', '.'], { cwd: dir, encoding: 'utf8', env }).status, 0);
+    writeFileSync(join(dir, 'planted.mjs'), "Array.prototype.find = function () { throw new TypeError('planted fault'); };\n");
+    const bad = spawnSync(process.execPath, [bin, 'lane', 'nope', 'live'], { cwd: dir, encoding: 'utf8', env: { ...env, NODE_OPTIONS: `--import ${join(dir, 'planted.mjs')}` } });
+    assert.equal(bad.status, 1);
+    assert.match(bad.stderr, /TypeError: planted fault\n\s+at .*\.mjs:\d+/);
+    const usage = spawnSync(process.execPath, [bin, 'lane', 'nope'], { cwd: dir, encoding: 'utf8', env });
+    assert.equal(usage.stderr.trim().split('\n').length, 1, usage.stderr);
+    const raised = spawnSync(process.execPath, [bin, 'lane', 'nope', 'live'], { cwd: dir, encoding: 'utf8', env });
+    assert.equal(raised.stderr.trim().split('\n').length, 1, raised.stderr);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
