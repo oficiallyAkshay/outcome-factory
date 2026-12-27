@@ -25,6 +25,38 @@ export function nearWords(x, y) {
   return x.size >= MIN_WORDS && y.size >= MIN_WORDS && !apart.length && both / (x.size + y.size - both) >= NEAR;
 }
 
+// Files that carry one shared part after their own text (the owner-question rules have one home), and the sections of a file that
+// only some modes read: { "<file>.md": { "<section heading>": [modes that get it] } }; a section not listed goes to every mode.
+export const PARTS = { 'build.md': ['owner-question.md'], 'review.md': ['owner-question.md'] };
+export const MODES = {
+  'review.md': {
+    'Hand-off at close': ['whole'], 'Pull request kind': ['whole', 'line'], 'Feature note': ['whole', 'line'], 'Line review': ['line'],
+    'Whole review': ['whole', 'watch'], 'Watch': ['whole', 'watch'], 'Audit rounds': ['whole'], 'Lines about something seen': ['whole', 'line'],
+    'Line order': ['whole', 'line', 'watch'], 'Filing': ['whole', 'filing'], 'Completion audit': ['whole'],
+  },
+};
+// The mode of an outcome review run, from the earlier step outputs: a filing-only run, a line review (the lines item has `judge`),
+// a watch look (a line is at wait) or the whole review.
+export function reviewMode(outputs = {}) {
+  if (outputs.filing?.only) return 'filing';
+  const item = (Array.isArray(outputs.children) ? outputs.children : []).find(c => c?.kind === 'lines');
+  if (Array.isArray(item?.judge)) return 'line';
+  return Array.isArray(item?.lines) && item.lines.some(l => l?.state === 'wait') ? 'watch' : 'whole';
+}
+// The text of a shipped file for a mode: the sections the mode does not read are left out.
+function forMode(text, name, mode) {
+  const rules = MODES[name];
+  if (!mode || !rules) return text;
+  let keep = true;
+  return text.split('\n').filter(l => { const h = /^## (.*)$/.exec(l); if (h) keep = !rules[h[1].trim()] || rules[h[1].trim()].includes(mode); return keep; }).join('\n');
+}
+
+// The proof-writing rules have one home (PROOF_ASK in src/proof-typed.mjs, which the planner reads too; the caller passes it as
+// `proof`). A whole review and a filing run are given it in place of {{proof-ask}}; a line review or a watch look, which judge lines that have their proofs, are given a pointer.
+const PROOF_POINT = 'The rules of docs/filing.md ("Proof or reason: three questions", "A proof a person can read") hold: a line with neither a proof nor a reason is refused.';
+const fillOf = (mode, proof) => ({ 'proof-ask': ['line', 'watch'].includes(mode) ? PROOF_POINT : proof });
+const filled = (text, mode, proof) => text.replace(/\{\{([\w-]+)\}\}/g, (m, k) => fillOf(mode, proof)[k] ?? m);
+
 const body = text => String(text).split('\n').map(l => l.trimEnd()).filter(l => l.trim());
 const isHeading = l => /^#{1,6}\s/.test(l);
 const read = f => { try { return { text: readFileSync(f, 'utf8') }; } catch (e) { return e.code === 'ENOENT' ? { missing: true } : { error: e.code ?? e.message }; } };
@@ -38,10 +70,12 @@ export function shippedLines(shipped = SHIPPED) {
 // the file sits in a folder named index and the engine ships one of that name; any other file is read as it is.
 // Returns { text, composed, base, ownLines, edited, unreadable }: text null when neither file exists; base the shipped lines; ownLines the
 // board's own lines in order; edited [{ line, current, older }]; unreadable the read error of a board file that exists and cannot be read.
-export function composeIndex({ file, shipped = SHIPPED, list = shippedLines(shipped) }) {
+export function composeIndex({ file, shipped = SHIPPED, list = shippedLines(shipped), mode = null, proof = null }) {
   const name = basename(file), own = read(file), ship = basename(dirname(file)) === 'index' ? read(join(shipped, name)) : { missing: true };
   if (ship.text == null) return { text: own.text ?? null, composed: false, base: [], ownLines: [], edited: [], unreadable: own.error ?? null };
-  const base = body(ship.text), ever = new Set([...(list[name] ?? []), ...base]);
+  const parts = (PARTS[name] ?? []).map(n => read(join(shipped, n)).text ?? '').filter(Boolean);
+  const whole = [ship.text.trimEnd(), ...parts.map(x => x.trimEnd())].join('\n\n') + '\n', used = filled(forMode(whole, name, mode), mode, proof);
+  const base = body(used), ever = new Set([...(list[name] ?? []), ...body(whole)]);
   // The local lines, each group under the heading it sat under in the board's file (a shipped heading is only a place).
   const groups = new Map();
   let heading = null;
@@ -51,8 +85,8 @@ export function composeIndex({ file, shipped = SHIPPED, list = shippedLines(ship
   }
   const ownLines = [...groups.values()].flat();
   const text = ownLines.length
-    ? `${ship.text.trimEnd()}\n\n${LOCAL_HEADING}\n${[...groups].map(([h, ls]) => [h, ...ls].filter(Boolean).join('\n')).join('\n\n')}\n`
-    : ship.text;
+    ? `${used.trimEnd()}\n\n${LOCAL_HEADING}\n${[...groups].map(([h, ls]) => [h, ...ls].filter(Boolean).join('\n')).join('\n\n')}\n`
+    : used;
   return { text, composed: true, base, ownLines, edited: editedOf(ownLines, base, [...ever]), unreadable: own.error ?? null };
 }
 
