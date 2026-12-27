@@ -8,7 +8,7 @@ import { open } from '../src/db.mjs';
 import { runJob } from '../src/runner.mjs';
 import { builtins } from '../src/steps.mjs';
 import { local } from '../adapters/tracker/local.mjs';
-import { designFaults, stepsLine } from '../src/design-gate.mjs';
+import { designFaults, stepsLine, lookJobOf } from '../src/design-gate.mjs';
 
 const RUNBOOK = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'template', 'runbooks', 'design.json'), 'utf8'));
 const BRIEF = { design: { brief: { rules: ['docs/design/rules.md'], approved: ['the v2 board look'], platform: 'web, 1440 and 390 px' }, board: [{ source: 'https://example.com/ref', note: 'quiet density' }] } };
@@ -162,4 +162,12 @@ test('a look ticket that reaches a local board as a plain build takes the design
   assert.equal(db.ticket('L-1').job, 'design');
   assert.equal(db.ticket('L-2').job, 'build');
   assert.equal(db.ticket('L-3').job, 'build', 'a job label wins');
+});
+
+test('an audit set to Owner review: yes keeps the default job; a real look ticket takes the design job', () => {
+  const runbooks = { design: {} };
+  const audit = { title: 'Audit the board pages', job: 'build', body: 'Owner review: yes\nShow the pages and pictures and ask the owner to pick.' };
+  assert.equal(lookJobOf(audit, { runbooks }), null);
+  const look = { title: 'New logo mock-ups', job: 'build', body: 'Owner review: yes\nDraw three logo designs.' };
+  assert.equal(lookJobOf(look, { runbooks }), 'design');
 });
