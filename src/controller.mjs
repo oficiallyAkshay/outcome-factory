@@ -37,6 +37,7 @@ import { blockUnbuiltLeftovers } from './undone-blockers.mjs';
 import { isOpenOutcome } from './board-facts.mjs';
 import { HELD_ON, proofWaited, scheduleProofs, proofClockDue, dueProofs, checkEnded, checkFailed, forgetMet } from './proof-schedule.mjs';
 import { liveFailed, liveWanted, liveAnswered } from './live-check.mjs';
+import { fromOwner } from './inputs.mjs';
 import { PROOF_JOB, checkStarted, skipCheck, manualEnded } from './proof-read.mjs';
 import { settleLoosens } from './proof-why.mjs';
 import { answerBuildFindings } from './build-findings.mjs';
@@ -1607,6 +1608,8 @@ export function createController(db0, cfg) {
     if (onTracker(held.output) && trackerUp > held.at) return true; // the tracker answered since the step began to wait
     if (liveAnswered(db, held)) return true;
     const u = held.output?.until;
+    // An instruction of the owner ends a wait on a clock (a look, a live check hold): the step runs again at once and reads it.
+    if (u?.kind === 'time' && (held.output.look || held.output.live) && db.entries(r.ticket).some(e => fromOwner(e) && e.at >= held.at)) return true;
     if (u?.kind === 'question') return db.entries(u.ticket, 'answer').some(a => a.round === u.round) || db.entrySeq(`decided:${u.ticket}:${u.round}`) > 0
       || (!u.answer && db.openQuestion(u.ticket)?.round !== u.round);
     if (u?.kind === 'ticket') { const t = db.ticket(u.ticket); return !t || CLOSED_STAGE.includes(t.stage); }
