@@ -1,10 +1,11 @@
 // Set up an install: `install` takes a config repository (a git url or a folder),
 // checks the tools it lists and writes the service; `doctor` checks that the machine can run the engine.
 import { existsSync, readFileSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { join, resolve, dirname, isAbsolute } from 'node:path';
+import { join, resolve, dirname, isAbsolute, basename } from 'node:path';
 import { homedir } from 'node:os';
 import { createServer } from 'node:net';
 import { fileURLToPath } from 'node:url';
+import { SHIPPED } from './instructions.mjs';
 import { checkBrowser, NO_BROWSER } from './signed-in-browser.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { PRESETS } from '../adapters/agent/cli.mjs';
@@ -80,14 +81,17 @@ const portFree = port => new Promise(res => {
   const s = createServer().once('error', () => res(false)).listen(port, '127.0.0.1', () => s.close(() => res(true)));
 });
 
+// An index file the board lacks is fine when the engine ships one of that name in an index folder: the step reads the shipped file.
 function missingIndexFiles(cfg) {
-  return Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
-    .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))).filter(p => !existsSync(p)));
+  const paths = Object.values(cfg.runbooks).flatMap(rb => rb.steps.filter(s => s.kind === 'agent' && s.index)
+    .map(s => (isAbsolute(s.index) ? s.index : join(cfg.base, s.index))));
+  return [...new Set(paths)].filter(p => !existsSync(p) && !(basename(dirname(p)) === 'index' && existsSync(join(SHIPPED, basename(p)))));
 }
 
 export async function doctor(configPath, { run = exec, env = process.env, node = process.versions.node, home = homedir(), exists = existsSync, live = false, tokenOf = ghToken } = {}) {
   const lines = [];
   const line = (name, ok, detail, fix) => lines.push({ name, ok, detail, ...(ok ? {} : { fix }) });
+  const skip = (name, detail) => lines.push({ name, ok: true, skip: true, detail });
   const [maj, min] = node.split('.').map(Number);
   line('node', maj > 22 || (maj === 22 && min >= 13), `v${node}`, 'install Node 22.13 or newer');
   try { await import('node:sqlite'); line('node:sqlite', true, 'loads'); }
@@ -150,9 +154,9 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
       const to = url.replace(/^.*github\.com[:/]/, '').replace(/\.git$/, '');
       if (to && to !== r.github) elsewhere.push(`${n} pushes to ${to}, not ${r.github}`);
     }
-    let bound = [];
-    try { bound = checkConfig(cfg, await (await import('./engine.mjs')).allSteps(cfg, {})); } catch (e) { bound = [e.message]; }
-    const problems = [bound.length && `runbooks: ${bound.join('; ')}`, missing.length && `missing index files: ${missing.join(', ')}`, gone.length && `missing repo paths: ${gone.join(', ')}`, ...elsewhere].filter(Boolean);
+    let bound = []; // a missing index file gets its own list below, so checkConfig's line for it is left out
+    try { bound = checkConfig(cfg, await (await import('./engine.mjs')).allSteps(cfg, {})).filter(m => !/: no index file: /.test(m)); } catch (e) { bound = [e.message]; }
+    const problems = [bound.length && `runbooks: ${bound.join('; ')}`, missing.length && `missing index files:\n${missing.map(m => `  ${m}`).join('\n')}`, gone.length && `missing repo paths: ${gone.join(', ')}`, ...elsewhere].filter(Boolean);
     line('config', !problems.length, problems.length ? problems.join('; ') : `${cfg.lanes.length} lanes, ${Object.keys(cfg.runbooks).length} runbooks`,
       'add the index files and clone the repos, or fix the "index" of those agent steps and the paths in adapters.repos');
   }
@@ -163,14 +167,14 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
     const idle = !b.ok && set.app && /^no Chrome answers on port/.test(b.reason); // the engine starts it before the first run that needs it
     line('signed-in browser', b.ok || idle, b.ok ? `Chrome on its own profile folder at ${b.cdpUrl}` : idle ? `not running; the engine starts ${set.app} on its own profile folder before the first run that needs it` : b.reason, set.app ? 'check that app, port and profileDir are right, and that the profile is signed in' : 'set "app" (the program that made the profile) so the engine starts the browser itself');
   }
-  else if (cfg) line('signed-in browser', true, NO_BROWSER);
+  else if (cfg) skip('signed-in browser', NO_BROWSER);
   // Spillproof guards the switch to public. On by default; off means no line at all. Missing, setup offers it and installs nothing.
   if (cfg && spillproofOn(cfg.spillproof)) {
     const cmd = cfg.spillproof?.command || 'spillproof';
     let has = true;
     try { await run(cmd, ['--help']); } catch { has = false; }
-    line('spillproof', true, has ? `${cmd} is installed. ${SPILLPROOF_LINE}` : `${cmd} is not installed. ${SPILLPROOF_LINE}`,
-      has ? '' : 'install Spillproof from https://github.com/oficiallyAkshay/spillproof, or turn it off; until then a job cannot make a repository public');
+    if (has) line('spillproof', true, `${cmd} is installed. ${SPILLPROOF_LINE}`);
+    else skip('spillproof', `${cmd} is not installed. ${SPILLPROOF_LINE}`);
   }
   if (cfg) { const faults = engineFaults(cfg.db); line('engine faults', !faults.length, faults.join('; ') || 'none recorded', 'fix what the line says, then restart the engine'); }
   const port = cfg?.port ?? DEFAULTS.port;
@@ -178,4 +182,4 @@ export async function doctor(configPath, { run = exec, env = process.env, node =
   return { ok: lines.every(l => l.ok), lines };
 }
 
-export const format = l => `${l.ok ? 'PASS' : 'FAIL'} ${l.name}: ${l.detail}${l.ok ? '' : ` (fix: ${l.fix})`}`;
+export const format = l => `${l.skip ? 'SKIP' : l.ok ? 'PASS' : 'FAIL'} ${l.name}: ${l.detail}${l.ok ? '' : ` (fix: ${l.fix})`}`;

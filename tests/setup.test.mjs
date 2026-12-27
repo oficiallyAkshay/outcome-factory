@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { install, doctor, engineFaults } from '../src/setup.mjs';
+import { install, doctor, engineFaults, format } from '../src/setup.mjs';
 import { open } from '../src/db.mjs';
 import { exec } from '../adapters/exec.mjs';
 import { loadConfig } from '../src/config.mjs';
@@ -138,6 +138,26 @@ test('the template runs every job in a lane or a pool and has a README that expl
   for (const k of Object.keys(JSON.parse(readFileSync(join(root, 'template/outcome-factory.json'), 'utf8')))) assert.match(readme, new RegExp('`' + k + '`'), `README misses ${k}`);
   for (const k of ['id', 'key', 'values', 'catchAll', 'slots', 'jobs', 'order']) assert.match(readme, new RegExp('`' + k + '`'));
   assert.ok(Array.isArray(JSON.parse(readFileSync(join(root, 'template/tools.json'), 'utf8'))));
+});
+
+test('doctor after init has no FAIL and no line over 200 characters, and SKIPs what is not set up', async () => {
+  const dir = tmp('of-');
+  execFileSync(process.execPath, ['--no-warnings', join(root, 'bin/of.mjs'), 'init', '.'], { cwd: dir, encoding: 'utf8', env: { ...process.env, LINEAR_API_KEY: '' } });
+  const r = await doctor(join(dir, 'outcome-factory.json'), { run: async (c, a) => { if (c === 'spillproof') throw new Error('nf'); return okRun(c, a); }, env: { PATH: '/bin' }, node: '22.13.0', ...here });
+  const out = r.lines.map(format);
+  assert.deepEqual(out.filter(l => l.startsWith('FAIL') && !/^FAIL (gh auth|agent|port)/.test(l)), []);
+  assert.equal(r.lines.find(l => l.name === 'config').ok, true);
+  assert.deepEqual(out.filter(l => l.split('\n').some(x => x.length > 200)), []);
+  assert.match(out.find(l => l.includes('signed-in browser')), /^SKIP /);
+  assert.match(out.find(l => l.includes('spillproof')), /^SKIP /);
+});
+
+test('doctor lists each missing index file once, on its own line', async () => {
+  const src = configRepo();
+  for (const f of ['build', 'review']) writeFileSync(join(src, `runbooks/${f}.json`), readFileSync(join(src, `runbooks/${f}.json`), 'utf8').replaceAll(/index\/[a-z-]+\.md/g, 'index/gone-x.md'));
+  const r = await doctor(join(src, 'outcome-factory.json'), { run: okRun, env: { LINEAR_API_KEY: 'k', PATH: '/bin' }, node: '22.13.0', ...here });
+  const lines = r.lines.find(l => l.name === 'config').detail.split('\n').filter(l => /gone-x\.md/.test(l));
+  assert.equal(lines.length, 1);
 });
 
 test('the CLI runs doctor and prints a pass or fail line per check', () => {

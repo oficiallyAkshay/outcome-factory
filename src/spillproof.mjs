@@ -5,7 +5,7 @@ import { execFile } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-export const SPILLPROOF_LINE = 'Spillproof is a separate open-source tool from the same maker: before a repository goes public it audits the exact commit for leaked secrets and private words. To turn it off, set "spillproof": { "enabled": false } in the config.';
+export const SPILLPROOF_LINE = 'It is a separate open-source tool from the same maker that audits a commit before it goes public. Turn it off with "spillproof": { "enabled": false }.';
 
 // What the config says: on unless it says `enabled: false`. Absent or odd values keep it on.
 export const spillproofOn = (cfg) => cfg?.enabled !== false;
