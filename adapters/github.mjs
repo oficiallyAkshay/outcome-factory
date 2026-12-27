@@ -191,6 +191,11 @@ function newest(rollup) {
 // The runs that hold a cancelled job. A required check that failed beside them (the aggregate of a run a newer push cut off) is no verdict
 // on the branch, though the cancelled jobs are not required checks themselves: the run is named so it runs again (OSS-4707, pull request 876).
 const cancelledOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && c.detailsUrl).map(c => runUrlOf(c.detailsUrl));
+// The jobs of the newest runs that were cancelled, with the minutes each ran before the cut: the time limit they hit.
+const cutOf = rollup => (rollup ?? []).filter(c => c.conclusion === 'CANCELLED' && (c.name ?? c.context)).map(c => {
+  const ms = Date.parse(c.completedAt ?? '') - Date.parse(c.startedAt ?? '');
+  return { name: c.name ?? c.context, ...(ms > 0 && { minutes: Math.round(ms / 60000) }) };
+});
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
 // A moved lease or remote is transient (the next try reads it again); a hook, a protected branch or no access is refused.
@@ -313,7 +318,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       isCrossRepository: !p.head?.repo || p.head.repo.full_name !== p.base?.repo?.full_name,
       mergeCommit: p.merged && p.merge_commit_sha ? { oid: p.merge_commit_sha } : null,
       statusCheckRollup: [
-        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, workflowName: flow(runNumber(r)) })),
+        ...runs.map(r => ({ __typename: 'CheckRun', name: r.name, status: up(r.status), conclusion: up(r.conclusion), detailsUrl: r.details_url, startedAt: r.started_at, completedAt: r.completed_at, workflowName: flow(runNumber(r)) })),
         ...statuses.map(x => ({ __typename: 'StatusContext', context: x.context, state: up(x.state), ...(x.target_url && { targetUrl: x.target_url }) })),
       ],
     };
@@ -899,7 +904,7 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
       const missing = running ? [] : absent;
       // unknown: GitHub still had not said whether it merges, so conflicting and behind are no answer yet.
       return { state: String(p.state).toLowerCase(), conflicting: p.mergeable === 'CONFLICTING', behind: p.mergeStateStatus === 'BEHIND', ...(p.unknown && { unknown: true }),
-        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))] }, branch: p.headRefName, head: p.headRefOid };
+        checks: { failing, ...(rollup.onMain && { onMain: rollup.onMain }), pending: running ? [...pending, ...absent] : pending, ...(running && { running: others }), ...(missing.length && { missing }), ...(p.statusCheckRollup && !p.statusCheckRollup.length && { none: true }), cancelled: [...new Set(cancelledOf(failing.length ? newest(p.statusCheckRollup) : rollup))], ...(failing.length && cutOf(newest(p.statusCheckRollup)).length && { cut: cutOf(newest(p.statusCheckRollup)) }) }, branch: p.headRefName, head: p.headRefOid };
     },
     // The pull request as the host shows it, raw: the app's CI line reads it ({ url, state, mergeStateStatus, statusCheckRollup }).
     async view(number) { return prView(number, 'url,state,mergeStateStatus,statusCheckRollup'); },
@@ -1351,23 +1356,14 @@ export const releaseEvent = (repo, r) => stored(r.published_at, { key: `github:$
   payload: { repo, tag: r.tag_name, url: r.html_url } });
 
 // The messages the engine asks GitHub for (src/webhooks.mjs). A check run is asked for other apps' checks: an Actions job shows in its run.
-// A workflow job is asked for the runner watch only (src/runner-fallback.mjs): it says which label a job waits on and when it starts.
-export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_job', 'workflow_run'];
-// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed. ci: a CI job or
-// run that may wait for a runner (done: it waits no more), for the runner watch.
+export const HOOK_EVENTS = ['check_run', 'pull_request', 'push', 'release', 'status', 'workflow_run'];
+// What a message says of its repository (src/hook-health.mjs): main: the default branch moved, or a run on it changed.
 export function hookTold(kind, body) {
   const repo = body?.repository?.full_name, base = body?.repository?.default_branch;
   if (!repo) return null;
   const say = more => ({ repo, main: false, ...more });
   if (kind === 'push') return say({ main: !!base && body.ref === `refs/heads/${base}` });
-  if (kind === 'workflow_run') {
-    const run = body.workflow_run, ci = run?.id && { key: `run:${run.id}`, done: body.action === 'completed' };
-    return ['in_progress', 'completed', 'requested'].includes(body.action) ? say({ main: body.action !== 'in_progress' && !!base && run?.head_branch === base, ci }) : say();
-  }
-  if (kind === 'workflow_job') {
-    const job = body.workflow_job;
-    return job?.id && ['queued', 'in_progress', 'completed'].includes(body.action) ? say({ ci: { key: `job:${job.id}`, done: body.action !== 'queued', at: Date.parse(job.created_at) || undefined, labels: job.labels ?? [] } }) : say();
-  }
+  if (kind === 'workflow_run') return say({ main: ['completed', 'requested'].includes(body.action) && !!base && body.workflow_run?.head_branch === base });
   return say();
 }
 

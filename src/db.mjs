@@ -944,6 +944,7 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     return m.get(prefix);
   };
   const keyedSt = db.prepare('SELECT * FROM entries WHERE key >= ? AND key < ? ORDER BY at, rowid');
+  const parsedKeyed = new WeakMap();
   // The events a proof can wait for (src/proof-schedule.mjs typedEvent), without the ticket copies most events carry and without the
   // engine's own copy of a merge (the merge wait stores it beside GitHub's, so one merge would wake a proof twice). Events are append
   // only, so each read adds the new rows to the list: a read of all of them parsed 147 MB on a live board and emptied the view of
@@ -1687,7 +1688,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
     // Every alarm row with text, a cleared one too (its recoveries of the last day stay on it): what the alarm pass reads.
     alarmRows: () => st(`SELECT * FROM alarms WHERE text<>'' ORDER BY first, key`).all(),
     alarms: (...tickets) => st(alarmsSql(tickets)).all(...tickets),
-    keyed: prefix => keyedRows(prefix).map(r => ({ ...r, body: JSON.parse(r.body) })),
+    // The bodies are parsed once for each stored list (a list that changes is a new array), so a loop that asks for the same prefix again for each ticket parses nothing again.
+    keyed: prefix => { const raw = keyedRows(prefix); let rows = parsedKeyed.get(raw); if (!rows) parsedKeyed.set(raw, rows = raw.map(r => ({ ...r, body: JSON.parse(r.body) }))); return rows.map(r => ({ ...r })); },
     // The stored events whose key starts with the prefix, oldest first (src/fault-untyped.mjs reads the second source of the fault records).
     eventsKeyed: prefix => st('SELECT key, type, ticket, at FROM events WHERE key >= ? AND key < ? ORDER BY at, rowid').all(prefix, `${prefix}\uffff`),
     // Add fields to the body of one stored entry (the fault record keeps the id of the fix ticket it filed or joined).

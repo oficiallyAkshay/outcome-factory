@@ -1,0 +1,1 @@
+The engine no longer moves a waiting CI job from a Railway runner to GitHub, and no longer reads or removes the `CI_RUNNER` variable of a repository. `outcome-factory alarms check runner` is gone. Alarms the watch left open end when the new version starts. Run `outcome-factory webhooks register` again to stop the job messages the engine no longer reads.

@@ -1,0 +1,1 @@
+A live check that did not pass three times, because the live system itself does not yet hold the result, no longer files an engine fix ticket or asks the owner: the step is held with one alarm that names what the live check saw.

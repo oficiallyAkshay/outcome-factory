@@ -197,11 +197,14 @@ const shown = (s, failure) => {
   switch (s.on) {
     case 'red': return { said: `checks failed on pull request ${n}: ${checks.failing.join(', ')}`,
       told: [`The checks of pull request ${n} failed: ${checks.failing.join(', ')}.`, failure.tests?.length && `These tests failed in CI: ${failure.tests.map(t => `"${t.name}"${t.file ? ` (${t.file})` : ''}`).join('; ')}.`,
+        checks.cut?.length && `These jobs were cancelled at their time limit, not failed by a test: ${checks.cut.map(j => `${j.name}${j.minutes ? ` (after ${j.minutes} minutes)` : ''}`).join(', ')}. Find why they ran so long and make them end inside the limit, or run them again once with gh run rerun <run> --failed.`,
         'CI tests this branch together with the newest main, so merge origin/main first and fix the cause in the merged tree.',
         SCAN_REFUSED.test(failure.log ?? '') && `${SCAN_SQUASH} This is the one case where a force push is right.`, FORMAT_FAILED.test(failure.log ?? '') && FORMAT_TEXT, failure.log && `The failing log, the last lines of each failed job:\n${failure.log}`] };
     case 'conflict': return { said: `merge conflict on pull request ${n}`, told: [`Pull request ${n} conflicts with main: other pull requests merged while this one ran. Read the ticket or pull request that changed the other side before you resolve it.`] };
     case 'checks': return { said: `the checks of pull request ${n} still run`, told: [`Pull request ${n} is open and its checks still run: ${checks.pending.join(', ')}. Go on from step 3.`] };
-    case 'green': return { said: `pull request ${n} is open and not merged`, told: [`Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
+    case 'green': return { said: `pull request ${n} is open and not merged`, told: [s.p?.behind
+      ? `Pull request ${n} is open and no check of it failed, but its branch is behind main, so GitHub refuses the merge: ${MERGE_TEXT}, push, and go on from step 3. Merging again with no new commit changes nothing.`
+      : `Pull request ${n} is open, no check of it failed, and it is not merged. Go on from step 6.`, checks.missing?.length && `These required checks never started: ${checks.missing.join(', ')}.`,
       checks.onMain?.length && `These checks failed here and fail on main too: ${checks.onMain.join(', ')}. When GitHub refuses the merge for them, end your turn: you are started again once main passes.`] };
     case 'closed': return { said: `pull request ${n} closed without merging`, told: [`Pull request ${n} was closed without merging, and main does not hold the work.`] };
     case 'earlier': return { said: `pull request ${s.before.map(b => b.pr).join(', ')} of an earlier run of this ticket is still open`,
