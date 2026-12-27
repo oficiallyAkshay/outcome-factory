@@ -2,8 +2,10 @@ name: cell-image
 # Builds the Railway cell image once and publishes it. Every cell starts from that one image: nothing builds on Railway.
 # It runs only when cell/ changes. The tag is the cell's own number (cell/VERSION). A number is published once and never
 # overwritten (a branch publishes a test tag, dev-<commit>, never a number): the gate refuses a change to cell/ with the same number, and a merge that still finds its number taken publishes <number>-<commit>. Going back is naming the old number.
+# The image is built first, started with made-up settings and asked for /health; only an image that answers is pushed under any tag.
 on:
   push: { branches: [main, 'cell/**', claude/cell-receiver], paths: ['cell/**', '.github/workflows/cell-image.yml'] }
+  pull_request: { paths: ['cell/**', '.github/workflows/cell-image.yml'] }
   workflow_dispatch:
 concurrency: { group: 'cell-image-${{ github.ref }}', cancel-in-progress: "${{ github.ref != 'refs/heads/main' }}" }
 permissions:
@@ -46,8 +48,9 @@ jobs:
         with:
           context: .
           file: cell/Dockerfile
-          push: true
-          tags: ${{ env.IMAGE }}:${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}
+          push: false
+          load: true
+          tags: cell-check:local
           cache-from: type=gha
           cache-to: type=gha,mode=max
           build-args: |
@@ -62,3 +65,28 @@ jobs:
             RUSTUP_VERSION=${{ steps.v.outputs.ru }}
             RUSTUP_SHA256=${{ steps.v.outputs.rus }}
             RUST_VERSION=${{ steps.v.outputs.rust }}
+      # What the tests cannot see: the source tree is not the image. Start the image as a cell starts, with made-up settings (a made-up
+      # token, a made-up login file, a list command that prints one word), and ask /health. The receiver answers 200, or 503 with the
+      # list of what is wrong; an answer that names the cell's number shows it started. No answer fails the run and prints the log.
+      - name: Start the image and ask /health
+        env: { CELL: '${{ steps.v.outputs.cell }}' }
+        run: |
+          login="$(mktemp)"; printf '{"accounts":[{"number":1}]}' > "$login"
+          docker run -d --name cell-check -p 8000:8000 -e CELL_TOKEN=made-up-token -e "CELL_ACCOUNT_EXPORT=$(cat "$login")" \
+            -e CELL_SPILLPROOF_LIST_COMMAND='echo word' cell-check:local >/dev/null
+          for _ in $(seq 1 60); do
+            code=$(curl -s -o health.json -w '%{http_code}' http://127.0.0.1:8000/health || true)
+            if { [ "$code" = 200 ] || [ "$code" = 503 ]; } && grep -q "\"version\":\"$CELL\"" health.json; then echo "health answered $code"; cat health.json; exit 0; fi
+            [ "$(docker inspect -f '{{.State.Running}}' cell-check)" = true ] || break
+            sleep 2
+          done
+          echo "::error::the built image gave no health answer; its last log lines follow"
+          docker logs --tail 80 cell-check 2>&1 || true
+          exit 1
+      - name: Publish the image
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        env: { TAG: "${{ github.ref == 'refs/heads/main' && steps.tag.outputs.tag || format('dev-{0}', github.sha) }}" }
+        run: |
+          tag="$IMAGE:$TAG"
+          docker tag cell-check:local "$tag"
+          docker push "$tag"
