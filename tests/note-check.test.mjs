@@ -257,6 +257,16 @@ test('a step that points at the Open preview link is a control the app reports',
   assert.deepEqual(seen[1440].missing, []);
 });
 
+test('render leaves no pipe open once it returns', { skip }, async () => {
+  const pipes = () => process.getActiveResourcesInfo().filter(r => r === 'PipeWrap').length;
+  for (let i = 0; i < 4; i++) {
+    const before = pipes();
+    await render(page([]), [], { widths: [1440] });
+    await new Promise(r => setImmediate(r));
+    assert.ok(pipes() <= before, `round ${i}: ${pipes() - before} pipe still open`);
+  }
+});
+
 test('the controls page lists the Home pause bar, so a Home step can mark it', () => {
   const controls = readFileSync(new URL('../docs/design/app-controls.html', import.meta.url), 'utf8');
   assert.match(controls, /class="hx-gap"/);
