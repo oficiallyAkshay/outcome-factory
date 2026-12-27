@@ -911,7 +911,9 @@ export function github({ repo, requiredCheck, run: runWith = outRun(repo ?? 'loc
     async editPr(number, { title, body }) { await put('pr.edit', `edit:${number}:${title.length}:${body.length}`, () => gh('pr', 'edit', String(number), '--title', title, '--body', body)); },
     // The same list with the time each pull request was opened (ms), for src/stale-prs.mjs.
     async openPrsAged(prefix) {
-      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
+      // Only a pull request from this repository's own branch is the engine's: a fork's branch of the same name is an outsider's, never merged here.
+      const own = p => !!p.head?.repo?.full_name && p.head.repo.full_name === p.base?.repo?.full_name;
+      return (await openPulls()).filter(p => p.head?.ref?.startsWith(prefix) && own(p)).map(p => ({ number: p.number, head: p.head.ref, created: Date.parse(p.created_at) || null }));
     },
     // Merge a green, clean pull request now, only if its head is still `head` (src/stale-prs.mjs).
     async mergePr(number, head) { await put('pr.merge', `merge:${number}:${head}`, () => gh('pr', 'merge', String(number), '--squash', '--match-head-commit', head)); },
