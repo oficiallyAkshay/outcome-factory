@@ -7,6 +7,8 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } fr
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
+import { createServer as createHttpServer } from 'node:http';
+import { watchFront } from '../src/front-watch.mjs';
 import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -154,7 +156,7 @@ async function boot({ check = false } = {}) {
   try { const b = await bootOne(cfg0, check); bootWorked(cfg0.db); return b; } catch (e) { bootFailed(cfg0.db, e); throw e; }
 }
 async function bootOne(cfg, check) {
-  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check }); // check: the start of serve checks the whole file
+  const db = open(cfg.db, { copyTo: cfg.snapshotCopyTo, pack: true, check, families: true }); // check: the start of serve checks the whole file
   cfg = applyCounts(cfg, db, { log: m => console.log(new Date().toISOString(), m) }); // the slot counts come from the board's table, not the file
   sweepCodePictures(db); // once: open questions asked before the picture check lose their pictures of code
   let b;
@@ -523,7 +525,17 @@ const commands = {
     // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
     const front = await startFront({ on: trialGuard({ file: trialFile(b.cfg.db), root }).active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port });
     pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port };
-    if (front) { const closeApi = api.close.bind(api); api.close = cb => { front.child.kill(); return closeApi(cb); }; }
+    let ending = false;
+    if (front) {
+      const closeApi = api.close.bind(api);
+      api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
+      // A front process that dies is started again within 2 seconds; one that dies 3 times in a minute is left, and the engine answers on the port itself.
+      const keeper = watchFront({
+        start: async () => { const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; return f; },
+        ownPort: () => new Promise((ok, no) => { const own = createHttpServer(api.listeners('request')[0]); own.once('error', no); own.listen(port, '127.0.0.1', ok); }),
+        alarm: a => b.db.alarm(a), stopped: () => ending });
+      keeper.watch(front);
+    }
     const listening = cb => (front ? api.listen(front.socket, cb) : api.listen(port, '127.0.0.1', cb));
     listening(() => {
       try {

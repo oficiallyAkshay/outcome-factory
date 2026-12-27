@@ -475,6 +475,8 @@ Answers `201 { key, added: true }`. Send the same `key` again and nothing more i
 Without a key the server makes one. The next tick reads the note as an answer to an open question, a new question, or an
 instruction. A comment on the tracker is never read.
 
+A note may also carry `spot`: `{ picture, x, y, w, h }`, a picture of the open question (its hash) and a box as parts of the picture's width and height. The engine cuts that part out of the picture, keeps the cut on the ticket as a file, and gives the build the note, the cut and the name of the change the picture shows, at its next step. The note answers nothing and stops nothing. A spot outside the picture, on a picture that is not in the question, or on a ticket with no open question is refused with 400. A note without a spot works as before.
+
 ## What's new
 
 `GET /api/notes?since=1.4.0` answers `{ entries }`: the notes feed of the newest release (shape: `schemas/notes.json`), app and engine
@@ -702,6 +704,8 @@ has its answer adds nothing when the request repeats the stored answer (`200`, `
 choice or text answers `409` with code `answer_conflict`. `409` when the ticket has no question in that round, `400` for a
 choice the question does not offer or for neither a choice nor text. A free note still goes to `/notes`.
 
+The app also sends `"by": "owner"` and, for a new page or file card, `"card": "page"` or `"file"`. The answer entry then keeps `by` and `card` beside `choice` and `text`; the proof of the real-reviews-used line counts them. The old card sends no `card`, and an answer by the supervisor or a build, or to a planted test question, never keeps either field.
+
 ## Stats
 
 ```json
@@ -848,6 +852,8 @@ notification from stalling the stream.
 
 A page the engine serves may call the API from its own origin. A front end on another origin or port must be listed in the config.
 To allow other origins, set `"cors": ["https://ui.example"]` in the config (`"*"` allows any).
+`GET /api/alive` is answered by the engine alone: `{ alive, pass, passAgeMs }`, the age of the engine's last pass. When the engine is away, the front process answers a list from its last answer with the headers `x-engine-away: true` and `x-engine-away-since` (when it went away), and answers any other request at once with `503 { error: "engine away", engineAway: true, since }`, so the window can hold a save. A save that carries an `idempotency-key` header lands once: the engine stores the key and its answer, a copy sent again gets that answer again (`x-replayed: true`), and a copy whose answer was lost with a stopped engine gets `409 { applied: "unknown" }` and never runs again. The engine starts the front process again within 2 seconds when it dies; after 3 deaths in a minute it answers on the port itself and raises the alarm `engine:front-dies`.
+
 Preflight `OPTIONS` answers `204`. The `x-total-count` and `x-change` headers are exposed. Every `/api/` answer carries `x-change`, the change number of the board when the answer was written.
 
 ## Lanes
