@@ -1,0 +1,1 @@
+The hook-lost alarm no longer fires when the backup read finds a finished run that GitHub never sends a message for (a run with no ticket on a branch other than main), so repositories stop falling back to full-speed reads for nothing.

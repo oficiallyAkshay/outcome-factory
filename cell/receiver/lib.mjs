@@ -18,6 +18,12 @@ const ADDRESS_RE = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}$/;
 export const validAddress = a => typeof a === 'string' && ADDRESS_RE.test(a) && !/\/\.{1,2}$|\.git$/i.test(a);
 export const sameAddress = (a, b) => validAddress(a) && validAddress(b) && a.toLowerCase() === b.toLowerCase();
 /** CELL_REPOS, { short name: owner/name }. It is optional: with none, a job must give its address. */
+// The receivers of an older version that finish their own jobs after a change: one socket each, named by its pid.
+export function retiring(dir) {
+	let names = [];
+	try { names = fs.readdirSync(dir).filter(n => /^\d+\.sock$/.test(n)); } catch { return []; }
+	return names.filter(n => { try { process.kill(Number.parseInt(n, 10), 0); return true; } catch { fs.rmSync(path.join(dir, n), { force: true }); return false; } }).map(n => path.join(dir, n));
+}
 export const repoList = env => JSON.parse(String(env.CELL_REPOS ?? '').trim() || '{}') ?? {};
 
 let count = 0;

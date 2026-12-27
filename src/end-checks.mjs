@@ -191,11 +191,21 @@ const seenLacks = c => !!c.seen && c.seen.lacks.length > 0 && !c.seen.gave && !l
 // machine when the run was placed away: a remote or burst cell may lack the browser that takes them), then the run
 // ends as an engine fault (src/diagnose.mjs), never a question. Each send-back has its own key: a text change or any other
 // send-back in between never uses one up.
+const HAND_OVER = { images: 'Does each screen the change touches show the change, in a screenshot taken from the live app?', mock: 'Does each screen the change touches match the approved mock?' };
+function handOver(c) {
+  const left = Array.isArray(c.out.leftOut) ? c.out.leftOut : [];
+  for (const l of c.seen.lacks) left.push({ part: HAND_OVER[l] ?? HAND_OVER.images, state: 'live' });
+  c.out.leftOut = left;
+  note(c, `seen-handed:${c.at}`, 'The build gave no pictures after every send-back: the screens are checked on the engine machine after the merge.');
+  return GO;
+}
 const seenKeys = c => c.db.entries(c.ticket.id, 'instruction').filter(x => x.key === `seen-build:${c.at}` || x.key.startsWith(`seen-build:${c.at}:`));
 function seenBuild(c) {
   if (!seenLacks(c)) return GO;
   const n = seenKeys(c).length, last = n + 1 >= SEEN_TRIES, error = fatal(`blocked: ${SEEN_ERROR} (${c.seen.lacks.join(' and ')})`);
-  if (n >= SEEN_TRIES) return fail(error);
+  // Every send-back is used: the screens are handed over as a live check, taken on the engine machine after the merge, so the
+  // run goes on to its merge and neither ends as a fault nor asks the owner.
+  if (n >= SEEN_TRIES) return handOver(c);
   return back(n ? `seen-build:${c.at}:${n + 1}` : `seen-build:${c.at}`, (last ? SEEN_LAST : SEEN_BACK)(c.seen.lacks, c.seen.ask),
     { extra: last ? { session: '' } : undefined, otherwise: error });
 }

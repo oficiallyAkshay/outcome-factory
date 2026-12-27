@@ -35,6 +35,10 @@ const PATHS = {
 };
 
 // Each list's items as events. A list also says what can emit one (`seen`): no release at all, or the workflows that ran lately.
+// Whether a message would have brought this event: the hook stores a finished run only for a ticket, the default branch or the culprit
+// workflow (adapters/github.mjs githubHook), so the poll finding any other run is no lost message.
+const hookSends = e => e.type !== 'check.finished' || !!e.ticket || e.payload.name === 'culprit' || /^(main|master)$/.test(e.payload.branch ?? '');
+
 const READ = {
   'pr-merged': (body, repo, ticket) => body.filter(p => p.merged_at).map(p => prEvent(repo, p, ticket)),
   'ci-finished': (body, repo, ticket) => (body.workflow_runs ?? []).map(r => runEvent(repo, r, ticket)),
@@ -143,7 +147,7 @@ export function githubPoll(db, { repos = () => ({}), prefix, kernel = processKer
       if (resume != null && short == null) short = (reached ?? kept.since) - kept.since;
       if (short != null) { if (!db.alarmed(alarm).count) db.alarm({ key: alarm, text: `github poll for ${repo} (${event}) stopped at ${MAX_PAGES} pages, ${Math.ceil(short / 60_000)} minutes of events not reached` }); }
       else db.clearAlarm(alarm);
-      for (const e of found) if (db.addEvent(e)) { added++; health?.missed(repo, `${e.type}${e.payload.number ? ` of #${e.payload.number}` : ''}`, e.payload.at); log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
+      for (const e of found) if (db.addEvent(e)) { added++; hookSends(e) && health?.missed(repo, `${e.type}${e.payload.number ? ` of #${e.payload.number}` : ''}`, e.payload.at); log(`${e.type} ${repo}${e.ticket ? ` ${e.ticket}` : ''}`); }
       db.kv(key, JSON.stringify({ since: kept.since, ...(Number.isFinite(newest) && { newest }), ...(resume && { resume, reached, head: newHead }), hash, changed: now(), ...(SEEN[event] && { seen: SEEN[event](body) }) }));
     });
     return added;

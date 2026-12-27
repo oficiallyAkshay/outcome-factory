@@ -1,0 +1,1 @@
+A ticket cancelled or finished in Linear just before the engine's 15-minute read of all open tickets now closes on the board at the next pull. That read leaves closed tickets out, but it moved the read position past them, so they stayed open until the engine restarted.

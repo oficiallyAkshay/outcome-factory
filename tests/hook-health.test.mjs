@@ -91,6 +91,20 @@ test('the GitHub poll of a live repository is a slow backup that notices a lost 
   assert.equal(health.live('o/r'), false);
 });
 
+test('a run the hook never stores (no ticket, not the default branch) is no lost message', async () => {
+  const w = clock(), health = hookHealth(w.db);
+  const run = (id, o) => ({ id, name: 'ci', path: 'ci.yml', updated_at: new Date(w.now() - 2 * MIN).toISOString(), conclusion: 'success', head_sha: 'a', ...o });
+  let runs = [];
+  const kernel = { get: async () => ({ body: { workflow_runs: runs } }) };
+  const poll = githubPoll(w.db, { repos: () => ({ r: { github: 'o/r', requiredCheck: 'gate' } }), kernel, health, now: w.now, backupMs: 10 * MIN });
+  await poll.pass(); await poll.pass();
+  health.heard({ repo: 'o/r' });
+  w.later(11 * MIN); runs = [run(1, { head_branch: 'feature/x' })]; await poll.pass();
+  assert.equal(health.live('o/r'), true, 'a stranger branch run is not a lost message');
+  w.later(11 * MIN); runs = [run(2, { head_branch: 'of/A-1' })]; await poll.pass();
+  assert.equal(health.live('o/r'), false, 'a ticket run is');
+});
+
 test('the door answers a signed GitHub message and nothing else', async t => {
   const db = open(':memory:'), told = [];
   const door = hookDoor(createHooks(db, { github: 'k', linear: 'k', onTold: x => told.push(x) }));
