@@ -336,6 +336,11 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     const c = await caller(req).catch(() => null), why = c && buildRefusal(db, c.run, tracker?.parentJob ?? outcomeJob);
     if (why) throw httpError(403, why);
   };
+  // The owner's own writes (an answer, a note) are stored as source ui: a build session may not make them (run id from caller()).
+  const ownerOnly = async (req, what) => {
+    const c = await caller(req);
+    if (c) throw httpError(403, `only the owner ${what}: a build session may not (run ${c.run})`, { code: 'owner_only' });
+  };
   const phoneCall = async fn => {
     if (!configFile) throw httpError(409, 'no config file');
     try { return await fn({ run: tailscaleRun ?? phone.tailscale(), file: configFile, enginePort: server.address()?.port }); }
@@ -774,6 +779,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { ticket: params.id, why, explain: why });
     } },
     { method: 'POST', path: '/api/tickets/:id/notes', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'adds a note');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const b = await body(req);
       if (typeof b.text !== 'string' || !b.text.trim()) throw httpError(400, 'text is required');
@@ -939,6 +945,7 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
       json(res, 200, { ticket: params.ticket, messages: r.messages });
     } },
     { method: 'POST', path: '/api/tickets/:id/answer', handler: async ({ params, req, res }) => {
+      await ownerOnly(req, 'answers a question');
       if (!db.ticket(params.id)) throw httpError(404, 'no ticket');
       const { round, choice = null, text = '' } = await body(req);
       const q = db.entries(params.id, 'question').find(e => e.round === round);
