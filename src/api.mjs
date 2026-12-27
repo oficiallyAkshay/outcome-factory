@@ -977,8 +977,8 @@ export function createApi(db, { lanes = [], slots = 1, sideJobs = undefined, poo
     // A reply may propose an action of the contract as a tool call: the engine runs none, the owner presses it. A closed chat answers 409.
     { method: 'POST', path: '/api/chats/:kind/:id', handler: async ({ params, req, res, signal }) => {
       const b = await body(req);
-      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, retry: typeof b.retry === 'string' ? b.retry : null, signal, log, contractFile: chatContract });
-      if (p.error) throw httpError(p.status, p.error);
+      const p = prepareChat(db, agent, { kind: params.kind, id: params.id, text: b.text, files: b.files, retry: typeof b.retry === 'string' ? b.retry : null, signal, log, contractFile: chatContract });
+      if (p.error) throw httpError(p.status, p.error, { ...(p.id ? { details: { id: p.id, text: p.text } } : {}) });
       res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-vercel-ai-ui-message-stream': 'v1' });
       await p.run(c => { if (!res.writableEnded && !res.destroyed) res.write(`data: ${JSON.stringify(c)}\n\n`); });
       if (!res.writableEnded) res.end('data: [DONE]\n\n');
