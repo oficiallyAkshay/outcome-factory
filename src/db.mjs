@@ -2034,6 +2034,8 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       const { putBlob, recordInputs } = h;
       h.putBlob = (data, type = 'application/octet-stream') => { files.stage(data, type); return putBlob(data, type); };
       h.recordInputs = (r, step, inputs) => { for (const text of Object.values(inputs)) if (text != null) files.stage(String(text), 'text/plain'); return recordInputs(r, step, inputs); };
+      // The raw database is the engine's and the command line's, never a job's: a job that reaches for it gets a named fault, not "undefined".
+      Object.defineProperty(h, 'raw', { get() { throw Object.assign(new Error('a job holds no raw database: it reads and writes through the methods of its own handle'), { faultCause: 'job-raw-database' }); } });
       for (const m of ['tidyFiles', 'emptyRows', 'keepRows', 'filesStatus', 'shrink', 'shrinkQuiet']) delete h[m]; // the engine's and the command line's, never a job's
       h.setStep = (r, id, state, output) => api.setStep(r, id, state, output, epoch);
       h.moveRun = (id, from, to, o = {}) => api.moveRun(id, from, to, { ...o, epoch });
