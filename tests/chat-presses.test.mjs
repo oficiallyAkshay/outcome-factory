@@ -147,8 +147,16 @@ test('the hourly planted press is on with the default config, and a missing brow
   const { plantHours } = await import('../src/chat-plant.mjs');
   assert.equal(plantHours({}), 1);
   const db = board(); cases(db);
-  const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
+  const out = await plantedPress(db, browserDrive({ url: 'http://127.0.0.1:1', chrome: '/bin/chrome', load: async () => { throw new Error("Cannot find package 'puppeteer-core'"); } }), () => NOW);
   assert.match(out.error, /puppeteer-core/);
   const line = chatOpens(db, NOW + 60_000).why.find(l => /planted/.test(l) && /failed/.test(l));
-  assert.match(line, /the press failed: Cannot find package 'puppeteer-core'/);
+  assert.match(line, /the press failed: puppeteer-core is not installed beside the engine \(Cannot find package 'puppeteer-core'\)/);
+});
+
+test('a missing Chrome or puppeteer-core is named in the failed press', async () => {
+  const db = board(); cases(db);
+  const a = await plantedPress(db, browserDrive({ url: 'http://x', chrome: null, load: async () => ({}) }), () => NOW);
+  assert.match(a.error, /no Chrome found/);
+  const b = await plantedPress(db, browserDrive({ url: 'http://x', chrome: '/bin/chrome', load: async () => { throw new Error('nope'); } }), () => NOW);
+  assert.match(b.error, /puppeteer-core is not installed/);
 });

@@ -33,11 +33,16 @@ const fault = (status, err, body = '') => {
 const pull = { state: 'open', merged: false, mergeable: true, mergeable_state: 'clean', head: { ref: 'b', sha: 'abc', repo: { full_name: 'o/r' } }, base: { ref: 'main', repo: { full_name: 'o/r' } } };
 const check = (id, status, conclusion) => ({ id, name: 'gate', status, conclusion, html_url: `https://x/${id}`, details_url: `https://x/actions/runs/${id}/job/1` });
 
-test('a pull request look is REST reads only, each once, with the lent token', async () => {
-  const { g, calls } = world(args => (/pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [check(1, 'completed', 'success')] } : { statuses: [] }));
+test('a pull request look is REST reads only, each once, with the lent token; the rules of its base are read once a day', async () => {
+  const { g, calls } = world(args => (/pulls\/7$/.test(args[2]) ? pull : /check-runs/.test(args[2]) ? { check_runs: [check(1, 'completed', 'success')] }
+    : /rules\/branches/.test(args[2]) ? [{ type: 'required_status_checks', parameters: { required_status_checks: [{ context: 'gate' }] } }] : { statuses: [] }));
+  const look = ['ghs_lent: gh api -i repos/o/r/pulls/7', 'ghs_lent: gh api -i repos/o/r/commits/abc/check-runs?per_page=100', 'ghs_lent: gh api -i repos/o/r/commits/abc/status?per_page=100'];
   const p = await g.pr(7);
   assert.deepEqual([p.state, p.head, p.checks.failing, p.checks.pending], ['open', 'abc', [], []]);
-  assert.deepEqual(calls, ['ghs_lent: gh api -i repos/o/r/pulls/7', 'ghs_lent: gh api -i repos/o/r/commits/abc/check-runs?per_page=100', 'ghs_lent: gh api -i repos/o/r/commits/abc/status?per_page=100']);
+  assert.deepEqual(calls, [...look, 'ghs_lent: gh api -i repos/o/r/rules/branches/main']);
+  calls.length = 0;
+  await g.pr(7);
+  assert.ok(!calls.some(c => /rules|protection/.test(c)), calls.join('\n'));
 });
 
 test('main is read over REST: a running or cancelled commit is passed over, the newest finished run decides', async () => {
