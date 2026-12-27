@@ -49,7 +49,7 @@ import { isDesign } from '../../src/design-gate.mjs';
 import { RUN_VAR } from '../../src/run-var.mjs';
 import { mayTake, lackWhy, OTHER, RAILWAY } from '../../src/may-host.mjs';
 import { inputsHash, openTry, closeTry, endOf, lackedTry, machineOf, ENGINE, cellName } from '../../src/tries.mjs';
-import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, UNBEGUN } from './resume.mjs';
+import { newestSaved, resumeStart, resumeFolder, handoverText, recordSession, cutSession, cutSessionOf, patchResumed, newestResumed, setNotesHow, notesHow, ensureResumed, writeResumed, UNBEGUN } from './resume.mjs';
 import { CLOSED_TICKET } from '../../src/stage.mjs';
 
 export { PRESETS };
@@ -797,7 +797,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
             if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev, patch); }
-            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
+            else writeResumed(db, ticket.id, runId, { saved: was.key, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), ...patch });
           }
         }
         if (cutAt && !said) {
@@ -810,7 +810,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             if (how !== 'session' && !why) why = UNBEGUN;
             const patch = { how, session: cutAt.sessionId, why: how === 'session' ? undefined : why };
             if (fresh) patchResumed(db, prev, patch);
-            else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was?.key ?? null, start: null, handover: text, holds: true, ...patch } });
+            else writeResumed(db, ticket.id, runId, { saved: was?.key ?? null, handover: text, ...patch });
           };
           let began = false; // its init line came: the session started, so a cut now is a cut, not a session that would not start
           try {

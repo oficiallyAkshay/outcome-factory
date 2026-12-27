@@ -257,6 +257,7 @@ A key that one repository needs goes in `repoKeys` (`{ "<owner>/<name>": ["KEY"]
 - `callSlots` in the settings is `CELL_CALL_SLOTS`. `slots` may be 0 only when it is above 0.
 - `repos` in the settings is optional, as `CELL_REPOS` is. `toolRepos` only says where the install gets its own tools; no job gets anything from it.
 - `sheet` in the settings (`browser`, `board`, `vault`: true or false) says what this Mac has beside the shared tools, for the engine's placing. `hashList` names the file of the private word list as salted hashes, read at each start. `listCommand` is `CELL_SPILLPROOF_LIST_COMMAND`. Keep `hashList` while the pinned Spillproof reads hashes only. With neither, a push to a public repository is refused.
+- `startCheck` in the settings (`{ "command": "...", "machine": "..." }`) is `CELL_START_CHECK` and `CELL_MACHINE`: a command that must pass on this Mac before each job starts there ([start-checks](../reference/start-check.md)).
 
 ## Set up a Mac with the five things
 
