@@ -400,7 +400,7 @@ export function routedAgent(repos, cfg) {
     if (!name) return (made[''] ??= cliAgent({ ...cfg, repo: undefined, worktrees: undefined, ...(cfg.remoteSlots?.home && { remoteSlots: { ...cfg.remoteSlots, homeDir: home?.path } }) }, cfg.cwd ? { address: home?.github, placeNeeds } : { scratch: join(cfg.worktrees ?? tmpdir(), 'of-no-repo'), address: home?.github, placeNeeds }));
     const r = repoOf(repos, name);
     if (!r) throw Object.assign(new Error(`no repo ${name ?? '(none)'} in adapters.repos`), { faultCause: 'unknown-repo' });
-    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, needs: r.needs, placeNeeds }));
+    return (made[name] ??= cliAgent({ ...cfg, ...(cfg.guard && { guard: { ...cfg.guard, repo: r.github, ownRootBranches: r.ownRootBranches } }), repo: r.path, worktrees: cfg.worktrees ? `${cfg.worktrees}/${name}` : undefined, ...(cfg.linearFor && { linear: () => cfg.linearFor(name) }) }, { grant: grantOf(cfg.repoSecrets, name), repoName: name, address: r.github, releaseNotes: r.releaseNotes ?? /\/outcome-factory$/.test(r.github ?? ''), needs: r.needs, placeNeeds }));
   };
   // The done report of an outcome reads the board and writes a document: it needs no repository, so a label that names a repository
   // the engine no longer lists (a retired one) never stops it. It runs in the plain folder of an outcome review.
@@ -410,6 +410,8 @@ export function routedAgent(repos, cfg) {
   return {
     name: cfg.preset ?? 'claude-code',
     branchPrefix: cfg.branchPrefix,
+    remote: cfg.remote, // the remote and base branch the design review and the landing read (adapters/agent/cli.mjs)
+    base: cfg.base,
     get remoteSlots() { return far && { ...reachOf(far, repos, cfg.burst), jobNeeds }; }, // read at each use: a reload of the repositories counts at once
     setRunbooks: books => { jobNeeds = jobNeedsOf(books); }, // the needs of each job's steps (src/needs.mjs)
     // A reload that changes adapters.agent.remoteSlots (slots, repos, home): placement reads the new settings at once, and each
