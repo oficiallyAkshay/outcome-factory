@@ -8,6 +8,7 @@ outcome-factory slots check --unnamed
 outcome-factory slots holds [--json] [--release <text>]
 outcome-factory slots why [--json]
 outcome-factory slots check --old-marks
+outcome-factory slots check --mac-starts
 outcome-factory slots check --unexplained
 ```
 
@@ -22,6 +23,8 @@ At the first start the engine seeds the table from what is in force (a board ove
 `slots check --sheets` prints one number, 0 when each machine the counts and the cell records expect sent its own sheet in the last hour: see [lanes](lanes.md#sheets).
 
 `slots why` prints one reason for each free slot and each waiting ticket, from the running engine (the same text as `GET /api/cells` and the card). `slots check --old-marks` prints one number: old marks and runs that stay by an old mark, tries of the last 24 hours whose needs or sheet differ from a second table, 1 when a ticket needs what a free-slot machine lacks and no refusal row of the last 24 hours says so, and 1 when no try was recorded in 24 hours. `slots check --unexplained` prints one number: free slots and waiting tickets with no reason or two, and tickets told to wait for a slot while a free slot may host them. Both print 0 when all is well.
+
+`slots check --mac-starts` prints one number: the starts of runs that need a Mac since the last one that waited for the engine Mac while the other Mac had a free slot (all starts when none did). Each such start leaves one record with the Mac it ran on and whether it waited; nothing reads the records to decide.
 
 `slots holds` lists the tickets that may not go to every machine, with the reason of each, and lets some go only when you ask: see [holds](holds.md).
 

@@ -21,6 +21,7 @@ import { mayLand } from './landing.mjs';
 import { GOES, slotOrder, markSlotWait, SLOT_WAIT, FAR_HELD, schedule, scheduled, hereFirst, workingRuns, inMode as modeLayout, sideRoom, sideRuns, sideStart, idealPlan, board, usage, mayMove, holdReason, signOf, checkingRuns, fits, readyHold, resumesIntoWork, agentDone, markNoLine, markHeatWait } from './router.mjs';
 import { placeRun, seats, roomHere, goOn, cells, onCells, takeCell, freeCell, burstOk, limitOf, longestAgentMs, remoteHold } from './place.mjs';
 import { mayRun } from './needs.mjs';
+import { markMacWait, recordMacStart } from './mac-starts.mjs';
 import { mayHost, OTHER } from './may-host.mjs';
 import { kindNeeds } from './job-kinds.mjs';
 import { burstTick, openBurst, noRoomRecheck, WANT } from './burst.mjs';
@@ -1296,7 +1297,7 @@ export function createController(db0, cfg) {
     // The plan asks each ticket for a place before it gives it a slot (src/place.mjs seats): one with no free cell of its kind is
     // passed over and the next ticket that has one is picked, so a ticket that runs only here never keeps a free remote cell empty.
     const longestFor = t => longestAgentMs(runbookOf(t.job), adapters.agent?.limitMs);
-    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor });
+    const seat = seats(db, { remote: far, total: layoutOf(lanes, slots, pools).total, held: farHeld, caps: caps(), longestOf: longestFor, onNone: (t, freeOther) => { try { markMacWait(db, t, far, freeOther > 0); } catch (e) { log(`mac wait not marked: ${e.message ?? e}`); } } });
     // The runbook each job runs now is kept as a hash, so the restart rule sees a changed runbook as a change (src/restart-gate.mjs).
     await gap('clears');
     try {
@@ -1353,6 +1354,7 @@ export function createController(db0, cfg) {
         if (where === 'remote') db.kv(`${PLACE}${runId}`, 'remote');
         if (where === 'burst') takeCell(db, runId); // placeRun saw the cell free, in this same pass
         db.upsertTicket({ id: ticket.id, source: ticket.source, lane });
+        try { recordMacStart(db, { run: runId, ticket, where }, far); } catch (e) { log(`mac start not recorded: ${e.message ?? e}`); }
         return true;
       });
       if (!began) continue;
