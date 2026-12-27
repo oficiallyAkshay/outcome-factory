@@ -1001,7 +1001,7 @@ const commands = {
     }
     if (sub === 'convert') {
       const cfg = loadConfig(o.config), db = open(cfg.db);
-      try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}`); } finally { db.close(); }
+      try { const r = await convertOldProofs(db, { apply: !!o.apply, parentJob: cfg.adapters?.tracker?.parentJob, log: x => console.log(x) }); console.log(`${o.apply ? 'done' : 'dry run'}\tstored ${r.stored}\trewritten ${r.rewritten}\treasons ${r.reasoned}\tmeasures ${r.measured}\tevidence ${r.evidenced}\tlacking ${r.lacking}\tlocked ${r.locked}\tbefore ${r.before}${r.after == null ? '' : `\tafter ${r.after}`}\tno-evidence before ${r.noEvidenceBefore}${r.noEvidenceAfter == null ? '' : ` after ${r.noEvidenceAfter}`}`); } finally { db.close(); }
       return;
     }
     if (sub !== 'audit') return console.log('usage: proof audit [--judged-numbers [--list] | --no-evidence [--list] | --standard [--count]] | proof convert [--apply] | proof shape [--fix] | proof scenarios | proof waits');
