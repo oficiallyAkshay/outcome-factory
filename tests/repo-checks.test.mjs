@@ -4,7 +4,7 @@ import { test } from 'node:test'; import assert from 'node:assert/strict'; impor
 const root = fileURLToPath(new URL('../', import.meta.url)); const text = readFileSync(root + '.github/workflows/repo-checks.yml', 'utf8');
 const steps = text.slice(text.indexOf('    steps:')).split(/^ {6}- /m).slice(1).map((s) => ({ name: s.match(/^name: (.+)$/m)?.[1] ?? null, body: s }));
 const named = (n) => steps.find((s) => s.name === n);
-const TOOLS = ['zizmor', 'actionlint', 'spillproof', 'osv-scanner', 'lychee', 'lychee-outside', 'jscpd', 'knip', 'shellcheck', 'publint']; const WARNS = ['lychee-outside', 'jscpd'];
+const TOOLS = ['zizmor', 'actionlint', 'spillproof', 'osv-scanner', 'lychee', 'lychee-outside', 'jscpd', 'knip', 'shellcheck', 'publint', 'agnix']; const WARNS = ['lychee-outside', 'jscpd', 'agnix'];
 test('repo-checks: runs on every pull request with no path filter, in one job named repo-checks', () => { assert.match(text, /^on:\n {2}pull_request:\n/m); assert.doesNotMatch(text, /paths(-ignore)?:/);
   assert.deepEqual([...text.slice(text.indexOf('\njobs:')).matchAll(/^ {2}([\w-]+):/gm)].map((m) => m[1]), ['repo-checks']); });
 test('repo-checks: each tool is one step named exactly as the tool, and each step runs even when an earlier one failed', () => { for (const t of TOOLS) { const s = named(t); assert.ok(s, `no step named ${t}`);
