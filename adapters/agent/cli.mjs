@@ -40,7 +40,7 @@ import { addressOf, takesAddress } from '../../src/burst.mjs';
 import { SIDE_JOBS } from '../../src/job-kinds.mjs';
 import { rewriteDue } from '../../src/rewrite-due.mjs';
 import { burstCells, farLost, farUp, farFailed, farWorked, stayHere, staysHere, stayLocal, leaveFar, cellJob, cellStopped, cellGone } from './cells.mjs';
-import { startedEnv, markUsed } from '../../src/signed-in-browser.mjs';
+import { startedEnv, markUsed, needsBrowser as hasBrowserNeed } from '../../src/signed-in-browser.mjs';
 import { PROOF_ASK } from '../../src/proof-typed.mjs';
 import { composeIndex, raiseInstructionAlarms, sentCounts, shippedLines, reviewMode } from '../../src/instructions.mjs';
 import { buildPack, namesPins, PACK_MAX } from './pack.mjs';
@@ -505,7 +505,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       const folder = dir ?? own ?? cwd ?? repo;
       // A start after a saved stop always leaves its record, even with no worktree or folder of its own (a kill that saved no head).
       if (was && db?.entries && ticket?.id && runId) ensureResumed({ db, run: runId, ticket, saved: was, instructions, last });
-      const needsBrowser = [...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])].includes('signed-in-browser');
+      const needsBrowser = [...needsOf(db ?? { kv: () => null }, ticket, far), ...[runbook, ...Object.values(runbook?.children ?? {})].flatMap(b => b?.steps ?? [step]).flatMap(x => x.needs ?? [])].some(n => hasBrowserNeed([n]));
       const composed = index ? indexOf(index, outputs, needsBrowser) : null, text = composed?.text ?? null;
       if (composed?.composed && db) raiseInstructionAlarms(db, dirname(resolve(home, index)), { fault, healed });
       const attached = db && ticket?.id ? agentFiles(db, ticket.id, folder) : ''; // the files the person added in the app (src/attachment-files.mjs)

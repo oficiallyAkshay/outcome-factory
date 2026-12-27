@@ -17,6 +17,7 @@ const sameDir = (a, b) => typeof a === 'string' && a.length > 0 && resolve(a) ==
 
 // The one reason a machine with no browser setting gives: the run's OF_BROWSER_ERROR, `doctor` and `browser` all say these words, so
 // an agent stopped by it can tell a missing setting from a browser that is down. It also names the case of a setting that names no `app`: the engine starts nothing then.
+export const needsBrowser = needs => (needs ?? []).includes('signed-in-browser');
 export const NO_BROWSER = 'no signed-in browser is set up on this machine (the owner sets adapters.agent.browser, with the app that made its profile)';
 
 // The --user-data-dir value of a `ps` command line (it ends at the next ` --` flag), or null.
