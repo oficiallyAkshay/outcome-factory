@@ -42,6 +42,7 @@ const ALLOWED = {
   'src/memory.mjs': 'reads the machine\'s memory use: ' + LOCAL,
   'src/meters.mjs': 'reads machine meters: ' + LOCAL,
   'src/open-stream.mjs': 'sets up a stream on the owner\'s order: no timer reaches it',
+  'src/home-chrome.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1 for the hourly open of Home: ' + LOCAL,
   'src/page-chrome.mjs': 'starts a local headless Chrome for one kept page and closes it: ' + LOCAL,
   'src/page-planted-drive.mjs': 'starts the factory\'s own headless Chrome and talks to it on 127.0.0.1 for the hourly planted press: ' + LOCAL,
   'src/page-source.mjs': 'reads a page\'s source from the local checkout: ' + LOCAL,
