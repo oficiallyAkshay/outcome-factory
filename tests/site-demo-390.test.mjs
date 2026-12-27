@@ -57,7 +57,7 @@ async function measure(chrome, port, width) {
     await run(`new Promise(ok => setTimeout(ok, 4000))`);
     const after = await run(expr.replace('setTimeout(look, 1000)', 'look()'));
     return { ...picker, board, after };
-  } finally { child.kill(); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
+  } finally { const gone = new Promise(ok => child.once('exit', ok)); child.kill(); if (child.exitCode === null) await Promise.race([gone, new Promise(ok => setTimeout(ok, 5000))]); rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); }
 }
 
 test('at 390 pixels the demo shows one pane: the side list is hidden, the canvas fills the window, no text leaves it', async t => {
