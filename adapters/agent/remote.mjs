@@ -34,6 +34,7 @@ import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
+export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
 export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
 export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';

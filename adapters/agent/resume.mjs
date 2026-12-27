@@ -35,9 +35,8 @@ export const notesHow = saved => ((saved?.files ?? []).some(f => f.where === 'ke
 // The run's newest `resumed` entry says how the notes went once the step is placed (adapters/agent/cli.mjs).
 export function setNotesHow(db, ticket, run, how) {
   const e = db?.entries?.(ticket, 'resumed')?.filter(x => x.body.run === run).at(-1);
-  if (!e || e.body.notes === how || !db.raw) return false;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...e.body, notes: how }), e.key);
-  return true;
+  if (!e || e.body.notes === how) return false;
+  return db.rewriteEntry(e.key, { ...e.body, notes: how });
 }
 
 // One instruction in the handover, whole up to INSTRUCTION_CHARS. An answer (src/questions.mjs answerInstruction) puts the choice and the
@@ -131,15 +130,15 @@ export async function resumeStart({ db, wt, run, ticket, note, saved = db ? newe
   if (!saved) return { path, handover: null, entry: null };
   const info = wt.resumed?.(run) ?? {};
   // A rebase wrote the saved commits again: the new ids go on the saved entry, so a later start still finds them.
-  if (info.rewritten && db?.raw) {
+  if (info.rewritten && db?.rewriteEntry) {
     const map = new Map(info.rewritten.from.length === info.rewritten.to.length ? info.rewritten.from.map((c, i) => [c, info.rewritten.to[i]]) : []);
     const tip = info.rewritten.from.at(-1);
-    const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(saved.key);
+    const row = db.entries(ticket.id, 'saved').find(e => e.key === saved.key);
     if (row) {
-      const body = JSON.parse(row.body);
+      const body = { ...row.body };
       body.commits = (body.commits ?? []).map(c => map.get(c) ?? c);
       if (body.head && (map.has(body.head) || body.head === tip)) body.head = map.get(body.head) ?? info.rewritten.to.at(-1);
-      db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify(body), saved.key);
+      db.rewriteEntry(saved.key, body);
       saved = { ...saved, commits: body.commits, head: body.head };
     }
   }
@@ -223,10 +222,9 @@ export function ensureResumed({ db, run, ticket, saved, instructions = [], last 
 }
 
 // The `resumed` entry of this run that holds the start: its body is changed in place (`how: session`, or why the session was not continued).
-export function patchResumed(db, key, patch) {
-  const row = db.raw.prepare('SELECT body FROM entries WHERE key=?').get(key);
-  if (!row) return;
-  db.raw.prepare('UPDATE entries SET body=? WHERE key=?').run(JSON.stringify({ ...JSON.parse(row.body), ...patch }), key);
+export function patchResumed(db, entry, patch) {
+  const now = db.entries(entry.ticket, 'resumed').find(e => e.key === entry.key); // read again: another writer may have patched it since
+  if (now) db.rewriteEntry(now.key, { ...now.body, ...patch });
 }
 
 // The newest `resumed` entry of a run: { key, body } or null.

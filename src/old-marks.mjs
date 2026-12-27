@@ -22,6 +22,8 @@ export function dropOldMarks(db) {
     if (db.kv(`${STAYWHY}${id}`) === null) db.kv(`${STAYWHY}${id}`, 'it stays on this machine');
     n++;
   }
+  // A run kept here because its rule files could not be built is placed anew: that failure passes, and the mark had no end.
+  for (const k of db.kvKeys(STAYWHY)) if (String(db.kv(k)).startsWith('the pack could not be built')) { db.kvDelete(k); db.kvDelete(`cell:moved:${k.slice(STAYWHY.length)}`); n++; }
   return n;
 }
 

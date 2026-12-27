@@ -19,7 +19,7 @@ import { needsOf, needRow, lacking, unlisted, placeKind, recordNeed, hasOpenPull
 import { unknownOf, meetUnknown, HOLD_ON } from '../../src/no-ability.mjs';
 import { findingsOf, countOf, keyOf, brief as refusedBrief, stopReason } from '../../src/refused-push.mjs';
 import { nonFastForward, pushCheckFaults, PUSHFAULTS, CELLSAVE } from './cells.mjs';
-import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY } from './remote.mjs';
+import { cellRunner, jobSheet, remoteOf, remoteCall, remoteNote, homeNote, commitNote, jobMinutes, jobThere, jobAsk, jobState, stopJob, REMOTE_GRACE, jobRepos, saveLead, dropUnfinished, picturesCommit, liftPictures, hiddenPictures, needsNote, PLACE, LEFT, BOUND, RECEIVER, DIRECT, RECEIVER_DOWN, STAYWHY, REWRITE_WHY, PACKTRY, PACK_TRIES } from './remote.mjs';
 import { pushGuard, guardBin, heldPush } from './push-guard.mjs';
 import { landsLater, onlyLands, landTo, currentLanding, LAND_MARK, LAND_LIMIT_MS } from '../../src/landing-step.mjs';
 import { ghEnv, spillVars } from './job-gh.mjs';
@@ -557,6 +557,14 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
       // The rule files the runbook names by their place on this machine (the pins folder): filled here and sent with the job
       // (./pack.mjs). A step whose files cannot be given there is placed here from the start, with no try there first.
       const pack = canGo && namesPins(text) ? await buildPack({ repoUrl: await farGit(dir ?? far.homeDir ?? repo, 'remote', 'get-url', remote ?? 'origin').then(u => String(u).trim(), () => null), extra: far.files ?? [], ...(packRun && { run: packRun }) }) : null;
+      // A filler that failed is asked again in 5 minutes, the run placed anew: one failed fill kept three runs in line for this machine for
+      // 20 hours while the same fill passed (live, 2026-12-27). After PACK_TRIES the step runs here.
+      const packKey = db && runId ? `${PACKTRY}${runId}` : null, packTries = pack?.again && packKey ? Number(db.kv(packKey) ?? 0) + 1 : 0;
+      if (packTries && packTries < PACK_TRIES) {
+        db.kv(packKey, String(packTries)); leaveFar(db, runId);
+        throw Object.assign(new Error(`${pack.reason}; it is built again in 5 minutes`), { kind: 'transient', remote: true, lacks: true, retryAt: db.now() + 5 * 60_000 });
+      }
+      if (packKey && pack) db.kvDelete(packKey);
       if (pack?.reason) { lackedSend('run', pack.reason); const wait = local(pack.reason); if (db && runId) { try { db.noteAct(runId, `This step runs on the engine machine: ${pack.reason}`); } catch {} } if (wait) throw wait; }
       // The kept text notes of the saved work go in the prompt, never through git; a kept file that cannot (not text, too large) keeps the step here.
       const notes = canGo && !pack?.reason && was ? keptNotes({ saved: was, dir, room: PACK_MAX - (pack?.files ?? []).reduce((n, f) => n + Buffer.byteLength(f.text), 0) }) : null;
@@ -761,7 +769,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
           if (left) {
             const prev = newestResumed(db, ticket.id, runId);
             const patch = { why: left.machine !== hostname() ? 'the cut session is on another machine' : `the cut session was of the step ${left.step}, not this step`, session: left.sessionId };
-            if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev.key, patch); }
+            if (prev && prev.body.saved === was.key) { if ((!prev.body.why || prev.body.why === UNBEGUN) && prev.body.how !== 'session') patchResumed(db, prev, patch); }
             else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was.key, start: null, handover: handover ?? handoverText({ saved: was, changed: { instructions, ticket }, last }), how: 'handover', holds: true, ...patch } });
           }
         }
@@ -774,7 +782,7 @@ export function cliAgent(cfg = {}, { scratch, relocate = relocateClaude, secretR
             // A start stopped before the session began (a shutdown, a kill) says so: the cut session was not left unused by choice.
             if (how !== 'session' && !why) why = UNBEGUN;
             const patch = { how, session: cutAt.sessionId, why: how === 'session' ? undefined : why };
-            if (fresh) patchResumed(db, prev.key, patch);
+            if (fresh) patchResumed(db, prev, patch);
             else db.addEntry({ ticket: ticket.id, kind: 'resumed', key: `resumed:${runId}:${db.entries(ticket.id, 'resumed').filter(e => e.body.run === runId).length + 1}`, body: { run: runId, saved: was?.key ?? null, start: null, handover: text, holds: true, ...patch } });
           };
           let began = false; // its init line came: the session started, so a cut now is a cut, not a session that would not start

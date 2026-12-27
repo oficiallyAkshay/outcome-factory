@@ -33,6 +33,17 @@ test('a board that holds each old row reads none of them after start, and a seco
   assert.equal(db.slotRuns().filter(r => r.slot === 'here').length, 0);
 });
 
+test('a run kept here by a failed pack build is free after start, and any other stay reason is kept', () => {
+  const db = mk();
+  for (const id of ['A-1', 'A-2']) { db.upsertTicket(T(id)); start(db, id); }
+  db.kv('stayswhy:A-1#1', 'the pack could not be built: Command failed'); db.kv('cell:moved:A-1#1', '1');
+  db.kv('stayswhy:A-2#1', 'its branch is rewritten');
+  assert.equal(dropOldMarks(db), 1);
+  assert.equal(staysHere(db, 'A-1#1'), false);
+  assert.equal(db.kv('cell:moved:A-1#1'), null);
+  assert.equal(staysHere(db, 'A-2#1'), true);
+});
+
 test('pinned is worked out from the check at each call, and an entry goes away when a sheet that can host the ticket arrives', () => {
   const db = mk();
   db.upsertTicket(T('A-1'));

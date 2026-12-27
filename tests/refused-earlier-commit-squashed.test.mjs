@@ -15,7 +15,7 @@ const ID = c => c.repeat(40);
 const OLD = ID('a'), NEWEST = ID('b'), ONE = ID('c');
 const wordsFile = () => { const f = join(mkdtempSync(join(tmpdir(), 'sq-')), 'words.txt'); writeFileSync(f, '# words\nhushword\n'); return f; };
 // One commit of the log format the screen reads: its id, author, committer, message, then its patch.
-const commit = (id, message, patch = '') => `\0${id}\nA <a@example.test>\nA <a@example.test>\n${message}\n\0\0\n${patch}`;
+const commit = (id, message, patch = '') => `\0${id}\nA <noreply@example.test>\nA <noreply@example.test>\n${message}\n\0\0\n${patch}`;
 const file = (path, add) => `diff --git a/${path} b/${path}\n--- /dev/null\n+++ b/${path}\n@@ -0,0 +1 @@\n+${add}\n`;
 
 // The branch: an earlier commit with the refused word in its message, a newest commit that is clean. `net`: the one commit of the same files.
@@ -69,7 +69,7 @@ function remote({ moved = false } = {}) {
     if (/git\/ref\/heads\/of\/b-1/.test(line)) return out({ object: { sha: moved ? ID('d') : NEWEST } });
     if (/git\/ref\/heads\/main/.test(line)) return out({ object: { sha: ID('e') } });
     if (/compare\//.test(line)) return out({ behind_by: 0 });
-    if (/git\/commits\/[0-9a-f]+$/.test(line)) return out({ tree: { sha: 'tree1' }, author: { name: 'Ada', email: 'ada@example.test' } });
+    if (/git\/commits\/[0-9a-f]+$/.test(line)) return out({ tree: { sha: 'tree1' }, author: { name: 'Ada', email: 'noreply@example.test' } });
     if (/git\/commits /.test(`${line} `)) return out({ sha: ONE });
     if (/-X PATCH/.test(line)) return out({});
     throw new Error(`unexpected call: ${line}`);

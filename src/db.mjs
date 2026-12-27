@@ -1601,6 +1601,13 @@ export function open(path = ':memory:', { now = () => Date.now(), copyTo = null,
       });
       return (outcome, l, { manual = false } = {}) => gatherCheckIns(by.get(samplePrefix(outcome, l)) ?? [], manual, !!l.proof?.window);
     },
+    // The body of a `resumed` or `saved` entry is written again in place: how the start went, or the new ids of its commits. No other
+    // kind changes once written. A job's handle has it, behind the fence (forRun). False: there is no such entry.
+    rewriteEntry(key, body) {
+      const r = st(`UPDATE entries SET body=? WHERE key=? AND kind IN ('resumed','saved')`).run(JSON.stringify(body), key);
+      if (r.changes) changed('entry');
+      return r.changes === 1;
+    },
     addEntry(e) {
       assertValid('entry', e);
       const shape = SCHEMAS.entry.$defs[e.kind];

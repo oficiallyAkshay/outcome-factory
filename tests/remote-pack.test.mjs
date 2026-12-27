@@ -122,3 +122,22 @@ test('a run that was never placed away is local as it is: its step starts at onc
     assert.deepEqual(r.here, ['claude']);
   } finally { r.done(); }
 });
+
+test('a filler that fails gives the run a new place in 5 minutes, and only the third failure in a row keeps it here', async () => {
+  const w = world(), h = home(w.root), filler = join(h, 'pins', FILLER_PATH), good = readFileSync(filler, 'utf8'), r = rig(w, h);
+  try {
+    writeFileSync(filler, 'process.exit(1);');
+    const soon = e => e.kind === 'transient' && e.remote === true && e.lacks === true && e.retryAt === r.db.now() + 5 * 60_000;
+    await assert.rejects(r.go(), soon);
+    assert.equal(r.db.kv(`${STAYWHY}T-1#1`), null, 'nothing keeps it here');
+    assert.equal(r.db.kv(`${PLACE}T-1#1`), null, 'it holds no place while it waits');
+    r.db.kv(`${PLACE}T-1#1`, 'remote'); writeFileSync(filler, good);
+    assert.equal((await r.go()).status, 'done');
+    assert.equal(w.jobs().length, 1, 'the job went to the other machine');
+    writeFileSync(filler, 'process.exit(1);');
+    for (let i = 0; i < 2; i++) { r.db.kv(`${PLACE}T-1#1`, 'remote'); await assert.rejects(r.go(), soon); }
+    r.db.kv(`${PLACE}T-1#1`, 'remote');
+    await assert.rejects(r.go(), /waits for a free local slot/);
+    assert.match(r.db.kv(`${STAYWHY}T-1#1`), /could not be built/);
+  } finally { r.done(); }
+});
