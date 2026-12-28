@@ -269,9 +269,9 @@ test('a start whose process shows as a foreground app is ended and gives no tab'
 test('the quiet checks read the front app, a window and the owner Chrome pid', async () => {
   const ls = (front, win = '') => async a => (a[0] === 'find' ? 'ASN:1' : a[0] === 'front' ? front : a[2] === 'ApplicationType' ? '"ApplicationType"="BackgroundOnly"' : win);
   assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 9, ps: () => '' })).why, 'ok');
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9 })).why, 'front-app-changed');
-  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10 })).why, 'owner-chrome-pid-changed');
-  assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10 })).why, 'owns-a-window');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('B'), owner: async () => 9, ps: () => '' })).why, 'front-app-changed');
+  assert.equal((await quietChecks(5, { front: 'A', owner: 9 }, { lsappinfo: ls('A'), owner: async () => 10, ps: () => '' })).why, 'owner-chrome-pid-changed');
+  assert.equal((await quietChecks(5, null, { lsappinfo: ls('A', '"visible"=true'), owner: async () => 10, ps: () => '' })).why, 'owns-a-window');
   assert.equal((await quietChecks(5, null, { lsappinfo: async () => '', owner: async () => 10, ps: () => '' })).quiet, true);
   const loud = await quietChecks(5, null, { lsappinfo: async () => '', ps: () => 'Chrome --headless=new' });
   assert.deepEqual(loud.checks.filter(c => !c.ok).map(c => c.name), ['no-notification', 'no-sound']);
