@@ -33,7 +33,7 @@ test('the isolated list, the shard and the split', async () => {
   assert.deepEqual(splitTests(files, isolated), { shared: ['tests/a.test.mjs', 'tests/c.test.mjs', 'tests/e.test.mjs'], alone: ['tests/b.test.mjs', 'tests/d.test.mjs'] });
   const parts = [1, 2, 3].map(p => shardOf(files, `${p}/3`));
   assert.deepEqual(parts.flat().sort(), files);
-  assert.deepEqual(parts[0], ["tests/a.test.mjs", "tests/d.test.mjs"]);
+  assert.deepEqual(parts[0], ['tests/a.test.mjs', 'tests/d.test.mjs']);
   assert.throws(() => shardOf(files, '4/3'), /bad shard/);
 });
 
