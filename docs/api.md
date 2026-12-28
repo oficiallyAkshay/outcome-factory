@@ -311,7 +311,7 @@ outcome with no pending check. No webhook or public address is needed; webhooks 
 **Edit a proof.** `GET /api/tickets/:id/lines/:line/proof` reads one line's typed proof (`:line` is its number or its key), and
 `PUT` with `{ "proof": <the whole typed proof>, "by": "owner" | "<agent name>" }` saves it through the one proof writer
 (src/proof-write.mjs). Both answer `{ line, key, proof, state, waitsOn, reason, lock, checkIns, edits, baseline, stalled, goalDate, next }` (`TypedProofView` in docs/openapi.json).
-A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
+Both `PUT` and the trial refuse a ticket that is not an outcome with 409 and code `not_an_outcome`: the reply names the outcome ticket to use when the work ticket belongs to one, and nothing is stored. A save runs the filing check and answers 400 with code `proof_refused` and each fault in `details`, or `no_by` with no `by`. A
 loosening (a value meets the new target and not the old, a target of another kind or unit, a shorter window or no window) is taken
 only from the owner: from anyone else it answers 403 with code `owner_only`, and nothing is written; an agent may tighten. No check-in
 is ever deleted. A new target judges the stored check-ins again (those since the last source change); a new source or `readOn` keeps

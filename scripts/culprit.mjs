@@ -85,10 +85,11 @@ export async function runCheck(check, io) {
 }
 
 // The commits after the newest earlier pass and before the failed one, oldest first. `commits` is newest first and starts at the failed one.
+// With no pass in the look-back the range is every commit it reaches: the first one that fails again is still named, else the failed commit.
 export function pickRange(commits, passed, look = LOOK_BACK) {
   const set = new Set(passed);
   for (let i = 1; i < Math.min(commits.length, look); i++) if (set.has(commits[i])) return commits.slice(1, i).reverse();
-  throw new Error(`no commit that passed the gate in the last ${look} before ${commits[0]}`);
+  return commits.slice(1, look).reverse();
 }
 
 // The newest commit of main that passed the gate after the failed one, or null. `main` is the commits of main, newest first; a newer green
