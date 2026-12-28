@@ -52,6 +52,7 @@ async function card(thing, readers = {}) {
   db.upsertTicket({ id: 'W-1', source: 'local', title: 'Land the change', job: 'build', intent: 'open', repo: 'app' });
   db.upsertTicket({ id: 'B-1', source: 'local', title: 'Another ticket', job: 'build', intent: 'closed', repo: 'app' });
   db.startRun({ id: 'W-1#1', ticket: 'W-1', job: 'build', lane: 'x', ttl: 60_000, runbook: { id: 'build', steps: [{ id: 'landed', kind: 'code', run: 'landed' }] } });
+  db.setPr('W-1#1', 7); // the run is past its build: its change is pushed and waits to land
   db.setStep('W-1#1', 'build/landed', 'waiting', { thing, until: time(now + 9 * HOUR) });
   db.moveRun('W-1#1', ['running'], 'waiting');
   assert.equal((await mootCheck(db, { readers })).ended.length, 1);
