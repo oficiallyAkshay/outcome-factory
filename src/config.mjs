@@ -272,17 +272,14 @@ export function setLaneName(file, id, name) {
 // PUT /api/config/models { build, review, check, judge, plan, interpret, default }: the model of each kind of job
 // (adapters.agent.models; `default` is adapters.agent.model). Only the named ones change; null takes one out. A refused body
 // writes nothing. Answers the models as written.
-export const MODEL_JOBS = ['build', 'review', 'check', 'judge', 'plan', 'interpret'];
 export const modelsOf = agent => ({ ...(agent?.model && { default: agent.model }), ...agent?.models });
 export function setModelChoices(file, body) {
-  if (!body || typeof body !== 'object' || Array.isArray(body) || !Object.keys(body).length) throw httpError(400, 'body must name at least one job and its model');
+  // The body's shape (known jobs, a model name or null, at least one) is the spec's: the router checks it before this runs.
   return editConfig(file, raw => {
     const agent = raw.adapters?.agent;
     if (!agent) throw httpError(409, 'the config names no agent (adapters.agent)');
     const models = { ...agent.models };
     for (const [job, model] of Object.entries(body)) {
-      if (job !== 'default' && !MODEL_JOBS.includes(job)) throw httpError(400, `unknown job: ${job}; use ${[...MODEL_JOBS, 'default'].join(', ')}`);
-      if (model !== null && !(typeof model === 'string' && model.length <= 100 && /^[A-Za-z0-9][A-Za-z0-9._[\]-]*$/.test(model))) throw httpError(400, `${job} must be a model name, or null`);
       if (job === 'default') { if (model === null) delete agent.model; else agent.model = model; }
       else if (model === null) delete models[job]; else models[job] = model;
     }
