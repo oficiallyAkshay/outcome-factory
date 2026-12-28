@@ -389,7 +389,7 @@ export const INTAKE_FAMILIES = [
   F('remote:', 'adapters/agent/remote.mjs', 'json'), F('boundhere:', 'src/old-marks.mjs', 'flag'), F('need:', 'src/old-marks.mjs', 'json'),
   F('needlog:', 'src/old-marks.mjs', 'json'), F('releases:shipped', 'src/releases-check.mjs', 'json'), F('intent:owed:', 'src/fixes.mjs', 'text'),
   F('proofsched:', 'src/proof-schedule.mjs', 'json'), F('proofwait:', 'src/proof-schedule.mjs', 'json'), F('proofwhy:', 'src/proof-why.mjs', 'json'),
-  F('proofunread:', 'src/proof-unread.mjs', 'json'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:', 'src/proof-look.mjs', 'json'),
+  F('proofunread:', 'src/proof-unread.mjs', 'json'), F('proofprint:', 'src/proof-print.mjs', 'json'), F('prooflook:last:', 'src/proof-look.mjs', 'json'), F('prooflook:method:', 'src/proof-look.mjs', 'text'),
   F('ghpoll:', 'src/github-poll.mjs', 'json'), F('ghfact:', 'src/kept-facts.mjs', 'json'), F('github:', 'src/github-kernel.mjs', 'json'),
   F('page-load:', 'src/page-loads.mjs', 'json'), F('page-planted:', 'src/page-loads.mjs', 'json'), F('page-before:', 'src/page-loads.mjs', 'flag'),
   F('page-name:', 'src/pages.mjs', 'text'), F('page-of:', 'src/pages.mjs', 'text'), F('press:', 'src/page-press.mjs', 'json'),

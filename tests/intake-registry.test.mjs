@@ -61,3 +61,10 @@ test("the alarm fix writer owns the names it keeps its open tickets under", () =
   assert.equal(ownerOfKey("alarm:engine:job-refused")?.owner, "src/fixes.mjs");
   assert.deepEqual(checkFamilies(), []);
 });
+
+test('a proof line keeps its method as text and its last look as JSON on a strict database', () => {
+  const strict = open(':memory:', { families: true });
+  assert.doesNotThrow(() => strict.kv('prooflook:method:OSS-1:a-line', 'sqlite3 -readonly x.db "select 1"'));
+  assert.doesNotThrow(() => strict.kv('prooflook:last:OSS-1:a-line', '{"at":1}'));
+  assert.throws(() => strict.kv('prooflook:last:OSS-1:a-line', 'not json'), /must be shape json/);
+});
