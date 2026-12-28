@@ -181,3 +181,12 @@ test('slots check --idle-waits prints the raises in the window', () => {
   assert.equal(run(), '2');
   assert.equal(run('--hours', '48'), '3');
 });
+
+test('an engine start clears a standing alarm without counting a recovery', () => {
+  const c = at(), db = open(':memory:', { now: c.now });
+  db.alarm({ key: IDLE_ALARM, text: '1 run wait for a slot while a slot is free.' });
+  watchIdleWaits(db, { free: { local: 1 }, state: { bootAt: c.t } });
+  assert.equal(db.alarmed(IDLE_ALARM).count, 0, 'the old alarm is cleared at the start');
+  const row = db.alarmRows().find(x => x.key === IDLE_ALARM);
+  assert.deepEqual(JSON.parse(row.recovered_at ?? '[]'), [], 'a restart is no recovery of the cause');
+});

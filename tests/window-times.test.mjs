@@ -85,3 +85,12 @@ test('failed reads and rows of another writer never push real rows out of the fi
   assert.equal(rows.filter(r => !r.ok).length, 200);
   assert.deepEqual(rows.filter(r => r.kind === 'save' || r.kind === 'draw').map(r => r.kind), ['save', 'draw']);
 });
+
+test('a restart seen by several listeners is written once, in one batch and across batches', () => {
+  const f = join(mkdtempSync(join(tmpdir(), 'wt-')), 'w.jsonl');
+  const a = row('restart', 500), b = { ...a, ms: 305110, ok: false }, c = { ...a, what: 'app' };
+  assert.equal(record(f, [a, b, c]).saved, 1);
+  assert.equal(record(f, [a, b]).saved, 0);
+  assert.equal(record(f, [row('restart', 900)]).saved, 1);
+  assert.equal(lines(f).filter(r => r.kind === 'restart').length, 2);
+});
