@@ -1177,13 +1177,14 @@ const commands = {
         } catch (e) { console.error(`questions check presses: cannot read the store: ${String(e?.message ?? e).split('\n')[0]}`); process.exitCode = 1; }
         return;
       }
-      // `questions check chat-replies [--log <file>]`: also reads the engine log (default engine.log beside the database); a log it cannot read exits 1.
+      // `questions check chat-replies [--log <file>]`: also reads the engine log (default engine.log beside the database, else the service log serve.log in the home folder); a log it cannot read exits 1.
       if (what === 'chat-replies') {
         let db;
         try {
           const cfg = loadConfig(o.config);
           if (!existsSync(cfg.db)) throw new Error(`no database at ${cfg.db}`);
-          const logFile = o.log ?? join(dirname(cfg.db), 'engine.log');
+          // The service writes the engine's output to serve.log in the home folder; engine.log beside the database is the older place.
+          const logFile = o.log ?? [join(dirname(cfg.db), 'engine.log'), platform.logPath].find(f => existsSync(f)) ?? join(dirname(cfg.db), 'engine.log');
           let text;
           try { text = readFileSync(logFile, 'utf8'); } catch (e) { throw new Error(`cannot read the engine log ${logFile}: ${e.code ?? e.message}`); }
           db = open(cfg.db);
