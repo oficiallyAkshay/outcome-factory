@@ -25,7 +25,11 @@ const SYMBOL = /^[A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*$/;
 // A file of the Mac app or its pages (mac/Board.swift, web/views/status.js): the app's own type, since `source` refuses these folders.
 const APP_SOURCE = /^(?:mac|web)(?:\/[A-Za-z0-9][\w-]*)*\/[A-Za-z0-9][\w-]*\.(?:swift|m?js|html|css)$/;
 
+// A fault's place and kind, `<file>:<kind>` (src/git.mjs:stuck): the form SwarmJanitor reads. The one place a colon is allowed.
+const PLACE = /^((?:src|bin|adapters)(?:\/[a-z0-9][a-z0-9_-]*)+\.m?js):(crash|uncaught|loop|stuck|idle|slow|connect)$/;
+
 function check(f, v, at) {
+  if (f.type === 'place') { if (typeof v !== 'string' || !PLACE.test(v)) refuse(at, 'is not a code place and kind'); return v; }
   if (f.type === 'source') { if (typeof v !== 'string' || !SOURCE.test(v)) refuse(at, 'is not a file of our own code'); return v; }
   if (f.type === 'app_source') { if (typeof v !== 'string' || !APP_SOURCE.test(v)) refuse(at, 'is not a file of the app\'s own code'); return v; }
   if (typeof v === 'string' && personal(v)) refuse(at, 'holds a path, an email or a title');

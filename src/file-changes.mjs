@@ -17,7 +17,7 @@ const keyOf = (ticket, name) => `${READ}${ticket}:${name}`;
 
 // The versions of a file the owner read, oldest first: [{ version, hash }].
 export function readsOf(db, ticket, name) {
-  try { const v = JSON.parse(db.kv(keyOf(ticket, name)) ?? '[]'); return Array.isArray(v) ? v : []; } catch { return []; }
+  try { const v = (db.kvJson(keyOf(ticket, name)) ?? []); return Array.isArray(v) ? v : []; } catch { return []; }
 }
 
 // Mark the version of a document attachment read. A file with no version (a plain attachment) is no plan series and is left out.
@@ -25,7 +25,7 @@ export function markRead(db, ticket, a) {
   if (!a?.name || !a.version || a.notes) return false;
   const reads = readsOf(db, ticket, a.name);
   if (reads.some(r => r.version === a.version && r.hash === a.hash)) return false;
-  db.kv(keyOf(ticket, a.name), JSON.stringify([...reads.filter(r => r.version !== a.version), { version: a.version, hash: a.hash }].sort((x, y) => x.version - y.version)));
+  db.kvJson(keyOf(ticket, a.name), [...reads.filter(r => r.version !== a.version), { version: a.version, hash: a.hash }].sort((x, y) => x.version - y.version));
   return true;
 }
 

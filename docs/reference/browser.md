@@ -2,27 +2,104 @@
 
 ```bash
 outcome-factory browser [--json] [--config <file>]
+outcome-factory browser check [--live]
 ```
 
-Prints the debugging address of the signed-in browser, or the reason a session may not attach (exit 1).
+Prints the debugging address of the worker browser, or the reason a session may not attach (exit 1).
 
-The signed-in browser is a Chrome the owner signed in to once, on its own profile folder and a fixed debugging port. Set it in the private config: `adapters.agent.browser: { "port": 9333, "profileDir": "~/.outcome-factory/browser/signed-in", "app": "<the browser program that made the profile>" }`. Recent Chrome refuses remote debugging on its default profile, so this is always a dedicated folder. Use the app that made the profile: its sign-ins are encrypted for that app, and another Chrome build opens the same folder signed out.
+## How a worker gets your logins
 
-With `app` set, the engine starts the browser itself. Before an agent run on this machine, when nothing answers on the port, it starts `app` hidden (`--headless=new`, the profile folder, the port, bound to 127.0.0.1), waits for it, and runs the check it has. It shows no window and no Dock icon, and the owner's own Chrome opens as usual beside it. Runs share that one browser; two runs that start together start it once. The engine ends only a browser it started: once no run has used it for 30 minutes, and when the engine stops (an update restart hands jobs over and keeps it). A browser already running on the right folder is attached to and never ended. A browser that does not start is a fault: the step retries and the alarm `engine:browser` shows; no question reaches the owner for it. The one question left is a real expired sign-in, which names the site.
+You sign in only in your own Chrome. The engine reads that Chrome's cookies, read only, and copies the ones for the apps you name into the worker's own hidden browser. A worker never opens a copy of your profile as a running Chrome: such a copy is always signed out, because Chrome ties a profile's logins to the folder and the key store of its own user.
 
-In a browser it started, the engine also closes tabs that jobs leave open. It looks once a minute, and only at pages on `localhost`, `127.0.0.1` or `[::1]`. A page closes when nothing listened on its port at two looks in a row, or when its address and title have not changed for 60 minutes (the engine cannot tell which job uses which tab, and a restart starts the count again). Pages of other sites, the browser's own pages and the last page stay. A browser the engine did not start is left alone. A look or a close that fails is logged and tried again at the next one.
+The copy needs one approval, once: the first import asks the macOS keychain for the key that decrypts your Chrome cookies. Choose "Always Allow" and later imports ask nothing. The engine never writes a cookie to a log or a file outside the worker browser's own folder.
 
-Every agent run on this machine counts as use of the browser, so on a busy machine the 30-minute stop may never come.
+## The setting
 
-The check never trusts the port alone. It asks the Chrome on the port for its browser process, reads that process's `--user-data-dir`, and passes only on an exact match with `profileDir`. Before each agent run the engine does the same and gives the run `OF_BROWSER_CDP` (the address) or `OF_BROWSER_ERROR` (the reason). With no setting, the reason is that no signed-in browser is set up on this machine; `doctor` (its `signed-in browser` line) and `browser` print the same words. The shipped agent instructions tell a screen task behind a sign-in to read `OF_BROWSER_ERROR` before any other work and to ask with that reason, to attach to `OF_BROWSER_CDP`, never to type a password, and to keep writes in a local copy of the app. A second ticket stopped by the same browser reason joins the first ticket's question and takes its answer.
+In the private config, under `adapters.agent.browser`:
+
+```json
+{
+  "port": 9333,
+  "profileDir": "~/.outcome-factory/browser/worker",
+  "app": "<the Chrome for Testing program>",
+  "apps": { "example": { "hosts": ["example.com"] } }
+}
+```
+
+- `apps` names each app a ticket may need, and the sites that hold its login. The names are the ones a worker gives when it needs a login.
+- `app` is the worker's browser: Chrome for Testing, not your own Chrome. The engine starts it hidden (`--headless=new`, the profile folder, the port, bound to 127.0.0.1). It shows no window and no Dock icon, and your own Chrome, its Dock icon and your windows stay as they are.
+- `port` and `profileDir` are fixed. The check never trusts the port alone: it reads the profile folder of the Chrome behind it and passes only on an exact match.
+
+## Tabs
+
+Each run works in tabs of its own in the worker browser. It opens pages and clicks as a person does, and it takes pictures as in any Chrome, so screen checks and design reviews run on these pages. A run leaves its tabs open: the engine closes them.
+
+A run that has the need (its ticket or step names the signed-in browser) is told this, in the shipped build, audit and review instructions. A run with no need gets one sentence only: when it needs a page behind a sign-in, it ends blocked with `"needs": { "app": "<name>" }`, and the known names are the keys of `apps`. With no app in the settings it gets nothing. A board's own index folder gets the same text by the same include.
+
+A page that asks for a sign-in anyway ends the run blocked with the app's name. The worker never types a password, never presses "sign out" and never reads or prints a cookie.
+
+## Writes
+
+A change to a live app works only when the ticket names it. Without that, the write block refuses a post, a send, a publish and a delete on a site of an app.
+
+## Clean-up
+
+The engine closes the tabs that runs leave open. It looks once a minute, and only at pages on `localhost`, `127.0.0.1` or `[::1]` and at the tabs of finished runs. The browser's own pages and the last page stay. The engine ends only a browser it started: once no run has used it for 30 minutes, and when it stops (an update restart hands jobs over and keeps it). A browser that does not start is a retried fault with the alarm `engine:browser`; no question reaches you for it.
+
+## Checks
+
+- `browser check` reads the imported logins of each app in `apps` and says which have none or have expired. It opens no page.
+- `browser check --live` also opens one page of each app in a tab of its own and says whether the page shows a signed-in view.
+- `doctor` prints one line, `browser logins`: the time and result of the last import, the worker browser's state, and the last check. It reads the newest lines of `browser-imports.jsonl` and `browser-starts.jsonl` in the state folder, and says "none yet" for a missing file.
+
+## Limits
+
+- Every worker can use the logins of the apps its ticket names. Treat a login you import as lent to all workers of that ticket.
+- The guards stop mistakes. They are no wall: a worker that is set on harm can still do it with the login it has.
+- A site may sign you out because the worker shares your login. Some sites end a session when two places use it.
+- A site that ties a login to one device may refuse an imported cookie. The check then shows the app as signed out.
+
+## Check the imported cookies
+
+```bash
+outcome-factory browser check --live --sites <file> [--config <file>]
+```
+
+Tests on this machine that the owner's cookies, imported into the worker's own browser, open signed-in pages, and that his own Chrome is left alone. It starts Chrome for Testing hidden on a new temporary data folder, imports the cookies of the two sites with `src/cookie-import.mjs`, opens each site, runs 9 checks, ends the browser and deletes the folder. No copy of his profile is ever opened as a running Chrome. The first run shows him the macOS keychain approval window: the command says so in one line and waits up to 5 minutes; a refusal or no answer is a failed run with every check not passed, and the reason.
+
+The sites file is a private JSON list of two sites, kept outside the repository: `[{ "name", "address", "signedInMark" }]`. `signedInMark` is a text, or a CSS selector, that only a signed-in page has. In the result file and in every output the sites are `site 1` and `site 2`: no name, no address and no cookie value.
+
+The 9 checks: `signed-in`, `second-site`, `pictures` (one picture of each page in `browser-check/` beside `work.db`, taken after the mark showed, not one flat colour), `no-dock` (`lsappinfo` lists no process of the worker's browser as a foreground app), `no-window` (no window on screen; the front app is the same before and after), `chrome-untouched` (his Chrome kept its process id, or was not started; no process started on his profile folder; nothing new in the folder; his cookie file has the same name and size), `no-values` (no imported value in the result file, the output or the log), `link-apart` and `file-apart` (a link, and an `.html` file, opened by macOS while the worker's browser runs do not reach it; each opens one small local page in his own browser, once). The command writes `browser-check.json` beside `work.db`: `{ at, way: "import", checks: [{ name, ok, why }] }`. Exit 0: all 9 pass. Exit 1: any other result, also a temporary folder or a browser process left behind. It never quits, restarts or closes a tab of his Chrome, and works the same with his Chrome open or closed.
+
+Measured on 2026-12-27: this Chrome version ties the cookie key to the exact path of the profile folder, so a copy of his profile, opened as a running Chrome, is always signed out. Cookies are therefore imported, never a profile copied. Measured on 2026-12-25: a hidden second Chrome that the engine runs is listed by `lsappinfo` as `BackgroundOnly`, and his Chrome beside it as `Foreground`.
 
 ## How many browsers jobs run at once
 
 A slot limits jobs, not the browsers a job starts. When `adapters.agent.environment` sets `CHROME` or `PUPPETEER_EXECUTABLE_PATH`, the engine gives each run on this machine a small launcher in its place. The launcher waits for one of 3 places on the machine and then becomes the browser you set: same process, arguments, input, output and exit code. A place is free again when the browser ends, also when it was killed. A browser with a debugging port or pipe (Playwright, Puppeteer) takes a place too. Give such a tool a start limit longer than its default when many browsers may wait.
 
-A start that waits 10 minutes starts without a place and says so on stderr. The signed-in browser above takes no place. A run on another machine does not get the launcher, and a browser that a job starts by another path than these two is not counted.
+A start that waits 10 minutes starts without a place and says so on stderr. The worker browser above takes no place. A run on another machine does not get the launcher, and a browser that a job starts by another path than these two is not counted. A run on another machine has no logins: the browser is on the engine's machine, so a step that needs it runs there.
 
 Back to the [README](../../README.md) · [all commands](./)
+
+## Tabs of each run (the keeper and the relay)
+
+Runs share the one worker browser, each in tabs of its own. When the engine started the browser, it also starts a small process beside it, the keeper, and names it in the same record file (`keeper`: its process, control port and key). The keeper holds one DevTools connection open for as long as the browser runs (Node's own `WebSocket`; it follows new tabs with `Target.setDiscoverTargets`, whose events name the opener of a pop-up), the relay and the table of who owns which tab. It carries no job tag, so it outlasts a job and an update restart of the engine, and the new engine finds it through the record. When the keeper ends, it ends the worker's browser with it, and the engine ends the keeper whenever it ends the browser.
+
+A run with an id gets `OF_BROWSER_CDP`: `http://127.0.0.1:<relay port>/<key>`, the address of a relay with a key for this run only; the raw port is not given to a run. A Playwright `connectOverCDP` script can use it. Through the relay the run sees its own tabs, opens more (`Target.createTarget`, `/json/new`), and controls them. A tab or pop-up opened from a run's tab (`openerId`) belongs to the same run. A run that asks for another run's tab gets "no such tab". A made-up key is "no such run".
+
+The relay refuses the commands that act on the whole browser: `Browser.*` (except `getVersion`; `Browser.setDownloadBehavior`, which Playwright sends at connect, is answered as done and changes nothing), `Storage.*`, `Network.getCookies`, `getAllCookies`, `setCookie`, `setCookies`, `deleteCookies`, `clearBrowserCookies`, `Page.setDownloadBehavior`, `SystemInfo.*` and `IO.*`. Only the engine sets cookies, through the keeper's control port. A new tab is a normal desktop page (1440 by 900); a run can set a phone size for its own tab with `Emulation.setDeviceMetricsOverride`.
+
+**The relay is a guard against mistakes, not a wall.** A worker on this machine that looks for the browser's raw debugging port can find it, and a page script can still read what the page may read. Runs share one login: a sign-out in one tab signs all of them out, and may end that login for the owner too. A run must not open a sign-out address named in the app's settings.
+
+Each line of `browser-starts.jsonl` has a field `owned`: `true` when every open tab belongs to exactly one running run (or to the engine's own look) and no relay key reaches a tab of another run; `false` when one does not (a tab of a run that has ended counts, until its tabs are closed); `null` when no tab is open or there is no keeper yet (the start look). A proof counts the looks whose `owned` is not null.
+
+A run with the browser need gets its logins before its first tab. The engine reads the apps of the ticket's `browser` block, takes the hosts the settings give them (`hosts`, else the host of `address`), reads the owner's Chrome cookies for those hosts (the Chrome folder is `adapters.agent.browser.chromeDir`, default the macOS Chrome folder in the user's Library) and loads them through the keeper. A block with no app that has a host loads nothing and never asks the keychain. When the worker browser starts again while a step runs, its tabs and logins are gone: the step starts again, the new start loads the cookies again, no failed try is counted, and the ticket gets a note that says why.
+
+Not yet built: closing a run's tabs at its end and blocking the writes of a run.
+
+## Cookie import
+
+`src/cookie-import.mjs` reads the owner's own Chrome cookies, read only, and loads the cookies of the sites a run names into the worker's browser over DevTools. `adapters.agent.browser.from` names the profile folder inside the Chrome folder (default `Default`). The cookie file is copied with its `-wal` and `-journal` to a temporary folder, read there and deleted, so the owner's Chrome is never locked or changed. The key comes from the keychain item `Chrome Safe Storage`; the first read shows the owner the macOS approval window. A value that does not decrypt is left out and counted. Each import writes one line of counts, never a name or a value, to `browser-imports.jsonl` beside `work.db` (newest 1,000 kept): `at`, `ok`, `sites`, `cookies`, `skipped`, `prompt`, `same`, `kept`. After a refused key read there is no second prompt within the hour.
 
 ## Apps and the browser block
 
@@ -39,3 +116,15 @@ A ticket's text may hold one fenced block, in JSON:
 `changes` is optional, and each app in it is in `apps`. A ticket with a block needs the signed-in browser, so it runs only on a machine whose sheet has the browser flag. A ticket with the `needs:` label for it and no block keeps the need. The words of a ticket never give or take the need. A block that is not valid JSON gives no need, and the ticket gets one note that names the line.
 
 A run that finds it needs an app its block lacks ends blocked with `"needs": { "app": "<name>" }`. When the settings hold the app, the engine adds it to the block and starts the step again, with no question. This happens once for each app. An app the settings lack becomes one question that names it. The engine does not yet enforce `changes`.
+
+When the engine ends the worker browser, it sends SIGTERM and waits until the browser and every process whose command line names the worker folder have ended, up to `adapters.agent.browser.endWaitMs` milliseconds (default 5000). It then sends SIGKILL to what is left and waits again, and only then deletes the folder. A folder that still cannot be deleted is recorded as a `reap` line in `browser-starts.jsonl` (the cause and the last part of the path) and tried again at the next check. A process that does not name the worker folder is never signalled.
+
+## Sign-in check
+
+Before the agent of a run starts, the engine loads the check page of each app the ticket needs and looks for the app's `signedIn` text. A good result counts for 30 minutes for that app, so 10 runs do not load the page 10 times. A page that does not load, or whose server answers with an error, is not signed out: the engine raises the alarm `engine:sign-in:<app>`, tries again later and asks no one. A page that wants a code, a captcha or a password is left alone.
+
+A signed-out app is renewed: runs that need it wait, no new tab is given for it, and the engine imports that app's cookies again from the owner's Chrome (`src/cookie-import.mjs`, no restart of the worker browser) and looks again. A login that this repairs makes no question. A login that stays signed out means the owner is signed out in his own Chrome too: one question, "Sign in to <site> in your own Chrome", whose cause is `{ "kind": "sign-in", "key": "<app>" }`, so every ticket that needs the app joins it. Each hour while it is open, and at once when the owner answers, the engine imports again and looks again. A good result closes the question by itself and every waiting ticket starts again with no failed try. A page that turns into a sign-in page in the middle of a run ends the run with the app's name and takes the same cause. "No" or "skip" holds the tickets of that app with that reason and nothing asks again.
+
+A refused keychain read, or a missing approval, is one question of its own with the cause `{ "kind": "sign-in", "key": "keychain" }` ("Approve the keychain window, with Always Allow"), asked once and never once for each site. A site that signs out again within an hour of each of 3 new imports is marked "cannot be shared": the imports stop and the owner is asked once with that fact.
+
+Two files in the state folder hold one line each, the newest 1,000 kept. `browser-runs.jsonl` gets `{ "at", "run": null, "ticket", "app", "opened": false, "asked": true }` at once when a sign-in question is raised. `browser-signouts.jsonl` gets `{ "at", "app", "planted", "tickets", "questions", "restarted", "failed" }` when a case is settled: `tickets` waited, `questions` made, `restarted` started again by themselves, `failed` counted a failed try. Each hour a planted case runs on a stand-in app on 127.0.0.1 with 3 stand-in tickets: in turn the new import repairs it, or it stays signed out and one planted question is raised and closed by the engine. Its lines have `planted: true` and an app name that is not in the settings.

@@ -3,9 +3,10 @@
 // about a thing that can be seen and has no picture goes back to the agent once; after that the question is asked as it is.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { inflateSync } from 'node:zlib';
+import { typeOfPage } from './pages.mjs';
 import { basename, extname, resolve, sep } from 'node:path';
 
-const TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.svg': 'image/svg+xml' };
+const PICTURES = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg']);
 const MAX = 5_000_000;
 // What the page can draw as it is: a data or web address, or the hash of a kept file.
 export const isRef = s => typeof s === 'string' && s.length <= 1_500_000 && /^(?:data:image\/|https?:\/\/|[0-9a-f]{64}$)/.test(s);
@@ -13,7 +14,7 @@ export const isRef = s => typeof s === 'string' && s.length <= 1_500_000 && /^(?
 // The picture file `path` of the folder `dir`, kept: { hash, name, type }. Null for a file that is no picture, is too large,
 // is missing or is outside the folder.
 export function keep(db, dir, path) {
-  const type = TYPES[extname(String(path)).toLowerCase()];
+  const type = PICTURES.has(extname(String(path)).toLowerCase()) ? typeOfPage(path) : null;
   if (!dir || !type) return null;
   try {
     const top = realpathSync(dir), f = realpathSync(resolve(top, String(path)));

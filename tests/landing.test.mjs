@@ -3,6 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { arm, disarmEnded } from '../src/auto-merge.mjs';
 import { open } from '../src/db.mjs';
 import { rewriteDue } from '../src/rewrite-due.mjs';
 import { createController } from '../src/controller.mjs';
@@ -13,7 +14,7 @@ import { settleStrays } from '../src/strays.mjs';
 import { NO_CHANGE } from '../adapters/github.mjs';
 import { sendBackPrompt } from '../adapters/agent/cli.mjs';
 import { branchFor } from '../adapters/agent/worktree.mjs';
-import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState } from '../src/landing.mjs';
+import { LAND_MARK, HOLD_MARK, LAND, mergesOf, onlyLands, landingState, holdLanding, QUIET_MS } from '../src/landing.mjs';
 import { landTo } from '../src/landing-step.mjs';
 
 const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json', import.meta.url), 'utf8'));
@@ -21,7 +22,7 @@ const SHIPPED = JSON.parse(readFileSync(new URL('../template/runbooks/build.json
 const OLD = { id: 'build', steps: [
   { id: 'make', kind: 'agent', index: 'index/build.md', retries: 1 },
   { id: 'push', kind: 'code', run: 'github.push', retries: 1, onFail: 'make', maxRedo: 2 },
-  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1, with: { checkSteps: true } },
+  { id: 'pr', kind: 'code', run: 'github.pr.open', retries: 1 },
   { id: 'arm', kind: 'code', run: 'github.pr.arm', retries: 1 },
   { id: 'merged', kind: 'wait', until: 'github.pr.merged', onConflict: 'make', maxRedo: 2 },
   { id: 'report', kind: 'code', run: 'tracker.comment' },
@@ -89,7 +90,6 @@ for (const [name, pull, says] of [
   ['red', { checks: { failing: ['gate'], pending: [], cancelled: [] } }, /adds two.*expected 4, got 5/s],
   ['in conflict', { conflicting: true }, /conflicts with main/],
   ['green and not merged', {}, /it is not merged/],
-  ['green with a required check that never started', { checks: { failing: [], pending: [], cancelled: [], missing: ['gate'] } }, /never started: gate.*Close the pull request and open it again/s],
   ['with running checks', { checks: { failing: [], pending: ['gate'], cancelled: [] } }, /checks still run: gate/],
 ]) test(`an old run that waits for its merge with its pull request ${name} reaches its agent at the next look, by itself`, async () => {
   const w = world({ turns: [merges(42)], prs: { 42: PR(pull) } }), { db } = w;
@@ -114,7 +114,7 @@ for (const [name, pull, says] of [
   assert.ok(told.includes(branchFor('A-1')), 'an agent on another machine has read nothing before');
   assert.equal(w.calls[0].resume, 's0', 'a local agent keeps its session');
   assert.equal(db.run('old').state, 'done');
-  assert.deepEqual(w.engine, [], 'the engine itself changes nothing on GitHub');
+  assert.deepEqual(w.engine, pull.checks?.pending.length ? ['armMerge'] : [], 'the engine itself changes nothing on GitHub, but auto-merge while the checks run');
 });
 
 test('an old run whose steps to push and open are still ahead passes them with no push and no pull request', async () => {
@@ -195,6 +195,104 @@ test('a clean pull request its agent was sent back for once is merged by the eng
   assert.equal(r.state, 'done', JSON.stringify(r));
   assert.deepEqual(merged, [[7, 'h1']]);
   assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land']);
+});
+
+test('a clean pull request at a new head, after red rounds spent every send-back, is merged by the engine and the step does not fail', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ head: 'h14' }); }] });
+  const merged = [];
+  w.hub.mergePr = async (n, head) => { merged.push([n, head]); w.prs[n] = PR({ state: 'merged' }); w.differs = false; };
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  for (let n = 1; n <= 13; n++) w.db.addEntry({ ticket: 'A-1', kind: 'instruction', key: `redo:r1:build/landed:${n}`, body: { text: 'red', landing: 'red', head: `h${n}` } });
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 4 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'done', JSON.stringify(r));
+  assert.deepEqual(merged, [[7, 'h14']]);
+});
+
+// GitHub's auto-merge (src/auto-merge.mjs): the engine turns it on while the checks run.
+const RUNS = { failing: [], pending: ['gate'], cancelled: [] };
+const opens = (more = {}) => (_, w) => { w.prs[7] = PR({ checks: RUNS, base: 'main', ...more }); return waiting(); };
+const autoWorld = (more = {}) => {
+  const w = world(more);
+  w.armed = []; w.off = [];
+  w.hub.armMerge = async (...a) => { w.armed.push(a); w.prs[7].armed = true; return true; };
+  w.hub.disarmMerge = async n => { w.off.push(n); };
+  return w;
+};
+
+test('auto-merge is turned on once while the checks run, and after GitHub merged, the agent is started once more to give its result', async () => {
+  const w = autoWorld({ turns: [opens(), () => ({ result: 'added the sum' })] });
+  assert.equal((await w.job(SHIPPED)).state, 'waiting');
+  w.later(3_600_000);
+  await w.job(SHIPPED);
+  assert.deepEqual(w.armed, [[7, 'h1', 'main']]);
+  w.prs[7] = PR({ state: 'merged' }); w.differs = false;
+  w.later(3_600_000);
+  assert.equal((await w.job(SHIPPED)).state, 'done');
+  assert.equal(w.calls.length, 2, 'the result is asked for once');
+  assert.match(w.calls[1].instructions.join('\n'), /Pull request 7 is merged.*Send only the whole RESULT line/s);
+  assert.match(String(w.comments.at(-1)), /added the sum/);
+  await disarmEnded(w.db, w.adapters);
+  assert.deepEqual(w.off, [], 'a done run needs nothing turned off');
+});
+
+test('an agent that only waits again after the merge is not asked for its result twice', async () => {
+  const w = autoWorld({ turns: [opens(), waiting] });
+  await w.job(SHIPPED);
+  w.prs[7] = PR({ state: 'merged' }); w.differs = false;
+  w.later(3_600_000);
+  assert.equal((await w.job(SHIPPED)).state, 'done');
+  assert.equal(w.calls.length, 2);
+});
+
+test('a green pull request with auto-merge on gets a moment for GitHub, then its agent starts', async () => {
+  const w = autoWorld({ turns: [opens(), merges()] });
+  await w.job(SHIPPED);
+  w.prs[7] = PR({ armed: true });
+  w.later(3_600_000);
+  assert.equal((await runJob(w.db, { run: 'r1', runbook: SHIPPED, ticket: w.db.ticket('A-1'), ...w.steps, adapters: w.adapters })).state, 'waiting');
+  assert.equal(w.calls.length, 1);
+  w.later(3_600_000);
+  assert.equal((await w.job(SHIPPED)).state, 'done');
+  assert.equal(w.calls.length, 2);
+});
+
+test('a repository that refuses auto-merge keeps the older way: the agent merges, and it is asked once for a head', async () => {
+  const w = autoWorld({ turns: [opens(), merges()] });
+  let asked = 0;
+  w.hub.armMerge = async () => { asked++; return false; };
+  await w.job(SHIPPED);
+  w.later(3_600_000);
+  await w.job(SHIPPED);
+  assert.equal(asked, 1);
+  w.prs[7] = PR();
+  w.later(3_600_000);
+  assert.equal((await w.job(SHIPPED)).state, 'done');
+  assert.equal(w.calls.length, 2);
+});
+
+test('auto-merge goes off when the engine is paused or the run ends without done, is tried again after a fault, and stays off for the owner\'s look', async () => {
+  const w = autoWorld({ turns: [opens()] });
+  await w.job(SHIPPED);
+  await disarmEnded(w.db, w.adapters);
+  assert.deepEqual(w.off, [], 'a run that waits keeps it');
+  await disarmEnded(w.db, w.adapters, { paused: true });
+  assert.deepEqual(w.off, [7]);
+  w.prs[7].armed = false;
+  w.later(3_600_000);
+  await w.job(SHIPPED);
+  assert.equal(w.armed.length, 2, 'on again after the pause');
+  assert.ok(w.db.moveRun('r1', ['running', 'waiting'], 'cancelled'));
+  const off = w.hub.disarmMerge;
+  w.hub.disarmMerge = async () => { throw new Error('no answer'); };
+  await disarmEnded(w.db, w.adapters);
+  w.hub.disarmMerge = off;
+  await disarmEnded(w.db, w.adapters);
+  await disarmEnded(w.db, w.adapters);
+  assert.deepEqual(w.off, [7, 7]);
+  const look = { ...w.db.ticket('A-1'), roles: ['owner-review'] };
+  assert.equal(await arm(w.db, { run: 'r2', ticket: look, hub: w.hub, pr: 7, p: PR({ checks: RUNS }) }), false);
+  assert.equal(w.armed.length, 2);
 });
 
 test('a ticket is not done while the pull request of an earlier run is open', async () => {
@@ -400,6 +498,15 @@ test('a clean pull request whose mergeability GitHub has not settled is waited f
   assert.deepEqual(merged, [[7, 'h1']]);
 });
 
+test('a clean pull request held by checks that also fail on main is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: [], cancelled: [], onMain: ['gate'] } }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
 test('a clean pull request the engine could not merge sends its agent back with the reason GitHub gave', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   w.hub.mergePr = async () => { throw new Error('Pull request is not mergeable: a review thread is unresolved'); };
@@ -429,6 +536,17 @@ test('a merge GitHub refuses the same way at the same commit waits for GitHub, a
   assert.ok(w.calls.filter(c => c.step.id === 'land').length === 3, 'the agent is told with the reason once, then the run waits, not on every look');
 });
 
+for (const [name, extra] of [['behind main', { behind: true }], ['a draft', { refused: 'draft' }]]) {
+  test(`a clean pull request that is ${name} is waited for after one send-back, not sent back again and again`, async () => {
+    const w = world({ turns: [(_, x) => { x.prs[7] = PR(extra); }] });
+    w.hub.mergePr = async () => { throw new Error('must not merge'); };
+    let r = await w.job(SHIPPED);
+    for (let i = 0; i < 6; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+    assert.equal(r.state, 'waiting', JSON.stringify(r));
+    assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+  });
+}
+
 test('a merge GitHub refuses with new words each time at the same commit does not send the agent back again and again', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR(); }] });
   let n = 0;
@@ -447,6 +565,19 @@ test('a clean pull request still a draft at the commit its agent was told about 
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
 });
 
+test('a gate that found no passed test run for the head sends the agent back to push a new commit, never to edit the body or rerun', async () => {
+  const w = world({ prs: { 7: PR({ checks: { failing: ['gate'], pending: [], ran: ['52192094422'] } }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'red');
+  const { landingFault } = await import('../src/landing.mjs');
+  const e = landingFault(s, { text: 'T', failure: { log: 'EDITED: true\nno passed run tested this head\nProcess completed with exit code 1.' } });
+  assert.match(e.sendBack, /Push a new commit/);
+  assert.match(e.sendBack, /Do not edit the pull request body or rerun the gate/);
+  assert.equal(landingFault(s, { text: 'T', failure: { log: 'other' } }).sendBack.includes('Push a new commit'), false);
+});
+
 test('a clean pull request with checks that fail on main too, told once at its commit, waits for GitHub and is not sent back again and again', async () => {
   const w = world({ turns: [(_, x) => { x.prs[7] = PR({ checks: { failing: [], pending: [], cancelled: [], onMain: ['unit'] } }); }] });
   let r = await w.job(SHIPPED);
@@ -462,4 +593,53 @@ test('a clean pull request the engine cannot merge itself, told once at its comm
   for (let i = 0; i < 6 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
   assert.equal(r.state, 'waiting', JSON.stringify(r));
   assert.equal(w.calls.filter(c => c.step.id === 'land').length, 2, 'told once at this commit, then the run waits');
+});
+
+// A check of the newest head that is not listed yet is no ended check: no build is told to merge on it.
+for (const [name, checks, wait] of [
+  ['none listed yet (a push seconds ago)', { failing: [], pending: [], cancelled: [], none: true }, false],
+  ['a required check that has not started', { failing: [], pending: [], cancelled: [], missing: ['gate'] }, false],
+  ['a check queued or running', { failing: [], pending: ['gate'], cancelled: [] }, false],
+]) test(`landingState reads a head with ${name} as checking`, async () => {
+  const w = world({ prs: { 7: PR({ checks }) } });
+  w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+  w.db.setPr('r1', 7);
+  if (wait) holdLanding(w.db, 'r1');
+  const s = await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters });
+  assert.equal(s.on, 'checks');
+});
+
+test('landingState reads an unlisted check as checking while the wait is within its window or for an older head, green after it', async () => {
+  const read = async (checks, wait, head = 'h1') => {
+    const w = world({ prs: { 7: PR({ head, checks }) } });
+    w.db.startRun({ id: 'r1', ticket: 'A-1', job: 'build', runbook: SHIPPED });
+    w.db.setPr('r1', 7);
+    holdLanding(w.db, 'r1', wait);
+    return (await landingState({ db: w.db, run: 'r1', ticket: w.db.ticket('A-1'), outputs: {}, step: {}, adapters: w.adapters })).on;
+  };
+  const missing = { failing: [], pending: [], cancelled: [], missing: ['gate'] }, none = { failing: [], pending: [], cancelled: [], none: true };
+  assert.equal(await read(missing, {}), 'checks', 'the wait just began: the window is not spent');
+  assert.equal(await read(none, {}), 'checks');
+  assert.equal(await read(missing, { head: 'h0' }), 'checks', 'the wait was for an older head');
+  assert.equal(await read(missing, { head: 'h1', began: Date.now() - QUIET_MS - 1 }), 'green', 'the window of this head is spent');
+  assert.equal(await read({ failing: [], pending: ['gate'], cancelled: [] }, { head: 'h1', began: 0 }), 'checks', 'a queued or running check after the wait began is checking');
+});
+
+test('a clean pull request whose head GitHub did not give is waited for after one send-back, not sent back again and again', async () => {
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ head: null }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8 && r.state === 'waiting'; i++) { w.later(15 * 60_000); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'the agent is sent back as before, then the engine waits');
+});
+
+test('a clean pull request that is behind main again at each new head is waited for after one send-back, not sent back for every head', async () => {
+  let n = 0;
+  const w = world({ turns: [(_, x) => { x.prs[7] = PR({ behind: true, head: `h${++n}` }); }] });
+  w.hub.mergePr = async () => { throw new Error('must not merge'); };
+  let r = await w.job(SHIPPED);
+  for (let i = 0; i < 8; i++) { w.later(15 * 60_000); w.prs[7] = PR({ behind: true, head: `h${100 + i}` }); r = await w.job(SHIPPED); }
+  assert.equal(r.state, 'waiting', JSON.stringify(r));
+  assert.deepEqual(w.calls.map(c => c.step.id), ['make', 'land', 'land'], 'told once that the branch is behind, then the run waits whatever the head');
 });

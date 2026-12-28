@@ -1,11 +1,11 @@
-// A run that keeps its place on this machine and finds no free local cell is kept in `lacking` (src/controller.mjs mayGo says 'cell'),
-// so a slot that frees up after the walk goes to it, not to a new build. Live, 2026-12-23: two built runs waited while new builds took slots.
-import { recordNeed } from '../src/needs.mjs';
+// A run that failed on the other places goes on only on this machine; with no free local cell it is kept in `lacking` (src/controller.mjs
+// mayGo says 'cell'), so a slot that frees up after the walk goes to it. A new build failed nowhere, so it never takes a local slot while
+// the other machine is in the settings: it goes there. Live, 2026-12-23: two built runs waited while new builds took slots.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { createController } from '../src/controller.mjs';
-import { remoteOf, PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { remoteOf, PLACE } from '../adapters/agent/remote.mjs';
 
 const clock = () => { let t = 1000; return () => ++t; };
 const T = (id, more = {}) => ({ id, source: 'test', job: 'build', repo: 'x', outcome: 'o1', ...more });
@@ -24,10 +24,10 @@ function rig(db, total, guard) {
     db.setStep(`${id}#1`, 'build/make', 'done', { status: 'done' });
     db.setStep(`${id}#1`, 'build/push', 'waiting', { until: { kind: 'time', at: db.now() + 5 } });
     assert.ok(db.moveRun(`${id}#1`, ['running'], 'waiting'));
-    db.kv(`${STAYWHY}${id}#1`, 'it stays on this machine'); // it keeps its place on this machine
+    db.kvJson(`failedat:${id}#1`, [{ at: 'other', why: 'it needs the Mac screen' }]); // only this machine is left to it
     return `${id}#1`;
   };
-  const fresh = (id, more = {}) => { db.upsertTicket(T(id, more)); recordNeed(db, id, ['signed-in-browser'], { why: 'a step needs the Mac screen' }); };
+  const fresh = (id, more = {}) => { db.upsertTicket(T(id, more)); };
   const holder = id => {
     db.upsertTicket(T(id));
     assert.ok(db.startRun({ id: `${id}#1`, ticket: id, job: 'build', lane: 'x', ttl: 60_000, runbook: build }));
@@ -35,10 +35,11 @@ function rig(db, total, guard) {
   };
   return { ctl, stays, fresh, holder };
 }
+const away = (db, id) => db.runsOf(id).every(r => db.kv(`${PLACE}${r.id}`) === 'remote');
 const freeing = runs => { let done = false; return () => { if (!done) { done = true; for (const r of runs) assert.ok(rigDb.moveRun(r, ['running'], 'cancelled')); } return null; }; };
 let rigDb;
 
-test('a run that keeps its place here and found no cell gets the slot freed after the walk, not a new build', async () => {
+test('a run that only this machine is left to gets the slot freed after the walk, not a new build', async () => {
   const db = rigDb = open(':memory:', { now: clock() });
   let free = () => null;
   const w = rig(db, 3, () => free());
@@ -48,13 +49,12 @@ test('a run that keeps its place here and found no cell gets the slot freed afte
   free = freeing([held]);
   age(db);
   await w.ctl.tick();
-  assert.equal(db.runsOf('n1').length, 0, 'the new build did not take the slot');
+  assert.ok(away(db, 'n1'), 'the new build did not take the local slot');
   await w.ctl.tick();
-  assert.equal(db.run(r).state, 'running', 'the waiting run takes it on the next pass');
-  assert.equal(db.runsOf('n1').length, 0);
+  assert.equal(db.run(r).state, 'running', 'the waiting run takes it');
 });
 
-test('an Urgent new build still takes the freed slot', async () => {
+test('an Urgent new build goes to the other machine, and the waiting run takes the freed slot', async () => {
   const db = rigDb = open(':memory:', { now: clock() });
   let free = () => null;
   const w = rig(db, 3, () => free());
@@ -65,7 +65,9 @@ test('an Urgent new build still takes the freed slot', async () => {
   age(db);
   await w.ctl.tick();
   assert.equal(db.runsOf('u1').length, 1);
-  assert.equal(db.run(r).state, 'waiting');
+  assert.ok(away(db, 'u1'));
+  await w.ctl.tick();
+  assert.equal(db.run(r).state, 'running');
 });
 
 test('after a restart with two waiting runs and two ready builds, the waiting runs get the two free slots', async () => {
@@ -78,5 +80,5 @@ test('after a restart with two waiting runs and two ready builds, the waiting ru
   await w.ctl.tick();
   assert.equal(db.run(a).state, 'running');
   assert.equal(db.run(b).state, 'running');
-  assert.equal(db.runsOf('n1').length + db.runsOf('n2').length, 0, 'no new build took a slot');
+  assert.ok(away(db, 'n1') && away(db, 'n2'), 'no new build took a local slot');
 });

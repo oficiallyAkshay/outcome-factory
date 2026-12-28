@@ -2,10 +2,16 @@
 // A build that needs npm setup gives typed fields with its blocked answer ("npm": { package, repo, workflow, environment? }). The engine writes
 // the one card text from them, reads the npm registry and its own records first, and asks the owner only when no setup is finished, none runs
 // and the package is not put off. Records live in `entries` of kind `npm-setup`, never anywhere else:
-//   npm-setup:record:<package>:<n>  { package, via: 'card'|'hand', state: 'running'|'failed'|'set-up'|'published', startedAt, setUpAt?, publishedAt?, version? }
-//   npm-setup:off:<package>:<n>     { package, off: true|false, at }   the newest row says whether the owner put the package off
+//   npm-setup:record:<package>:<n>  { package, via: 'card'|'hand', state: 'running'|'failed'|'set-up'|'published', startedAt, setUpAt?, publishedAt?, version?, steps? }
+//   via is 'card' only for a setup the owner's press started on a real ticket; a test or planted ticket, a setup finished by hand and a skipped step make it 'hand'.
+//   published is written by src/npm-publish.mjs and nowhere else.
+//   the put-off of a package is a row of the one Not now store (src/not-now.mjs), under the key npm:<package>
 //   npm-setup:asked:<package>:<n>   { package, ticket, state: 'asked'|'ended' }   the tickets that asked, and the ones put off
 // A registry that cannot be read is unread and is read again; it is never taken as "not on npm".
+
+import { pickMachine } from './npm-machine.mjs';
+import { isTestTicket } from './test-ticket.mjs';
+import { isOff as offOf, setOff as putOff } from './not-now.mjs';
 
 export const SET_UP = 'Set up npm', NOT_NOW = 'Not now';
 export const KIND = 'npm-setup';
@@ -30,10 +36,18 @@ export function npmFaults(npm) {
   return out;
 }
 export const fieldsOf = npm => ({ package: npm.package.trim(), repo: npm.repo.trim(), workflow: npm.workflow.trim(), environment: String(npm.environment ?? '').trim() });
-export const NPM_BACK = faults => `The npm setup question was refused: ${faults.join('; ')}. Ask only after your other release checks passed, and give the typed fields "npm": {"package","repo","workflow","environment"} (the environment may be empty). The engine writes the card text from them. Send the whole RESULT line again.`;
+export const NPM_BACK = faults => `The npm setup question was refused: ${faults.join('; ')}. Ask only after your other release checks passed, and give the typed fields "npm": {"package","repo","workflow","environment"} (the environment may be empty). The engine writes the card text from them. If this is not an npm setup question, send it again with "npm": false. Send the whole RESULT line again.`;
+
+// A question with no typed "npm" field that still asks about npm setup in its own words (npm trust, a trusted publisher, npm publish).
+const SETUP_WORDS = /\bnpm\s+trust\b|trusted[\s-]+publish|\bnpm\s+publish\b|npm\s+setup/i;
+export function untypedNpmSetup(q) {
+  if (!q || q.npm !== undefined) return false;
+  const parts = [q.text, q.body, ...(q.choices ?? []).flatMap(c => (typeof c === 'string' ? [c] : [c?.label, c?.description])), ...(q.commands ?? [])];
+  return SETUP_WORDS.test(parts.filter(x => typeof x === 'string').join('\n'));
+}
 
 // The one card text of an npm setup, the same for every ask.
-export function npmCard(n) {
+export function npmCard(n, pick = null) {
   const f = fieldsOf(n);
   return {
     text: `Set up npm publishing for ${f.package}?`,
@@ -45,6 +59,8 @@ export function npmCard(n) {
     suggestion: SET_UP,
     class: 'accounts',
     npm: f,
+    // The machine that runs the setup, or the reason why none can (src/npm-run.mjs pickMachine).
+    ...(pick?.machine ? { machine: pick.machine } : pick?.none ? { noMachine: pick.none } : {}),
   };
 }
 
@@ -55,7 +71,7 @@ const inOrder = list => list.sort((a, b) => seq(a) - seq(b));
 export const recordsOf = (db, pkg) => inOrder(rows(db, `npm-setup:record:${pkg}:`));
 // Each ticket that asked, with its newest state.
 export const askedOf = (db, pkg) => [...new Map(inOrder(rows(db, `npm-setup:asked:${pkg}:`)).map(r => [r.ticket, r])).values()];
-export const isOff = (db, pkg) => inOrder(rows(db, `npm-setup:off:${pkg}:`)).at(-1)?.off === true;
+export const isOff = (db, pkg) => offOf(db, `npm:${pkg}`);
 const nextKey = (db, prefix) => `${prefix}${db.keyed(prefix).length + 1}`;
 
 // A setup is finished when its record is published, or set up for less than 2 days (an older one has expired at npm).
@@ -63,7 +79,7 @@ export const finished = (db, pkg, now) => recordsOf(db, pkg).some(r => r.state =
 export const running = (db, pkg) => { const last = recordsOf(db, pkg).at(-1); return last?.state === 'running'; };
 
 export function record(db, ticket, pkg, body) {
-  db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: { package: pkg, via: 'card', ...body } });
+  db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: { package: pkg, via: 'card', ...body, ...(isTestTicket(ticket) ? { via: 'hand' } : {}) } });
 }
 // The progress of a setup: running, failed, set-up or published, with its step time and version.
 export function advance(db, pkg, state, { version = null } = {}) {
@@ -75,7 +91,21 @@ export function advance(db, pkg, state, { version = null } = {}) {
   db.addEntry({ ticket: last.ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: { ...body, state, [time]: at, ...(version ? { version } : {}) } });
   return true;
 }
-const setOff = (db, ticket, pkg, off) => db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:off:${pkg}:`), body: { package: pkg, off, at: db.now() } });
+// One step of a setup, kept in the record of the package: { steps: { <id>: { at, done, skipped?, version?, runs? } }, approve?, failed? }.
+// A new row, like advance: the newest row is the state. approve: the address npm gave for the owner's approval (null once approved).
+export function advanceSteps(db, pkg, { step, state, skipped, version, runs, approve, failed, partial, via } = {}) {
+  const last = recordsOf(db, pkg).at(-1);
+  if (!last) return false;
+  const at = db.now(), { key: _k, at: _a, ticket: _t, ...body } = last, steps = { ...(last.steps ?? {}) };
+  if (step) steps[step] = { at, done: !partial, ...(skipped ? { skipped: true } : {}), ...(runs ? { runs } : {}) };
+  const time = state && state !== last.state ? { running: 'startedAt', failed: 'failedAt', 'set-up': 'setUpAt', published: 'publishedAt' }[state] : null;
+  const next = { ...body, steps, ...(state ? { state } : {}), ...(time ? { [time]: at } : {}), ...(version ? { version } : {}), ...(via ? { via } : {}) };
+  if (approve !== undefined) { if (approve) next.approve = approve; else delete next.approve; }
+  if (failed !== undefined) { if (failed) next.failed = failed; else delete next.failed; }
+  db.addEntry({ ticket: last.ticket, kind: KIND, key: nextKey(db, `npm-setup:record:${pkg}:`), body: next });
+  return true;
+}
+const setOff = (db, ticket, pkg, off, info) => putOff(db, ticket, `npm:${pkg}`, off, info);
 const markAsked = (db, ticket, pkg, state) => db.addEntry({ ticket, kind: KIND, key: nextKey(db, `npm-setup:asked:${pkg}:`), body: { package: pkg, ticket, state } });
 
 // ---- the decision before a card is raised
@@ -113,7 +143,8 @@ export async function npmGate(db, ticket, npm, adapters = {}) {
     const q = db.openQuestion(t);
     if (q?.body?.npm?.package === f.package) return { join: { ticket: t, round: q.round }, fields: f };
   }
-  return { card: { ...npmCard(f), evidence: [seen.found ? `npm lists ${f.package}${seen.latest ? ` at ${seen.latest.version}, not published by a trusted publisher from ${f.repo}` : ''}` : `npm does not list ${f.package} yet`, `${f.repo} holds .github/workflows/${f.workflow} and a package.json for ${f.package}`] }, fields: f };
+  const pick = adapters.npmMachines ? pickMachine(await adapters.npmMachines()) : null;
+  return { card: { ...npmCard(f, pick), evidence: [seen.found ? `npm lists ${f.package}${seen.latest ? ` at ${seen.latest.version}, not published by a trusted publisher from ${f.repo}` : ''}` : `npm does not list ${f.package} yet`, `${f.repo} holds .github/workflows/${f.workflow} and a package.json for ${f.package}`] }, fields: f };
 }
 
 // A ticket asked for this package: the asking is kept, so an answer reaches it and a later start reopens it.
@@ -131,13 +162,13 @@ export function answered(db, ticket, q, choice) {
   const waiting = askedOf(db, pkg).filter(a => a.state === 'asked').map(a => a.ticket);
   const hold = [...new Set([ticket, ...waiting])];
   if (label === NOT_NOW.toLowerCase()) {
-    setOff(db, ticket, pkg, true);
+    setOff(db, ticket, pkg, true, { thing: `npm setup of ${pkg}`, choice: NOT_NOW, round: q.round, question: { text: q.body.text, body: q.body.body, choices: q.body.choices, suggestion: q.body.suggestion, evidence: q.body.evidence, class: q.body.class, npm: f, need: q.body.need } });
     for (const t of hold) { markAsked(db, t, pkg, 'ended'); db.addEntry({ ticket: t, kind: 'instruction', key: `npm-answer:${pkg}:${t}:${q.round}`, body: { text: putOffText(pkg) } }); }
     return true;
   }
   if (label === SET_UP.toLowerCase()) {
     setOff(db, ticket, pkg, false);
-    if (!recordsOf(db, pkg).length || !running(db, pkg)) record(db, ticket, pkg, { state: 'running', startedAt: db.now() });
+    if (!recordsOf(db, pkg).length || !running(db, pkg)) record(db, ticket, pkg, { state: 'running', startedAt: db.now(), fields: f });
     for (const t of hold) db.addEntry({ ticket: t, kind: 'instruction', key: `npm-answer:${pkg}:${t}:${q.round}`, body: { text: setUpText(pkg) } });
     return true;
   }
@@ -153,13 +184,13 @@ export function endPutOff(db, ticket, pkg) {
 
 // Set up npm on the quiet row: the put-off is cleared, a setup is recorded as running, and each ticket that was ended for it opens again,
 // so its release runs after the setup. Returns the tickets it reopened.
-export function startSetup(db, pkg, { tracker = null, via = 'hand' } = {}) {
+export function startSetup(db, pkg, { tracker = null, via = 'hand', fields = null } = {}) {
   const ended = askedOf(db, pkg).filter(a => a.state === 'ended').map(a => a.ticket);
   if (!isOff(db, pkg) && !ended.length) return [];
   const first = ended[0] ?? askedOf(db, pkg)[0]?.ticket;
   if (!first) return [];
   setOff(db, first, pkg, false);
-  if (!running(db, pkg)) record(db, first, pkg, { via, state: 'running', startedAt: db.now() });
+  if (!running(db, pkg)) record(db, first, pkg, { via, state: 'running', startedAt: db.now(), ...(fields ? { fields } : {}) });
   const opened = [];
   for (const t of new Set(ended)) {
     db.addEntry({ ticket: t, kind: 'instruction', key: `npm-start:${pkg}:${t}:${db.keyed(`npm-start:${pkg}:${t}:`).length + 1}`, body: { text: setUpText(pkg) } });

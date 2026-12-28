@@ -27,6 +27,7 @@ test('each kind of active step names its holder, in the list and in the one-tick
     ['D', 'build/deployed', 'waiting', 'github'],
     ['O', 'build/ask', 'waiting', 'owner'],
     ['N', 'build/unknown', 'running', 'engine'],
+    ['L', 'build/make', 'waiting', 'owner'], // a look nothing approved: no question is open
   ];
   for (const [id, step, state] of cases) {
     db.upsertTicket({ id, source: 't', job: 'build', title: id });
@@ -34,6 +35,7 @@ test('each kind of active step names its holder, in the list and in the one-tick
     db.setStep(`${id}#1`, step, state, state === 'waiting' ? { until: { kind: 'event', events: [] } } : undefined);
     if (state === 'waiting') db.moveRun(`${id}#1`, ['running'], 'waiting');
   }
+  db.setStep('L#1', 'build/make', 'waiting', { unapproved: 1, until: { kind: 'event', events: [] } });
   db.noteRun('A#1', { agent: 'codex' });
   db.noteRun('S#1', { agent: 'gemini-cli' });
   db.noteAct('S#1', 'Pushing the branch');
@@ -49,5 +51,60 @@ test('each kind of active step names its holder, in the list and in the one-tick
     assert.equal(list.find(t => t.id === 'A').now.agent, 'codex', 'the agent is the run\'s own preset');
     assert.equal(list.find(t => t.id === 'S').now.agent, undefined, 'only the agent holder names an agent');
     assert.equal((await (await fetch(`${base}/api/tickets/A`)).json()).now.agent, 'codex');
+  } finally { srv.close(); }
+});
+
+test('a step a job runner starts through Pool Shark names poolshark until its session begins, then agent', async () => {
+  const db = open();
+  for (const id of ['P', 'W', 'Q', 'H']) {
+    db.upsertTicket({ id, source: 't', job: 'build', title: id });
+    db.startRun({ id: `${id}#1`, ticket: id, job: 'build', runbook });
+    db.noteRun(`${id}#1`, { agent: 'codex' });
+  }
+  db.setStep('P#1', 'build/make', 'running');
+  db.notePool('P#1', true);
+  db.setStep('W#1', 'build/merged', 'waiting', { until: { kind: 'event', events: [] } });
+  db.moveRun('W#1', ['running'], 'waiting');
+  db.notePool('W#1', true);
+  db.setStep('Q#1', 'build/make', 'running');
+  db.notePool('Q#1', true);
+  db.noteAct('Q#1', 'Pushing the branch');
+  db.setStep('H#1', 'build/make', 'running'); // a step with no Pool Shark never sends it
+  const { srv, base } = await serve(db);
+  const holder = async id => (await (await fetch(`${base}/api/tickets/${id}`)).json()).now;
+  try {
+    assert.equal((await holder('P')).holder, 'poolshark');
+    assert.equal((await holder('W')).holder, 'github', 'a step that waits on GitHub keeps its holder');
+    assert.equal((await holder('Q')).holder, 'spillproof', 'a push keeps its place before poolshark');
+    assert.equal((await holder('H')).holder, 'agent');
+    const ac = new AbortController();
+    const r = await fetch(`${base}/api/stream?since=${db.meta('change')}`, { signal: ac.signal });
+    const reader = r.body.getReader();
+    db.notePool('P#1', false); // the session began: the change reaches the page as it happens
+    let text = '';
+    while (!/event: run\ndata: [^\n]*"P#1"/.test(text)) text += new TextDecoder().decode((await reader.read()).value);
+    ac.abort();
+    const now = await holder('P');
+    assert.equal(now.holder, 'agent'); assert.equal(now.agent, 'codex');
+  } finally { srv.closeAllConnections(); await new Promise(done => srv.close(done)); }
+});
+
+test('every step of the engine\'s own jobs names the engine, also an agent step; a build keeps the agent and its preset', async () => {
+  const db = open();
+  for (const [id, job] of [['R', 'review'], ['P', 'proof-check'], ['T', 'report'], ['B', 'build']]) {
+    db.upsertTicket({ id, source: 't', job: 'build', title: id });
+    db.startRun({ id: `${id}#1`, ticket: id, job, runbook });
+    db.setStep(`${id}#1`, 'build/make', 'running');
+    db.noteRun(`${id}#1`, { agent: 'codex' });
+  }
+  const { srv, base } = await serve(db);
+  try {
+    const list = await (await fetch(`${base}/api/tickets`)).json();
+    for (const id of ['R', 'P', 'T']) {
+      assert.equal(list.find(t => t.id === id).now.holder, 'engine', id);
+      assert.equal(list.find(t => t.id === id).now.agent, undefined, id);
+    }
+    assert.equal(list.find(t => t.id === 'B').now.holder, 'agent');
+    assert.equal(list.find(t => t.id === 'B').now.agent, 'codex');
   } finally { srv.close(); }
 });

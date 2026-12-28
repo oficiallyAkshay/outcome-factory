@@ -1,5 +1,5 @@
 // A step placed on another machine carries the saved work of a stopped run: the saved commits are folded away before the push (and
-// read by the outbound screen first), the kept text notes go in the prompt, and what cannot travel keeps the step on this machine.
+// read by the outbound screen first), the kept text notes go in the prompt, and what cannot travel moves the run to the next place.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -14,7 +14,8 @@ import { keptNotes, UNPACK } from '../adapters/agent/notes.mjs';
 import { randomBytes } from 'node:crypto';
 import { gunzipSync } from 'node:zlib';
 import { foldSaved } from '../adapters/agent/fold-saved.mjs';
-import { PLACE, STAYWHY } from '../adapters/agent/remote.mjs';
+import { PLACE } from '../adapters/agent/remote.mjs';
+import { failedAt } from '../adapters/agent/cells.mjs';
 
 const sh = (cwd, ...a) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=noreply@example.invalid', '-c', 'commit.gpgsign=false', ...a], { cwd, encoding: 'utf8' });
 
@@ -77,18 +78,18 @@ test('a run stopped with edits goes to another machine: no WIP commit is pushed,
   assert.equal(w.db.kv(`${PLACE}T-1#1`), 'remote');
 });
 
-test('a saved commit the outbound screen stops pushes nothing, and the step runs on this machine', async () => {
+test('a saved commit the outbound screen stops pushes nothing, and the run goes to the next place: this machine', async () => {
   const w = world();
   await stop(w, { 'work.txt': 'has a word the screen holds: bluefalcon\n' });
   const words = async () => [/bluefalcon/i];
-  await assert.rejects(go(w, { words }), e => e.lacks === true && /waits for a free local slot/.test(e.message));
+  await assert.rejects(go(w, { words }), e => e.lacks === true && /so the run goes to this machine/.test(e.message));
   assert.deepEqual(w.here, [], 'no agent started here before the local slot is asked for');
   const out = await go(w, { words });
   assert.equal(out.status, 'done');
   assert.deepEqual(w.jobs(), [], 'no job went to the other machine');
   assert.deepEqual(w.here, ['claude']);
   assert.equal(onOrigin(w, 'branch', '--list', 'of/b-cd4a8a25abc2').trim(), '', 'nothing was pushed');
-  assert.notEqual(w.db.kv(`${STAYWHY}T-1#1`), null);
+  assert.deepEqual(failedAt(w.db, 'T-1#1').map(f => f.at), ['other']);
   const why = w.db.entries('T-1', 'note').map(e => e.body.text).join('\n');
   assert.match(why, /outbound screen stopped the saved work/);
   assert.equal(w.db.entries('T-1', 'saved')[0].body.folded, undefined, 'the entry is as it was');

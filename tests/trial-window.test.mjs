@@ -6,8 +6,9 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
+import { createServer } from 'node:http';
 import { trialGuard, CHANGES } from '../src/trial.mjs';
-import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart } from '../src/trial-window.mjs';
+import { runLightWindowTrial, runSleepTrial, liveReading, windowTrialAtStart, sleepLook } from '../src/trial-window.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 function setup() {
@@ -77,4 +78,95 @@ test('a hidden window that reads, or wakes to another board, gives a reading wit
     assert.equal(READERS.sleep({ differences: 1, reads: 0 }).ok, false);
     assert.equal(READERS.sleep({ differences: 0, reads: 0 }).ok, true);
   } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A stub board: answers each list read with the next entry of `answers` ([change, body]); the stream stays open until the client leaves.
+async function stub(answers) {
+  let i = 0;
+  const srv = createServer((req, res) => {
+    if (req.url.startsWith('/api/stream')) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(': hi\n\n'); return; }
+    const [change, body] = answers[Math.min(i++, answers.length - 1)];
+    res.writeHead(200, { 'x-change': String(change) }); res.end(body);
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  return { base: `http://127.0.0.1:${srv.address().port}`, close: () => { srv.closeAllConnections(); srv.close(); } };
+}
+
+test('a hide and a wake in the middle of a board change gives no difference', async () => {
+  // the first read is answered while a change lands: the list is the old one and the change number is the new one
+  const s = await stub([[5, 'old'], [5, 'new'], [5, 'new'], [5, 'new'], [5, 'new']]);
+  try { assert.equal((await sleepLook(s.base)).mismatches, 0); } finally { s.close(); }
+});
+
+test('a list that stays different after waking, with the same change number, is a difference', async () => {
+  const s = await stub([[5, 'one'], [5, 'one'], [5, 'two']]);
+  try { assert.equal((await sleepLook(s.base)).mismatches, 1); } finally { s.close(); }
+});
+
+test('a start with no record runs the light-window trial and switches it on on a pass', async () => {
+  const { dir, file, db, g } = setup();
+  try {
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new');
+    const s = JSON.parse(readFileSync(file, 'utf8'))['light-window'];
+    assert.equal(s.on, true); assert.equal(s.record.result, 'passed'); assert.equal(s.readings.length, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('with the board unchanged a live reading reads one row and writes no reading', async () => {
+  const { dir, db, g } = setup();
+  try {
+    await runLightWindowTrial({ guard: g, dbFile: db });
+    const urls = []; let change = '5';
+    const server = createServer((req, res) => { urls.push(req.url); res.setHeader('x-change', change); res.setHeader('x-total-count', '0'); res.end('[]'); });
+    await new Promise(r => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${server.address().port}`, count = () => JSON.parse(readFileSync(join(dir, 'trial.json'), 'utf8'))['light-window'].readings.length;
+    try {
+      await liveReading(g, 'light-window', base, 't'); // first look: the marker is new
+      const n = count(); urls.length = 0;
+      await liveReading(g, 'light-window', base, 't'); // unchanged: one row, no reading
+      assert.equal(count(), n); assert.equal(urls.length, 1); assert.match(urls[0], /limit=1(&|$)/);
+      change = '6'; await liveReading(g, 'light-window', base, 't');
+      assert.equal(count(), n + 1);
+    } finally { server.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a light-window trial that throws at the start leaves a failed record with its cause and a false reading, and the next start tries again', async () => {
+  const { dir, db, g } = setup();
+  try {
+    const serve = () => { throw new Error('database is locked'); };
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db, serve }), 'old');
+    const e = g.entry('light-window');
+    assert.equal(e.record.result, 'failed'); assert.match(e.record.error, /locked/); assert.equal(e.readings.at(-1).ok, false);
+    assert.equal(await windowTrialAtStart({ guard: g, name: 'light-window', dbFile: db }), 'new'); // the next start passes and switches on
+    assert.equal(g.entry('light-window').on, true);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+import { lightLook } from '../src/trial-window.mjs';
+function fakeBoard(handler) {
+  return new Promise(ok => { const srv = createServer(handler); srv.listen(0, '127.0.0.1', () => ok({ base: `http://127.0.0.1:${srv.address().port}`, close: () => srv.close() })); });
+}
+const row = (id, extra = {}) => ({ id, title: id, stage: 'done', intent: 'closed', blockers: [], ...extra });
+
+test('light look: a board change during the check is no difference, and a real one names the ticket and the field', async () => {
+  let n = 0, still = false;
+  const full = [row('T-1'), row('T-2')];
+  const b = await fakeBoard((req, res) => {
+    const u = new URL(req.url, 'http://x');
+    const short = u.searchParams.get('closed') === 'short';
+    if (u.searchParams.get('limit') === '1') n++;
+    res.setHeader('x-change', String(still ? 7 : n));
+    const list = short ? full.map((t, i) => (i === 1 ? { ...t, short: true, stage: still ? 'ready' : 'done' } : { ...t, short: true })) : full;
+    res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(list.slice(Number(u.searchParams.get('offset') ?? 0))));
+  });
+  try {
+    // the change number moves on every read: the check keeps no difference
+    const moving = await lightLook(b.base, 't', 3);
+    assert.equal(moving.mismatches, 0); assert.equal(moving.moved, true);
+    // a still board with a real difference: named
+    still = true;
+    const real = await lightLook(b.base, 't', 3);
+    assert.equal(real.mismatches, 1); assert.deepEqual(real.detail, [{ ticket: 'T-2', field: 'stage' }]);
+  } finally { b.close(); }
 });

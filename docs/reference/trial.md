@@ -5,6 +5,7 @@ outcome-factory trial check <change>
 outcome-factory trial check --unproved
 outcome-factory trial run jobs
 outcome-factory trial run changes [--json]
+outcome-factory trial run reader [--json]
 outcome-factory trial run light-window [--json]
 outcome-factory trial run sleep [--json]
 outcome-factory trial run watcher
@@ -34,3 +35,11 @@ With `changes` on, the engine compares the rows it sent with the list they came 
 Each other command prints the number alone. Every command reads `--config <file>` (default `outcome-factory.json` in the current folder).
 
 Back to the [README](../../README.md) · [all commands](./)
+
+`trial run reader` tries the front process (the `reader` change) on a full copy of the live board. It opens the front process on a copy of the work database, with the real API behind it, and replays at least 5,000 changes: a new ticket, a closed and a reopened one, a removed one, a moved parent, a proof that turns red, a wait that ends by the clock, a pause and a changed config. After each change it compares every answer of the front process (tickets, questions, runs, lanes, stats, throughput) with a full read made on the engine at the same change number. Each change is one check; each answer that differs is one mismatch. Zero checks counts as failed. The record gives the highest memory the trial held, its run time, and the time of one pass of the engine's list read before the replay and during it. A made-up board counts for tests in the gate only, at the same size and complexity.
+
+The `reader` pass stays valid when an update changes the files of the front process, and no trial runs at an update: the load test and the replay in the gate, and the live samples, watch it after an update. Once it is on, the helper thread of the front process takes a live sample at most once a minute, and only when the board changed since the last one. It applies the stream's messages to a held board as a window does, and compares that board with a full read made on a fresh connection with nothing kept. A reading is good when no row differs and the held board was at most 2 seconds behind the engine's board. Clean readings add up one by one: 50 clean readings in a row count as 50. A bad reading restarts the front process and raises one alarm; the change stays on and the next reading is taken from the new process. The front process always holds the port: with the change off, or with no record, it still runs.
+
+The trial stays out of the way. It runs in a process of its own at low priority for the processor and the disk. One trial runs at a time; a second is refused while one runs. It waits, and pauses between changes, while the engine holds back new jobs for heat or load. It uses at most 1 GB of memory and stops with a clear message above that; a stopped trial is not a pass. It checks for free disk space before it copies the board, deletes its copy at its end, and the engine deletes a copy a crash left at its next start.
+
+The engine runs the `reader` trial by itself at its start, last of the start trials, when no passed record exists; a failed record waits a day. A trial that cannot run (a copy that fails, a lock) leaves a failed record that names the cause and one false reading, for `reader` and `light-window` alike, and the next start tries again. On a pass the `reader` switch turns on and the front process takes the port at the next start.

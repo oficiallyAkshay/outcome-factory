@@ -38,12 +38,14 @@ export async function macChecks({ env = process.env, deps = {} } = {}) {
 	return out;
 }
 
-export async function sheet({ config, env = process.env, platform = process.platform, deps } = {}) {
-	// CELL_SHEET: what this machine has beside that, set by its owner (the vault; on a cell a signed-in browser or the board).
+// vault: asks the key provider whether the cell reads a vault (./keys.mjs readable): true when it is set to read one and a read works or
+// last worked. Never a flag of the owner.
+export async function sheet({ config, env = process.env, platform = process.platform, deps, vault = async () => false } = {}) {
+	// CELL_SHEET: what this machine has beside that, set by its owner (on a cell a signed-in browser or the board).
 	const own = JSON.parse(env.CELL_SHEET || '{}');
 	const repos = Object.keys(config?.service?.repos ?? repoList(env)).sort();
 	const mac = platform === 'darwin';
-	const flags = Object.fromEntries(['browser', 'board', 'vault'].filter(k => typeof own[k] === 'boolean').map(k => [k, own[k]]));
+	const flags = Object.fromEntries(['browser', 'board'].filter(k => typeof own[k] === 'boolean').map(k => [k, own[k]]));
 	let checked = {};
 	if (mac) {
 		const c = await macChecks({ env, deps });
@@ -58,7 +60,7 @@ export async function sheet({ config, env = process.env, platform = process.plat
 		browser: Boolean(env.CHROME), // a signed-in browser, not the headless one of the image
 		board: false,
 		rewrite: false, // the pre-push hook refuses every force push
-		vault: false,
+		vault: await Promise.resolve().then(vault).then(v => v === true, () => false),
 		...flags,
 		...checked,
 		build: String(env.RAILWAY_GIT_COMMIT_SHA || (env.CELL_VERSION ? `cell-${env.CELL_VERSION}` : 'dev')),

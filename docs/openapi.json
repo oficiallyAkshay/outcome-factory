@@ -68,7 +68,7 @@
               "members": { "type": "array", "items": { "type": "string" }, "description": "The outcome ids of the cards in the frame." },
               "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the frame title. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } },
           "notes": { "type": "object", "description": "Keyed by the outcome id of the card the note is on.", "additionalProperties": { "type": "object", "additionalProperties": false, "required": ["text", "w", "h"],
-            "properties": { "text": { "type": "string", "maxLength": 80 }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
+            "properties": { "text": { "type": "string" }, "w": { "type": "number", "exclusiveMinimum": 0 }, "h": { "type": "number", "exclusiveMinimum": 0 },
               "size": { "type": "string", "enum": ["S", "M", "L", "XL"], "default": "M", "description": "The text size of the note. A write may leave it out; a missing size reads as M, and any other value is a 400." } } } }
         }
       },
@@ -84,7 +84,7 @@
           },
           "code": {
             "type": "string",
-            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason, reason_long, no_proof (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
+            "description": "A machine word: bad_request, unauthorized, forbidden, not_found, method_not_allowed, conflict, payload_too_large, not_implemented, answer_conflict, ticket_owned, not_in_tracker (a new ticket while an outside tracker is connected), no_outcome, no_line, no_blocker, not_outcome (a stop sign on a ticket that is not an outcome), not_an_outcome (a proof sent to a work ticket; details names the outcome ticket to use), cycle, crossing (a link between tickets of two outcomes; details.link is the outcome link to use), layout_refused (a layout write that breaks a frame rule; details holds problems and the stored layout), proof_refused (a proof save the filing check refuses; details holds the faults), no_by (a proof save with no by), no_reason, reason_long, no_proof (a line marked met by hand with no reason, 400), owner_only (a loosening of a proof from anyone but the owner, 403), build_session (a change of the live cell limits, lane slots, machine total or job runner setting from a build's own session, 403), busy (the 429 answer), unavailable (a 503 answer), timeout (the 504 deadline), bad_gateway (the 502 planner failure), client_closed (499), internal (any other 5xx) or error (another 4xx status)."
           },
           "details": {
             "description": "Extra fields where a route has them."
@@ -274,7 +274,7 @@
               "state": { "type": "string", "enum": ["running", "waiting"] },
               "at": { "type": "integer", "description": "When the step row was last written (ms since epoch)." },
               "act": { "type": "string", "description": "What the agent of a running step is doing now, in a few plain words (its newest tool call); absent when none." },
-              "holder": { "type": "string", "enum": ["engine", "agent", "github", "spillproof", "owner"], "description": "Who holds the step now: owner (it waits on an open question), github (a wait or code step on GitHub: checks, merge, deploy, release), spillproof (the agent's newest call is a push, which the leak screen reads), agent (an agent step), else engine." },
+              "holder": { "type": "string", "enum": ["engine", "agent", "github", "spillproof", "poolshark", "owner"], "description": "Who holds the step now: owner (it waits on an open question), github (a wait or code step on GitHub: checks, merge, deploy, release), spillproof (the agent's newest call is a push, which the leak screen reads), poolshark (a job runner starts the step through Pool Shark and has not yet begun the agent's session), agent (an agent step of a ticket's build), else engine (every step of the engine's own jobs, also their agent steps)." },
               "agent": { "type": "string", "description": "With holder agent: the agent preset the run uses (such as claude-code, codex or gemini-cli), read from the run; absent until the run's agent first starts." }
             }
           },
@@ -415,6 +415,7 @@
           },
           "act": { "type": ["string", "null"], "description": "What the agent of the run's running step does now, in a few plain words; null when none." },
           "act_at": { "type": ["integer", "null"], "description": "When act was last written (ms since epoch)." },
+          "pool": { "type": ["integer", "null"], "description": "1 while a step the run's job runner started through Pool Shark has no agent session yet; null otherwise." },
           "end_reason": {
             "type": [
               "string",
@@ -442,6 +443,7 @@
           "started": {
             "type": "integer"
           },
+          "left_slot": { "type": ["integer", "null"], "description": "When the run last left its slot to wait. Null before it waits; `ended` is set only once the run is over." },
           "ended": {
             "type": [
               "integer",
@@ -573,18 +575,23 @@
         "type": "object",
         "required": [
           "key",
-          "source",
           "type"
         ],
         "properties": {
           "key": {
-            "type": "string"
+            "type": "string",
+            "minLength": 1
           },
           "source": {
-            "type": "string"
+            "type": "string",
+            "description": "Ignored: the engine sets the source to ui."
           },
           "type": {
-            "type": "string"
+            "type": "string",
+            "enum": [
+              "ticket.upsert",
+              "note"
+            ]
           },
           "ticket": {
             "type": [
@@ -1052,8 +1059,8 @@
           "paused": { "type": "boolean" },
           "cards": {
             "type": "object",
-            "description": "Cards the app may show. npm is false until the npm setup card passes; it is read live.",
-            "properties": { "npm": { "type": "boolean" } }
+            "description": "Cards the app may show. npm and commands are false until their cards pass; reviews is false until the page and file cards pass (when false every question is raised, stored, shown and answered in its plain form). All are read live, with no restart.",
+            "properties": { "npm": { "type": "boolean" }, "commands": { "type": "boolean" }, "reviews": { "type": "boolean" } }
           },
           "companions": {
             "type": "object",
@@ -1177,6 +1184,30 @@
   },
   "security": [{ "bearer": [] }],
   "paths": {
+    "/api/not-now": {
+      "get": {
+        "summary": "The things the owner put off with Not now: each with the thing, his choice, the date, the ticket that asked and the button that starts it.",
+        "security": [{ "bearer": [] }],
+        "responses": {
+          "200": { "description": "A list of { key, thing, choice, at, ticket, start }; start is { method, path, body } of the button.", "content": { "application/json": { "schema": { "type": "array", "items": { "type": "object", "required": ["key", "thing", "choice", "at", "ticket", "start"], "properties": { "key": { "type": "string" }, "thing": { "type": "string" }, "choice": { "type": "string" }, "at": { "type": "number" }, "ticket": { "type": "string" }, "start": { "type": "object" } } } } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/not-now/start": {
+      "post": {
+        "summary": "Start an entry of the Not now list: it is cleared, its question is asked again on the ticket that asked, and a ticket that ended for it opens again. An npm setup entry starts its setup.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["key"], "additionalProperties": false, "properties": { "key": { "type": "string", "description": "The key of an entry of the list." } } } } } },
+        "responses": {
+          "200": { "description": "Started: { key, opened, round? }, the tickets that opened again and the round of the question asked again.", "content": { "application/json": { "schema": { "type": "object", "required": ["key", "opened"], "properties": { "key": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } }, "round": { "type": "number" } } } } } },
+          "400": { "description": "No key.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "That is not put off.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
     "/api/npm-setup/start": {
       "post": {
         "summary": "Set up npm on the quiet row: clears the put-off of a package, records its setup as running and opens again each ticket that ended because the package was put off, so its release runs after the setup.",
@@ -1186,7 +1217,36 @@
           "200": { "description": "The setup is started: { package, opened }, the tickets that opened again.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "opened"], "properties": { "package": { "type": "string" }, "opened": { "type": "array", "items": { "type": "string" } } } } } } },
           "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts a setup.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
           "404": { "description": "The package is not put off and no ticket ended for it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/npm-setup/run": {
+      "post": {
+        "summary": "Run the npm setup steps of a package from the first step not done: sign in, claim the name, add the trusted publisher, start the release. The owner's press on Set up npm or Try again. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
+        "responses": {
+          "202": { "description": "The setup runs: { package, started }.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "started"], "properties": { "package": { "type": "string" }, "started": { "type": "boolean" } } } } } },
+          "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it: only the owner starts a setup.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "404": { "description": "No setup is recorded for the package.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "A setup of the package runs now.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+        }
+      }
+    },
+    "/api/npm-setup/stop": {
+      "post": {
+        "summary": "Stop the running npm setup of a package: its npm process ends and the finished steps are kept. A build session is refused.",
+        "security": [{ "bearer": [] }],
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["package"], "additionalProperties": false, "properties": { "package": { "type": "string", "description": "The package name on npm." } } } } } },
+        "responses": {
+          "200": { "description": "{ package, stopped }: stopped is false when none ran.", "content": { "application/json": { "schema": { "type": "object", "required": ["package", "stopped"], "properties": { "package": { "type": "string" }, "stopped": { "type": "boolean" } } } } } },
+          "400": { "description": "No package name.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "401": { "description": "Missing or wrong token.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "403": { "description": "A build session sent it.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },
@@ -1641,7 +1701,7 @@
       "delete": {
         "summary": "The owner takes the proof off many lines in one call. Each line is taken or refused on its own, with why.",
         "security": [{ "bearer": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "lines"], "properties": { "by": { "const": "owner" }, "lines": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": ["integer", "string"], "description": "The Done-when line: its number from 1, or its key." }, "reason": { "type": "string", "maxLength": 200 }, "pick": { "type": "boolean" } } } } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "lines"], "properties": { "by": { "type": "string", "description": "Only owner: another name is refused with 403 owner_only." }, "lines": { "type": "array", "minItems": 1, "items": { "type": "object", "required": ["line", "reason"], "properties": { "line": { "type": ["integer", "string"], "description": "The Done-when line: its number from 1, or its key." }, "reason": { "type": "string" }, "pick": { "type": "boolean" } } } } } } } } },
         "responses": {
           "200": { "description": "One result for each line asked, in order.", "content": { "application/json": { "schema": { "type": "object", "required": ["results"], "properties": { "results": { "type": "array", "items": { "type": "object", "required": ["line", "taken"], "properties": { "line": {}, "taken": { "type": "boolean" }, "code": { "type": "string", "description": "Why it was refused: no_reason, reason_long, no_proof, met or not_found." }, "why": { "type": "string" } } } } } } } } },
           "400": { "description": "lines is not a non-empty list.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -1660,7 +1720,7 @@
       "delete": {
         "summary": "The owner takes a line's proof off, with a reason, because only his answer meets the line. The line keeps the reason (removed: by, at, reason), its check-ins stay as history, no check is scheduled, and his recorded answer on a ticket under the line meets it. A build session, or any by but owner, is refused.",
         "security": [{ "bearer": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "const": "owner" }, "reason": { "type": "string", "maxLength": 200, "description": "Why the line needs no proof, at most 200 characters." }, "pick": { "type": "boolean", "description": "Default true: the line waits for the owner's pick or yes, so his recorded answer meets it. False: its line review, or the outcome's review, judges it once its tickets are done." } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "type": "string", "description": "Only owner: another name is refused with 403 owner_only." }, "reason": { "type": "string", "description": "Why the line needs no proof, at most 200 characters; a longer one is refused as reason_long." }, "pick": { "type": "boolean", "description": "Default true: the line waits for the owner's pick or yes, so his recorded answer meets it. False: its line review, or the outcome's review, judges it once its tickets are done." } } } } } },
         "responses": {
           "200": { "description": "The proof is removed: the line number, proof null and the removed record.", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "proof", "removed"], "properties": { "line": { "type": "integer" }, "proof": { "type": "null" }, "removed": { "type": "object" } } } } } },
           "400": { "description": "code no_reason (no reason given) or reason_long (over 200 characters).", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -1682,9 +1742,9 @@
       "put": {
         "summary": "Save a line's typed proof. The filing check runs first; every check-in is kept; the line is counted again at once from them, so a shorter window or an easier target can meet it; the edit is recorded. A loosening (a lower bar on the target, a shorter window, or no window) is taken only from the owner.",
         "security": [{ "bearer": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["proof", "by"], "properties": {
-          "proof": { "type": "object", "description": "The whole typed proof: { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? }." },
-          "by": { "type": "string", "minLength": 1, "description": "Who saves it: owner (the app), or the agent's name. Only owner may loosen." } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["proof"], "properties": {
+          "proof": { "type": ["object", "null"], "description": "The whole typed proof: { target, window, trigger, source, readOn, measure?, watchOnly?, kind?, items? }." },
+          "by": { "type": "string", "description": "Who saves it: owner (the app), or the agent's name. Only owner may loosen." } } } } } },
         "responses": {
           "200": { "description": "Saved and counted again: the same view GET gives. A new target judges the stored check-ins again; a new source keeps them as history (counts false) and the count starts again.", "content": { "application/json": { "schema": { "allOf": [{ "type": "object", "required": ["line", "key"], "properties": { "line": { "type": "integer" }, "key": { "type": ["string", "null"] } } }, { "$ref": "#/components/schemas/TypedProofView" }] } } } },
           "400": { "description": "code proof_refused: the filing check refused the proof, each fault named in details; or code no_by: by is missing.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -1702,9 +1762,9 @@
       "post": {
         "summary": "Try an edit of a line's typed proof: what PUT would answer, with nothing written. It runs the same writer and count and takes both back.",
         "security": [{ "bearer": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["proof", "by"], "properties": {
-          "proof": { "type": "object", "description": "The whole typed proof, as PUT takes it." },
-          "by": { "type": "string", "minLength": 1, "description": "Who would save it: owner, or the agent's name." } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["proof"], "properties": {
+          "proof": { "type": ["object", "null"], "description": "The whole typed proof, as PUT takes it." },
+          "by": { "type": "string", "description": "Who would save it: owner, or the agent's name." } } } } } },
         "responses": {
           "200": { "description": "What the save would do. A refused draft has ok false, its faults and view null.", "content": { "application/json": { "schema": { "type": "object", "required": ["ok", "faults", "loosens", "restarts", "kept", "dropped", "view"], "properties": {
             "ok": { "type": "boolean" },
@@ -1772,7 +1832,7 @@
       "post": {
         "summary": "The owner marks one open line met by hand, with a reason. The line is stored met as a waived line (settled: kind waived, with by, at and reason); its proof, target, hold and source do not change. A build session, or any by but owner, is refused.",
         "security": [{ "bearer": [] }],
-        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "const": "owner" }, "reason": { "type": "string", "description": "Why the owner marks the line met." } } } } } },
+        "requestBody": { "required": true, "content": { "application/json": { "schema": { "type": "object", "required": ["by", "reason"], "properties": { "by": { "type": "string", "description": "Only owner: another name is refused with 403 owner_only." }, "reason": { "type": "string", "description": "Why the owner marks the line met." } } } } } },
         "responses": {
           "200": { "description": "The line is met: its number, state met and its settled record.", "content": { "application/json": { "schema": { "type": "object", "required": ["line", "state", "settled"], "properties": { "line": { "type": "integer" }, "state": { "const": "met" }, "settled": { "type": "object" } } } } } },
           "400": { "description": "code no_reason: no reason given.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
@@ -2247,6 +2307,19 @@
             }
           }
         ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": { "type": "string", "description": "What is missing. Required for a done ticket; at most 4000 characters are kept." }
+                }
+              }
+            }
+          }
+        },
         "security": [
           {
             "bearer": []
@@ -2519,7 +2592,7 @@
                       },
                       "cause": {
                         "type": "object",
-                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker or billing) and key. Tickets that stop for the same cause join one question.",
+                        "description": "What the question is about, when code can read it: kind (break, hand step, browser, blocker, billing or sign-in) and key. Tickets that stop for the same cause join one question.",
                         "properties": {
                           "kind": {
                             "type": "string"
@@ -3249,19 +3322,7 @@
                     "type": "array",
                     "minItems": 1,
                     "maxItems": 1000,
-                    "items": {
-                      "type": "object",
-                      "additionalProperties": false,
-                      "required": ["at", "kind", "ms", "ok", "what"],
-                      "properties": {
-                        "at": { "type": "number", "description": "The time, in milliseconds since the epoch." },
-                        "kind": { "type": "string", "enum": ["read", "poll", "save", "held", "draw", "restart"] },
-                        "ms": { "type": "number", "minimum": 0 },
-                        "jobs": { "type": "integer", "minimum": 0, "description": "The jobs running then. The engine adds the number running now when it is left out." },
-                        "ok": { "type": "boolean", "description": "False for a failure or a given-up wait." },
-                        "what": { "type": "string", "description": "The route pattern or the page name, never an id, a title or a text." }
-                      }
-                    }
+                    "items": { "type": "object", "description": "{ at, kind (read, poll, save, held, draw or restart), ms, jobs?, ok, what }. The engine checks each row and leaves out one that fails; the jobs running now are added when a row has none." }
                   }
                 }
               }
@@ -3270,11 +3331,11 @@
         },
         "responses": {
           "200": {
-            "description": "The whole batch is saved.",
-            "content": { "application/json": { "schema": { "type": "object", "properties": { "saved": { "type": "integer" } } } } }
+            "description": "The good rows are saved. leftOut counts the rows left out, and why gives each reason with its count.",
+            "content": { "application/json": { "schema": { "type": "object", "properties": { "saved": { "type": "integer" }, "leftOut": { "type": "integer" }, "why": { "type": "object", "additionalProperties": { "type": "integer" } } } } } }
           },
           "400": {
-            "description": "A row has another field, an unknown kind or a what that holds an id, a title or a text. Nothing of the batch is saved.",
+            "description": "The body has no rows list, or the list is empty or holds more than 1000 rows.",
             "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } }
           },
           "401": {
@@ -3463,7 +3524,7 @@
                     "heat": { "$ref": "#/components/schemas/Heat" },
                     "side": {
                       "type": "object",
-                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs).",
+                      "description": "The side jobs that run on this machine now, which hold no slot, and their limit (the setting sideJobs), which counts no review and no proof check.",
                       "properties": {
                         "limit": { "type": "integer" },
                         "runs": { "type": "array", "items": { "type": "object", "properties": { "run": { "type": "string" }, "ticket": { "type": "string" }, "job": { "type": "string" }, "title": { "type": ["string", "null"] }, "repo": { "type": ["string", "null"] }, "lane": { "type": ["string", "null"] }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "Milliseconds since 1970." } } } }
@@ -3575,7 +3636,7 @@
                     },
                     "keptHere": {
                       "type": "object",
-                      "description": "The open tickets with a need a step gave, counted by its name, and the holds an earlier version wrote, as old:<kind>.",
+                      "description": "Always empty: no ticket is kept for the engine machine. A run goes by the one placement rule. Kept for the readers that check the field is there.",
                       "additionalProperties": { "type": "integer" }
                     },
                     "free": {
@@ -3590,8 +3651,8 @@
                     },
                     "pinned": {
                       "type": "object",
-                      "description": "Tickets only the engine Mac may host, by what they lack. Worked out at each call from the sheets and the tries; nothing is stored.",
-                      "additionalProperties": { "type": "array", "items": { "type": "object", "properties": { "ticket": { "type": "string" }, "repo": { "type": ["string", "null"], "description": "The ticket's repository, never the thing it lacks." }, "lacks": { "type": ["string", "null"], "description": "The name it needs, or the whole reason of an old hold." }, "step": { "type": ["string", "null"] }, "since": { "type": ["integer", "null"], "description": "When it was written. Milliseconds since 1970." } } } }
+                      "description": "Always empty: no ticket is pinned to the engine machine. Kept for the readers that check the field is there.",
+                      "additionalProperties": { "type": "array", "items": { "type": "object" } }
                     },
                     "remoteHeldFor": {
                       "type": "string",
@@ -4302,7 +4363,7 @@
             "done": { "type": "array", "items": { "type": "string" }, "description": "Its own Done-when lines." },
             "repo": { "type": "string", "description": "A key of adapters.repos." },
             "line": { "type": "integer", "minimum": 1, "description": "The outcome line it serves; 1 is the first." },
-            "priority": { "type": "string", "enum": ["urgent", "high", "medium", "low"], "description": "Set in the write that makes the ticket. Any other value is refused and nothing is filed. A tracker with no priority files the ticket, and its receipt row says prioritySet false." },
+            "priority": { "description": "One of urgent, high, medium, low: any other value is refused with 422 and nothing is filed. Set in the write that makes the ticket. Any other value is refused and nothing is filed. A tracker with no priority files the ticket, and its receipt row says prioritySet false." },
             "blockers": { "type": "array", "items": { "type": "string" }, "description": "Keys of plan tickets, or ids of open tickets, it waits on." }
           } } },
           "fates": { "type": "array", "items": { "type": "object", "required": ["outcome", "fate"], "properties": {
@@ -5200,7 +5261,7 @@
                     "description": "What the goal is and when it is done. The first line is the title."
                   },
                   "repo": {
-                    "type": "string",
+                    "type": ["string", "null"],
                     "description": "A repo name from adapters.repos. Needed only when the config has more than one."
                   },
                   "stream": { "type": "string", "description": "The id of the work stream to file it in, as its stream:<id> label (an outside tracker connected). 400 when there is no such stream." },
@@ -5813,7 +5874,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "review": {
                     "type": [
@@ -5821,7 +5883,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "check": {
                     "type": [
@@ -5829,7 +5892,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "judge": {
                     "type": [
@@ -5837,7 +5901,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "plan": {
                     "type": [
@@ -5845,7 +5910,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "interpret": {
                     "type": [
@@ -5853,7 +5919,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   },
                   "default": {
                     "type": [
@@ -5861,7 +5928,8 @@
                       "null"
                     ],
                     "minLength": 1,
-                    "maxLength": 100
+                    "maxLength": 100,
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._\\[\\]-]*$"
                   }
                 }
               }
@@ -5925,7 +5993,7 @@
     },
     "/api/config/slots": {
       "get": {
-        "summary": "The slot counts the engine uses now (total, other-mac, railway) and every change row of the slot count table, oldest first. `outcome-factory slots check --counts` reads it.",
+        "summary": "The slot counts the engine uses now (production-mac, railway, this-mac) and every change row of the slot count table, oldest first. `outcome-factory slots check --three-counts` reads it.",
         "responses": {
           "200": {
             "description": "The counts in use and the change record.",
@@ -5935,8 +6003,8 @@
                   "type": "object",
                   "required": ["used", "changes"],
                   "properties": {
-                    "used": { "type": "object", "description": "The counts the engine uses: total, other-mac and railway, each only when the config has it." },
-                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "railway"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
+                    "used": { "type": "object", "description": "The counts the engine uses: production-mac, railway and this-mac, each only when the config has it." },
+                    "changes": { "type": "array", "items": { "type": "object", "required": ["at", "name", "old", "new", "source"], "properties": { "at": { "type": "integer" }, "name": { "type": "string", "enum": ["total", "other-mac", "production-mac", "railway", "this-mac"] }, "old": { "type": ["integer", "null"] }, "new": { "type": "integer" }, "source": { "type": "string", "enum": ["app or API", "command", "first start"] } } } }
                   }
                 }
               }
@@ -5945,7 +6013,7 @@
         }
       },
       "put": {
-        "summary": "Set the machine total (config key slots) and the remote cells (adapters.agent.remoteSlots.slots) in one write. The placing rule and GET /api/cells take them at once, with no restart; a lower remote count stops no run on the other machine.",
+        "summary": "Set any of the three slot counts (production-mac, railway, this-mac); each count named changes and no other does. The placing rule and GET /api/cells take them at once, with no restart; a lower count stops no run there.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5953,10 +6021,11 @@
               "schema": {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["total", "remote"],
+                "minProperties": 1,
                 "properties": {
-                  "total": { "type": "integer", "minimum": 1, "maximum": 1000 },
-                  "remote": { "type": "integer", "minimum": 0, "description": "At most total." }
+                  "production-mac": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 },
+                  "railway": { "type": ["integer", "null"], "minimum": 0, "description": "At most burst.maxCells." },
+                  "this-mac": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 }
                 }
               }
             }
@@ -5964,23 +6033,23 @@
         },
         "responses": {
           "200": {
-            "description": "The new layout.",
+            "description": "The three counts in force.",
             "content": {
               "application/json": {
                 "schema": {
                   "type": "object",
-                  "required": ["total", "local", "remote"],
+                  "required": ["production-mac", "railway", "this-mac"],
                   "properties": {
-                    "total": { "type": "integer" },
-                    "local": { "type": "integer", "description": "total less remote." },
-                    "remote": { "type": "integer" }
+                    "production-mac": { "type": "integer" },
+                    "railway": { "type": ["integer", "null"] },
+                    "this-mac": { "type": "integer" }
                   }
                 }
               }
             }
           },
-          "400": { "description": "A count that is not a whole number, a total under 1 or over 1000, a negative remote, or a remote above total: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
-          "409": { "description": "No config file, remote cells with no adapters.agent.remoteSlots in the config, or a total the lanes' own slots do not add up to. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
+          "400": { "description": "A count that is not a whole number or is out of its range, or an unknown name: the error names the rule. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } },
+          "409": { "description": "No config file, production-mac with no adapters.agent.remoteSlots in the config, or railway with no burst block. Nothing is written.", "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Error" } } } }
         }
       }
     },

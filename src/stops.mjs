@@ -63,7 +63,7 @@ export function loops(db, since) {
 export function overdue(db, now, placed) {
   let n = 0;
   for (const k of db.kvKeys(CLEARED)) {
-    const id = k.slice(CLEARED.length), c = JSON.parse(db.kv(k));
+    const id = k.slice(CLEARED.length), c = db.kvJson(k);
     if (!(c.at < now - HOUR) || !placed.has(id)) continue;
     if (db.runsOf(id).some(r => r.started > c.at)) continue;
     n++;

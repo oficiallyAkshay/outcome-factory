@@ -32,11 +32,10 @@ import { hasOf, repoNeedsOf, lacking, PLACES } from '../../src/needs.mjs';
 import { watchRemote } from '../group-track.mjs';
 import { RUN_FOLDERS, REPORT_FOLDER } from '../../src/documents.mjs';
 import { BOARD_NAME, BOARD_EMAIL } from './worktree.mjs';
+import { alive } from '../../src/proc-start.mjs';
 
 export const PLACE = 'place:'; // place:<run id> = 'remote' (the intake table): the run's agent steps go to the other machine
 export const PACKTRY = 'packtry:', PACK_TRIES = 3; // packtry:<run id> = how many times in a row the rule files of its step could not be built (./cli.mjs)
-export const STAYWHY = 'stayswhy:'; // stayswhy:<run id> = the run stays on this machine for the rest of its steps, in a local cell, and why (./cells.mjs stayHere); the card shows it
-export const BOUND = 'boundhere:'; // boundhere:<run id> = 1: the run stays here until it ends, also while no local slot is free (src/controller.mjs placedAway)
 export const REWRITE_WHY = 'its branch is rewritten, and the other machine cannot push that';
 export const LEFT = 'left:'; // left:<run id> = why work of the run is only on the other machine (a commit or edit its step did not push): the run keeps its place there (./cli.mjs handBack)
 export const DOWN = 'remote:down'; // until this time (ms) no new run is placed there: its last job was not taken, or its jobs keep failing alike
@@ -94,7 +93,7 @@ const finite = v => typeof v === 'number' && Number.isFinite(v);
 // once in two minutes, beside a local limit of 1 (live, 2026-12-25).
 export function remoteOf(r) {
   if (!r || !Array.isArray(r.cmd) || !r.cmd.length || !(r.slots >= 0)) return null;
-  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, ...(r.timeoutMin === null && { noLimit: true }), downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.thisMachine === 'needed' && { thisMachine: 'needed' }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
+  return { cmd: r.cmd.map(String), slots: r.slots, repos: r.repos ?? [], ...(Array.isArray(r.railwayOnly) && r.railwayOnly.length && { railwayOnly: r.railwayOnly.map(String) }), timeoutMin: r.timeoutMin ?? 120, ...(r.timeoutMin === null && { noLimit: true }), downSec: r.downSec ?? 300, ...(Array.isArray(r.receiver?.cmd) && r.receiver.cmd.length && { receiver: r.receiver.cmd.map(String) }), ...(finite(r.stopWaitSec) && r.stopWaitSec > 0 && { stopWaitMs: r.stopWaitSec * 1000 }), ...(r.home && { home: String(r.home) }), ...(r.homeDir && { homeDir: String(r.homeDir) }), ...(Array.isArray(r.files) && r.files.length && { files: r.files.map(String) }), ...(stepsOf(r) && { steps: true }), ...guardOf(r.guard), has: hasOf(r), repoNeeds: repoNeedsOf(r) };
 }
 
 // Where each repository may go: `far` with two lists of repository keys, `repos` for the other machine and `cellRepos` for a cell.
@@ -138,10 +137,13 @@ export function cellRunner({ burst, vaults = [], reader, keychainRun }) {
 // The live step lines (--steps): on by default, as the load guard is, for every job runner but poolshark, which does not take the
 // flag; `steps: false` turns them off, `steps: true` turns them on for poolshark too.
 const NO_STEPS = new Set(['poolshark']);
+const runnerName = cmd => basename(String(cmd[0])).replace(/\.(c|m)?js$/, '');
 export function stepsOf(r) {
   if (typeof r.steps === 'boolean') return r.steps;
-  return !NO_STEPS.has(basename(String(r.cmd[0])).replace(/\.(c|m)?js$/, ''));
+  return !NO_STEPS.has(runnerName(r.cmd));
 }
+// Is this job runner Pool Shark? Its jobs pick a login first: the card names it until the agent's session begins (onSession).
+export const isPoolShark = cmd => runnerName(cmd) === 'poolshark';
 
 // The load guard on the other machine (src/place.mjs remoteHold): the documented limits when the settings name none; false or an
 // object with no limit in it turns it off. It holds nothing without a meters.remote source.
@@ -283,11 +285,11 @@ export async function hiddenPictures(git, dir) {
 
 // A process outside the job's group and without its tag: when the job's process is gone (a cancel ends it with a kill that cannot
 // be caught) while the command still waits, it ends the command and cancels the job on the other machine.
-const GUARD = `const [job, client, file, ...cmd] = process.argv.slice(1);
-const alive = p => { try { process.kill(Number(p), 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+const GUARD = `const alive = ${alive};
+const [job, client, file, ...cmd] = process.argv.slice(1);
 setInterval(() => {
-  if (!alive(client)) process.exit();
-  if (alive(job)) return;
+  if (!alive(Number(client))) process.exit();
+  if (alive(Number(job))) return;
   try { process.kill(-Number(client), 'SIGKILL'); } catch {}
   let id = ''; try { id = require('node:fs').readFileSync(file, 'utf8').trim(); } catch {}
   if (id) require('node:child_process').spawnSync(cmd[0], [...cmd.slice(1), 'cancel', id], { stdio: 'ignore', timeout: 120000 });
@@ -302,10 +304,12 @@ setInterval(() => {
 // A job that failed or gave no answer carries `remote`: the fault of that job, not of this machine.
 // cwd: the run's worktree, a clone of the repository (a runner may read the repository and its remote from it).
 // onNote(line): each line the command says while it waits (queued, running) and, with `steps`, each step line, for the card.
+// onSession(): once, at the first sign that the agent's session began: the job line "running" (a login is picked) or the first step line.
 // A flag the engine adds by itself (OPTIONAL) that the command refuses as an unknown argument (exit 2) is no fault: the same job
 // goes again at once without it, and that command gets the flag no more until the engine starts again.
 export function remoteCall(o) {
   const key = o.cmd.join('\0'), at = (o.now ?? Date.now)(), drop = new Set([...(DROPPED.get(key) ?? [])].filter(([, t]) => at - t < DROP_MS).map(([f]) => f));
+  // The engine passes no key along: the machine that runs the job gives it every key of its own vault (cell/receiver/keys.mjs).
   const call = { ...o, ...(drop.has('--steps') && { steps: false }), ...(drop.has('--caller') && { caller: undefined }), ...(drop.has('--address') && { address: undefined }) };
   return callOnce(call).catch(e => {
     const flag = e.refused ? optionalFlagIn(e.reason) : null;
@@ -314,22 +318,26 @@ export function remoteCall(o) {
     return remoteCall(o);
   });
 }
-// One question to the job service through the command (`<verb> <id>`): { code, out }, or null for no answer in time or a command
-// that did not start.
-export function jobAsk({ cmd, verb, id, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
+// One short call of the job command: `<cmd> <...args>` with OF_JOB_TAG left out of its environment, stdout collected, killed after waitMs.
+// Resolves done(code, out) when it closes, or null for no answer in time or a command that did not start. The one spawn body of the
+// job commands (jobAsk, jobRepos, jobSheet, src/sheets.mjs runnerVersion).
+export function runJob({ cmd, args, cwd, env = process.env, spawner = spawn, waitMs = 30_000, set = {}, done = (code, out) => ({ code, out }) }) {
   return new Promise(resolve => {
     let out = '', timer;
     const end = v => { clearTimeout(timer); resolve(v); };
     try {
       const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), verb, id], { ...(cwd && { cwd }), env: { ...clean, OF_WAIT_MS: String(waitMs) }, stdio: ['ignore', 'pipe', 'ignore'] });
+      const c = spawner(cmd[0], [...cmd.slice(1), ...args], { ...(cwd && { cwd }), env: { ...clean, ...set }, stdio: ['ignore', 'pipe', 'ignore'] });
       timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
       c.stdout.on('data', d => { out += d; });
       c.on('error', () => end(null));
-      c.on('close', code => end({ code, out }));
+      c.on('close', code => end(done(code, out)));
     } catch { end(null); }
   });
 }
+// One question to the job service through the command (`<verb> <id>`): { code, out }, or null for no answer in time or a command
+// that did not start.
+export const jobAsk = ({ cmd, verb, id, cwd, env, spawner, waitMs = 30_000 }) => runJob({ cmd, args: [verb, id], cwd, env, spawner, waitMs, set: { OF_WAIT_MS: String(waitMs) } });
 // Is the job still there? Asks the job service through the command (`status <id>`): queued or running is yes; any other answer, a
 // command that does not know `status` and one that does not answer in 30 seconds are no, so the step may go there again.
 export const jobThere = async o => { const a = await jobAsk({ ...o, verb: 'status' }); return !!a && a.code === 0 && /\b(?:queued|running)\b/i.test(a.out); };
@@ -356,37 +364,11 @@ export async function stopJob({ cmd, id, cwd, env, spawner, waitMs = 60_000 }) {
 }
 // The repositories the job service knows now: asks the command (`repos`, one name a line or separated by commas) and gives null for
 // no answer, a failure, an empty list or no answer in time, so the marks stay.
-export function jobRepos({ cmd, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
-  return new Promise(resolve => {
-    let out = '', timer;
-    const end = v => { clearTimeout(timer); resolve(v); };
-    try {
-      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), 'repos'], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
-      c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(null));
-      c.on('close', code => { const names = out.split(/[\s,]+/).filter(Boolean); end(code === 0 && names.length ? names : null); });
-    } catch { end(null); }
-  });
-}
+export const jobRepos = ({ cmd, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['repos'], cwd, env, spawner, waitMs, done: (code, out) => { const names = out.split(/[\s,]+/).filter(Boolean); return code === 0 && names.length ? names : null; } });
 // The sheet of a machine (src/sheets.mjs): asks the command (`sheet [--host <address>]`, one JSON line with the fields of checkSheet).
 // { code, out }, or null for no answer in 30 seconds or a command that did not start. A command that does not know the verb gives a
 // code other than 0 or no JSON line, and the engine composes the sheet (src/sheets.mjs).
-export function jobSheet({ cmd, host, cwd, env = process.env, spawner = spawn, waitMs = 30_000 }) {
-  return new Promise(resolve => {
-    let out = '', timer;
-    const end = v => { clearTimeout(timer); resolve(v); };
-    try {
-      const clean = Object.fromEntries(Object.entries(env).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
-      const c = spawner(cmd[0], [...cmd.slice(1), 'sheet', ...(host ? ['--host', host] : [])], { ...(cwd && { cwd }), env: clean, stdio: ['ignore', 'pipe', 'ignore'] });
-      timer = setTimeout(() => { try { c.kill('SIGKILL'); } catch {} end(null); }, waitMs);
-      c.stdout.on('data', d => { out += d; });
-      c.on('error', () => end(null));
-      c.on('close', code => end({ code, out }));
-    } catch { end(null); }
-  });
-}
+export const jobSheet = ({ cmd, host, cwd, env, spawner, waitMs }) => runJob({ cmd, args: ['sheet', ...(host ? ['--host', host] : [])], cwd, env, spawner, waitMs });
 const OPTIONAL = new Map([['--steps', 'steps'], ['--caller', 'caller'], ['--address', 'address']]); // flag: the call's field that adds it
 // The command line: the OPTIONAL flags it refused, each with the time it did. A refusal lasts DROP_MS, then the flag is tried again:
 // one refusal (a job service being deployed with an older version) never keeps the live steps off every later job for good.
@@ -396,17 +378,15 @@ const UNKNOWN_FLAG = /unknown (?:argument|option|flag)s?:?\s*['"`]?(--[A-Za-z][\
 // The OPTIONAL flag a refusal names as an unknown argument, or null: such a refusal is the command's, never the ticket's.
 export const optionalFlagIn = reason => { const flag = UNKNOWN_FLAG.exec(String(reason ?? ''))?.[1]; return OPTIONAL.has(flag) ? flag : null; };
 
-function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, env = process.env, grace = REMOTE_GRACE, spawner = spawn, secrets }) {
+function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, model, timeoutMs, timeoutMin = 120, stopWaitMs, permissionMode, caller, host, steps = false, signal, onNote, onSession, env = process.env, grace = REMOTE_GRACE, spawner = spawn, vars }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(Object.assign(new Error(`${cmd[0]} aborted`), { aborted: true }));
     const minutes = jobMinutes(timeoutMs, timeoutMin);
-    // The values of the items the repository allows go to the job command in its environment, never in its arguments or the prompt;
-    // the arguments name only the variables. A command that does not know the flag refuses the job, and the step runs here.
-    const secretNames = Object.keys(secrets ?? {});
+    // vars: the job command's own settings from the engine (the limiter's address and token), in its environment only. Never a key.
     const args = [...cmd.slice(1), 'run', '--kind', 'judgment', '--repo', repo, ...(address ? ['--address', address] : []), '--branch', branch, '--timeout', String(minutes),
-      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : []), ...(secretNames.length ? ['--secret-env', secretNames.join(',')] : [])];
+      ...(permissionMode ? ['--permission-mode', permissionMode] : []), ...(model ? ['--model', String(model)] : []), ...(caller ? ['--caller', caller] : []), ...(host ? ['--host', host] : []), ...(steps ? ['--steps'] : [])];
     // Not the job's tag: the job's end must not kill the command before the guard has cancelled the job there.
-    const clean = Object.fromEntries(Object.entries({ ...env, ...secrets }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
+    const clean = Object.fromEntries(Object.entries({ ...env, ...vars }).filter(([k, v]) => k !== 'OF_JOB_TAG' && v !== undefined));
     const dir = mkdtempSync(join(tmpdir(), 'of-remote-')), idFile = join(dir, 'job');
     let child, guard, unwatch, out = '', err = '', id = null, settled = false, timer;
     const tidy = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); try { guard?.kill('SIGKILL'); } catch {} unwatch?.(); rmSync(dir, { recursive: true, force: true }); };
@@ -435,15 +415,17 @@ function callOnce({ cmd, guarded = false, cwd, repo, address, branch, prompt, mo
     signal?.addEventListener('abort', onAbort, { once: true });
     timer = setTimeout(() => stop(Object.assign(new Error(`${cmd[0]} gave no answer ${Math.round((minutes * 60_000 + grace) / 60_000)} minutes after the step began`), { timedOut: true, kind: 'transient', remote: true })), Math.min(minutes * 60_000 + grace, 2 ** 31 - 1));
     child.stdout.on('data', d => { out += d; if (out.length > 2 * KEEP) out = out.slice(-KEEP); });
-    let line = '';
+    let line = '', began = false;
+    const session = () => { if (!began) { began = true; try { onSession?.(); } catch {} } };
     const read = lines => {
       for (const l of lines) {
         const m = JOB_LINE.exec(l);
         if (m && m[1] !== id) { id = m[1]; try { writeFileSync(idFile, id); } catch {} }
+        if (m && m[2] === 'running') session();
         if (m) { try { onNote?.(`${m[2] === 'queued' ? 'Queued' : 'Running'} on the other machine (job ${id})`); } catch {} }
         // A step line holds what the agent there read or ran: masked as a local step's act is.
         const s = steps && !m ? STEP_LINE.exec(l.trim()) : null;
-        if (s) { try { onNote?.(mask(s[1])); } catch {} }
+        if (s) { session(); try { onNote?.(mask(s[1])); } catch {} }
       }
     };
     child.stderr.on('data', d => {

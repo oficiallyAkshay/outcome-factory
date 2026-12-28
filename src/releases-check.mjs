@@ -3,6 +3,7 @@
 //   - a release of the last 24 hours that is not a passed commit, is not on main, or is not ahead of the release before it;
 //   - a passed gate run on main, finished between 24 hours and 45 minutes ago, whose commit is ahead of the newest release that
 //     existed 20 minutes after it ended and differs from that release in an engine file (src, bin, adapters, template, schemas, package.json);
+//   - a release workflow run of the last 24 hours that ended in failure (one each);
 //   - 1 when no gate run was old enough to judge;
 //   - 1 when .github/workflows/release.yml on main does not run scripts/release-scope.mjs.
 // It reads GitHub through the engine's pooled read (adapters/github.mjs read) and keeps the number 30 minutes, so a later call prints it.
@@ -40,15 +41,17 @@ export async function shippedCount({ repo = REPO, read, text, now = Date.now() }
     if (!rel || h < 0 || (at(rel.target_commitish) >= 0 && at(rel.target_commitish) <= h)) continue;
     if ((await read(`${R}compare/${rel.target_commitish}...${g.head_sha}`)).files.some(f => ENGINE.test(f.filename))) bad++;
   }
+  const failed = (await read(`${R}actions/workflows/release.yml/runs?status=failure&per_page=100`)).workflow_runs ?? [];
+  bad += failed.filter(r => Date.parse(r.updated_at) >= day).length;
   const wf = await text(`${R}contents/.github/workflows/release.yml`);
   return bad + (judged ? 0 : 1) + (wf.includes('scripts/release-scope.mjs') ? 0 : 1);
 }
 
-// The kept number, or a fresh read that is kept. db: { kv }. A failed read throws and keeps nothing.
+// The kept number, or a fresh read that is kept. db: { kvJson }. A failed read throws and keeps nothing.
 export async function shipped({ db, now = Date.now(), ...rest }) {
-  const kept = JSON.parse(db.kv(KEY) ?? 'null');
+  const kept = db.kvJson(KEY);
   if (kept && Number.isFinite(kept.at) && now - kept.at >= 0 && now - kept.at < KEEP_MS) return kept.count;
   const count = await shippedCount({ ...rest, now });
-  db.kv(KEY, JSON.stringify({ at: now, count }));
+  db.kvJson(KEY, { at: now, count });
   return count;
 }
