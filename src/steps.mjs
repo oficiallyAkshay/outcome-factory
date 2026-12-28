@@ -31,7 +31,7 @@ import { recordPull } from './pull-record.mjs';
 import { finishedLines, gapLines, gapsOnly, GAPS } from './router.mjs';
 import { ended } from './board-facts.mjs';
 import { handledSince } from './step-fails.mjs';
-import { isFaultFix, testAnswer, watchFix } from './fault-watch.mjs';
+import { isFaultFix, testAnswer, watchFix, LANDING_LOOK_MS } from './fault-watch.mjs';
 import { faultTestFault } from '../adapters/agent/result.mjs';
 import { closeOutcome, capDecision, reviewRounds, lineReviewKey, tickMet, REVIEW_ROUNDS } from './outcomes.mjs';
 import { reportData, saveAgentReport } from './report.mjs';
@@ -45,7 +45,7 @@ import { writeProofs } from './proof-write.mjs';
 import { mergeBody, MERGE_ASK_BACK } from './merge-ask.mjs';
 import { hubFor } from './pr-home.mjs';
 import { arm, armedFor } from './auto-merge.mjs';
-import { event } from './until.mjs';
+import { event, time } from './until.mjs';
 import { engineUploaded } from './ticket-files.mjs';
 import { shapeFaults, withoutEmpty, ownerAnswerFaults, ownerAnswers, judgedRows, applyWatchAnswer, lookKey, WATCH_MORE, WATCH_STOP } from './watch.mjs';
 import { clock } from './time.mjs';
@@ -419,7 +419,10 @@ export function builtins(adapters, rules = {}) {
         endLandWait(db, run);
         if (s.p.branch) await own.deleteBranch?.(s.p.branch);
         // A fault fix is held open from its merge, whatever steps the board's runbook has after this one (a runbook with no deploy step used to close it at once).
-        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) { ctx.said = { pr: n, on: 'merge' }; return false; }
+        if (isFaultFix(db, ticket.id) && !await watchFix(db, { ticket, hub: own, tracker: adapters.tracker, pr: n, outputs: ctx.outputs, foreign: !!ticket.repo && ticket.repo !== engineRepo(adapters, rules.filing?.alarms), policy: rules.policy })) {
+          // The pull request is merged: a wait on it would end at the next tick, so the watch waits on a time and looks again then.
+          ctx.said = { pr: n, on: 'merge' }; ctx.until = time(db.now() + LANDING_LOOK_MS); return false;
+        }
         return `https://github.com/${own.slug}/pull/${n}`;
       }
       ctx.said = { pr: n, on: s.on === 'checks' ? 'checks' : 'merge' };

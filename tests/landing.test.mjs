@@ -338,6 +338,15 @@ test('a fault fix with no test goes back to its session when its step ends, and 
   assert.match(w.calls[1].instructions.join('\n'), /faultTest: required/);
   assert.equal(w.db.step('r1', 'build/landed').state, 'waiting', 'the test the build named stands for the landing step; the merged fault fix is then watched');
 });
+test('a merged fault fix is watched on a time, never on its merged pull request', async () => {
+  const w = world({ turns: [() => {}, () => ({ faultTest: { file: 'src/a.mjs', name: 'adds' } }), merges()] });
+  faultFix(w);
+  await w.job(SHIPPED);
+  const held = w.db.step('r1', 'build/landed').output;
+  assert.equal(held.until.kind, 'time', 'a wait on the merged pull request would be ended by the moot check at once, every tick');
+  assert.ok(held.until.at > w.db.now());
+  assert.equal(held.thing?.type ?? 'time', 'time');
+});
 
 test('a merged fault fix whose test the merge does not hold reaches an agent again', async () => {
   const bad = { faultTest: { file: 'src/b.mjs', name: 'adds' } };

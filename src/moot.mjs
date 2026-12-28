@@ -87,6 +87,9 @@ export async function mootCheck(db, { readers = {}, save = async () => {}, repoG
     if (res.state !== 'gone') continue;
     const key = `moot:${r.id}:${held.id}:${held.at}`;
     if (db.entries(r.ticket, 'instruction').some(e => e.key === key) || db.entries(r.ticket, 'note').some(e => e.key === key)) continue; // found gone twice: acts once
+    // The same step waiting again for the same gone thing was woken once already, and its instruction said so: it stays on its own wait.
+    const said = mootCame(t, res.why), prefix = `moot:${r.id}:${held.id}:`;
+    if (['instruction', 'note'].some(k => db.entries(r.ticket, k).some(e => e.key.startsWith(prefix) && e.body?.text === said))) continue;
     await save(r);
     if (t.type === 'repository') {
       db.tx(() => db.addEntry({ ticket: r.ticket, kind: 'note', key, body: { text: `Ends: ${mootCame(t, res.why).split('. ')[0]}. Nothing can run there, so the run ends and the owner is asked.` } }));
