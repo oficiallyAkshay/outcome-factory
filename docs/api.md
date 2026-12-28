@@ -246,6 +246,12 @@ reason (`guard` in `GET /api/stats`, which also names a run that waits out a fau
 cap, a waiting ticket names what its run waits for, and a running ticket that the other machine could not run says why it runs
 on this machine (`running now on this machine: <reason>`).
 
+A ticket whose reason waits for other tickets also carries `blockedBy`: `[id]`, those of them that are not done, so a page says it
+is blocked, and by which, without reading the words of `explain`. It covers open blockers (its own, its outcomes', and a link read
+as an outcome link), a blocker cycle, a start held because what its last run waited for is still open, and a waiting run that waits
+for a ticket or for another ticket's question. A ticket that is done, cancelled or not on the board is never named, and the field
+is left out when none is left. It changes nothing about when a ticket starts. It is new in API 0.19.0.
+
 A clock time inside a text the engine writes for a person (`explain`, `reason`, a question, an alarm, a note) is in the time zone of the engine's machine (`TZ` when set), in 12-hour style: `12:14 PM`, with the day when it is not today or the text stands for a date: `12:14 PM on 29 Dec`. Time fields are unchanged: they stay ms since the epoch or ISO 8601. A wait that ended because its thing is gone says so in `explain`, such as `pull request merged, waiting for the engine to finish it`.
 
 A ticket whose run waits for a turn to open a pull request also carries `wait`, beside the words of `explain` (`GET /api/tickets/:id/why` gives it too, only while the ticket waits for a turn): `{ turn: true, service: "github", kind: "pr.new", since, until, ms, problem, cause }`. `since` and `until` are times in ms (when the wait began and when the next try is), `ms` is their difference. A wait over 30 minutes has `problem: true` and a `cause`: `queue` (the engine's own pace of new pull requests) or `refusal` (GitHub's limit); under that, `problem` is `false` and `cause` is `null`. A wait for a turn is a wait: it is never a fault, a stop or blocked work. `wait` is left out when the ticket waits for no turn.

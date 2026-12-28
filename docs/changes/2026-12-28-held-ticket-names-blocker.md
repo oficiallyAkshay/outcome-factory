@@ -1,0 +1,1 @@
+**A held ticket names what it waits for** (API 0.19.0). A ticket in the list and in its own read now carries `blockedBy`, the ids of the tickets its reason waits for that are not done. This covers a start held because what its last run waited for is still open, which had no blocker link to show. When a ticket starts is unchanged.
