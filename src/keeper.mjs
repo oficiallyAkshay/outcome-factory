@@ -12,9 +12,9 @@ import { openLink } from './cdp-link.mjs';
 import { Registry, ENGINE } from './tab-owners.mjs';
 import { sleep } from './time.mjs';
 import { startRelay, DESKTOP } from './tab-relay.mjs';
+import { alive } from './proc-start.mjs';
 
 const psOf = pid => { try { return String(execFileSync('ps', ['-p', String(pid), '-o', 'command='], { encoding: 'utf8' })); } catch { return ''; } };
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
 
 // opts: { ws, http, record, chromePid, dir, token }. Resolves { control, relay, stop, registry } once both servers listen.
 export async function startKeeper({ ws, http, record = null, chromePid = null, dir = null, downloads = null, token = randomBytes(16).toString('hex'), exit = () => {}, WebSocketImpl, fetchImpl = fetch } = {}) {

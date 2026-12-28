@@ -11,7 +11,7 @@
  "attachments":{"type":"array","items":{"type":"object","required":["hash","name","type"],"properties":{"hash":{"type":"string","minLength":1},"name":{"type":"string"},"type":{"type":"string"},"title":{"type":"string"}}}},
  "asked":{"type":"string"},
  "need":{"type":"object","required":["kind"],"additionalProperties":false,"properties":{"kind":{"enum":["step","blocker","parked","repository","stream","budget","billing","ticket"]},"step":{"type":"string"},"blocker":{"type":"string"},"tickets":{"type":"array","items":{"type":"string"}},"repo":{"type":["string","null"]}}},
- "cause":{"type":"object","additionalProperties":false,"required":["kind","key"],"properties":{"kind":{"enum":["break","hand step","browser","blocker","billing"]},"key":{"type":"string","minLength":1}}},
+ "cause":{"type":"object","additionalProperties":false,"required":["kind","key"],"properties":{"kind":{"enum":["break","hand step","browser","blocker","billing","sign-in"]},"key":{"type":"string","minLength":1}}},
  "body":{"type":"string","maxLength":4000},
  "page":{"type":"object","additionalProperties":false,"required":["title","id","entry","files"],"properties":{"title":{"type":"string","maxLength":120},"id":{"type":"string"},"entry":{"type":"string"},"files":{"type":"object","additionalProperties":{"type":"string"}},"count":{"type":"integer"},"bytes":{"type":"integer"}}},
  "npm":{"type":"object","additionalProperties":false,"required":["package","repo","workflow"],"properties":{"package":{"type":"string"},"repo":{"type":"string"},"workflow":{"type":"string"},"environment":{"type":"string"}}},
