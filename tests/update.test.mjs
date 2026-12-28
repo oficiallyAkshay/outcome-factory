@@ -390,3 +390,16 @@ test('the real probe-config loads a valid settings file and names only the path 
   assert.equal(junk.status, 1);
   assert.doesNotMatch(junk.stderr, /made-up-value/);
 });
+
+// 2026-12-27: the link had moved, the engine never restarted, and the next timed update checked the same version again.
+test('a failed second check never removes the version the current link points at', async () => {
+  const { mkdtempSync, existsSync, readlinkSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const home = mkdtempSync(join(tmpdir(), 'of-home-')), fetchImpl = await tarball();
+  assert.equal((await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl })).state, 'installed');
+  const r = await update({ current: '0.1.0', repo: 'o/r', managed: home, fetchImpl, check: async () => 'no answer in time' });
+  assert.equal(r.state, 'failed');
+  assert.equal(readlinkSync(join(home, 'current')), '0.2.0');
+  assert.ok(existsSync(join(home, 'current', 'package.json')));
+});
