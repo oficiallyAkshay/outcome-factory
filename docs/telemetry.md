@@ -7,6 +7,7 @@ Installs and unique users are not fields: each install sends under its own rando
 | Number | Kind | What it is |
 | --- | --- | --- |
 | `schema` | count | The version of this summary's shape. |
+| `diag_schema` | count | The version of the fault report's shape (`engine_fault`). |
 | `engine_up` | yes or no | Whether the engine answered when the summary was made. |
 | `paused` | yes or no | Whether the engine was paused. |
 | `questions_open` | count | How many questions wait for an answer. |
@@ -85,4 +86,26 @@ Installs and unique users are not fields: each install sends under its own rando
 | `totals.errors.fatal` | count | Errors, by kind. |
 | `totals.alarms` | count | How many alarms are raised now. |
 
-Every row above is the `daily_usage` entry of `src/telemetry-allowlist.json`. `tests/telemetry-page.test.mjs` fails when this page and that entry differ.
+## The fault event
+
+When the engine meets a fault, it sends `engine_fault`, only when usage sharing is on, and at most once an hour for each cause class and code place. It holds a cause class and a code place in the form `file:kind`, such as `src/git.mjs:stuck`. It never holds a message, a path, a stack, a ticket title or a name.
+
+| Field | Kind | What it is |
+| --- | --- | --- |
+| `kind` | short word | The kind of fault. |
+| `file` | code file | The file of our own code where the fault was met. |
+| `line` | count | The line in that file. |
+| `function` | function name | The function of our own code where the fault was met. |
+| `place` | code place | The code place and the kind of fault, as file:kind. |
+| `connector` | short word | The kind of connector that failed to connect. |
+| `step_kind` | short word | For a stuck run or a loop: the kind of its open step, a job (code) or an agent. |
+| `step` | function name | For a stuck run on a job step: the engine function the step runs, such as github.push. |
+| `step_why` | short word | For a loop: why its step was started again, from a fixed list. |
+| `idle_minutes` | count | For a stuck run: the minutes since its last progress. |
+| `error_name` | short word | For a thrown error: its class, from a fixed list. |
+| `error_code` | short word | For a thrown error: its Node error code, from a fixed list. |
+| `cause` | short word | Why the step broke: a cause code of the engine's fixed list, or a send-back word for a loop of send-backs. |
+| `origin` | short word | Where a thrown error came from: ours (a file of our code is named), outside (no frame of ours), none (nothing was thrown) or unplaced (thrown, but the program could not record where). |
+| `mac_version` | version | The version of the Mac app that runs the engine. |
+
+Every row of the first table is the `daily_usage` entry of `src/telemetry-allowlist.json`, and every row of the fault table is its `engine_fault` entry. `tests/telemetry-page.test.mjs` fails when this page and those entries differ.

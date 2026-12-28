@@ -2,7 +2,7 @@
 // the next start), an uncaught error, a loop, a stuck run, an idle engine, a slowdown and a failed connect. A report holds the
 // kind, the versions, the cause code, listed error words and code places only (a file relative to our source root, a line, a
 // function of our own code), never a message, a stack, a path, a title or a name. A detector's own place is never sent. Each kind reads its limit from fault-thresholds.json. One report per kind and code place
-// per launch; nothing is sent with usage sharing off (the sender reads the consent file).
+// per class per hour; nothing is sent with usage sharing off (the sender reads the consent file).
 import { readFileSync, writeFileSync, unlinkSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -25,6 +25,7 @@ const STEP_KINDS = ['code', 'agent', 'wait', 'workflow'];
 const LOOP_WHY = ['send-back', 'retry', 'redo'];
 const FIELDS = ALLOWLIST.events.engine_fault.fields;
 const CAUSES = FIELDS.cause.values, ORIGINS = FIELDS.origin.values;
+const HOUR = 3_600_000;
 const listed = (v, list) => (list.includes(v) ? v : undefined);
 
 /** The engine_fault fields of one fault: kind, code place, connector, the stuck step and the Mac app's version. Nothing else. */
@@ -33,7 +34,7 @@ export function faultProps(kind, place = {}, { connector, appVersion, step, erro
   const out = { kind };
   // A file is sent only for an error thrown in our own code: origin ours, and a file is then required.
   const org = listed(origin, ORIGINS) ?? (place.file ? 'ours' : 'none');
-  if (org === 'ours' && place.file) Object.assign(out, { file: place.file, line: place.line }, place.function ? { function: place.function } : {});
+  if (org === 'ours' && place.file) Object.assign(out, { file: place.file, line: place.line, place: `${place.file}:${kind}` }, place.function ? { function: place.function } : {});
   out.origin = org === 'ours' && !place.file ? 'unplaced' : org;
   if (listed(cause, CAUSES)) out.cause = cause;
   if (kind === 'connect') out.connector = connectorOf(connector);
@@ -46,12 +47,12 @@ export function faultProps(kind, place = {}, { connector, appVersion, step, erro
 }
 
 export function createFaults({ send = sendEvent, sendOpts = {}, home = engineHome(), thresholds = THRESHOLDS, now = Date.now, appVersion = process.env.OF_APP_VERSION, log = () => {} } = {}) {
-  const seen = new Set();
+  const seen = new Map(); // class key -> when it was last sent: a class is sent at most once an hour
   const report = (kind, place = {}, { connector, step, error, cause, origin } = {}) => {
     const props = faultProps(kind, place, { connector, appVersion, step, error, cause, origin });
     const key = [kind, props.file, props.line, props.function, props.cause, props.origin, props.connector, props.step_kind, props.step_why, props.step, props.error_name, props.error_code].join('|');
-    if (seen.has(key)) return Promise.resolve({ sent: 0, repeat: true });
-    seen.add(key);
+    if (now() - (seen.get(key) ?? -Infinity) < HOUR) return Promise.resolve({ sent: 0, repeat: true });
+    seen.set(key, now());
     return Promise.resolve().then(() => send('engine_fault', props, sendOpts)).catch(e => { log(`fault report not sent: ${e.message}`); return { sent: 0 }; });
   };
   // The place of a thrown error, its listed words and its origin: nothing of the error's message or stack leaves.
