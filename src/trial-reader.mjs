@@ -18,12 +18,12 @@ import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, rmSync, sta
 import { dirname, join, resolve } from 'node:path';
 import { setPriority } from 'node:os';
 import { sleep } from './time.mjs';
+import { alive } from './proc-start.mjs';
 
 export const REPLAY = 5000;
 export const MAX_RSS = 1024 ** 3; // 1 GB
 const ROUTES = ['/api/tickets', '/api/questions', '/api/runs', '/api/lanes', '/api/stats', '/api/throughput'];
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 
 // The one trial at a time: a lock file beside the database holds the process of the trial that runs. A lock of a dead process is taken over.
 export function lockTrial(dbFile) {

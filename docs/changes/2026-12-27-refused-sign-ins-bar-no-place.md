@@ -1,0 +1,1 @@
+**A ticket once refused for the granted sign-ins may run off the engine machine again.** The refusal was also kept as a lack of the whole ticket, so every place with the same sheet stayed closed to it and its runs stood in line for the engine machine beside free slots elsewhere. At start the engine now ends that lack: the try stays in the record as a failed try and bars no place.

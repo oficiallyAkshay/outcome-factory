@@ -11,6 +11,7 @@ import { promisify } from 'node:util';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { sleep } from './time.mjs';
+import { alive } from './proc-start.mjs';
 
 const PAGE = 1000; // the most tickets one read of the list gives
 
@@ -46,7 +47,6 @@ export function cleanTrialCopies(dbFile) {
     if (pid && !alive(Number(pid))) rmSync(join(dirname(file), f), { recursive: true, force: true });
   }
 }
-const alive = pid => { try { process.kill(pid, 0); return true; } catch (e) { return e.code !== 'ESRCH'; } };
 
 // A trial ticket. With a connected tracker the database takes only its tickets, so the trial's own carry its name on the copy.
 const T = (db, id, o = {}) => ({ id, source: db.tracker() ?? 'trial', title: id, job: 'build', ...o });
