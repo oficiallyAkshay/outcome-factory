@@ -64,3 +64,13 @@ test('a bad reading restarts the front process with one alarm and the next readi
   assert.deepEqual(kept.map(k => k.ok), [false, true]);
   assert.ok(kept.every(k => k.c === 'reader' && k.each));
 });
+
+test('a first start that fails ends the engine at once, and a later one is tried again', async () => {
+  let ended = 0, n = 0;
+  const w = watchFront({ start: async () => null, alarm: () => {}, wait: async () => assert.fail('no wait'), firstFails: () => { ended++; } });
+  assert.equal(await w.launch(), null);
+  assert.equal(ended, 1);
+  const w2 = watchFront({ start: async () => (++n < 3 ? null : fakeFront()), alarm: () => {}, wait: async () => {}, firstFails: () => assert.fail('only the first start') });
+  w2.watch(fakeFront());
+  assert.ok(n === 0);
+});

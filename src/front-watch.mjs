@@ -1,19 +1,21 @@
 // Keeps the front process up. When it dies, the engine starts it again within 2 seconds. When it dies 3 times in a minute, the engine
 // raises one alarm that says why and goes on trying with a growing wait (1 s, 2 s, 4 s, up to 1 minute). The engine never answers on
-// the port itself: a window that is open keeps its page while the front process is away.
+// the port itself (a first start that fails ends the engine, so a port in use is no silent loop): a window that is open keeps its page while the front process is away.
 import { sleep } from './time.mjs';
 
 const LIMIT = 3, WINDOW_MS = 60_000, AGAIN_MS = 500, MAX_WAIT_MS = 60_000;
 
-export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped = () => false }) {
+export function watchFront({ start, alarm, now = Date.now, wait = sleep, stopped = () => false, firstFails = null }) {
   const deaths = [];
-  let alarmed = false, tries = 0;
+  let alarmed = false, tries = 0, first = true;
   const state = { front: null };
   // Starts the front process, again and again with a growing wait until one runs or the engine ends.
   const launch = async () => {
     for (;;) {
       if (stopped()) return null;
+      const was = first; first = false;
       try { const f = await start(); if (f) { watch(f); return f; } } catch { /* the next try */ }
+      if (was && firstFails) { firstFails(); return null; } // the very first start fails: the engine ends, as with a port that cannot be bound
       state.front = null;
       await wait(Math.min(MAX_WAIT_MS, 1000 * 2 ** tries++));
     }

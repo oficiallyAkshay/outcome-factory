@@ -563,7 +563,7 @@ const commands = {
         if (f) { pages.front = f; try { bound(f.port); } catch (e) { fatal(e); } }
         return f;
       },
-      alarm: a => b.db.alarm(a), stopped: () => ending });
+      alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
     const bound = p => {
       claim({ port: p, version: VERSION, token });
       b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
