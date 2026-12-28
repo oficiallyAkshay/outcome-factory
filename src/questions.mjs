@@ -15,7 +15,6 @@ import { pageUrl, pageName } from './pages.mjs';
 import { holdsOf } from './holds.mjs';
 import { streamOf } from './lanes.mjs';
 import { oldConflict, REBASE_TEXT, MERGE_TEXT } from './error-kind.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // The owner's classes: only a question of one of these reaches him ('other' is settled by the engine, settleChoice below).
 // 'owner' is a call that is his by its kind: a pick of findings, a plan or report approval, keep or stop a late watch, a hand step.
@@ -538,7 +537,8 @@ function endedFor(db, t, q, need, view) {
       return s ? `the outcome is in the ${s} work stream now` : t.repo ? `the ticket now has the repo:${t.repo} label` : null;
     }
     case 'budget': {
-      const s = kvJson(db, 'budget:actions', null);
+      let s = null;
+      try { s = db.kvJson('budget:actions'); } catch { /* an unreadable state holds nothing */ }
       return (s?.waiting ?? []).length ? null : 'the Actions budget holds no pull request now';
     }
     default: return null;

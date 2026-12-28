@@ -16,7 +16,6 @@ import { engineLine } from './filing-check.mjs';
 import { ended, isOpenOutcome } from './board-facts.mjs';
 import { fault, healed, RECUR } from './engine-alarm.mjs';
 import { cleanCause, OLD_MERGE_ALARM } from './alarm-classes.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const STAND = 3600_000, GRACE = 600_000, RECUR_SPAN = RECUR.hours * HOUR, HOLD = 30 * 60_000, HOLD_MAX = 12 * 3600_000;
 const BOOT = Date.now(); // the start of this engine process
@@ -30,7 +29,7 @@ export function priorFixes(db, cause, entry) {
   return [...ids];
 }
 
-const read = (db, name) => kvJson(db, name, null);
+const read = (db, name) => { try { return db.kvJson(name); } catch { return null; } };
 const stateOf = t => !t ? 'done' : t.intent === 'cancelled' ? 'canceled' : t.intent === 'closed' || t.stage === 'done' ? 'done' : 'open';
 const standing = (r, now) => r.count > 0 && r.text && now - r.last <= RECUR_SPAN; // a row last raised over a day ago waits until it is raised again
 const recovered = r => { try { return JSON.parse(r.recovered_at ?? '[]'); } catch { return []; } };

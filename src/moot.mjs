@@ -9,7 +9,6 @@ import { time } from './until.mjs';
 import { startOf } from './proc-start.mjs';
 import { OPEN_RUN, ticketOver } from './stage.mjs';
 import { HOUR } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export { HOUR };
 // The things read at most once an hour: each needs a call to another service.
@@ -66,7 +65,7 @@ export async function readThing(db, t, readers = {}) {
 export const mootCame = (t, why) => `What you waited for is gone: ${describe(t)} (${why}). It can no longer end your wait, and no timer or person ended it. Your work is saved. Read the state of it now: when its result is in the repository, use it, then finish the work and end done. When the work cannot go on without it, end with the real fault. Never wait on it again.`;
 
 // The record of a thing's reads, kept for the run: { sig, ok (last read that succeeded), tried (last try), gone (since), why }.
-export function readOf(db, run) { return kvJson(db, readKey(run), null); }
+export function readOf(db, run) { try { return db.kvJson(readKey(run)); } catch { return null; } }
 
 // One pass over the waiting runs. `save(run)` keeps the work of a run; `repoGone(run, thing, why)` ends a run whose repository is gone
 // and asks. Returns { read, unread, ended }. The pass is recorded each time (at most once a minute), also when nothing waits.

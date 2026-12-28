@@ -77,7 +77,6 @@ import { fault, faultSoon, healed } from './engine-alarm.mjs';
 import { guarded, SKIPPED } from './refused-call.mjs';
 import { actOnAlarms } from './alarm-fix.mjs';
 import { sleep } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // A ticket nothing will ever run (no outcome, or no work stream that takes it) is said, not left to sit: one
 // alarm names them. A new one is given HOMELESS_GRACE first, for its filer to set the parent or add children. Streams that are
@@ -90,7 +89,7 @@ export function tellHomeless(db, lanes = []) {
   const found = !L.lanes.some(l => !l.catchAll) ? [] : all.filter(t => !settled(t) && (t.intent ?? 'open') === 'open'
     && (B.unplaced(t) || !B.route(t)) && !off.has(B.place.get(outcomeKey(t))?.lane));
   let seen = {};
-  seen = kvJson(db, 'homeless', {});
+  try { seen = (db.kvJson('homeless') ?? {}); } catch {}
   const next = Object.fromEntries(found.map(t => [t.id, seen[t.id] ?? db.now()]));
   if (JSON.stringify(next) !== JSON.stringify(seen)) db.kv('homeless', JSON.stringify(next));
   const late = Object.keys(next).filter(id => db.now() - next[id] >= HOMELESS_GRACE).sort();

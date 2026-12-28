@@ -2,7 +2,6 @@
 // unanswered for hours, so the ticket never waits for it: the agent gets one more start with the names that exist, and if it asks again
 // the ticket holds as any landing holds (the checks wake it), and one alarm per ability names every ticket that waits for it.
 import { PLACES, lacking, hasOpenPull } from './needs.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // The condition a held ticket waits on: src/landing.mjs MERGE_WAIT (a test pins them equal; an adapter may import only leaves).
 export const HOLD_ON = 'merge';
@@ -10,7 +9,7 @@ export const ASKED = 'noability-asked:', WAITERS = 'no-ability:';
 // The names of `names` that no place has.
 export const unknownOf = (remote, names) => names.filter(n => Object.keys(PLACES).every(p => lacking(remote, p, [n]).length));
 const offered = remote => [...new Set(Object.values(remote?.has ?? {}).flat())].filter(n => !n.startsWith('repo:'));
-const list = (db, key) => kvJson(db, key, []);
+const list = (db, key) => { try { return (db.kvJson(key) ?? []); } catch { return []; } };
 
 // The one alarm of a need that no machine has: it names every ticket that waits for it, and the list is kept in WAITERS. `keep` is a ticket
 // that stays on the list though it is not over. An empty list clears the alarm (src/no-host.mjs).

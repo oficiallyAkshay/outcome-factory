@@ -8,14 +8,13 @@ import { raise } from './questions.mjs';
 import { BUDGET_WORDS } from './error-kind.mjs';
 import { event } from './until.mjs';
 import { CLOSED_STAGE } from './stage.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const BUDGET_KEY = 'budget:actions';
 export const BUDGET_OVER = 'budget.over';
 export const BUDGET_LOOK_MS = 15 * 60_000, BUDGET_SETTLE_MS = 60_000;
 const ANSWER = 'Budget fixed';
 
-const read = db => ({ waiting: [], probe: null, last: null, round: null, asked: null, ...kvJson(db, BUDGET_KEY, null) });
+const read = db => { try { return { waiting: [], probe: null, last: null, round: null, asked: null, ...db.kvJson(BUDGET_KEY) }; } catch { return { waiting: [], probe: null, last: null, round: null }; } };
 const write = (db, s) => db.kv(BUDGET_KEY, JSON.stringify(s));
 const text = n => `${BUDGET_WORDS} ${n} pull request${n === 1 ? '' : 's'} wait${n === 1 ? 's' : ''} for their checks.`;
 

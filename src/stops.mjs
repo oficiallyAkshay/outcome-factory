@@ -5,7 +5,6 @@ import { ENDED_RUN, CLOSED_STAGE } from './stage.mjs';
 import { CLEARED, OPEN_RUN } from './restart-gate.mjs';
 import { HOUR } from './time.mjs';
 import { OWN_CLOCK, SIDE_JOBS } from './job-kinds.mjs';
-import { kvJson } from './kv-json.mjs';
 
 
 const judged = r => !OWN_CLOCK.has(r.job); // a job on its own clock is never judged or counted
@@ -64,7 +63,7 @@ export function loops(db, since) {
 export function overdue(db, now, placed) {
   let n = 0;
   for (const k of db.kvKeys(CLEARED)) {
-    const id = k.slice(CLEARED.length), c = kvJson(db, k, {});
+    const id = k.slice(CLEARED.length), c = db.kvJson(k);
     if (!(c.at < now - HOUR) || !placed.has(id)) continue;
     if (db.runsOf(id).some(r => r.started > c.at)) continue;
     n++;

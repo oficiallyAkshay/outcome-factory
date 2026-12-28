@@ -28,6 +28,10 @@ export function nearWords(x, y) {
 // Files that carry one shared part after their own text (the owner-question rules have one home), and the sections of a file that
 // only some modes read: { "<file>.md": { "<section heading>": [modes that get it] } }; a section not listed goes to every mode.
 export const PARTS = { 'build.md': ['owner-question.md'], 'review.md': ['review-filing.md', 'owner-question.md'] };
+// The browser part of the files an agent may use it in: the paragraph for a run that has the need (its tabs are signed in), else one sentence
+// that names the known apps (settings: adapters.agent.browser.apps), and with no app in the settings nothing at all.
+export const BROWSER_FILES = ['build.md', 'audit.md', 'review.md'];
+export const BROWSER_PART = 'signed-in-browser.md', BROWSER_ASK = 'signed-in-browser-ask.md';
 export const MODES = {
   'review.md': {
     'Hand-off at close': ['whole'], 'Pull request kind': ['whole', 'line'], 'Feature note': ['whole', 'line'], 'Line review': ['line'],
@@ -54,8 +58,8 @@ function forMode(text, name, mode) {
 // The proof-writing rules have one home (PROOF_ASK in src/proof-typed.mjs, which the planner reads too; the caller passes it as
 // `proof`). A whole review and a filing run are given it in place of {{proof-ask}}; a line review or a watch look, which judge lines that have their proofs, are given a pointer.
 const PROOF_POINT = 'The rules of docs/filing.md ("Proof or reason: three questions", "A proof a person can read") hold: a line with neither a proof nor a reason is refused.';
-const fillOf = (mode, proof) => ({ 'proof-ask': ['line', 'watch'].includes(mode) ? PROOF_POINT : proof });
-const filled = (text, mode, proof) => text.replace(/\{\{([\w-]+)\}\}/g, (m, k) => fillOf(mode, proof)[k] ?? m);
+const fillOf = (mode, proof, apps) => ({ 'proof-ask': ['line', 'watch'].includes(mode) ? PROOF_POINT : proof, apps: apps.join(', ') });
+const filled = (text, mode, proof, apps = []) => text.replace(/\{\{([\w-]+)\}\}/g, (m, k) => fillOf(mode, proof, apps)[k] ?? m);
 
 const body = text => String(text).split('\n').map(l => l.trimEnd()).filter(l => l.trim());
 const isHeading = l => /^#{1,6}\s/.test(l);
@@ -70,11 +74,12 @@ export function shippedLines(shipped = SHIPPED) {
 // the file sits in a folder named index and the engine ships one of that name; any other file is read as it is.
 // Returns { text, composed, base, ownLines, edited, unreadable }: text null when neither file exists; base the shipped lines; ownLines the
 // board's own lines in order; edited [{ line, current, older }]; unreadable the read error of a board file that exists and cannot be read.
-export function composeIndex({ file, shipped = SHIPPED, list = shippedLines(shipped), mode = null, proof = null }) {
+export function composeIndex({ file, shipped = SHIPPED, list = shippedLines(shipped), mode = null, proof = null, browser = null }) {
   const name = basename(file), own = read(file), ship = basename(dirname(file)) === 'index' ? read(join(shipped, name)) : { missing: true };
   if (ship.text == null) return { text: own.text ?? null, composed: false, base: [], ownLines: [], edited: [], unreadable: own.error ?? null };
-  const parts = (PARTS[name] ?? []).map(n => read(join(shipped, n)).text ?? '').filter(Boolean);
-  const whole = [ship.text.trimEnd(), ...parts.map(x => x.trimEnd())].join('\n\n') + '\n', used = filled(forMode(whole, name, mode), mode, proof);
+  const apps = (browser?.apps ?? []).map(String).filter(Boolean), pick = !BROWSER_FILES.includes(name) || !browser ? [] : browser.need ? [BROWSER_PART] : apps.length ? [BROWSER_ASK] : [];
+  const parts = [...(PARTS[name] ?? []), ...pick].map(n => read(join(shipped, n)).text ?? '').filter(Boolean);
+  const whole = [ship.text.trimEnd(), ...parts.map(x => x.trimEnd())].join('\n\n') + '\n', used = filled(forMode(whole, name, mode), mode, proof, apps);
   const base = body(used), ever = new Set([...(list[name] ?? []), ...body(whole)]);
   // The local lines, each group under the heading it sat under in the board's file (a shipped heading is only a place).
   const groups = new Map();

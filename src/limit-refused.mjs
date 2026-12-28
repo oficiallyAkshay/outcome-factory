@@ -6,7 +6,6 @@
 import { LOG, GRACE, EVERY } from './write-audit.mjs';
 export const NO_NUMBER = 999;
 import { HOUR } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 const KIND = 'pr.new', SERVICE = 'github';
 
 export function githubRefused(db, { hours = 6, least = 180, now = db.now() } = {}) {
@@ -19,7 +18,7 @@ export function githubRefused(db, { hours = 6, least = 180, now = db.now() } = {
     const first = asks[0]?.asked ?? Infinity;
     if (db.limitLogs({ service: SERVICE, kind: KIND, event: 'turn', since }).some(x => x.at < first)) return none(opened);
     // The hourly comparison: its passes join end to end from the start of the window to the last hour, and none named a write with no turn.
-    const log = kvJson(db, LOG, []), inside = log.filter(p => p.upto > since);
+    const log = (db.kvJson(LOG) ?? []), inside = log.filter(p => p.upto > since);
     if (inside.some(p => p.bypass > 0)) return none(opened);
     let reached = since;
     for (const p of [...log].sort((a, b) => a.at - b.at)) if (p.since <= reached && p.upto > reached) reached = p.upto;

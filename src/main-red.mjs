@@ -27,7 +27,6 @@ import { ended } from './board-facts.mjs';
 import { ticketOf, isCulpritRun, PASSED } from '../adapters/github.mjs';
 import { ticketOfPull } from './pull-record.mjs';
 import { writeStatus, STOP_WHY } from './status-write.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const REPAIR_ROLE = 'main-repair';
 export const FLAKY = Object.freeze({ count: 3, days: 7 });
@@ -52,13 +51,13 @@ export async function watchRequired(db, hubs) {
   db.kv(OFF, JSON.stringify(off.sort()));
   return off;
 }
-export const offRepos = db => kvJson(db, OFF, []);
+export const offRepos = db => { try { return (db.kvJson(OFF) ?? []); } catch { return []; } };
 export const offLine = off => (off.length ? `repair of a red main off (no required check on GitHub and no requiredCheck setting): ${off.join(', ')}` : null);
 
 const keyOf = slug => `mainred:${String(slug).toLowerCase()}`;
 const load = (db, slug) => {
   let s = null;
-  s = kvJson(db, keyOf(slug), null);
+  try { s = db.kvJson(keyOf(slug)); } catch {}
   return { red: false, ticket: null, rerun: null, flaky: [], ...s };
 };
 const save = (db, slug, s) => db.kv(keyOf(slug), JSON.stringify(s));

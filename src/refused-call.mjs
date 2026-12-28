@@ -3,7 +3,6 @@
 import { createHash } from 'node:crypto';
 import { isStopFault } from './error-kind.mjs';
 import { allowed, within } from '../adapters/outbound.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // A refused call is made once. A call answered "permission refused" or "not found" for a thing the settings name cannot succeed on
 // a retry, so a timed pass goes through `guarded` with its name, its target (the repository or the tracker item) and its inputs: a
@@ -61,7 +60,7 @@ export async function guarded(db, { name, target, settings = null, signIn = 'log
     // A refusal is held and the inputs differ: the call is allowed again, and the log says what allowed it.
     if (held != null && !quiet) {
       release();
-      const was = kvJson(db, `${PARTS}${id}`, null);
+      const was = db.kvJson(`${PARTS}${id}`);
       allowed({ db, call: name, target }, !was ? 'inputs changed' : was.start !== parts.start ? 'engine start' : was.settings !== parts.settings ? 'settings changed' : 'sign-in changed');
     }
   } catch {}

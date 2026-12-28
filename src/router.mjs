@@ -492,9 +492,9 @@ export function schedule(db, L, { paused = false, busy = false, held } = {}) {
 }
 // The same plan with the tickets it placed and the restart rule refused (src/restart-gate.mjs): { picks, refused }, refused by ticket id.
 export function scheduled(db, L, { paused = false, busy = false, held } = {}) {
-  if (paused || busy) return { picks: [], refused: new Map() };
-  const { picks, refused } = planState(db, inMode(L, 'live'), { held });
-  return { picks, refused };
+  if (paused || busy) return { picks: [], refused: new Map(), passed: [] };
+  const { picks, refused, passed } = planState(db, inMode(L, 'live'), { held });
+  return { picks, refused, passed: [...passed.keys()] }; // passed: ready tickets with no free place of their kind, which wait for a slot
 }
 
 // The builds that should run now if nothing ran: every working build competes again with every ready ticket. A build that is not

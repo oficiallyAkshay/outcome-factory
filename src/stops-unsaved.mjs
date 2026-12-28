@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { HOUR, DAY } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 const KEY = 'stops:selftest', RETRY = HOUR;
 
 // The stopped entries of the last `hours` with no whole save of the same run written at or after the stop.
@@ -28,7 +27,7 @@ export const unsavedStops = (db, hours = 24) => unsavedCuts(db, hours).length;
 
 // The last self-test: { at, whole, files, error? }, or null.
 export function selfTestRecord(db) {
-  return kvJson(db, KEY, null);
+  try { return db.kvJson(KEY); } catch { return null; }
 }
 // Did the last test stop also start again from its saved work whole (the number of `stops --cold` adds 1 when not)?
 export const selfTestResumed = (db, ms = DAY) => { const r = selfTestRecord(db); return r?.resumed === true && r.at >= db.now() - ms; };

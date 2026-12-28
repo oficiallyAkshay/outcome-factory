@@ -11,7 +11,6 @@
 import { mask, readCounts } from './secrets.mjs';
 import { cells } from './place.mjs';
 import { CELL, LIMIT } from './burst.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // The settings a step may name, each one path (a longer path under it is read too). Nothing else is a setting it can read.
 export const SETTINGS = ['remoteSlots.slots', 'remoteSlots.timeoutMin', 'remoteSlots.downSec', 'remoteSlots.guard', 'remoteSlots.steps', 'burst.cells', 'burst.maxCells', 'model', 'models', 'promptBudget', 'limits'];
@@ -51,7 +50,7 @@ export function readFacts(names, { db, settings = {} } = {}) {
       out.push(`alarms: ${JSON.stringify(db.alarms().map(a => ({ key: a.key, ticket: a.ticket ?? null, text: String(a.text).slice(0, 500) })))}`);
     } else if (kind === 'cells' && !arg) {
       const c = cells(db), ids = l => l.map(r => r.id);
-      const burst = db.kvKeys(CELL).map(k => { const c = kvJson(db, k, null); return c && { id: c.id, state: c.state, run: c.run ?? null }; }).filter(Boolean);
+      const burst = db.kvKeys(CELL).map(k => { try { const { id, state, run } = db.kvJson(k); return { id, state, run: run ?? null }; } catch { return null; } }).filter(Boolean);
       out.push(`cells: ${JSON.stringify({ local: ids(c["local"]), remote: ids(c.remote), burst: ids(c.burst), railway: burst })}`);
     } else if ((kind === 'ticket' || kind === 'outcome') && NAME.test(arg)) {
       const t = db.ticket(arg);

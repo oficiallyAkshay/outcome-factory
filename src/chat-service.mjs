@@ -4,7 +4,6 @@
 // A reply streams as an AI SDK UI message stream (protocol v1). It changes nothing: a reply may propose an action of the contract,
 // the engine runs none, and the owner presses it through that action's own route. A reply that is stopped keeps the part that came;
 // one that sends nothing for IDLE_MS, or that a dropped connection or a restart cuts, ends as failed, keeps its part and can be sent again.
-import { kvJson } from './kv-json.mjs';
 import { kindOf } from './chat-kinds.mjs';
 import { writingContract } from './chat-contract.mjs';
 import { pickFiles, readFiles } from './chat-files.mjs';
@@ -30,7 +29,7 @@ const MSG = (kind, id) => `chatmsg:${kind}:${id}:`;
 // --- storage: raw rows { key, at, round, body } for one object, oldest first
 const rawOf = (db, kind, id) => kind === 'question'
   ? db.entries(id, 'chat').map(e => ({ key: e.key, at: e.at, round: e.round ?? null, body: e.body }))
-  : db.kvKeys(MSG(kind, id)).map(k => { const v = kvJson(db, k, {}); return { key: v.key, at: v.at, round: null, body: v.body }; });
+  : db.kvKeys(MSG(kind, id)).map(k => { const v = db.kvJson(k); return { key: v.key, at: v.at, round: null, body: v.body }; });
 function addRaw(db, kind, id, key, body) {
   if (kind === 'question') return db.addEntry({ ticket: id, kind: 'chat', round: db.openQuestion(id)?.round ?? db.entries(id, 'question').at(-1)?.round ?? null, key, body });
   const n = String(db.kvKeys(MSG(kind, id)).length + 1).padStart(6, '0');

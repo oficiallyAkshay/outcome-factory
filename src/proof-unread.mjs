@@ -11,7 +11,6 @@ import { recheckOn, lockOn } from './proof-look.mjs';
 import { reasonsOf, reasonKey } from './proof-write.mjs';
 import { DAY } from './time.mjs';
 import { sourceText } from './proof-typed.mjs';
-import { kvJson } from './kv-json.mjs';
 
 // A read right after a merge may find the data not landed yet, so two unread reads were too few to call the source broken.
 // The fix waits for six reads in a row, or for one day of them on a proof read once a day or slower (UNREAD_FIX_AGE).
@@ -109,7 +108,7 @@ export function stayReason(db, outcome, l, p = l.proof) {
   return reason && p?.source && names(reason, p) ? reason : null;
 }
 // The lines one board-wide fix covers: [{ outcome, line, text }], kept with the ticket.
-export const coversOf = (db, id) => kvJson(db, COVERS(id), []);
+export const coversOf = (db, id) => (db.kvJson(COVERS(id)) ?? []);
 const coverLine = (o, l) => `- ${o} line ${l.line}: ${String(l.text ?? '').split('\n')[0].slice(0, 120)}`;
 
 // A pending run files on the same count or day as any other (runDue). A measurement that says its share ("only N of M yet") rose over

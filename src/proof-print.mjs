@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { READERS } from './proof-code-read.mjs';
 import { backoff } from './until.mjs';
 import { DAY } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const PRINT = 'proofprint:';
 export const RETRY_BASE = 5 * 60_000, RETRY_MAX = 6 * 3_600_000;
@@ -39,7 +38,7 @@ export async function fingerprint(source, ctx) {
 }
 
 const key = (outcome, l) => `${PRINT}${outcome}:${l.key ?? `#${l.line}`}`;
-export const lastRead = (db, outcome, l) => kvJson(db, key(outcome, l), null);
+export const lastRead = (db, outcome, l) => { try { return db.kvJson(key(outcome, l)); } catch { return null; } };
 // Keep what the read gave: the fingerprint of a good read (`print` null for a legacy proof with no evidence), or a failure with its count.
 export function noteRead(db, outcome, l, { print = null, ok, now = db.now() }) {
   const was = lastRead(db, outcome, l);

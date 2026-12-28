@@ -5,10 +5,9 @@
 // be read stores `not-compared` with its reason, never `matches`. A change whose release is not live has no result yet.
 import { judgeLive } from './live-compare.mjs';
 import { pairsOf, keptChanges } from './page-changes.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const PREFIX = 'livefollow:';
-const read = (db, key) => kvJson(db, key, null);
+const read = (db, key) => { try { return db.kvJson(key); } catch { return null; } };
 
 // The record of an answered question: its changes, each shipped or kept. Nothing is kept for a question with no changes.
 export function startFollow(db, ticket, round, changes, kept = []) {

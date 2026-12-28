@@ -4,7 +4,6 @@
 // kept since then gets its record within a minute. The browser is handed in (`load`), so a test never starts one.
 import { posix } from 'node:path';
 import { pageOf, pageUrl, pageName, PAGE_TYPE } from './pages.mjs';
-import { kvJson } from './kv-json.mjs';
 
 const REC = 'page-load:', PLANTED = 'page-planted:', BEFORE = 'page-before:', SEEN = 'page-load:since';
 export const PLANTED_TICKET = 'planted-pages';
@@ -57,7 +56,7 @@ function judgeLoad(spec, got, address) {
 export function keptPages(db) {
   const out = [];
   for (const e of db.entriesAfter(0, { kind: 'question' })) if (e.body?.page?.id) out.push({ ticket: e.ticket, page: e.body.page });
-  for (const k of db.kvKeys(PLANTED)) { const v = kvJson(db, k, {}); out.push({ ticket: v.ticket, page: v.page, before: v.before, planted: true }); }
+  for (const k of db.kvKeys(PLANTED)) { const v = db.kvJson(k); out.push({ ticket: v.ticket, page: v.page, before: v.before, planted: true }); }
   const seen = new Set();
   return out.filter(p => !seen.has(`${p.ticket}:${p.page.id}`) && seen.add(`${p.ticket}:${p.page.id}`));
 }

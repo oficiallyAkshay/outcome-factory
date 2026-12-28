@@ -4,7 +4,6 @@
 import { request } from 'node:http';
 import { pageName, pageUrl } from './pages.mjs';
 import { sleep as timeSleep } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 
 export const PLACES = ['needs', 'graph', 'sheet'];
 export const SLOW_MS = 3000, STOPPED_MS = 10_000, NO_END_MS = 15_000;
@@ -17,7 +16,7 @@ export const REASONS = {
   stopping: 'The engine is stopping, so the page cannot open.',
 };
 
-const read = (db, k) => kvJson(db, k, null);
+const read = (db, k) => { try { return db.kvJson(k); } catch { return null; } };
 // Every press, oldest first.
 export const pressesOf = db => db.kvKeys(KEY).map(k => read(db, k)).filter(Boolean);
 const save = (db, p) => db.kv(keyOf(p.n), JSON.stringify(p));

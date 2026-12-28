@@ -1,4 +1,3 @@
-import { kvJson } from './kv-json.mjs';
 // `outcome-factory releases check --culprits` (docs/reference/releases.md): one number, the failed gate runs of main that the culprit
 // workflow has not answered right. The goal is 0. It reads GitHub through the hub's pooled read (`rest`), at most once in READ_GAP_MS:
 // a call inside that time prints the stored number. It changes nothing on GitHub.
@@ -56,7 +55,7 @@ async function missed(read, ok, f) {
 
 // The stored number, or a fresh read when the stored one is older than READ_GAP_MS. A failed read with no number in the gap throws.
 export async function culpritCount(db, read, now = Date.now(), note = () => {}) {
-  const kept = kvJson(db, KEY, null);
+  const kept = db.kvJson(KEY);
   if (kept && now - kept.at < READ_GAP_MS) return kept.n;
   const n = await countCulprits(read, now, note);
   db.kv(KEY, JSON.stringify({ at: now, n }));

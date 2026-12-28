@@ -38,7 +38,6 @@ export const SERVICES = {
 };
 
 import { MINUTE, HOUR } from './time.mjs';
-import { kvJson } from './kv-json.mjs';
 // A turn its run did not take in this time is given up (the run was stopped).
 const TURN_STALE = HOUR;
 // The limiter's tables keep rows this long (its readers look back days, never more).
@@ -58,7 +57,7 @@ const orderKey = t => (t.asked ?? t.at) + (t.rank === 'urgent' ? -URGENT_EARLY :
 const key = service => `limiter:${service}`;
 const row = (rows, service) => { const r = rows[service]; if (!r) throw new Error(`No limiter row for the service ${service}`); return r; };
 function read(db, service) {
-  let s; s = kvJson(db, key(service), null);
+  let s; try { s = db.kvJson(key(service)); } catch { /* none yet */ }
   return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
 const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
