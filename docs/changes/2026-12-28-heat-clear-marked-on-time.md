@@ -1,0 +1,1 @@
+A ticket whose run was stopped for heat is now marked as cleared to start on the pass where the machine cools, not on a later pass; the twin test found this on seed 9 at change 170, and a test now pins it.

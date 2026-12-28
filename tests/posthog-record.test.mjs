@@ -39,9 +39,9 @@ test('the posthog object of a done audit is stored whole and read back unchanged
   }
 });
 
-test('--audit-reads: the lower in-row count of two repositories, 0 after a bad read, an error with no record', () => {
+test('--audit-reads: the lower in-row count of two repositories, 0 after a bad read, 0 with no record', () => {
   const { db, keep } = board();
-  assert.throws(() => auditReads(db), /no PostHog record/);
+  assert.equal(auditReads(db), 0, 'no record at all reads 0, never an error');
   keep(ENGINE, 0, 1); keep(ENGINE, 1, 2); keep(ENGINE, 2, 3);
   assert.equal(auditReads(db), 0, 'the Mac app has no record');
   keep(MAC, 0, 2); keep(MAC, 2, 3);

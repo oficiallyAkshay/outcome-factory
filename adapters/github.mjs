@@ -207,8 +207,12 @@ const SUMMARY_JOBS = new Set(['gate']);
 const cancelOnlyAt = (rollup, summary = SUMMARY_JOBS) => {
   const runs = new Set(cancelledOf(rollup)), bad = (rollup ?? []).filter(c => classify(c) === 'fail');
   if (!bad.length || !bad.every(c => c.conclusion === 'CANCELLED' || (summary.has(c.name ?? c.context) && c.detailsUrl && runs.has(runUrlOf(c.detailsUrl))))) return null;
-  const at = Math.max(...(rollup ?? []).filter(c => c.conclusion === 'CANCELLED').map(c => Date.parse(c.completedAt ?? '')).filter(Number.isFinite));
-  return Number.isFinite(at) ? at : null;
+  const latest = list => Math.max(...list.map(c => Date.parse(c.completedAt ?? '')).filter(Number.isFinite));
+  // An abandoned job (its runner was lost) ends cancelled with no end time: the last end of any job of the runs stands for it, else null.
+  const at = latest((rollup ?? []).filter(c => c.conclusion === 'CANCELLED'));
+  if (Number.isFinite(at)) return at;
+  const any = latest(rollup ?? []);
+  return Number.isFinite(any) ? any : null;
 };
 const withKind = e => (e && typeof e === 'object' && !e.kind ? Object.assign(e, { kind: classifyError(e) }) : e);
 
