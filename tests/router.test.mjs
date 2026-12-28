@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { open } from '../src/db.mjs';
 import { plan, ideal, billingHold, holdContext, board, outcomeKey, workingRuns, UNPLACED_WHY, NO_LANE_WHY } from '../src/router.mjs';
-import { SIDE_JOBS, SIDE_LIMIT } from '../src/job-kinds.mjs';
+import { SIDE_JOBS } from '../src/job-kinds.mjs';
 import { layoutOf, checkLanes } from '../src/lanes.mjs';
 import { isReady, explain } from './fixtures/router-view.mjs';
 import { ask } from '../src/questions.mjs';
@@ -280,8 +280,6 @@ test('random boards keep the router invariants', () => {
       assert.equal(B.route(p.ticket), p.lane, ctx);
       if (!p.side) used[p.lane] = (used[p.lane] ?? 0) + 1;
     }
-    const side = picks.filter(p => p.side).length;
-    assert.ok(side <= SIDE_LIMIT, ctx);
     for (const x of [...lay.lanes, ...lay.pools]) if (used[x.id] > (runningBefore[x.id] ?? 0)) assert.ok(used[x.id] <= x.slots, `${ctx}: ${x.id} over its slots`);
     // Work conserving: a ready ticket that is not picked sits in a full lane or pool.
     const picked = new Set(picks.map(p => p.ticket.id));
@@ -293,8 +291,8 @@ test('random boards keep the router invariants', () => {
       else if (picked.has(id)) assert.match(why, /^starts next in /, ctx);
       else if (isReady(db, t) && B.route(t) && SIDE_JOBS.has(t.job)) {
         const off = [...lay.lanes, ...lay.pools].find(x => x.id === B.route(t)).slots === 0;
-        assert.ok(off || side === SIDE_LIMIT, `${ctx}: ${id} left out of a free side place`);
-        assert.match(why, off ? /has 0 slots: it starts nothing/ : /^waits: \d+ of 3 side jobs run/, ctx);
+        assert.ok(off, `${ctx}: ${id} is ready and was not picked`);
+        assert.match(why, /has 0 slots: it starts nothing/, ctx);
       } else if (isReady(db, t) && B.route(t)) {
         assert.ok((used[B.route(t)] ?? 0) >= lay[lay.lanes.some(l => l.id === B.route(t)) ? 'lanes' : 'pools'].find(x => x.id === B.route(t)).slots, `${ctx}: ${id} left out of a free slot`);
         assert.match(why, /^\d+(st|nd|rd|th) in \w+, \d+ slots?(; it no longer waits on [\w, -]+: cancelled)?$/, `${ctx}: ${id} ${why}`);

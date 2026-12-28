@@ -7,8 +7,7 @@ import { mkdirSync, writeFileSync, existsSync, readFileSync, cpSync, rmSync } fr
 import { join, dirname, resolve, basename } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { execFile, execFileSync, spawn, fork } from 'node:child_process';
-import { createServer as createHttpServer } from 'node:http';
-import { watchFront } from '../src/front-watch.mjs';
+import { watchFront, keepReading } from '../src/front-watch.mjs';
 import { homedir, setPriority } from 'node:os';
 import { planGoal } from '../src/outcomes.mjs';
 import { fileURLToPath } from 'node:url';
@@ -304,10 +303,9 @@ async function jobsTrial(cfg, g, switchOn = true) {
   return runJobsTrial({ guard: g, kinds: Object.keys(cfg.runbooks ?? {}), denyServers: cfg.adapters?.agent?.denyServers ?? [], run, switchOn, memory: () => { const m = readMemory({}); return { total: m.total * 1024, agents: m.jobs.reduce((a, j) => a + j.parts.filter(p => p.part.startsWith('agent')).reduce((b, p) => b + p.rss, 0), 0) * 1024 }; } });
 }
 
-// The front process of the `reader` change: forked with the engine's socket, token and database; it answers with the port it holds.
-// Null when the change is off or no front process can run (the engine then binds the port itself).
-async function startFront({ on, db, token, web, port, keepSocket = false, guard = null }) {
-  if (!on) return null;
+// The front process: forked with the engine's socket, token and database; it answers with the port it holds. It always holds the port;
+// null only when it cannot start (the keeper then tries again with a growing wait). `alarm` is raised once for a bad live reading.
+async function startFront({ db, token, web, port, keepSocket = false, guard = null, alarm = () => {} }) {
   const socket = join(dirname(resolve(db)), 'engine.sock');
   if (!keepSocket) try { rmSync(socket, { force: true }); } catch {}
   try {
@@ -318,11 +316,11 @@ async function startFront({ on, db, token, web, port, keepSocket = false, guard 
       child.once('exit', () => { clearTimeout(t); no(new Error('exited')); });
       child.send({ socket, token, db: resolve(db), web, port });
     }).catch(e => { try { child.kill(); } catch {} throw e; });
-    // A reading of the live sample is kept one by one; a bad one switches the change off, raises its one alarm and sends the front the
-    // word, so its next read goes to the engine (the old way, no restart).
-    child.on('message', m => { const r = m?.reading; if (!r || !guard) return; guard.reading('reader', { ok: r.ok, detail: r.detail, each: true }); if (!r.ok) { guard.fault('reader', new Error(r.detail)); try { child.send({ off: true }); } catch {} } });
+    // A reading of the live sample is kept one by one. A bad one restarts the front process with one alarm; the keeper starts it again,
+    // and the change stays on.
+    child.on('message', m => { if (m?.reading && guard) keepReading({ guard, alarm, kill: () => child.kill() }, m.reading); });
     return { child, socket, port: bound };
-  } catch (e) { console.error(`front process: ${e.message}; the engine holds the port itself`); return null; }
+  } catch (e) { console.error(`front process: ${e.message}`); return null; }
 }
 
 // The one list of commands: each name has its usage forms, one per line. The help, each command's --help and every usage error read it.
@@ -548,34 +546,32 @@ const commands = {
     b.gate = () => api.changed();
     b.adapters.door = api.door;
     api.once('error', fatal); // a failed bind (EADDRINUSE) must not leave a headless engine ticking
-    // The `reader` change (src/trial.mjs), off until its trial passes: a front process holds the port and passes on to the engine over a
-    // local socket. With none that can run, the engine binds the port itself, as it does with the change off.
+    // The front process holds the port and passes on to the engine over a local socket. The engine never binds the port itself: a front
+    // process that is down is started again (src/front-watch.mjs) and the engine listens on the socket alone.
     const readerGuard = trialGuard({ file: trialFile(b.cfg.db), root, alarm: a => b.db.alarm(a) });
     cleanTrialCopies(b.cfg.db); // the copy of a trial that a crash left
-    const front = await startFront({ on: readerGuard.active('reader'), db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard });
-    pages.front = front; pages.args = { on: true, db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard };
+    pages.args = { db: b.cfg.db, token, web: b.cfg.web && resolve(b.cfg.web), port, guard: readerGuard, alarm: a => b.db.alarm(a) };
+    const socket = join(dirname(resolve(b.cfg.db)), 'engine.sock');
+    try { rmSync(socket, { force: true }); } catch {}
     let liveBase = null; // where the serving engine answers: the window trials take a reading there about every minute while they are on
     let ending = false;
-    if (front) {
-      const closeApi = api.close.bind(api);
-      api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
-      // A front process that dies is started again within 2 seconds; one that dies 3 times in a minute is left, and the engine answers on the port itself.
-      const keeper = watchFront({
-        start: async () => { const f = await startFront({ ...pages.args, keepSocket: true }); if (f) pages.front = f; return f; },
-        ownPort: () => new Promise((ok, no) => { const own = createHttpServer(api.listeners('request')[0]); own.once('error', no); own.listen(port, '127.0.0.1', ok); }),
-        alarm: a => b.db.alarm(a), stopped: () => ending });
-      keeper.watch(front);
-    }
-    const listening = cb => (front ? api.listen(front.socket, cb) : api.listen(port, '127.0.0.1', cb));
-    listening(() => {
-      try {
-        const bound = front ? front.port : api.address().port;
-        claim({ port: bound, version: VERSION, token });
-        b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${bound}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
-        liveBase = `http://127.0.0.1:${bound}`;
-        console.log(`api on http://127.0.0.1:${bound}`);
-      } catch (e) { fatal(e); }
-    });
+    const closeApi = api.close.bind(api);
+    api.close = cb => { ending = true; pages.front?.child.kill(); return closeApi(cb); };
+    // A front process that dies is started again within 2 seconds; after 3 deaths in a minute, with a growing wait and one alarm.
+    const keeper = watchFront({
+      start: async () => {
+        const f = await startFront({ ...pages.args, keepSocket: true });
+        if (f) { pages.front = f; try { bound(f.port); } catch (e) { fatal(e); } }
+        return f;
+      },
+      alarm: a => b.db.alarm(a), stopped: () => ending, firstFails: () => fatal(new Error(`the front process cannot hold port ${port}`)) });
+    const bound = p => {
+      claim({ port: p, version: VERSION, token });
+      b.adapters.agent?.setLimiter?.({ url: `http://127.0.0.1:${p}`, token: jobToken(token), farUrl: farLimiterUrl(b.cfg) }); // a job's gh write asks the limiter here (adapters/agent/gh-shim.mjs)
+      if (liveBase !== `http://127.0.0.1:${p}`) console.log(`api on http://127.0.0.1:${p}`);
+      liveBase = `http://127.0.0.1:${p}`;
+    };
+    api.listen(socket, () => { keeper.launch(); });
     const crashAlarm = e => { try { b.db.alarm({ key: 'engine:uncaught', text: `uncaught error: ${String(e?.message ?? e).slice(0, 300)}` }); } catch {} }; // the board shows the cause, not only the log and the usage report
     process.on('uncaughtException', e => { console.error('uncaught:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
     process.on('unhandledRejection', e => { console.error('unhandled rejection:', e?.stack ?? e); faults.uncaught(e); crashAlarm(e); });
@@ -895,7 +891,7 @@ const commands = {
       return;
     }
     const by = db.stageCounts(), total = Object.values(by).reduce((a, b) => a + b, 0);
-    const L = { ...layoutOf(cfg.lanes, cfg.slots, cfg.pools), side: cfg.sideJobs };
+    const L = layoutOf(cfg.lanes, cfg.slots, cfg.pools);
     const next = schedule(db, L).map(p => `${p.ticket.id}@${p.lane}`), noLine = noLineStatus(db, L);
     const tracker = trackerHealth(db);
     const failing = Object.entries(tracker ?? {}).filter(([, v]) => v.error).map(([c, v]) => `tracker ${c} failing x${v.failures}: ${v.error} (last ok ${v.ok ? new Date(v.ok).toISOString() : 'never'})`);
