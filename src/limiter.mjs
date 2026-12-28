@@ -60,7 +60,7 @@ function read(db, service) {
   let s; try { s = db.kvJson(key(service)); } catch { /* none yet */ }
   return { wait: 0, until: 0, trial: null, gaps: {}, floor: {}, next: {}, last: {}, turns: {}, stamps: [], ...s };
 }
-const write = (db, service, s) => db.kv(key(service), JSON.stringify(s));
+const write = (db, service, s) => db.kvJson(key(service), s);
 const gapOf = (r, s, kind) => s.gaps[kind] ?? r.slow?.[kind]?.gap ?? 0;
 const record = (db, service, kind, event) => db.limitLog(service, kind, event);
 

@@ -24,7 +24,7 @@ const fault = (status, words, extra) => {
 const notModified = () => fault('304 Not Modified', 'HTTP 304');
 const spent = () => fault('403 Forbidden', 'API rate limit exceeded (HTTP 403)', { remaining: 0 });
 const temp = t => { const d = mkdtempSync(join(tmpdir(), 'of-gk-')); t.after(() => rmSync(d, { recursive: true, force: true })); return d; };
-const kv = () => { const m = new Map(); return { kv: (k, v) => (v === undefined ? m.get(k) ?? null : void m.set(k, v)), kvKeys: p => [...m.keys()].filter(k => k.startsWith(p)).sort(), kvDelete: k => m.delete(k) }; };
+const kv = () => { const m = new Map(); const o = { kv: (k, v) => (v === undefined ? m.get(k) ?? null : void m.set(k, v)), kvKeys: p => [...m.keys()].filter(k => k.startsWith(p)).sort(), kvDelete: k => m.delete(k) }; o.kvJson = (k, ...v) => v.length ? o.kv(k, JSON.stringify(v[0])) : JSON.parse(o.kv(k) ?? "null"); return o; };
 
 // says(args, token): what GitHub answers. pool: the tokens the pool lends, in turn (the next one after a spent report). null: no pool.
 function world(says, { pool = null, ...more } = {}) {

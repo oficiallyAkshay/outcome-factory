@@ -93,7 +93,7 @@ export function cellStopped(db, runId, why) {
   if (id === null) return false;
   const c = burstCells(db).find(x => x.id === id);
   leaveFar(db, runId);
-  if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why }));
+  if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why });
   return true;
 }
 // The keys of the runs placed on a burst cell, from one read of every place.
@@ -176,11 +176,11 @@ export function farLost(db, runId, e, downSec, { hereOk = true } = {}) {
   const oldCell = listed ? burstCells(db).find(x => x.id === at.slice('burst:'.length)) : null;
   if (noRoom) {
     const reset = resetOf(e.reason ?? e.message), now = db.now();
-    db.kv(NOROOM, JSON.stringify({ until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) }));
-  } else if (oldCell) db.kv(`${CELL}${oldCell.id}`, JSON.stringify({ ...oldCell, run: null, older: true, behind: true }));
+    db.kvJson(NOROOM, { until: reset && reset > now ? reset : now + NOROOM_RECHECK_MS, ...(reset && reset > now && { reset: true }), why: String(e.reason ?? e.message).slice(0, 400) });
+  } else if (oldCell) db.kvJson(`${CELL}${oldCell.id}`, { ...oldCell, run: null, older: true, behind: true });
   else if (at.startsWith('burst:')) {
     const c = burstCells(db).find(x => x.id === at.slice('burst:'.length));
-    if (c) db.kv(`${CELL}${c.id}`, JSON.stringify({ ...c, state: 'dead', run: null, why: 'it did not take the job' }));
+    if (c) db.kvJson(`${CELL}${c.id}`, { ...c, state: 'dead', run: null, why: 'it did not take the job' });
   } else if (lost === null) farHold(db, downSec, e.reason ?? e.message, !!e?.noRoom && !e?.refused);
   return Object.assign(new Error(lost !== null ? `the burst cell ${lost} went down while it held the run: ${e?.message ?? 'no words'}` : e.message), { kind: 'transient', remote: true, retryAt: db.now() });
 }
@@ -194,7 +194,7 @@ const refusalsOf = db => { let all = []; try { all = (db.kvJson(REFUSALS) ?? [])
 const alike = (all, words) => new Set(all.filter(x => x.words === words).map(x => x.ticket)).size;
 function noteRefusal(db, runId, text) {
   const words = text.replace(/\S*[\d/]\S*/g, '#').slice(0, 300), all = [...refusalsOf(db), { ticket: db.run(runId)?.ticket ?? runId, words, at: db.now() }].slice(-200);
-  db.kv(REFUSALS, JSON.stringify(all));
+  db.kvJson(REFUSALS, all);
   if (alike(all, words) >= REFUSALS_ALARM && !db.alarmed('engine:job-refused').count) fault(db, 'job-refused', `the job sender refused the jobs of ${REFUSALS_ALARM} or more tickets with the same words, so they run on this machine: ${text.slice(0, 600)}`);
 }
 
@@ -214,7 +214,7 @@ function farHold(db, downSec, why, full = false) {
   if (full) return;
   const was = db.kvJson(OUT);
   const since = was && now - was.last <= 2 * win ? was.since : now;
-  db.kv(OUT, JSON.stringify({ since, last: now }));
+  db.kvJson(OUT, { since, last: now });
   const min = Math.round((now - since) / 60_000);
   if (now - since > win && !db.alarmed('engine:remote-down').count) fault(db, 'remote-down', `the other machine has taken no job for ${min} minute${min === 1 ? '' : 's'}: ${String(why).slice(0, 600)}`);
 }
@@ -239,7 +239,7 @@ export function farFailed(db, runId, e, downSec, branch = null) {
   const words = (branch ? String(e.message ?? e).split(branch).join('') : String(e.message ?? e)).replace(/\b[0-9a-f]{7,64}\b|\d+/gi, '#').slice(0, 300);
   const was = db.kvJson(FAILS);
   const n = was?.words === words ? was.n + 1 : 1;
-  db.kv(FAILS, JSON.stringify({ words, n }));
+  db.kvJson(FAILS, { words, n });
   // The card shows the first 120 characters of the reason: what the job runner said comes first, without its "[name] " tag, and the
   // count after it (a copy engine with a closed address, 2026-12-22: the engine's own words filled all 120).
   if (n >= FAILS_IN_ROW) farHold(db, downSec, `${String(e.reason ?? e.message ?? e).replace(/^\[[^\]\s]+\] /, '').slice(0, 500)} (${n} jobs in a row failed there with the same words)`);

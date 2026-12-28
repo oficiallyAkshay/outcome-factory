@@ -71,7 +71,7 @@ export function evidenceNamed(...words) {
 function reasonFor(db, outcome, title, reason) {
   const have = reasonsOf(db, outcome);
   have.set(reasonKey(title), reason);
-  db.kv(`lineReasons:${outcome}`, JSON.stringify(Object.fromEntries(have)));
+  db.kvJson(`lineReasons:${outcome}`, Object.fromEntries(have));
 }
 
 const LACKS = 'No evidence code can read: the line names no pull request or web page to fingerprint, so an agent reads the question once a day.';
