@@ -149,7 +149,7 @@ test('a reply that sends nothing for the limit ends as failed with the part that
 test('a reply may propose an action of the contract: the engine runs none, and an action not in the contract is dropped', async () => {
   const db = board();
   const before = JSON.stringify([db.entries('A-1', 'answer'), db.ticket('A-1').stage, db.lines('O-1').map(l => [l.state, l.removed])]);
-  for (const [kind, id] of OBJECTS) {
+  for (const [kind, id] of OBJECTS.filter(([k]) => kindOf(k).acts.length)) {
     const c = kindOf(kind), real = c.acts[0].id;
     const r = await send(db, say(`Do this.\nACTION: {"id":"${real}","why":"it is quick"}\nACTION: {"id":"delete-everything","why":"no"}`), kind, id, { text: 'What now?' });
     const calls = r.chunks.filter(c => c.type === 'tool-input-available');
@@ -216,24 +216,28 @@ test('a start and an end sent for a proof, a question and the sample kind are ea
 
 test('the routes list the contracts, read a chat and stream a reply', async () => {
   const db = board();
-  const srv = createApi(db, { token: 's', agent: say('It is blue.\nACTION: {"id":"answer","why":"the owner asked"}') }).listen(0);
+  const srv = createApi(db, { token: 's', agent: say('It is blue.\nACTION: {"id":"check","why":"the owner asked"}') }).listen(0);
   await new Promise(r => srv.on('listening', r));
   const base = `http://127.0.0.1:${srv.address().port}`, h = { authorization: 'Bearer s' };
   try {
     const list = await (await fetch(`${base}/api/chats/contracts`, { headers: h })).json();
     assert.deepEqual(list.map(k => k.kind).sort(), ['proof', 'question', 'sample-thing']);
     assert.ok(list.every(k => !('reads' in k) && k.acts.every(a => 'needsReason' in a && 'quick' in a)));
-    const p = await fetch(`${base}/api/chats/question/A-1`, { method: 'POST', headers: h, body: JSON.stringify({ text: 'Why?' }) });
+    const q = await fetch(`${base}/api/chats/question/A-1`, { method: 'POST', headers: h, body: JSON.stringify({ text: 'Why?' }) });
+    assert.ok(!(await q.text()).includes('tool-input-available'), 'a chat never answers a question: no action is proposed on one');
+    const p = await fetch(`${base}/api/chats/proof/O-1%3Apage`, { method: 'POST', headers: h, body: JSON.stringify({ text: 'Why?' }) });
     assert.equal(p.status, 200);
     assert.equal(p.headers.get('x-vercel-ai-ui-message-stream'), 'v1');
     const lines = (await p.text()).split('\n\n').filter(Boolean).map(l => l.replace(/^data: /, ''));
     assert.equal(lines.at(-1), '[DONE]');
     const parts = lines.slice(0, -1).map(l => JSON.parse(l));
     assert.deepEqual(parts.map(c => c.type), ['start', 'text-start', 'text-delta', 'text-end', 'tool-input-available', 'finish']);
-    const g = await (await fetch(`${base}/api/chats/question/A-1`, { headers: h })).json();
-    assert.equal(g.open, true);
+    const g = await (await fetch(`${base}/api/chats/proof/O-1%3Apage`, { headers: h })).json();
     assert.equal(g.messages.length, 2);
-    assert.equal(g.acts.find(a => a.id === 'answer').route, 'POST /api/tickets/A-1/answer');
+    assert.equal(g.acts.find(a => a.id === 'check').route, 'POST /api/tickets/O-1/lines/1/check');
+    const gq = await (await fetch(`${base}/api/chats/question/A-1`, { headers: h })).json();
+    assert.equal(gq.open, true);
+    assert.deepEqual(gq.acts, [], 'the question contract lists no action');
     assert.equal((await fetch(`${base}/api/chats/proof/O-1%3Apage`, { headers: h })).status, 200);
     assert.equal((await fetch(`${base}/api/chats/question/NO`, { headers: h })).status, 404);
     assert.equal((await fetch(`${base}/api/chats/question/A-1`, { method: 'POST', headers: h, body: '{}' })).status, 400);
@@ -243,12 +247,16 @@ test('the routes list the contracts, read a chat and stream a reply', async () =
 });
 
 test('chats check prints no number, says what is missing and exits 1', () => {
-  for (const what of ['opens', 'answers', 'cases', 'runs']) {
+  for (const what of ['opens', 'cases', 'runs']) {
     const r = spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', what, '--why'], { encoding: 'utf8' });
     assert.equal(r.status, 1);
     assert.equal(r.stdout, '');
     assert.match(r.stderr, new RegExp(`chats check ${what}: not built yet: no `));
   }
+  const none = spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', 'answers', '--why'], { encoding: 'utf8' });
+  assert.equal(none.status, 1);
+  assert.equal(none.stdout, '', 'with no writing contract, answers prints no number');
+  assert.match(none.stderr, /chats check answers: /);
   assert.equal(spawnSync(process.execPath, ['bin/of.mjs', 'chats', 'check', 'nope'], { encoding: 'utf8' }).status, 1);
 });
 

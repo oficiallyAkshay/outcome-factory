@@ -46,11 +46,19 @@ function files(dir, rel = '') {
 	return fs.readdirSync(path.join(dir, rel), { withFileTypes: true }).filter(e => e.name !== '.DS_Store')
 		.flatMap(e => e.isDirectory() ? files(dir, path.join(rel, e.name)) : [path.join(rel, e.name)]).sort();
 }
+// The files of ../src that the receiver imports: a version holds its own copy, so it starts with no checkout beside it.
+export const SHARED = ['credential-shapes.mjs', 'start-check.mjs'];
+const sharedFile = (source, f) => path.join(source, '..', 'src', f);
 export function versionName(source) {
 	const h = createHash('sha256');
+	for (const f of SHARED) h.update(`src/${f}\0`).update(fs.readFileSync(sharedFile(source, f))).update('\0');
 	for (const f of files(source)) h.update(`${f}\0`).update(fs.readFileSync(path.join(source, f))).update('\0');
 	return `${fs.readFileSync(path.join(source, 'VERSION'), 'utf8').trim()}-${h.digest('hex').slice(0, 12)}`;
 }
+
+// A version is versions/<name>/{cell,src}; one installed before 5.5.1 has the cell files in versions/<name> itself.
+const cellIn = dir => fs.existsSync(path.join(dir, 'cell')) ? path.join(dir, 'cell') : dir;
+const nameOf = dir => path.basename(path.basename(dir) === 'cell' ? path.dirname(dir) : dir);
 
 const readJson = file => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return null; } };
 const isAlive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
@@ -103,18 +111,19 @@ export function createMac({
 		}
 	};
 	const settings = () => { const c = readJson(p.config); if (!c) throw new Error(`nothing is installed in ${root}`); return c; };
-	const current = () => { try { return path.basename(fs.readlinkSync(p.current)); } catch { return null; } };
+	const current = () => { try { return nameOf(fs.readlinkSync(p.current)); } catch { return null; } };
 	const previous = () => { try { return fs.readFileSync(p.previous, 'utf8').trim() || null; } catch { return null; } };
-	const listOf = name => JSON.parse(fs.readFileSync(path.join(p.versions, name, 'tools.json'), 'utf8'));
+	const listOf = name => JSON.parse(fs.readFileSync(path.join(cellIn(path.join(p.versions, name)), 'tools.json'), 'utf8'));
 	const flip = name => {
 		const tmp = `${p.current}.${pid}.tmp`;
 		fs.rmSync(tmp, { force: true });
-		fs.symlinkSync(path.join('versions', name), tmp);
+		fs.symlinkSync(path.relative(root, cellIn(path.join(p.versions, name))), tmp);
 		fs.renameSync(tmp, p.current);
 	};
 	const url = c => `http://${c.host === '0.0.0.0' ? '127.0.0.1' : c.host === '::' ? '[::1]' : c.host.includes(':') ? `[${c.host}]` : c.host}:${c.port}/health`;
 	const plistFile = c => path.join(home, 'Library', 'LaunchAgents', `${c.label}.plist`);
 	const target = c => `gui/${uid}/${c.label}`;
+	const stepsAside = () => { try { return fs.readFileSync(path.join(cellIn(path.join(p.versions, serving().version)), 'mac.mjs'), 'utf8').includes("signals.on('SIGUSR2'"); } catch { return false; } };
 	const serving = () => { const r = readJson(p.running); return r && alive(r.pid) ? r : null; };
 	const idle = () => {
 		if (!serving() || serving().drained) return true;
@@ -134,7 +143,8 @@ export function createMac({
 		if (fs.existsSync(dir)) return { name, fresh: false };
 		const tmp = `${dir}.${pid}.tmp`;
 		fs.rmSync(tmp, { recursive: true, force: true });
-		fs.cpSync(source, tmp, { recursive: true, filter: f => path.basename(f) !== '.DS_Store' });
+		fs.cpSync(source, path.join(tmp, 'cell'), { recursive: true, filter: f => path.basename(f) !== '.DS_Store' });
+		for (const f of SHARED) fs.cpSync(sharedFile(source, f), path.join(tmp, 'src', f));
 		fs.renameSync(tmp, dir);
 		return { name, fresh: true };
 	}
@@ -148,8 +158,10 @@ export function createMac({
 		writeState(p.hold, `${pid}\n`);
 		try {
 			if (serving() && !serving().drained) {
-				if (!idle()) log('jobs are running: they finish on the old version while the new one takes new jobs');
-				await launch('kill', 'SIGUSR2', target(c));
+				// SIGUSR2 kills a service that has no handler for it, jobs and all: an older one stops taking jobs on SIGTERM and ends after the last.
+				const aside = stepsAside();
+				if (!idle()) log(aside ? 'jobs are running: they finish on the old version while the new one takes new jobs' : 'jobs are running: waiting for them to end');
+				await launch('kill', aside ? 'SIGUSR2' : 'SIGTERM', target(c));
 				if (!await until(drainMs, () => !serving() || serving().drained)) throw new Error('the service did not step aside: nothing was changed');
 			}
 			return await work();
@@ -319,7 +331,7 @@ export async function serviceEnv({ root, version, env = process.env, run = exec,
 export async function serve({ root, version = SOURCE, spawn = nodeSpawn, signals = process, alive = isAlive, pid = process.pid, pollMs = 500, ...rest }) {
 	const p = paths(path.resolve(root));
 	stateFolder(p.state);
-	const mark = drained => writeState(p.running, `${JSON.stringify({ pid, version: path.basename(version), drained })}\n`);
+	const mark = drained => writeState(p.running, `${JSON.stringify({ pid, version: nameOf(version), drained })}\n`);
 	const held = () => { const h = Number(readJson(p.hold)); return !!h && alive(h); };
 	const waitOut = async () => {
 		mark(true);

@@ -53,6 +53,7 @@ Run it again to pull the newest config. Add `--no-service` to skip the service f
 | `learn` | `{}` | `everyHours`: the interval of the learning pass. Off when not set. |
 | `strays` | `{}` | `everyHours` (default 1): the interval of the stray pull request sweep. |
 | `chatPlant` | `{}` | The planted chat press each hour: `url` of the app (default: the engine's own page server), `chrome` and `selectors` (optional). See [questions](../docs/reference/questions.md). |
+| `chat` | `{}` | `writingContract`: the path of a text file on this machine. Its whole text goes to the chat reply agent and is never logged or stored; with none, or an unreadable file, a short built-in contract is used. `answersOutcome`: the outcome whose line the answers check files a wrong reply under (with none, the check job does not run); `answersLine` (default 1), `answersRepo` and `judgeModel` tune it. |
 | `githubPollSeconds` | `30` | How often the engine reads GitHub for the pull requests, CI runs and releases a waiting proof names; 0 turns it off. |
 | `pullBackoffSeconds` | `30` | The base wait after a failed tracker pull; it doubles per failure in a row. |
 | `pullBackoffMaxMinutes` | `15` | The longest wait after failed pulls. |

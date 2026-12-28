@@ -77,8 +77,8 @@ test('PUT /api/lanes/order refuses an unknown, missing or repeated id with the r
       [['Site', 'rest', 'Engine', 'App', 'Ghost'], /no lane Ghost/],
       [['Site', 'rest', 'Engine'], /lane App is missing/],
       [['Site', 'Site', 'rest', 'Engine', 'App'], /lane Site is named twice/],
-      [undefined, /ids must be a list/],
-      [['Site', 3], /ids must be a list/],
+      [undefined, /\$\.ids: missing/],
+      [['Site', 3], /\$\.ids\[1\]: expected string/],
     ]) {
       const r = await put(base, body);
       assert.equal(r.status, 400, JSON.stringify(body));
